@@ -4,6 +4,7 @@ import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
 import lombok.Data;
 import com.diluxue.diplus.base.common.enumeration.BaseEnum;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
@@ -43,7 +44,7 @@ public class OrderTrackVO {
         }
     }
 
-    /** 订单或分色分码行标识。 */
+    /** 订单、分色分码行或加工厂汇总的主键。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     @SerializeAsString
@@ -59,6 +60,16 @@ public class OrderTrackVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Map<String, List<String>> extensions;
+
+    /** 生产订单配码原行独立备注，按当前角色可见动态字段裁剪。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private ReportNotes.Value note;
+
+    /** 原单行在部门及创建人写范围内，本人关联只读不能填写备注。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private Boolean canOperate;
 
     /** 生产单号。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -84,6 +95,51 @@ public class OrderTrackVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "交货日期", editable = false, order = 5)
     private LocalDate dueDate;
+
+    /** 指定加工厂，沿用生产订单来源查看权。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(resource = "productionOrder", value = "factoryId")
+    private String factoryName;
+
+    /** 按厂归并后可见的订单数。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(value = "orderNo")
+    private Integer orderCount;
+
+    /** 按厂对可见的款号去重计数。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(value = "itemCode")
+    private Integer itemCount;
+
+    /** 工厂交期，沿用生产订单来源查看权。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(resource = "productionOrderLine", value = "factoryDueDate")
+    private LocalDate factoryDueDate;
+
+    /** 当前节点，沿用生产订单来源查看权。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(resource = "productionOrderMilestone", value = "nodeName")
+    private String nodeName;
+
+    /** 节点计划日期，沿用生产订单来源查看权。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(resource = "productionOrderMilestone", value = "plannedDate")
+    private LocalDate plannedDate;
+
+    /** 节点完成日期，沿用生产订单来源查看权。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(resource = "productionOrderMilestone", value = "actualDate")
+    private LocalDate actualDate;
+
+    /** 节点进度，沿用生产订单来源查看权。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(resource = "productionOrderMilestone", value = "actualDate")
+    private String nodeState;
+
+    /** 节点跟单备注，沿用生产订单来源查看权。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(resource = "productionOrderMilestone", value = "remark")
+    private String nodeRemark;
 
     /** 款号。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

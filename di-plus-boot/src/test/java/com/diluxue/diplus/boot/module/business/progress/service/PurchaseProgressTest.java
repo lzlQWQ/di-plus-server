@@ -35,6 +35,77 @@ class PurchaseProgressTest {
     private static final Set<String> KEYS = Set.of("quantity", "receivedQty", "transitQty",
             "qualifiedQty", "stockInQty", "returnedQty", "rejectedReturnQty");
 
+    /** 登记 -> 催复 -> 复核 -> 撤复核 -> 撤登记。每步均须使用当前进度版本。 */
+    @Test
+    void replySnapshotAndCancel() {
+        var row = new Row();
+        row.setId(4L);
+        row.setRevision(0);
+        row.setReplyPoints(BigDecimal.ZERO);
+        row.setReplyReason(" 供应商未确认交期 ");
+        var registered = next(REPLY, row, null, 3L, 1L, NOW);
+        assertEquals(2, registered.getReplyOverDays());
+        assertEquals(BigDecimal.ZERO, registered.getReplyPoints());
+        assertEquals("供应商未确认交期", registered.getReplyReason());
+        row.setRevision(1);
+        assertThrows(BusinessException.class, () -> next(REPLY, row, registered, 3L, 1L, NOW));
+        row.setReplyPoints(null);
+        row.setReplyReason(null);
+        var reminded = next(REMIND, row, registered, 3L, 1L, NOW.plusMinutes(1));
+        assertNull(registered.getReplyRemindedAt());
+        assertEquals(NOW.plusMinutes(1), reminded.getReplyRemindedAt());
+        assertThrows(BusinessException.class, () -> next(REMIND, row, reminded, 3L, 1L, NOW));
+        row.setRevision(2);
+        var reviewed = next(REVIEW, row, reminded, 3L, 1L, NOW);
+        row.setRevision(3);
+        assertThrows(BusinessException.class, () -> next(CANCEL_REPLY, row, reviewed, 3L, 1L, NOW));
+        var reset = next(UNREVIEW, row, reviewed, 3L, 1L, NOW);
+        assertEquals(NOW, reset.getReplyRegisteredAt());
+        row.setRevision(4);
+        var revoked = next(CANCEL_REPLY, row, reset, 3L, 1L, NOW);
+        assertNull(revoked.getReplyRegisteredAt());
+        assertNull(revoked.getReplyRemindedAt());
+        assertNull(revoked.getReplyPoints());
+        row.setRevision(5);
+        assertThrows(BusinessException.class, () -> next(REMIND, row, revoked, 3L, 1L, NOW));
+    }
+
+    /** 不能通过修改备注夹带扣分，也不能通过撤销覆盖不可编辑的扣分。 */
+    @Test
+    void replyRequiresFieldRights() {
+        var input = new Row();
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+        input.setReplyPoints(BigDecimal.ZERO);
+        validateFields(REPLY, input, fields);
+        assertThrows(BusinessException.class, () -> validateFields(NOTE, input, fields));
+        assertThrows(BusinessException.class, () -> validateFields(REMIND, input, fields));
+        input.setReplyPoints(null);
+        when(fields.canEdit("purchaseProgress", "replyPoints")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> validateFields(REPLY, input, fields));
+        assertThrows(BusinessException.class, () -> validateFields(CANCEL_REPLY, input, fields));
+    }
+
+    /** 行结案不允许重复操作和催复，撤销后保留上一事件的结案说明。 */
+    @Test
+    void closeAndReopenLine() {
+        var input = new Row();
+        input.setId(1L);
+        input.setRevision(0);
+        input.setLineCloseReason("  余量不再到货 ");
+        var event = next(CLOSE_LINE, input, null, 2L, 3L, NOW);
+        assertEquals(NOW, event.getLineClosedAt());
+        input.setRevision(1);
+        assertThrows(BusinessException.class, () -> next(CLOSE_LINE, input, event, 2L, 3L, NOW));
+        input.setLineCloseReason(null);
+        assertThrows(BusinessException.class, () -> next(REPLY, input, event, 2L, 3L, NOW));
+        var reopened = next(REOPEN_LINE, input, event, 2L, 3L, NOW);
+        assertNull(reopened.getLineClosedAt());
+        assertNull(reopened.getLineCloseReason());
+        assertEquals("余量不再到货", event.getLineCloseReason());
+    }
+
     private static SupplyRecord doc(long id, SupplyKind kind, Long source, String quantity) {
         var row = new SupplyRecord();
         row.id = id;

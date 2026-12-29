@@ -54,6 +54,14 @@ final class ProgressFilters {
             Map.entry("remark2", PurchaseProgressVO::getRemark2),
             Map.entry("remark3", PurchaseProgressVO::getRemark3),
             Map.entry("remark4", PurchaseProgressVO::getRemark4),
+            Map.entry("replyOverDays", PurchaseProgressVO::getReplyOverDays),
+            Map.entry("replyPoints", PurchaseProgressVO::getReplyPoints),
+            Map.entry("replyReason", PurchaseProgressVO::getReplyReason),
+            Map.entry("replyRegisteredAt", PurchaseProgressVO::getReplyRegisteredAt),
+            Map.entry("replyRemindedAt", PurchaseProgressVO::getReplyRemindedAt),
+            Map.entry("lineClosedAt", PurchaseProgressVO::getLineClosedAt),
+            Map.entry("lineClosedBy", PurchaseProgressVO::getLineClosedBy),
+            Map.entry("lineCloseReason", PurchaseProgressVO::getLineCloseReason),
             Map.entry("remark5", PurchaseProgressVO::getRemark5));
 
     /** 字段权限已由 PageUtil 校验。额外过滤条件和关键词依然只读授权后的值。 */
@@ -98,7 +106,8 @@ final class ProgressFilters {
         if (order == null) return;
         String key = order.getField();
         var getter = COLUMNS.get(key);
-        boolean numeric = key.endsWith("Qty") || key.equals("quantity") || key.equals("delayDays");
+        boolean numeric = key.endsWith("Qty") || key.equals("quantity") || key.equals("delayDays")
+                || key.equals("replyPoints") || key.equals("replyOverDays");
         Comparator<Object> comparator = numeric
                 ? Comparator.comparing(value -> new BigDecimal(value.toString()))
                 : Comparator.comparing(Object::toString, String.CASE_INSENSITIVE_ORDER);

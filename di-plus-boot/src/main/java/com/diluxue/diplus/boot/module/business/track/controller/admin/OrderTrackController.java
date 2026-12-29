@@ -7,6 +7,10 @@ import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.boot.module.business.track.domain.dto.query.OrderTrackQueryDTO;
+import com.diluxue.diplus.boot.module.business.track.domain.dto.OrderTrackNoteDTO;
+import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import com.diluxue.diplus.boot.module.business.track.domain.vo.OrderTrackExcelVO;
 import com.diluxue.diplus.boot.module.business.track.domain.vo.OrderTrackVO;
 import com.diluxue.diplus.boot.module.business.track.service.OrderTrackService;
@@ -37,6 +41,16 @@ import org.springframework.web.bind.annotation.RestController;
 public class OrderTrackController {
     private final OrderTrackService service;
 
+    /** 只允许真实生产订单配码行，按版本检查新增或修改操作。 */
+    @PutMapping("/notes")
+    @Operation(summary = "保存生产订单配码扩展备注")
+    @SaCheckPermission(value = {"order:track:query", "order:productionorder:query"}, type = "admin")
+    @RepeatSubmit
+    public ResponseDTO<Void> updateNote(@Valid @RequestBody OrderTrackNoteDTO body) {
+        service.saveNote(body);
+        return ResponseDTO.ok();
+    }
+
     /** 校验分页参数 -> 生成授权范围内的单头汇总或分色分码明细。 */
     @GetMapping("/page")
     @Operation(summary = "分页查询生产订单进度")
@@ -65,7 +79,11 @@ public class OrderTrackController {
         // 仅使用服务端返回的授权数据。
         var sheet = service.export(query);
         // 公共导出器按字段授权复核表头并处理空结果。
-        ExcelUtil.exportExcelWithDynamicColumns(response, "生产订单进度.xlsx",
-                OrderTrackExcelVO.class, sheet.rows(), sheet.columns());
+        // 工厂汇总不导出单据专用列，原单与配码模式使用原始列序。
+        var factory = Boolean.TRUE.equals(query.getByFactory());
+        ExcelUtil.exportExcelWithDynamicColumns(response, factory ? "加工厂生产进度.xlsx" : "生产订单进度.xlsx",
+                OrderTrackExcelVO.class, sheet.rows(), factory ? java.util.List.of("factoryName", "quantity", "issuedQty",
+                        "scheduledQty", "reportedQty", "outsourcedQty", "stockInQty", "pendingQty", "completionRate") : null,
+                sheet.columns());
     }
 }

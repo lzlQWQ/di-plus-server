@@ -11,17 +11,27 @@ import com.diluxue.diplus.base.common.util.ExcelUtil.DynamicColumn;
 import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao;
+import com.diluxue.diplus.boot.module.business.cutting.constant.CuttingState;
+import com.diluxue.diplus.boot.module.business.cutting.dao.CuttingDao;
+import com.diluxue.diplus.boot.module.business.cutting.dao.CuttingTicketDao;
+import com.diluxue.diplus.boot.module.business.cutting.domain.entity.CuttingEntity;
+import com.diluxue.diplus.boot.module.business.cutting.domain.entity.CuttingTicketEntity;
+import com.diluxue.diplus.boot.module.business.order.dao.ProductionMilestoneDao;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.ProductionMilestoneEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderVO;
 import com.diluxue.diplus.boot.module.business.order.service.OrderReferences;
 import com.diluxue.diplus.boot.module.business.track.domain.dto.query.OrderTrackQueryDTO;
+import com.diluxue.diplus.boot.module.business.track.domain.dto.OrderTrackNoteDTO;
+import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
 import com.diluxue.diplus.boot.module.business.track.domain.vo.OrderTrackExcelVO;
 import com.diluxue.diplus.boot.module.business.track.domain.vo.OrderTrackMaterialVO;
 import com.diluxue.diplus.boot.module.business.track.domain.vo.OrderTrackVO;
 import com.diluxue.diplus.boot.module.business.track.domain.vo.OrderTrackVO.Status;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import java.math.BigDecimal;
@@ -46,6 +56,7 @@ import org.apache.commons.lang3.Strings;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 
 import static com.diluxue.diplus.boot.module.business.order.service.OrderKind.PRODUCTION_ORDER;
 import static com.diluxue.diplus.boot.module.business.order.service.OrderReferences.check;
@@ -70,6 +81,11 @@ public class OrderTrackService {
     private static final String MATERIAL = "orderTrackMaterial";
     /** 生产订单明细权限，不与采购明细共用。 */
     private static final String LINE = "productionOrderLine";
+    /** 节点跟单只读生产订单已保存快照，不能回查流程档案覆盖历史。 */
+    private static final String NODE = "productionOrderMilestone";
+    /** 加工厂汇总仅展示授权汇总量，单据状态、日期、动态值不作跨单推断。 */
+    private static final Set<String> FACTORY_COLUMNS = Set.of("factoryName", "orderCount", "itemCount", "quantity",
+            "issuedQty", "scheduledQty", "reportedQty", "outsourcedQty", "stockInQty", "pendingQty", "completionRate");
     /** 仅已生效订单允许进入统计，结案保留。 */
     private static final List<String> STATES = Arrays.stream(Status.values()).map(Status::getValue).toList();
     /** 审核后的生产订单头与汇总派生列的来源字段。 */
@@ -87,6 +103,15 @@ public class OrderTrackService {
             Map.entry("status", OrderTrackVO::getStatus),
             Map.entry("orderDate", OrderTrackVO::getOrderDate),
             Map.entry("dueDate", OrderTrackVO::getDueDate),
+            Map.entry("factoryName", OrderTrackVO::getFactoryName),
+            Map.entry("orderCount", OrderTrackVO::getOrderCount),
+            Map.entry("itemCount", OrderTrackVO::getItemCount),
+            Map.entry("factoryDueDate", OrderTrackVO::getFactoryDueDate),
+            Map.entry("nodeName", OrderTrackVO::getNodeName),
+            Map.entry("plannedDate", OrderTrackVO::getPlannedDate),
+            Map.entry("actualDate", OrderTrackVO::getActualDate),
+            Map.entry("nodeState", OrderTrackVO::getNodeState),
+            Map.entry("nodeRemark", OrderTrackVO::getNodeRemark),
             Map.entry("itemCode", OrderTrackVO::getItemCode),
             Map.entry("itemName", OrderTrackVO::getItemName),
             Map.entry("po", OrderTrackVO::getPo),
@@ -112,6 +137,16 @@ public class OrderTrackService {
     private final PageDesignService design;
     private final TrackExecution execution;
     private final TrackReadiness readiness;
+    /** 原生产订单节点，按订单批量加载。 */
+    private final ProductionMilestoneDao milestones;
+    /** 备注值与生产单快照分别存放，按真实配码行主键关联。 */
+    private final ReportNotes notes;
+    /** 按已核验的制单行读取裁剪计划，工票不按票号或款号猜测。 */
+    private final CuttingDao cuts;
+    /** 只提供给派工域取交集的工票主键。 */
+    private final CuttingTicketDao tickets;
+    /** 公司发布的生产进度行备注资源。 */
+    private static final String NOTE = "orderTrackNote";
 
     /** 导出器按同一索引组合普通列和可读的生产单动态列。 */
     public record Sheet(List<OrderTrackExcelVO> rows, List<DynamicColumn> columns) {}
@@ -152,7 +187,7 @@ public class OrderTrackService {
         page.setPageSize(query.getPageSize());
         page.setEmptyFlag(page.getList().isEmpty());
         // 只读当前页涉及的生产单扩展值。
-        extensions(page.getList());
+        if (query.getSourceSort() == null && !Boolean.TRUE.equals(query.getByFactory())) extensions(page.getList());
         return page;
     }
 
@@ -176,18 +211,28 @@ public class OrderTrackService {
         // 完整结果集，不能使用当前分页代替。
         var rows = find(query, false);
         check(!rows.isEmpty(), "没有符合条件的生产订单进度");
+        if (Boolean.TRUE.equals(query.getByFactory())) {
+            // 仅跨单汇总视图追加计数，不能把某张生产单的扩展字段误带到整厂。
+            var metrics = new ArrayList<DynamicColumn>();
+            metrics.add(new DynamicColumn("订单数", rows.stream().map(OrderTrackVO::getOrderCount).map(Object.class::cast).toList()));
+            if (rows.stream().anyMatch(row -> row.getItemCount() != null)) {
+                metrics.add(new DynamicColumn("款数", rows.stream().map(OrderTrackVO::getItemCount).map(Object.class::cast).toList()));
+            }
+            return new Sheet(rows.stream().map(OrderTrackExcelVO::from).toList(), metrics);
+        }
         // 填好来源再按当前用户读取可见列。
-        extensions(rows);
+        if (query.getSourceSort() == null) extensions(rows);
         var columns = new ArrayList<DynamicColumn>();
-        for (var column : design.schema(PRODUCTION_ORDER.resource).fields()) {
-            if (column.field().detail()) continue;
+        for (var column : PageWorkbook.reportColumns(design.schema(PRODUCTION_ORDER.resource))) {
             // 只附加单头值，不能把没有逐行绑定的明细混入。
             String code = column.field().code();
             // 显示已授权的字典、人员等标签，保留数字精度。
-            var values = rows.stream().map(row -> PageWorkbook.display(column,
+            var values = rows.stream().map(row -> PageWorkbook.reportText(column,
                     row.getExtensions() == null ? null : row.getExtensions().get(code))).map(Object.class::cast).toList();
             columns.add(new DynamicColumn(column.field().name() + " [" + code + "]", values));
         }
+        // 只在分色分码时追加本行备注，不把某一配码的值复制到汇总。
+        if (Boolean.TRUE.equals(query.getSplit())) columns.addAll(notes.columns(NOTE, rows.stream().map(OrderTrackVO::getNote).toList()));
         // 既有 Excel 字段裁剪在组装文件前再次生效。
         return new Sheet(rows.stream().map(OrderTrackExcelVO::from).toList(), columns);
     }
@@ -223,10 +268,30 @@ public class OrderTrackService {
                 && fields.canView(PRODUCTION_ORDER.resource, "orderNo") && fields.canView(PRODUCTION_ORDER.resource, "status"));
         // 验证表头列名、排序方向及可见性。
         PageUtil.validateHeaders(query);
+        // 静态和动态列只能选一种排序，两种排序都不接收原始 SQL。
+        if (query.getSourceSort() != null || query.getSourceAsc() != null) {
+            check(query.getHeaderSort() == null && StringUtils.isNotBlank(query.getSourceSort())
+                    && query.getSourceAsc() != null, "请仅指定一种排序并选择方向");
+        }
         // 整个请求固定一次可用字段集合。
         var allowed = new HashSet<>(COLUMNS.keySet());
         allowed.addAll(List.of("lines", "materials", "completed", "overdue", "ready"));
+        // 来源展示列无需新授权目录，不能把同名报表字段当成来源字段。
+        allowed.removeAll(List.of("factoryName", "factoryDueDate", "nodeName", "plannedDate", "actualDate",
+                "nodeState", "nodeRemark", "orderCount", "itemCount"));
         allowed.removeIf(key -> !fields.canView(TRACK, key));
+        // 工厂名称对应原单指定加工厂及档案引用授权，配码交期还需配码明细权。
+        if (allowed.contains("orderNo") && fields.canView(PRODUCTION_ORDER.resource, "factoryId")
+                && allowed("partner:factory:query") && fields.canView("partnerFactory", "name")
+                && fields.canView("partnerFactory", "code")) allowed.add("factoryName");
+        if (allowed.contains("lines") && fields.canView(LINE, "factoryDueDate")) allowed.add("factoryDueDate");
+        // 选取首个未完节点本身会反映完成状态，因此还必须能看实际日期。
+        if (allowed.contains("orderNo") && fields.canView(PRODUCTION_ORDER.resource, "milestones")
+                && fields.canView(NODE, "nodeName") && fields.canView(NODE, "actualDate")) {
+            allowed.addAll(List.of("nodeName", "actualDate"));
+            if (fields.canView(NODE, "plannedDate")) allowed.addAll(List.of("plannedDate", "nodeState"));
+            if (fields.canView(NODE, "remark")) allowed.add("nodeRemark");
+        }
         // 源单原值不能由报表额外授予。
         HEAD_FIELDS.forEach((key, source) -> {
             if (!fields.canView(PRODUCTION_ORDER.resource, source)) allowed.remove(key);
@@ -252,15 +317,32 @@ public class OrderTrackService {
         if (!allowed.containsAll(List.of("readyCount", "materialCount"))) allowed.remove("ready");
         // 额外过滤项只允许对可见指标提问，未知值不参与真假两个分组。
         require(!Boolean.TRUE.equals(query.getSplit()) || allowed.contains("lines"));
+        // 整单或按厂汇总不能通过筛选和排序反查各配码行的独立备注。
+        if (query.getNoteFilter() != null || query.getNoteSort() != null || query.getNoteAsc() != null) {
+            require(Boolean.TRUE.equals(query.getSplit()));
+            check(query.getNoteSort() == null && query.getNoteAsc() == null
+                    || StringUtils.isNotBlank(query.getNoteSort()) && query.getNoteAsc() != null
+                    && query.getHeaderSort() == null && query.getSourceSort() == null, "请仅指定一种排序并选择方向");
+        }
         require(query.getCompleted() == null || allowed.contains("completed") && !allowed.contains("hideTotal"));
         require(query.getOverdue() == null || allowed.contains("overdue") && !allowed.contains("hideTotal"));
         require(query.getReady() == null || allowed.contains("ready"));
         require(query.getDateStart() == null && query.getDateEnd() == null || allowed.contains("dueDate"));
+        // 只有可见加工厂才能进行分组或反查，防止通过 ID 探测受限档案。
+        boolean factory = Boolean.TRUE.equals(query.getByFactory());
+        if (factory || query.getFactoryId() != null) require(allowed.contains("factoryName"));
+        if (factory) {
+            check(!Boolean.TRUE.equals(query.getSplit()) && query.getSourceSort() == null, "加工厂汇总不支持分码和单据动态列排序");
+            allowed.add("orderCount");
+            if (allowed.contains("itemCode") && !allowed.contains("hideItems")) allowed.add("itemCount");
+        }
         if (query.getHeaderFilters() != null) {
             // 请求中的列名已由 PageUtil 验证，此处补来源复核。
-            query.getHeaderFilters().forEach(filter -> require(allowed.contains(filter.getField())));
+            query.getHeaderFilters().forEach(filter -> require(allowed.contains(filter.getField())
+                    && (!factory || FACTORY_COLUMNS.contains(filter.getField()))));
         }
-        if (query.getHeaderSort() != null) require(allowed.contains(query.getHeaderSort().getField()));
+        if (query.getHeaderSort() != null) require(allowed.contains(query.getHeaderSort().getField())
+                && (!factory || FACTORY_COLUMNS.contains(query.getHeaderSort().getField())));
         return allowed;
     }
 
@@ -277,10 +359,14 @@ public class OrderTrackService {
         // 按主键倒序推进，避免大偏移量。
         Long before = null;
         var result = new ArrayList<OrderTrackVO>();
+        // 分组跨越数据库游标批次，使用真实加工厂主键，不能通过同名合并。
+        var factories = new LinkedHashMap<Long, List<OrderTrackVO>>();
+        var styles = new HashMap<Long, Set<String>>();
         do {
             // 仅选报表所需列，排除单头费用、人员、联系方式和其他无关快照。
             var filter = Wrappers.lambdaQuery(TradeOrderEntity.class)
                     .select(TradeOrderEntity::getId, TradeOrderEntity::getOrderNo, TradeOrderEntity::getExternalNo,
+                            TradeOrderEntity::getFactoryId, TradeOrderEntity::getFactoryName,
                             TradeOrderEntity::getOrderDate, TradeOrderEntity::getDeliveryDate, TradeOrderEntity::getStatus)
                     .eq(TradeOrderEntity::getKind, PRODUCTION_ORDER.name())
                     .in(TradeOrderEntity::getStatus, STATES)
@@ -299,10 +385,16 @@ public class OrderTrackService {
             if (batch.isEmpty()) break;
             // 每一批保留完整单头及其全部细行，防止跨页截断汇总。
             var groups = rows(batch, access, query);
+            // 只查完整授权生产单，整单与配码共用同一批节点和加工厂资料。
+            follow(batch, groups, access, today);
             for (var head : batch) {
                 // 一个订单包含范围外款号时，不显示不完整的总量。
                 var children = groups.get(head.getId());
                 if (children == null || children.isEmpty()) continue;
+                // 缺少可核验加工厂的旧订单仍可按单查看，不能借其标识推断加工厂。
+                if ((Boolean.TRUE.equals(query.getByFactory()) || query.getFactoryId() != null)
+                        && (StringUtils.isBlank(children.getFirst().getFactoryName())
+                        || query.getFactoryId() != null && !query.getFactoryId().equals(head.getFactoryId()))) continue;
                 // 未授权数据不得用作派生量。
                 for (var row : children) {
                     project(row, access, today);
@@ -320,18 +412,151 @@ public class OrderTrackService {
                     if (detail && access.contains("lines")) {
                         // 齐料明细在单头只传一份，按 productionLineId 回指配码行。
                         children.forEach(row -> row.setMaterials(null));
+                        fillNotes(children);
                         summary.setLines(children);
                     }
                     if (!detail) summary.setMaterials(null);
-                    if (matches(query, summary)) result.add(summary);
+                    if (Boolean.TRUE.equals(query.getByFactory())) {
+                        // 普通条件先选订单，表头条件在按厂归并完毕后应用。
+                        if (!conditions(query, summary)) continue;
+                        factories.computeIfAbsent(head.getFactoryId(), key -> new ArrayList<>()).add(summary);
+                        if (access.contains("itemCount")) {
+                            // 使用原配码行授权后的完整款号，不能拆分展示文本。
+                            var codes = styles.computeIfAbsent(head.getFactoryId(), key -> new HashSet<>());
+                            children.stream().map(OrderTrackVO::getItemCode).filter(StringUtils::isNotBlank).forEach(codes::add);
+                        }
+                    } else if (matches(query, summary)) result.add(summary);
                 }
             }
             // 整批返回时才有下一批。
             before = batch.size() == CHUNK ? batch.getLast().getId() : null;
         } while (before != null);
+        // 归并后才进行表头过滤、排序和分页。
+        factories.forEach((id, orders) -> {
+            var group = factory(id, orders, styles.get(id));
+            if (headers(query, group)) result.add(group);
+        });
+        if (Boolean.TRUE.equals(query.getSplit())) {
+            // 先按原单范围和配码行身份裁剪，再用独立备注筛选整份可见结果。
+            fillNotes(result);
+            notes.restrict(NOTE, result, OrderTrackVO::getNote, query.getNoteFilter(), query.getNoteSort(), query.getNoteAsc());
+        }
         // 表头排序基于已裁剪结果，空值始终在最后。
-        sort(query, result);
+        if (query.getSourceSort() == null) {
+            sort(query, result);
+        } else {
+            // 先装载批量来源值，再对全部匹配项排序，分页与导出使用同一顺序。
+            extensions(result);
+            PageWorkbook.sortRows(result, design.schema(PRODUCTION_ORDER.resource), query.getSourceSort(),
+                    query.getSourceAsc(), OrderTrackVO::getExtensions);
+        }
         return result;
+    }
+
+    /**
+     * 派工页按生产订单定位工序时，沿真实配码、制单、裁剪计划读取已扫码工票候选。
+     * 调用方必须和派工、工票、排产、员工及工序原生可见范围取交集，不能直接向客户端暴露候选键。
+     */
+    public List<Long> ticketIds(Long productionId) {
+        require(productionId != null && productionId > 0 && allowed("dispatch:job:query")
+                && fields.canView("dispatchJob", "ticketId") && allowed("cutting:plan:query")
+                && List.of("mpsLineId", "tickets", "ticketNo", "ticketQty", "ticketStatus", "status")
+                .stream().allMatch(key -> fields.canView("cuttingPlan", key)));
+        // 开放应用除派工路由外还需具有生产进度查询授权。
+        RequestUtil.requireOpenRoute("GET /openapi/order/track/page");
+        var query = new OrderTrackQueryDTO();
+        query.setSplit(true);
+        require(visible(query).contains("orderNo") && execution.canIssue());
+        // 原始操作范围，不借仅关联本人可见的订单展开其他业务。
+        var original = Wrappers.lambdaQuery(TradeOrderEntity.class).select(TradeOrderEntity::getId)
+                .eq(TradeOrderEntity::getId, productionId).eq(TradeOrderEntity::getKind, PRODUCTION_ORDER.name())
+                .in(TradeOrderEntity::getStatus, STATES);
+        require(orders.selectOne(scopes.query(original, PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId)) != null);
+        var children = lines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
+                .select(OrderLineEntity::getId, OrderLineEntity::getItemId).eq(OrderLineEntity::getOrderId, productionId));
+        if (children.isEmpty()) return List.of();
+        // 完整复核款号，不从不可见配码关联派工单。
+        var styles = references.sourceStyles(children.stream().map(OrderLineEntity::getItemId).filter(Objects::nonNull)
+                .collect(Collectors.toSet()), false);
+        var byId = new HashMap<Long, OrderTrackVO>();
+        for (var line : children) {
+            require(line.getItemId() != null && styles.containsKey(line.getItemId()));
+            var row = new OrderTrackVO();
+            row.setOrderId(productionId);
+            row.setId(line.getId());
+            byId.put(line.getId(), row);
+        }
+        // 复用与制单下达量相同的来源关系和历史范围，只消费行键。
+        var issued = execution.issued(byId, new HashMap<>());
+        if (issued.isEmpty()) return List.of();
+        var plans = Wrappers.lambdaQuery(CuttingEntity.class)
+                .select(CuttingEntity::getId, CuttingEntity::getMpsId, CuttingEntity::getMpsLineId)
+                .eq(CuttingEntity::getStatus, CuttingState.APPROVED.name()).in(CuttingEntity::getMpsLineId, issued.keySet());
+        // 计划的明细必须属于该计划所挂制单，调换单头不能得到工序权限。
+        var ids = cuts.selectList(scopes.query(plans, DataScopeTypeEnum.CUTTING_PLAN, CuttingEntity::getDepartmentId,
+                CuttingEntity::getCreateBy)).stream().filter(plan -> issued.containsKey(plan.getMpsLineId())
+                && Objects.equals(plan.getMpsId(), issued.get(plan.getMpsLineId()).orderId)).map(CuttingEntity::getId).toList();
+        if (ids.isEmpty()) return List.of();
+        return tickets.selectList(Wrappers.lambdaQuery(CuttingTicketEntity.class).select(CuttingTicketEntity::getId)
+                .in(CuttingTicketEntity::getPlanId, ids).eq(CuttingTicketEntity::getTicketStatus, CuttingState.SCANNED.name()))
+                .stream().map(CuttingTicketEntity::getId).toList();
+    }
+
+    /** 使用稳定单据与配码行主键批量加载，重排或同色同码不会串行。 */
+    private void fillNotes(List<OrderTrackVO> rows) {
+        // 由公共模块统一去重分批，避免反复解析同一份公司字段目录。
+        var values = notes.read(NOTE, rows.stream().map(row -> row.getOrderId() + ":" + row.getId()).toList());
+        rows.forEach(row -> row.setNote(values.get(row.getOrderId() + ":" + row.getId())));
+    }
+
+    /** 先核操作及原始单据范围，锁定原单，复核全部款号和真实行关系，再按备注版本保存。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public void saveNote(OrderTrackNoteDTO body) {
+        require(allowed("order:track:" + (body.getVersion() == 0 ? "noteAdd" : "noteUpdate")));
+        var query = new OrderTrackQueryDTO();
+        query.setSplit(true);
+        visible(query);
+        // 只读关联不可写，且历史失效及撤审订单均拒绝。
+        var original = Wrappers.lambdaQuery(TradeOrderEntity.class).select(TradeOrderEntity::getId)
+                .eq(TradeOrderEntity::getId, body.getOrderId()).eq(TradeOrderEntity::getKind, PRODUCTION_ORDER.name())
+                .in(TradeOrderEntity::getStatus, STATES);
+        // 先按生产订单写入范围收敛，锁定原单后才允许保存跟踪备注。
+        require(orders.selectOne(scopes.query(original, PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId)
+                .last("FOR UPDATE")) != null);
+        // 防止跨单行、行已替换、不可见款号或汇总主键被错误用作明细。
+        var rows = lines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
+                .select(OrderLineEntity::getId, OrderLineEntity::getItemId).eq(OrderLineEntity::getOrderId, body.getOrderId()));
+        require(rows.stream().anyMatch(row -> row.getId().equals(body.getId())));
+        var styles = references.sourceStyles(rows.stream().map(OrderLineEntity::getItemId).filter(Objects::nonNull)
+                .collect(Collectors.toSet()), false);
+        require(rows.stream().allMatch(row -> row.getItemId() != null && styles.containsKey(row.getItemId())));
+        RequestUtil.verifyCurrentSession();
+        notes.save(NOTE, body.getOrderId() + ":" + body.getId(), body.getVersion(), body.getExtensions());
+    }
+
+    /** 按厂累计已裁剪的整单结果，超产不可抵扣其他单据的欠数。 */
+    static OrderTrackVO factory(Long id, List<OrderTrackVO> orders, Set<String> styles) {
+        // 采用最近一张匹配订单存储的工厂名称，改名不会改变主键分组。
+        var row = new OrderTrackVO();
+        row.setId(id);
+        row.setFactoryName(orders.getFirst().getFactoryName());
+        row.setOrderCount(orders.size());
+        if (styles != null) row.setItemCount(styles.size());
+        row.setQuantity(sum(orders, OrderTrackVO::getQuantity));
+        row.setIssuedQty(sum(orders, OrderTrackVO::getIssuedQty));
+        row.setScheduledQty(sum(orders, OrderTrackVO::getScheduledQty));
+        row.setReportedQty(sum(orders, OrderTrackVO::getReportedQty));
+        row.setOutsourcedQty(sum(orders, OrderTrackVO::getOutsourcedQty));
+        row.setStockInQty(sum(orders, OrderTrackVO::getStockInQty));
+        row.setPendingQty(sum(orders, OrderTrackVO::getPendingQty));
+        // 完工率按各单最多完成其订单量计算，缺少任一来源则保持未知。
+        if (row.getQuantity() != null && row.getPendingQty() != null
+                && orders.stream().allMatch(order -> order.getCompletionRate() != null)) {
+            var total = new BigDecimal(row.getQuantity());
+            if (total.signum() > 0) row.setCompletionRate(plain(total.subtract(new BigDecimal(row.getPendingQty()))
+                    .max(BigDecimal.ZERO).movePointRight(2).divide(total, PERCENT_SCALE, RoundingMode.DOWN)));
+        }
+        return row;
     }
 
     /** 加载订单行 -> 确认每单的款号完整可见 -> 按真实行键批量写入来源量。 */
@@ -341,6 +566,7 @@ public class OrderTrackService {
         // 取最小快照，保留原明细顺序，不能按同名、同色、同码合并不同的 PO。
         var raw = lines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
                 .select(OrderLineEntity::getId, OrderLineEntity::getOrderId, OrderLineEntity::getItemId,
+                        OrderLineEntity::getFactoryDueDate,
                         OrderLineEntity::getItemCode, OrderLineEntity::getItemName, OrderLineEntity::getPo,
                         OrderLineEntity::getColor, OrderLineEntity::getSizeName, OrderLineEntity::getQuantity)
                 .in(OrderLineEntity::getOrderId, headers.keySet())
@@ -365,12 +591,13 @@ public class OrderTrackService {
             if (access.contains("po")) row.setPo(line.getPo());
             if (access.contains("color")) row.setColor(line.getColor());
             if (access.contains("size")) row.setSize(line.getSizeName());
+            if (access.contains("factoryDueDate")) row.setFactoryDueDate(line.getFactoryDueDate());
             if (access.contains("quantity")) row.setQuantity(plain(line.getQuantity()));
             // 同行对象同时送入两类计算，来源不明时保留未知。
             byId.put(line.getId(), row);
             grouped.computeIfAbsent(line.getOrderId(), ignored -> new ArrayList<>()).add(row);
         }
-        if (StringUtils.isNotBlank(query.getKeyword())) {
+        if (StringUtils.isNotBlank(query.getKeyword()) && !access.contains("factoryName") && !access.contains("nodeName")) {
             // 执行和齐料都要展开来源，提前跳过无关整单。命中的订单保留全部配码，防止汇总缺行。
             grouped.values().removeIf(group -> group.stream().noneMatch(row -> keyword(query, row, access)));
             byId.values().removeIf(row -> !grouped.containsKey(row.getOrderId()));
@@ -383,6 +610,7 @@ public class OrderTrackService {
             var originals = orders.selectList(scopes.query(original, PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId))
                     .stream().collect(Collectors.toMap(TradeOrderEntity::getId, Function.identity()));
             // 只移除跨模块计算的候选，保留已授权的原单字段。
+            byId.values().forEach(row -> row.setCanOperate(originals.containsKey(row.getOrderId())));
             byId.values().removeIf(row -> !originals.containsKey(row.getOrderId()));
             if (byId.isEmpty()) return grouped;
             // 所有统计来源独立验权，不能拿制单代替入库量。
@@ -392,6 +620,63 @@ public class OrderTrackService {
             if (access.contains("materials")) readiness.fill(byId);
         }
         return grouped;
+    }
+
+    /** 原订单批量复核加工厂引用，按真实节点顺序选择第一项未完工作。全部已完时取最后一项。 */
+    private void follow(List<TradeOrderEntity> batch, Map<Long, List<OrderTrackVO>> groups,
+                        Set<String> access, LocalDate today) {
+        if (groups.isEmpty()) return;
+        if (access.contains("factoryName")) {
+            // 只送入有工厂主键的可见订单，避免无主键的历史残值被当成有效档案快照。
+            var ordersWithFactory = batch.stream().filter(head -> head.getFactoryId() != null && groups.containsKey(head.getId()))
+                    .map(head -> {
+                        // 不向来源联查加载金额、往来单位和人员等无关字段。
+                        var source = new TradeOrderVO();
+                        source.setId(head.getId());
+                        source.setFactoryId(head.getFactoryId());
+                        source.setFactoryName(head.getFactoryName());
+                        return source;
+                    }).toList();
+            if (!ordersWithFactory.isEmpty()) {
+                // 复用订单上下文及往来档案已有的类型、可见性和加工厂身份复核。
+                PRODUCTION_ORDER.withTarget(() -> {
+                    var visible = references.accessFor(ordersWithFactory);
+                    for (var source : ordersWithFactory) {
+                        references.protect(source, visible);
+                        if (source.getFactoryId() != null) groups.get(source.getId()).forEach(row -> row.setFactoryName(source.getFactoryName()));
+                    }
+                    return null;
+                });
+            }
+        }
+        if (!access.contains("nodeName")) return;
+        // 同一批订单只查一次快照，节点不能按日期排序打乱流程的先后关系。
+        var selected = new HashMap<Long, ProductionMilestoneEntity>();
+        for (var node : milestones.selectList(Wrappers.lambdaQuery(ProductionMilestoneEntity.class)
+                .select(ProductionMilestoneEntity::getOrderId, ProductionMilestoneEntity::getNodeName,
+                        ProductionMilestoneEntity::getPlannedDate, ProductionMilestoneEntity::getActualDate,
+                        ProductionMilestoneEntity::getRemark)
+                .in(ProductionMilestoneEntity::getOrderId, groups.keySet())
+                .orderByAsc(ProductionMilestoneEntity::getOrderId, ProductionMilestoneEntity::getPositionNo, ProductionMilestoneEntity::getId))) {
+            selected.merge(node.getOrderId(), node, (previous, next) -> previous.getActualDate() == null ? previous : next);
+        }
+        // 同一订单的配码行共享当前节点，不能把节点进度计作配码实绩。
+        selected.forEach((id, node) -> groups.get(id).forEach(row -> milestone(row, node, access, today)));
+    }
+
+    /** 仅由可见的计划、完成日期推导节点状态。计划当天仍可按期完成。 */
+    static void milestone(OrderTrackVO row, ProductionMilestoneEntity node, Set<String> access, LocalDate today) {
+        if (!access.containsAll(List.of("nodeName", "actualDate"))) return;
+        row.setNodeName(node.getNodeName());
+        row.setActualDate(node.getActualDate());
+        if (access.contains("nodeRemark")) row.setNodeRemark(node.getRemark());
+        if (!access.contains("plannedDate")) return;
+        row.setPlannedDate(node.getPlannedDate());
+        if (!access.contains("nodeState")) return;
+        // 已完成看实际完成日，尚未完成才比较本次请求的业务日期。
+        boolean done = row.getActualDate() != null;
+        boolean late = row.getPlannedDate() != null && row.getPlannedDate().isBefore(done ? row.getActualDate() : today);
+        row.setNodeState(done ? (late ? "逾期完成" : "已完成") : (late ? "逾期未完" : "待完成"));
     }
 
     /** 复制技术键 -> 逐字段投影单头业务值。 */
@@ -413,6 +698,18 @@ public class OrderTrackService {
     static OrderTrackVO summary(TradeOrderEntity head, List<OrderTrackVO> rows, Set<String> access) {
         // 汇总行使用原订单主键，明细使用真实配码行主键。
         var total = header(head, access);
+        if (!rows.isEmpty()) {
+            // 工厂和节点来自已复核的同一单头，工厂交期则取所有配码行中最早的已填日期。
+            var first = rows.getFirst();
+            total.setFactoryName(first.getFactoryName());
+            total.setNodeName(first.getNodeName());
+            total.setPlannedDate(first.getPlannedDate());
+            total.setActualDate(first.getActualDate());
+            total.setNodeState(first.getNodeState());
+            total.setNodeRemark(first.getNodeRemark());
+            total.setFactoryDueDate(rows.stream().map(OrderTrackVO::getFactoryDueDate)
+                    .filter(Objects::nonNull).min(LocalDate::compareTo).orElse(null));
+        }
         if (!access.contains("hideItems")) {
             // 原单款号汇总与本表对应字段都需可见。
             total.setItemCode(distinct(rows, OrderTrackVO::getItemCode));
@@ -518,11 +815,16 @@ public class OrderTrackService {
         // 来源字段权限已在计划与库存读取时核对。
         if (!fields.canView(MATERIAL, "itemCode")) row.setItemCode(null);
         if (!fields.canView(MATERIAL, "itemName")) row.setItemName(null);
+        if (!fields.canView(MATERIAL, "usageName")) row.setUsageName(null);
         if (!fields.canView(MATERIAL, "spec")) row.setSpec(null);
         if (!fields.canView(MATERIAL, "color")) row.setColor(null);
         if (!fields.canView(MATERIAL, "unitName")) row.setUnitName(null);
         if (!fields.canView(MATERIAL, "plannedQty")) row.setPlannedQty(null);
         if (!fields.canView(MATERIAL, "suppliedQty")) row.setSuppliedQty(null);
+        if (!fields.canView(MATERIAL, "singleQty")) row.setSingleQty(null);
+        if (row.getSingleQty() == null || row.getSuppliedQty() == null || !fields.canView(MATERIAL, "availableSets")) {
+            row.setAvailableSets(null);
+        }
         // 当数量未知，不能通过布尔标识重建差额符号。
         if (row.getPlannedQty() == null || row.getSuppliedQty() == null || !fields.canView(MATERIAL, "shortageQty")) {
             row.setShortageQty(null);
@@ -536,19 +838,29 @@ public class OrderTrackService {
     static boolean keyword(OrderTrackQueryDTO query, OrderTrackVO row, Set<String> access) {
         if (StringUtils.isBlank(query.getKeyword())) return true;
         // 订单头和明细值已按各自来源权限投影。
-        return Stream.of(row.getOrderNo(), row.getExternalNo(), access.contains("hideItems") ? null : row.getItemCode(),
+        return Stream.of(row.getOrderNo(), row.getExternalNo(), row.getFactoryName(), row.getNodeName(), row.getNodeRemark(),
+                        access.contains("hideItems") ? null : row.getItemCode(),
                         access.contains("hideItems") ? null : row.getItemName(), access.contains("hidePo") ? null : row.getPo())
                 .anyMatch(value -> Strings.CI.contains(value, query.getKeyword().strip()));
     }
 
     /** 校验状态条件 -> 匹配已授权文字 -> 对授权后的列执行表头过滤。 */
     static boolean matches(OrderTrackQueryDTO query, OrderTrackVO row) {
+        return conditions(query, row) && headers(query, row);
+    }
+
+    /** 单据范围条件与关键词在按厂汇总前生效。 */
+    private static boolean conditions(OrderTrackQueryDTO query, OrderTrackVO row) {
         // null 表示来源不完整，不能归入“否”。
         if (query.getReady() != null && !query.getReady().equals(row.getReady())) return false;
         if (query.getCompleted() != null && !query.getCompleted().equals(row.getCompleted())) return false;
         if (query.getOverdue() != null && !query.getOverdue().equals(row.getOverdue())) return false;
         // 关键字按字面匹配，空列不参与。
-        if (!keyword(query, row, Set.of())) return false;
+        return keyword(query, row, Set.of());
+    }
+
+    /** 表头条件使用最终展示行的值。 */
+    private static boolean headers(OrderTrackQueryDTO query, OrderTrackVO row) {
         if (query.getHeaderFilters() == null) return true;
         for (var filter : query.getHeaderFilters()) {
             // 只读取静态白名单内已通过授权的列。

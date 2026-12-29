@@ -5,6 +5,7 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import java.math.BigDecimal;
 import java.util.List;
 import lombok.Data;
 
@@ -54,5 +55,21 @@ public class PurchaseProgressUpdateDTO {
         @Size(max = 500)
         @AuditField(policy = AuditFieldPolicy.IGNORE)
         private String remark5;
+        /** 按已发生的超时天数登记。 */
+        @Min(1) @Max(99999)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private Integer replyOverDays;
+        /** 扣分仅做记录。 */
+        @PositiveOrZero @Digits(integer = 8, fraction = 4)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private BigDecimal replyPoints;
+        /** 超时原因。 */
+        @Size(max = 500)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private String replyReason;
+        /** 行结案说明，撤销时清除。 */
+        @Size(max = 500)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private String lineCloseReason;
     }
 }

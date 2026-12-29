@@ -4,7 +4,9 @@
     <!-- 仅查询追加式事件表，无逻辑删除和 JSON 列。采购行主键先经业务来源权限校验。 -->
     <select id="latest" resultType="com.diluxue.diplus.boot.module.business.progress.domain.entity.PurchaseProgressEvent">
         SELECT e.id, e.order_id, e.purchase_id, e.revision, e.reviewed, e.reviewer_id, e.review_time,
-               e.remark1, e.remark2, e.remark3, e.remark4, e.remark5
+               e.remark1, e.remark2, e.remark3, e.remark4, e.remark5,
+               e.reply_over_days, e.reply_points, e.reply_reason, e.reply_registered_at, e.reply_reminded_at,
+               e.line_closed_at, e.line_closed_by, e.line_close_reason
         FROM purchase_progress_event e
         JOIN (
             SELECT purchase_id, MAX(revision) AS revision

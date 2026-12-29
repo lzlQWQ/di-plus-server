@@ -22,8 +22,31 @@ import lombok.EqualsAndHashCode;
 @PageParam.Headers(resource = "orderTrack", value = {
         "orderNo", "externalNo", "status", "orderDate", "dueDate", "itemCode", "itemName", "po", "color",
         "size", "quantity", "issuedQty", "scheduledQty", "lastScheduledDate", "reportedQty", "outsourcedQty", "stockInQty", "pendingQty",
-        "completionRate", "materialCount", "readyCount"})
+        "completionRate", "materialCount", "readyCount", "factoryName:orderNo", "factoryDueDate:lines",
+        "nodeName:orderNo", "plannedDate:orderNo", "actualDate:orderNo", "nodeRemark:orderNo", "nodeState:orderNo",
+        "orderCount:orderNo", "itemCount:itemCode"})
 public class OrderTrackQueryDTO extends ExtensionQuery {
+    /** 已发布且可查的生产单头动态列，静态列仍走 headerSort。 */
+    @Size(max = 64, groups = {Default.class, PageParam.Filter.class})
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String sourceSort;
+
+    /** 动态列方向，与来源编码成对提交。 */
+    private Boolean sourceAsc;
+
+    /** 按已发布的独立备注字段筛选。 */
+    @Size(max = 6000, groups = {Default.class, PageParam.Filter.class})
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String noteFilter;
+
+    /** 独立备注排序字段，不能同时提交单据或表头排序。 */
+    @Size(max = 64, groups = {Default.class, PageParam.Filter.class})
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String noteSort;
+
+    /** 独立备注排序方向。 */
+    private Boolean noteAsc;
+
     /** 从生产订单进入时按单头主键定位。 */
     @Positive(groups = {Default.class, PageParam.Filter.class})
     @SerializeAsString
@@ -31,6 +54,14 @@ public class OrderTrackQueryDTO extends ExtensionQuery {
 
     /** 按款色码行展开，默认按整单。 */
     private Boolean split;
+
+    /** 按指定加工厂归并整单，不与分色分码同时使用。 */
+    private Boolean byFactory;
+
+    /** 从加工厂汇总进入时只定位已复核的工厂主键。 */
+    @Positive(groups = {Default.class, PageParam.Filter.class})
+    @SerializeAsString
+    private Long factoryId;
 
     /** 生产单号、外部单号、款号、款名、PO。 */
     @Size(max = 120, groups = {Default.class, PageParam.Filter.class})

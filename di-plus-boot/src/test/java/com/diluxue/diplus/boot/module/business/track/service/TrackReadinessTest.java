@@ -38,6 +38,13 @@ import static org.mockito.Mockito.*;
  * @since 2026/12/28
  */
 class TrackReadinessTest {
+    @Test
+    void completeSetsUseWholeUnitsWithoutRoundingUp() {
+        assertEquals(3, TrackReadiness.availableSets(new BigDecimal("0.79999999"), new BigDecimal("0.2")).intValueExact());
+        assertEquals(0, TrackReadiness.availableSets(BigDecimal.TEN, BigDecimal.ZERO).intValueExact());
+        assertEquals(0, TrackReadiness.availableSets(new BigDecimal("-1"), BigDecimal.ONE).intValueExact());
+    }
+
     /** 生产单范围和用料依赖由原计划核验。 */
     private final MaterialPlanService plans = mock(MaterialPlanService.class);
     /** 将实际数量与完整性检查键分成两次读取。 */

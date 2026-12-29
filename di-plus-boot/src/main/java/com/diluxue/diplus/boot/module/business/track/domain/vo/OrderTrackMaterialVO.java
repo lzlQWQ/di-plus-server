@@ -70,4 +70,19 @@ public class OrderTrackMaterialVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已齐料", editable = false, order = 9)
     private Boolean ready;
+
+    /** 按订单用料快照中的使用部位核对齐料。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "使用部位", editable = false, order = 10)
+    private String usageName;
+
+    /** 订单快照中每件用量，保留原计量单位。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单件用量", editable = false, order = 11)
+    private String singleQty;
+
+    /** 当前落实用料按单耗可支持的完整件数。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "可支持件数", editable = false, order = 12)
+    private String availableSets;
 }

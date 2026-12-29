@@ -6,6 +6,12 @@ import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
+import com.diluxue.diplus.base.module.support.message.constant.BusinessMessageBusinessTypeEnum;
+import com.diluxue.diplus.base.module.support.message.constant.BusinessMessageChannelEnum;
+import com.diluxue.diplus.base.module.support.message.domain.dto.BusinessMessageSendDTO;
+import com.diluxue.diplus.base.module.support.message.service.BusinessMessageService;
+import com.diluxue.diplus.boot.module.business.stock.service.StockReferences;
 import com.diluxue.diplus.base.common.util.ExcelUtil.DynamicColumn;
 import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -17,6 +23,8 @@ import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderVO;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.progress.dao.PurchaseProgressDao;
 import com.diluxue.diplus.boot.module.business.progress.domain.dto.PurchaseProgressUpdateDTO;
+import com.diluxue.diplus.boot.module.business.progress.domain.dto.PurchaseProgressNoteDTO;
+import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
 import com.diluxue.diplus.boot.module.business.progress.domain.dto.query.PurchaseProgressQueryDTO;
 import com.diluxue.diplus.boot.module.business.progress.domain.entity.PurchaseProgressEvent;
 import com.diluxue.diplus.boot.module.business.progress.domain.vo.PurchaseProgressExcelVO;
@@ -51,7 +59,9 @@ import static com.diluxue.diplus.boot.module.business.order.service.OrderReferen
 public class PurchaseProgressService {
     /** 业务权限与状态转换一一对应，不接受来自请求体的任意动作。 */
     public enum Action {
-        NOTE("remark"), REVIEW("review"), UNREVIEW("unreview");
+        NOTE("remark"), REVIEW("review"), UNREVIEW("unreview"),
+        REPLY("reply"), CANCEL_REPLY("cancelReply"), REMIND("remind"),
+        CLOSE_LINE("closeLine"), REOPEN_LINE("reopenLine");
         final String permission;
         Action(String permission) { this.permission = permission; }
     }
@@ -74,6 +84,13 @@ public class PurchaseProgressService {
     private final PageDesignService design;
     private final ProgressSources sources;
     private final ProgressExecution execution;
+    /** 采购行独立备注，与原五项跟进及复核记录分开管理。 */
+    private final ReportNotes notes;
+    /** 站内信和采购仓库复核沿用现有服务。 */
+    private final BusinessMessageService messages;
+    private final StockReferences stock;
+    /** 公司发布的采购进度行备注资源。 */
+    private static final String NOTE = "purchaseProgressNote";
 
     /** 区分超级管理员与实际请求的业务权限，开放接口沿用当前请求权限交集。 */
     static boolean allowed(String code) {
@@ -102,7 +119,8 @@ public class PurchaseProgressService {
         var page = PageUtil.subListPage(query.getPageNum().intValue(), query.getPageSize().intValue(), rows);
         page.setPageSize(query.getPageSize());
         page.setEmptyFlag(page.getList().isEmpty());
-        if (query.getAccessoryFlag() != null) fillExtensions(kind(query), page.getList());
+        // 动态排序已经在分页之前按来源批量取过全部可见值。
+        if (query.getAccessoryFlag() != null && query.getSourceSort() == null) fillExtensions(kind(query), page.getList());
         return page;
     }
 
@@ -110,22 +128,29 @@ public class PurchaseProgressService {
     @Transactional(readOnly = true)
     public Sheet export(PurchaseProgressQueryDTO query) {
         require(allowed(PERMISSION + "export"));
+        // 导出每个实际参与的采购类别均须复核来源导出权，避免跨分类绕开权限。
+        for (var source : TYPES) {
+            if (query.getAccessoryFlag() != null && source != kind(query) || !sources.query(source)) continue;
+            require(allowed("order:" + source.resource.toLowerCase(Locale.ROOT) + ":export"));
+        }
         var rows = find(query, null);
         check(!rows.isEmpty(), "没有符合条件的采购明细");
         var columns = new ArrayList<DynamicColumn>();
         if (query.getAccessoryFlag() != null) {
             var kind = kind(query);
-            fillExtensions(kind, rows);
-            for (var column : design.schema(kind.resource).fields()) {
-                if (column.field().detail()) continue;
+            // 动态排序时沿用实际参与排序的来源快照。
+            if (query.getSourceSort() == null) fillExtensions(kind, rows);
+            for (var column : PageWorkbook.reportColumns(design.schema(kind.resource))) {
                 String code = column.field().code();
                 var values = new ArrayList<Object>(rows.size());
                 for (var row : rows) {
-                    values.add(PageWorkbook.display(column, row.getExtensions() == null ? null : row.getExtensions().get(code)));
+                    values.add(PageWorkbook.reportText(column, row.getExtensions() == null ? null : row.getExtensions().get(code)));
                 }
                 columns.add(new DynamicColumn(column.field().name() + " [" + code + "]", values));
             }
         }
+        // 只输出当前有权查看的独立备注，与已排序结果按行严格对齐。
+        columns.addAll(notes.columns(NOTE, rows.stream().map(PurchaseProgressVO::getNote).toList()));
         return new Sheet(rows.stream().map(PurchaseProgressExcelVO::from).toList(), columns);
     }
 
@@ -185,6 +210,10 @@ public class PurchaseProgressService {
     private List<PurchaseProgressVO> find(PurchaseProgressQueryDTO query, Long lineId) {
         require(allowed(PERMISSION + "query"));
         PageUtil.validateHeaders(query);
+        // 备注、来源动态列、普通列的排序协议互斥。
+        check(query.getNoteSort() == null && query.getNoteAsc() == null
+                || StringUtils.isNotBlank(query.getNoteSort()) && query.getNoteAsc() != null
+                && query.getHeaderSort() == null && query.getSourceSort() == null, "请仅指定一种排序并选择方向");
         var visible = visible();
         if (query.getAccessoryFlag() != null) require(visible.contains("accessoryFlag"));
         if (query.getReviewed() != null) require(visible.contains("reviewed"));
@@ -194,6 +223,16 @@ public class PurchaseProgressService {
         check(query.getDateStart() == null || query.getDateEnd() == null || !query.getDateStart().isAfter(query.getDateEnd()),
                 "请检查交期范围");
         check(StringUtils.isBlank(query.getExtensionFilter()) || query.getAccessoryFlag() != null, "使用动态筛选前请选择面料或辅料");
+        // 不把不同单据的同名字段混排，也不允许使用未获授权的采购类型。
+        if (query.getSourceSort() != null || query.getSourceAsc() != null) {
+            check(query.getAccessoryFlag() != null && query.getHeaderSort() == null
+                    && StringUtils.isNotBlank(query.getSourceSort()) && query.getSourceAsc() != null,
+                    "请选定面料或辅料，并仅指定一种排序");
+            require(sources.query(kind(query)));
+        }
+        // 派生列除自身授权外，还需要可见的基础列。
+        if (query.getHeaderFilters() != null) query.getHeaderFilters().forEach(filter -> require(visible.contains(filter.getField())));
+        if (query.getHeaderSort() != null) require(visible.contains(query.getHeaderSort().getField()));
         if (lineId != null) {
             var line = lines.selectOne(Wrappers.lambdaQuery(OrderLineEntity.class)
                     .select(OrderLineEntity::getOrderId).eq(OrderLineEntity::getId, lineId));
@@ -240,7 +279,19 @@ public class PurchaseProgressService {
             } while (before != null);
         }
         result.sort(Comparator.comparing(PurchaseProgressVO::getOrderId).reversed());
-        ProgressFilters.sort(query, result);
+        // 按单头和采购行的真实主键组合关联，查询结果先脱敏再筛选。
+        var values = notes.read(NOTE, result.stream().map(row -> row.getOrderId() + ":" + row.getId()).toList());
+        result.forEach(row -> row.setNote(values.get(row.getOrderId() + ":" + row.getId())));
+        notes.restrict(NOTE, result, PurchaseProgressVO::getNote, query.getNoteFilter(), query.getNoteSort(), query.getNoteAsc());
+        if (query.getSourceSort() == null) {
+            ProgressFilters.sort(query, result);
+        } else {
+            // 对已授权的完整结果排序，覆盖分页外的记录，空值置后。
+            var source = kind(query);
+            fillExtensions(source, result);
+            PageWorkbook.sortRows(result, design.schema(source.resource), query.getSourceSort(),
+                    query.getSourceAsc(), PurchaseProgressVO::getExtensions);
+        }
         return result;
     }
 
@@ -248,7 +299,8 @@ public class PurchaseProgressService {
     private Map<Long, TradeOrderEntity> writable(OrderKind kind, Set<Long> ids) {
         if (ids.isEmpty() || !sources.query(kind)) return Map.of();
         var filter = Wrappers.lambdaQuery(TradeOrderEntity.class)
-                .select(TradeOrderEntity::getId, TradeOrderEntity::getVersion)
+                .select(TradeOrderEntity::getId, TradeOrderEntity::getVersion, TradeOrderEntity::getKind,
+                        TradeOrderEntity::getStatus, TradeOrderEntity::getWarehouse, TradeOrderEntity::getOwnerId)
                 .eq(TradeOrderEntity::getKind, kind.name()).in(TradeOrderEntity::getStatus, STATES)
                 .in(TradeOrderEntity::getId, ids);
         return orders.selectList(scopes.query(filter, kind.scope, TradeOrderEntity::getDepartmentId)).stream()
@@ -280,6 +332,19 @@ public class PurchaseProgressService {
         row.setRemark3(event.getRemark3());
         row.setRemark4(event.getRemark4());
         row.setRemark5(event.getRemark5());
+        row.setReplyOverDays(event.getReplyOverDays());
+        row.setReplyPoints(event.getReplyPoints() == null ? null : event.getReplyPoints().stripTrailingZeros().toPlainString());
+        row.setReplyReason(event.getReplyReason());
+        row.setReplyRegisteredAt(event.getReplyRegisteredAt());
+        row.setReplyRemindedAt(event.getReplyRemindedAt());
+        row.setLineClosedAt(event.getLineClosedAt());
+        row.setLineClosedBy(event.getLineClosedBy());
+        row.setLineCloseReason(event.getLineCloseReason());
+        // 结案后不再计入待交与未收，历史实收、入库、退货和占用均保持原值。
+        if (!history && event.getLineClosedAt() != null) {
+            if (row.getPendingQty() != null) row.setPendingQty("0");
+            if (row.getTransitQty() != null) row.setTransitQty("0");
+        }
         if (history) {
             row.setOperationTime(event.getCreateTime());
             row.setOperatorName(names.get(event.getCreateBy()));
@@ -296,7 +361,8 @@ public class PurchaseProgressService {
                 "inspectedQty", "qualifiedQty", "rejectedQty", "rejectedReturnQty", "stockInQty", "returnedQty",
                 "netQty", "transitQty", "reservedQty", "pendingQty", "dueDate", "lastReceiptDate",
                 "delayDays", "reviewed", "reviewerName", "reviewTime", "remark1", "remark2",
-                "remark3", "remark4", "remark5", "action", "operatorName", "operationTime",
+                "remark3", "remark4", "remark5", "replyOverDays", "replyPoints", "replyReason",
+                "replyRegisteredAt", "replyRemindedAt", "lineClosedAt", "lineClosedBy", "lineCloseReason", "action", "operatorName", "operationTime",
                 "traces"));
         visible.removeIf(key -> !fields.canView(RESOURCE, key));
         if (!visible.containsAll(List.of("stockInQty", "returnedQty"))) visible.remove("netQty");
@@ -348,6 +414,14 @@ public class PurchaseProgressService {
         if (!visible.contains("remark3")) row.setRemark3(null);
         if (!visible.contains("remark4")) row.setRemark4(null);
         if (!visible.contains("remark5")) row.setRemark5(null);
+        if (!visible.contains("replyOverDays")) row.setReplyOverDays(null);
+        if (!visible.contains("replyPoints")) row.setReplyPoints(null);
+        if (!visible.contains("replyReason")) row.setReplyReason(null);
+        if (!visible.contains("replyRegisteredAt")) row.setReplyRegisteredAt(null);
+        if (!visible.contains("replyRemindedAt")) row.setReplyRemindedAt(null);
+        if (!visible.contains("lineClosedAt")) row.setLineClosedAt(null);
+        if (!visible.contains("lineClosedBy")) row.setLineClosedBy(null);
+        if (!visible.contains("lineCloseReason")) row.setLineCloseReason(null);
         if (!visible.contains("action")) row.setAction(null);
         if (!visible.contains("operatorName")) row.setOperatorName(null);
         if (!visible.contains("operationTime")) row.setOperationTime(null);
@@ -371,6 +445,15 @@ public class PurchaseProgressService {
         // 锁定期间必须重新读取，防止待锁时主表撤审或明细替换。原单写入也使用单头锁。
         selected = selected(inputs.keySet());
         var heads = checkScope(selected, orderIds);
+        if (Set.of(Action.REPLY, Action.CANCEL_REPLY, Action.REMIND, Action.CLOSE_LINE, Action.REOPEN_LINE).contains(action)) {
+            for (var header : heads.values()) {
+                var resource = OrderKind.valueOf(header.getKind()).resource;
+                require(fields.canView(resource, "warehouse"));
+                stock.requirePurchaseWarehouse(header.getWarehouse(), action != Action.CANCEL_REPLY);
+                if (action == Action.REMIND) require(fields.canView(resource, "ownerId"));
+                check(action == Action.CANCEL_REPLY || !"CLOSED".equals(header.getStatus()), "请先反结案采购单");
+            }
+        }
         var latest = events.latest(inputs.keySet()).stream()
                 .collect(Collectors.toMap(PurchaseProgressEvent::getPurchaseId, Function.identity()));
         var now = LocalDateTime.now().withNano(0);
@@ -381,8 +464,44 @@ public class PurchaseProgressService {
             var previous = latest.get(line.getId());
             check(Objects.equals(heads.get(line.getOrderId()).getVersion(), input.getVersion()), "原采购单已变化，请刷新");
             var event = next(action, input, previous, line.getOrderId(), operator, now);
+            if (action == Action.CLOSE_LINE) event.setLineClosedBy(RequestUtil.getRequestUser().getUserName());
             check(events.insert(event) == 1, "采购进度保存失败");
         }
+        if (action == Action.REMIND) notifyOwners(heads.values());
+    }
+
+    /** 每名经办人一封站内信。复核人员有效性，不在消息中暴露采购或扣分内容。 */
+    private void notifyOwners(Collection<TradeOrderEntity> orders) {
+        var owners = orders.stream().map(TradeOrderEntity::getOwnerId).collect(Collectors.toSet());
+        check(!owners.contains(null) && users.selectCount(Wrappers.lambdaQuery(UserEntity.class)
+                        .in(UserEntity::getId, owners).eq(UserEntity::getDisabledFlag, false)) == owners.size(),
+                "请确认采购经办人已设置且账号可用");
+        var batch = new ArrayList<BusinessMessageSendDTO>();
+        for (var owner : owners) {
+            var message = new BusinessMessageSendDTO();
+            message.setBusinessType(BusinessMessageBusinessTypeEnum.GENERAL.getValue());
+            message.setMessageChannel(BusinessMessageChannelEnum.MAIL.getValue());
+            message.setReceiverUserType(UserTypeEnum.ADMIN_USER.getValue());
+            message.setReceiverUserId(owner);
+            message.setTitle("采购回复超时，请跟进");
+            message.setContent("请进入采购明细进度报表，按站内催复时间查看待跟进明细。实际内容以当前权限为准。");
+            batch.add(message);
+        }
+        messages.sendMessage(batch);
+    }
+
+    /** 按原采购范围锁单并复核明细和物料，独立备注不触发复核或库存变更。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public void saveNote(PurchaseProgressNoteDTO body) {
+        require(allowed(PERMISSION + "query") && allowed(PERMISSION + (body.getVersion() == 0 ? "noteAdd" : "noteUpdate")));
+        // 锁前和锁后都校验真实归属、有效状态及物料可见性。
+        var ids = Set.of(body.getId());
+        var orders = Set.of(body.getOrderId());
+        checkScope(selected(ids), orders);
+        require(supply.lockOrder(body.getOrderId()) != null);
+        checkScope(selected(ids), orders);
+        RequestUtil.verifyCurrentSession();
+        notes.save(NOTE, body.getOrderId() + ":" + body.getId(), body.getVersion(), body.getExtensions());
     }
 
     /** 只读取目标采购明细及物料身份，行被替换或删除时整批失败。 */
@@ -411,6 +530,26 @@ public class PurchaseProgressService {
     /** 仅接受有权编辑的备注列，状态端点禁止混入备注。 */
     static void validateFields(Action action, PurchaseProgressUpdateDTO.Row input, FieldAccess fields) {
         var values = Arrays.asList(input.getRemark1(), input.getRemark2(), input.getRemark3(), input.getRemark4(), input.getRemark5());
+        if (Set.of(Action.REPLY, Action.CANCEL_REPLY, Action.REMIND).contains(action)) {
+            require(fields.canView(RESOURCE, "replyRegisteredAt"));
+        }
+        if (action == Action.CLOSE_LINE || action == Action.REOPEN_LINE) {
+            require(fields.canView(RESOURCE, "lineClosedAt") && fields.canView(RESOURCE, "lineCloseReason")
+                    && fields.canEdit(RESOURCE, "lineCloseReason"));
+        }
+        check(action == Action.CLOSE_LINE || input.getLineCloseReason() == null, "当前操作不能填写行结案说明");
+        if (action == Action.REPLY || action == Action.CANCEL_REPLY) {
+            // 撤销也会清空当前快照。不能靠撤销或重登覆盖无权修改的扣分或原因。
+            for (var key : List.of("replyOverDays", "replyPoints", "replyReason")) {
+                require(fields.canView(RESOURCE, key) && fields.canEdit(RESOURCE, key));
+            }
+        } else if (action == Action.REMIND) {
+            require(fields.canView(RESOURCE, "replyRemindedAt"));
+        }
+        if (action != Action.REPLY) {
+            check(input.getReplyOverDays() == null && input.getReplyPoints() == null && input.getReplyReason() == null,
+                    "当前操作不能修改超时登记");
+        }
         boolean supplied = false;
         for (int i = 0; i < values.size(); i++) {
             if (values.get(i) == null) continue;
@@ -445,6 +584,38 @@ public class PurchaseProgressService {
         event.setRemark3(note(input.getRemark3(), old == null ? null : old.getRemark3()));
         event.setRemark4(note(input.getRemark4(), old == null ? null : old.getRemark4()));
         event.setRemark5(note(input.getRemark5(), old == null ? null : old.getRemark5()));
+        boolean closed = old != null && old.getLineClosedAt() != null;
+        if (action == Action.CLOSE_LINE) {
+            check(!closed, "该采购行已结案");
+            event.setLineClosedAt(now);
+            event.setLineCloseReason(StringUtils.stripToNull(input.getLineCloseReason()));
+        } else if (action == Action.REOPEN_LINE) {
+            check(closed, "该采购行尚未结案");
+        } else if (closed) {
+            check(action != Action.REMIND && action != Action.REPLY, "该采购行已结案，不能登记或催复");
+            event.setLineClosedAt(old.getLineClosedAt());
+            event.setLineClosedBy(old.getLineClosedBy());
+            event.setLineCloseReason(old.getLineCloseReason());
+        }
+        boolean registered = old != null && old.getReplyRegisteredAt() != null;
+        if (action == Action.REPLY) {
+            check(!registered, "该行已登记回复超时，请先撤销登记");
+            event.setReplyOverDays(input.getReplyOverDays() == null ? 2 : input.getReplyOverDays());
+            event.setReplyPoints(input.getReplyPoints());
+            event.setReplyReason(StringUtils.stripToNull(input.getReplyReason()));
+            event.setReplyRegisteredAt(now);
+        } else if (action == Action.CANCEL_REPLY) {
+            check(registered, "该行尚未登记回复超时");
+        } else {
+            check(action != Action.REMIND || registered, "请先登记回复超时再催复");
+            if (registered) {
+                event.setReplyOverDays(old.getReplyOverDays());
+                event.setReplyPoints(old.getReplyPoints());
+                event.setReplyReason(old.getReplyReason());
+                event.setReplyRegisteredAt(old.getReplyRegisteredAt());
+                event.setReplyRemindedAt(action == Action.REMIND ? now : old.getReplyRemindedAt());
+            }
+        }
         return event;
     }
 

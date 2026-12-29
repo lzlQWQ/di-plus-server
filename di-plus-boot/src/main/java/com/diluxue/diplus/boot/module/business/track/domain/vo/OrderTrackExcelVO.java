@@ -41,6 +41,41 @@ public class OrderTrackExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     private String dueDate;
 
+    /** 指定加工厂。 */
+    @ExcelProperty("指定加工厂")
+    @FieldProperty(resource = "productionOrder", value = "factoryId")
+    private String factoryName;
+
+    /** 工厂交期。 */
+    @ExcelProperty("工厂交期")
+    @FieldProperty(resource = "productionOrderLine", value = "factoryDueDate")
+    private String factoryDueDate;
+
+    /** 当前节点。 */
+    @ExcelProperty("当前节点")
+    @FieldProperty(resource = "productionOrderMilestone", value = "nodeName")
+    private String nodeName;
+
+    /** 节点计划日期。 */
+    @ExcelProperty("节点计划日期")
+    @FieldProperty(resource = "productionOrderMilestone", value = "plannedDate")
+    private String plannedDate;
+
+    /** 节点完成日期。 */
+    @ExcelProperty("节点完成日期")
+    @FieldProperty(resource = "productionOrderMilestone", value = "actualDate")
+    private String actualDate;
+
+    /** 节点进度。 */
+    @ExcelProperty("节点进度")
+    @FieldProperty(resource = "productionOrderMilestone", value = "actualDate")
+    private String nodeState;
+
+    /** 节点跟单备注。 */
+    @ExcelProperty("节点跟单备注")
+    @FieldProperty(resource = "productionOrderMilestone", value = "remark")
+    private String nodeRemark;
+
     /** 款号。 */
     @ExcelProperty("款号")
     @FieldProperty(kind = FieldProperty.Kind.MAP)
@@ -155,6 +190,14 @@ public class OrderTrackExcelVO {
         out.orderDate = Objects.toString(row.getOrderDate(), null);
         // 交货日期沿用已裁剪的页面结果。
         out.dueDate = Objects.toString(row.getDueDate(), null);
+        // 仅复制已复核订单、工厂及节点快照权限的展示列。
+        out.factoryName = row.getFactoryName();
+        out.factoryDueDate = Objects.toString(row.getFactoryDueDate(), null);
+        out.nodeName = row.getNodeName();
+        out.plannedDate = Objects.toString(row.getPlannedDate(), null);
+        out.actualDate = Objects.toString(row.getActualDate(), null);
+        out.nodeState = row.getNodeState();
+        out.nodeRemark = row.getNodeRemark();
         // 款号沿用已裁剪的页面结果。
         out.itemCode = row.getItemCode();
         // 款名沿用已裁剪的页面结果。

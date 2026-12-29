@@ -209,6 +209,46 @@ public class PurchaseProgressExcelVO {
     @ExcelProperty("其他")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "remark5")
     private String remark5;
+    /** 超时天数。 */
+    @ExcelProperty("超时天数")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "replyOverDays")
+    private String replyOverDays;
+
+    /** 超时扣分。 */
+    @ExcelProperty("超时扣分")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "replyPoints")
+    private String replyPoints;
+
+    /** 超时原因。 */
+    @ExcelProperty("超时原因")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "replyReason")
+    private String replyReason;
+
+    /** 超时登记时间。 */
+    @ExcelProperty("超时登记时间")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "replyRegisteredAt")
+    private String replyRegisteredAt;
+
+    /** 站内催复时间。 */
+    @ExcelProperty("站内催复时间")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "replyRemindedAt")
+    private String replyRemindedAt;
+    /** 行结案时间。 */
+    @ExcelProperty("行结案时间")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "lineClosedAt")
+    private String lineClosedAt;
+
+    /** 行结案人。 */
+    @ExcelProperty("行结案人")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "lineClosedBy")
+    private String lineClosedBy;
+
+    /** 行结案说明。 */
+    @ExcelProperty("行结案说明")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "lineCloseReason")
+    private String lineCloseReason;
+
+
 
     /** 统一展示业务状态和时间，十进制数不经过浮点数。 */
     public static PurchaseProgressExcelVO from(PurchaseProgressVO row) {
@@ -257,6 +297,14 @@ public class PurchaseProgressExcelVO {
         out.remark3 = row.getRemark3();
         out.remark4 = row.getRemark4();
         out.remark5 = row.getRemark5();
+        out.replyOverDays = row.getReplyOverDays() == null ? null : row.getReplyOverDays().toString();
+        out.replyPoints = row.getReplyPoints() == null ? null : row.getReplyPoints().toString();
+        out.replyReason = row.getReplyReason() == null ? null : row.getReplyReason().toString();
+        out.replyRegisteredAt = row.getReplyRegisteredAt() == null ? null : row.getReplyRegisteredAt().toString().replace('T', ' ');
+        out.replyRemindedAt = row.getReplyRemindedAt() == null ? null : row.getReplyRemindedAt().toString().replace('T', ' ');
+        out.lineClosedAt = row.getLineClosedAt() == null ? null : row.getLineClosedAt().toString().replace('T', ' ');
+        out.lineClosedBy = row.getLineClosedBy() == null ? null : row.getLineClosedBy().toString();
+        out.lineCloseReason = row.getLineCloseReason() == null ? null : row.getLineCloseReason().toString();
         return out;
     }
 }

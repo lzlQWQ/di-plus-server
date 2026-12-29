@@ -179,6 +179,11 @@ class TrackReadiness {
         row.setId(id);
         if (view(PLAN, "itemCode")) row.setItemCode(plan.getItemCode());
         if (view(PLAN, "itemName")) row.setItemName(plan.getItemName());
+        if (view(PLAN, "usageName")) row.setUsageName(plan.getUsageName());
+        if (view(PLAN, "singleQty") && plan.getSingleQty() != null) {
+            row.setSingleQty(plain(plan.getSingleQty()));
+            row.setAvailableSets(plain(availableSets(supplied, plan.getSingleQty())));
+        }
         if (view(PLAN, "spec")) row.setSpec(plan.getSpec());
         if (view(PLAN, "unitName")) row.setUnitName(plan.getUnitName());
         if (view(PLAN, "color") && plan.getColor() != null) row.setColor(plan.getColor());
@@ -190,6 +195,11 @@ class TrackReadiness {
         row.setShortageQty(plain(shortage));
         row.setReady(shortage.signum() == 0);
         return row;
+    }
+
+    /** 单耗为零时沿用旧报表的零件数，已满足量逐物料取整，不能合并不同规格的余数。 */
+    static BigDecimal availableSets(BigDecimal supplied, BigDecimal single) {
+        return single.signum() <= 0 ? ZERO : supplied.max(ZERO).divideToIntegralValue(single);
     }
 
     /**

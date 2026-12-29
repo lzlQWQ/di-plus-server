@@ -28,6 +28,27 @@ import lombok.EqualsAndHashCode;
         "reviewerName", "reviewTime", "remark1", "remark2", "remark3", "remark4",
         "remark5"})
 public class PurchaseProgressQueryDTO extends ExtensionQuery {
+    /** 选定的采购单头动态列，静态列仍走 headerSort。 */
+    @Size(max = 64, groups = {Default.class, PageParam.Filter.class})
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String sourceSort;
+
+    /** 动态列方向，与来源编码成对提交。 */
+    private Boolean sourceAsc;
+
+    /** 按已发布的独立备注字段筛选。 */
+    @Size(max = 6000, groups = {Default.class, PageParam.Filter.class})
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String noteFilter;
+
+    /** 独立备注排序字段，不能同时提交单据或表头排序。 */
+    @Size(max = 64, groups = {Default.class, PageParam.Filter.class})
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String noteSort;
+
+    /** 独立备注排序方向。 */
+    private Boolean noteAsc;
+
     /** 指定采购单。 */
     @Positive(groups = {Default.class, PageParam.Filter.class})
     @SerializeAsString

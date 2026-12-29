@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.progress.domain.entity;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.diluxue.diplus.base.common.domain.BaseEntity;
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
@@ -43,4 +44,20 @@ public class PurchaseProgressEvent extends BaseEntity {
     private String remark4;
     /** 其他。 */
     private String remark5;
+    /** 超时天数。 */
+    private Integer replyOverDays;
+    /** 超时扣分。 */
+    private BigDecimal replyPoints;
+    /** 超时原因。 */
+    private String replyReason;
+    /** 超时登记时间。 */
+    private LocalDateTime replyRegisteredAt;
+    /** 站内催复时间。 */
+    private LocalDateTime replyRemindedAt;
+    /** 行结案时间。 */
+    private LocalDateTime lineClosedAt;
+    /** 行结案人。 */
+    private String lineClosedBy;
+    /** 行结案说明。 */
+    private String lineCloseReason;
 }

@@ -9,6 +9,7 @@ import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.progress.domain.dto.PurchaseProgressUpdateDTO;
 import com.diluxue.diplus.boot.module.business.progress.domain.dto.query.PurchaseProgressQueryDTO;
+import com.diluxue.diplus.boot.module.business.progress.domain.dto.PurchaseProgressNoteDTO;
 import com.diluxue.diplus.boot.module.business.progress.domain.vo.PurchaseProgressExcelVO;
 import com.diluxue.diplus.boot.module.business.progress.domain.vo.PurchaseProgressVO;
 import com.diluxue.diplus.boot.module.business.progress.service.PurchaseProgressService;
@@ -36,6 +37,16 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class PurchaseProgressController {
     private final PurchaseProgressService service;
+
+    /** 只允许真实采购明细行，按版本检查新增或修改操作。 */
+    @PutMapping("/notes")
+    @Operation(summary = "保存采购明细扩展备注")
+    @SaCheckPermission(value = {"order:purchaseprogress:query"}, type = "admin")
+    @RepeatSubmit
+    public ResponseDTO<Void> updateNote(@Valid @RequestBody PurchaseProgressNoteDTO body) {
+        service.saveNote(body);
+        return ResponseDTO.ok();
+    }
 
     /** 按采购行筛选 -> 返回可见进度。 */
     @GetMapping("/page")
@@ -79,6 +90,56 @@ public class PurchaseProgressController {
     @RepeatSubmit
     public ResponseDTO<Void> updateRemarks(@Valid @RequestBody PurchaseProgressUpdateDTO body) {
         service.append(body, Action.NOTE);
+        return ResponseDTO.ok();
+    }
+
+    /** 锁定本次全部采购来源，统一登记采购回复超时。 */
+    @PostMapping("/reply")
+    @Operation(summary = "登记采购回复超时")
+    @SaCheckPermission(value = {"order:purchaseprogress:query", "order:purchaseprogress:reply"}, type = "admin")
+    @RepeatSubmit
+    public ResponseDTO<Void> createReply(@Valid @RequestBody PurchaseProgressUpdateDTO body) {
+        service.append(body, Action.REPLY);
+        return ResponseDTO.ok();
+    }
+
+    /** 锁定本次全部采购来源，统一撤销采购回复超时登记。 */
+    @PostMapping("/cancelReply")
+    @Operation(summary = "撤销采购回复超时登记")
+    @SaCheckPermission(value = {"order:purchaseprogress:query", "order:purchaseprogress:cancelReply"}, type = "admin")
+    @RepeatSubmit
+    public ResponseDTO<Void> executeCancelReply(@Valid @RequestBody PurchaseProgressUpdateDTO body) {
+        service.append(body, Action.CANCEL_REPLY);
+        return ResponseDTO.ok();
+    }
+
+    /** 锁定本次全部采购来源，统一采购站内催复。 */
+    @PostMapping("/remind")
+    @Operation(summary = "采购站内催复")
+    @SaCheckPermission(value = {"order:purchaseprogress:query", "order:purchaseprogress:remind"}, type = "admin")
+    @RepeatSubmit
+    public ResponseDTO<Void> sendProgressReminder(@Valid @RequestBody PurchaseProgressUpdateDTO body) {
+        service.append(body, Action.REMIND);
+        return ResponseDTO.ok();
+    }
+
+    /** 锁定本次全部采购来源，统一采购行结案。 */
+    @PostMapping("/closeLine")
+    @Operation(summary = "采购行结案")
+    @SaCheckPermission(value = {"order:purchaseprogress:query", "order:purchaseprogress:closeLine"}, type = "admin")
+    @RepeatSubmit
+    public ResponseDTO<Void> executeCloseLine(@Valid @RequestBody PurchaseProgressUpdateDTO body) {
+        service.append(body, Action.CLOSE_LINE);
+        return ResponseDTO.ok();
+    }
+
+    /** 锁定本次全部采购来源，统一采购行反结案。 */
+    @PostMapping("/reopenLine")
+    @Operation(summary = "采购行反结案")
+    @SaCheckPermission(value = {"order:purchaseprogress:query", "order:purchaseprogress:reopenLine"}, type = "admin")
+    @RepeatSubmit
+    public ResponseDTO<Void> executeReopenLine(@Valid @RequestBody PurchaseProgressUpdateDTO body) {
+        service.append(body, Action.REOPEN_LINE);
         return ResponseDTO.ok();
     }
 

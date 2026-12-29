@@ -1,18 +1,33 @@
 package com.diluxue.diplus.boot.module.business.track.service;
 
 import com.diluxue.diplus.base.common.domain.PageParam;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
+import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import static org.mockito.Mockito.argThat;
+import static org.mockito.Mockito.verify;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.ProductionMilestoneEntity;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import com.diluxue.diplus.boot.module.business.track.domain.dto.query.OrderTrackQueryDTO;
+import com.diluxue.diplus.boot.module.business.track.domain.dto.OrderTrackNoteDTO;
 import com.diluxue.diplus.boot.module.business.track.domain.vo.OrderTrackExcelVO;
 import com.diluxue.diplus.boot.module.business.track.domain.vo.OrderTrackMaterialVO;
 import com.diluxue.diplus.boot.module.business.track.domain.vo.OrderTrackVO;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -36,7 +51,7 @@ class OrderTrackServiceTest {
     /** 独立模拟来源和报表两层授权。 */
     private final FieldAccess fields = mock(FieldAccess.class);
     /** 本组仅走纯计算与拒绝路径，不访问数据库。 */
-    private final OrderTrackService service = new OrderTrackService(null, null, null, null, fields, null, null, null);
+    private final OrderTrackService service = new OrderTrackService(null, null, null, null, fields, null, null, null, null, null, null, null);
 
     /** 移除授权来源 -> 避免线程复用干扰其他测试。 */
     @AfterEach
@@ -66,6 +81,30 @@ class OrderTrackServiceTest {
         when(fields.canView(anyString(), anyString())).thenReturn(true);
     }
 
+    /** 备注新增 -> 锁定写入范围内的原生产单 -> 查不到时拒绝写入。 */
+    @Test
+    void saveNoteLocksProductionWithinOwnerScope() {
+        // 本人可操作跟踪备注，但不应因该权限看到其他人的生产单。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "track-note"), TradeOrderEntity.class);
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(OrderKind.PRODUCTION_ORDER.scope))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 42L, List.of()));
+        var orders = mock(TradeOrderDao.class);
+        var tracking = new OrderTrackService(orders, null, null, new DataScopeOperations(resolver), fields,
+                null, null, null, null, null, null, null);
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of("order:track:noteAdd", "order:track:query", "order:productionorder:query"));
+        RequestUtil.setPermissionSource(() -> grants);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        // 原单不可见，必须在真实的受控查锁之后拒绝。
+        var request = new OrderTrackNoteDTO();
+        request.setVersion(0);
+        request.setOrderId(9L);
+        assertThrows(BusinessException.class, () -> tracking.saveNote(request));
+        verify(orders).selectOne(argThat(q -> q.getCustomSqlSegment().contains("create_by")
+                && q.getCustomSqlSegment().endsWith("FOR UPDATE")));
+    }
+
     @Test
     void tinyGapDoesNotRoundToFinishedAndDueTodayIsNotLate() {
         var row = line(2, "4.99999999");
@@ -77,6 +116,112 @@ class OrderTrackServiceTest {
         row.setDueDate(TODAY);
         service.project(row, ACCESS, TODAY);
         assertFalse(row.getOverdue());
+    }
+
+    /** 不能仅凭生产进度权限探测派工、裁剪工票或生产订单是否存在。 */
+    @Test
+    void dispatchRequiresTicketAndCuttingPermissions() {
+        grant();
+        assertThrows(BusinessException.class, () -> service.ticketIds(9L));
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of("order:track:query", "order:productionorder:query", "dispatch:job:query", "cutting:plan:query"));
+        RequestUtil.setPermissionSource(() -> grants);
+        when(fields.canView("cuttingPlan", "ticketStatus")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.ticketIds(9L));
+        when(fields.canView("cuttingPlan", "ticketStatus")).thenReturn(true);
+        when(fields.canView("dispatchJob", "ticketId")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.ticketIds(9L));
+    }
+
+    /** 汇总没有稳定配码，禁止查询独立备注；动态列与备注只接受一种排序。 */
+    @Test
+    void noteRequiresSplitAndOwnOperation() {
+        grant();
+        var query = new OrderTrackQueryDTO();
+        query.setNoteFilter("{\"ext_sample\":[\"红\"]}");
+        assertThrows(BusinessException.class, () -> service.visible(query));
+        query.setSplit(true);
+        assertTrue(service.visible(query).contains("lines"));
+        query.setNoteSort("ext_sample");
+        query.setNoteAsc(true);
+        query.setSourceSort("ext_sample");
+        query.setSourceAsc(true);
+        assertThrows(BusinessException.class, () -> service.visible(query));
+        var input = new OrderTrackNoteDTO();
+        input.setVersion(0);
+        assertThrows(BusinessException.class, () -> service.saveNote(input));
+        input.setVersion(2);
+        assertThrows(BusinessException.class, () -> service.saveNote(input));
+    }
+
+    /** 逐单欠量先封底，其他订单超产不能抵扣；无权的量不以零代替。 */
+    @Test
+    void factoryKeepsShortageAndHidesPartialValues() {
+        var excess = line(10, "8");
+        var shortfall = line(11, "1");
+        excess.setFactoryName("甲厂");
+        excess.setIssuedQty("9");
+        service.project(excess, ACCESS, TODAY);
+        service.project(shortfall, ACCESS, TODAY);
+        var row = OrderTrackService.factory(51L, List.of(excess, shortfall), Set.of("K01"));
+        assertEquals(51L, row.getId());
+        assertNull(row.getOrderId());
+        assertEquals(2, row.getOrderCount());
+        assertEquals(1, row.getItemCount());
+        assertEquals("4", row.getPendingQty());
+        assertEquals("60", row.getCompletionRate());
+        assertNull(row.getIssuedQty());
+        assertEquals("甲厂", OrderTrackExcelVO.from(row).getFactoryName());
+    }
+
+    /** 核验节点日期边界、备注裁剪和外部档案权限。 */
+    @Test
+    void nodeDatesAndFactoryPermissionsAreIndependent() {
+        grant();
+        var query = new OrderTrackQueryDTO();
+        var node = new ProductionMilestoneEntity();
+        node.setNodeName("裁剪");
+        node.setRemark("核对配码");
+        node.setPlannedDate(TODAY);
+        var row = line(2, "0");
+        when(fields.canView("productionOrderMilestone", "remark")).thenReturn(false);
+        OrderTrackService.milestone(row, node, service.visible(query), TODAY);
+        assertEquals("待完成", row.getNodeState());
+        assertNull(row.getNodeRemark());
+        node.setActualDate(TODAY.plusDays(1));
+        OrderTrackService.milestone(row, node, service.visible(query), TODAY.plusDays(2));
+        assertEquals("逾期完成", row.getNodeState());
+        assertEquals("2026-12-29", OrderTrackExcelVO.from(row).getActualDate());
+        when(fields.canView("productionOrderMilestone", "actualDate")).thenReturn(false);
+        assertFalse(service.visible(query).contains("nodeName"));
+        query.setByFactory(true);
+        assertThrows(BusinessException.class, () -> service.visible(query));
+        query.setByFactory(false);
+        query.setFactoryId(51L);
+        assertThrows(BusinessException.class, () -> service.visible(query));
+        // 工厂与订单授权不能替代派工或裁剪查看权。
+        assertThrows(BusinessException.class, () -> service.ticketIds(1L));
+    }
+
+    /** 动态来源数字用精确十进制，空值置后，伪造列及未选方向不能回退到默认排序。 */
+    @Test
+    void sourceSortRequiresPublishedColumnAndPreservesPrecision() {
+        var amount = new PageDesignService.Field("sample", "倍数", PageDesignService.Kind.NUMBER, null, "",
+                true, true, true, false, true);
+        var visible = new PageDesignService.Visible(amount, false, false, List.of());
+        var schema = new PageDesignService.Schema(1, List.of(visible), List.of(), null);
+        var tiny = line(2, null);
+        var large = line(3, null);
+        var missing = line(4, null);
+        tiny.setExtensions(Map.of("sample", List.of("9007199254740992.0000001")));
+        large.setExtensions(Map.of("sample", List.of("9007199254740992.0000002")));
+        var rows = new ArrayList<>(List.of(missing, large, tiny));
+        PageWorkbook.sortRows(rows, schema, "sample", true, OrderTrackVO::getExtensions);
+        assertEquals(List.of(tiny, large, missing), rows);
+        PageWorkbook.sortRows(rows, schema, "sample", false, OrderTrackVO::getExtensions);
+        assertEquals(List.of(large, tiny, missing), rows);
+        assertThrows(BusinessException.class, () -> PageWorkbook.sortRows(rows, schema, "sample", null, OrderTrackVO::getExtensions));
+        assertThrows(BusinessException.class, () -> PageWorkbook.sortRows(rows, schema, "sample.id", true, OrderTrackVO::getExtensions));
     }
 
     @Test

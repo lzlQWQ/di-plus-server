@@ -77,12 +77,17 @@ class TrackExecution {
     private final CooperationLineDao cooperationLines;
     private final CooperationDocumentDao cooperationDocuments;
 
+    /** 进度和派工来源都须能读取制单、原始生产行和数量。 */
+    boolean canIssue() {
+        return allowed("mps:order:query") && List.of("number", "status", "productionId",
+                "lines", "productionLineId", "quantity").stream().allMatch(mps::authorized);
+    }
+
     /** 取授权生产行 -> 分别归集下达、合格报工和两类入库 -> 仅当两个入库来源均完整时返回净入库。 */
     void fill(Map<Long, OrderTrackVO> rows, Map<Long, TradeOrderEntity> orders) {
         if (rows.isEmpty()) return;
         // 制单是否能作为数量来源需同时检查制单明细、生产订单和款号。
-        boolean canIssue = allowed("mps:order:query") && List.of("number", "status", "productionId",
-                "lines", "productionLineId", "quantity").stream().allMatch(mps::authorized);
+        boolean canIssue = canIssue();
         // 无制单权限时仍能读取未关联制单的历史报工和外协。
         var issued = totals(rows.keySet(), canIssue);
         // 当前批次可见的制单明细按行键取用，避免下游跨单复用。
@@ -144,7 +149,7 @@ class TrackExecution {
     }
 
     /** 批量读取已审核及已结案制单 -> 核对原生产单及款号可见性 -> 按原行单位统计下达量。 */
-    private Map<Long, MpsLine> issued(Map<Long, OrderTrackVO> rows, Map<Long, BigDecimal> sum) {
+    Map<Long, MpsLine> issued(Map<Long, OrderTrackVO> rows, Map<Long, BigDecimal> sum) {
         // 先确定已审核的头键，不按可见性截断，避免漏算不可见的制单。
         var ids = mpsOrders.selectList(Wrappers.lambdaQuery(MpsOrder.class).select(MpsOrder::getId)
                 .in(MpsOrder::getStatus, APPROVED, CLOSED).in(MpsOrder::getProductionId,

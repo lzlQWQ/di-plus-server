@@ -5,6 +5,7 @@ import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -50,6 +51,11 @@ public class PurchaseProgressVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Map<String, List<String>> extensions;
+
+    /** 采购明细原行独立备注，按当前角色可见动态字段裁剪。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private ReportNotes.Value note;
 
     /** 面辅类型。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -245,6 +251,46 @@ public class PurchaseProgressVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "其他", editable = true, order = 39)
     private String remark5;
+    /** 超时天数。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "超时天数", editable = true, order = 50)
+    private Integer replyOverDays;
+
+    /** 超时扣分。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "超时扣分", editable = true, order = 51)
+    private String replyPoints;
+
+    /** 超时原因。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "超时原因", editable = true, order = 52)
+    private String replyReason;
+
+    /** 超时登记时间。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "超时登记时间", editable = false, order = 53)
+    private LocalDateTime replyRegisteredAt;
+
+    /** 站内催复时间。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "站内催复时间", editable = false, order = 54)
+    private LocalDateTime replyRemindedAt;
+    /** 行结案时间。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "行结案时间", editable = false, order = 55)
+    private LocalDateTime lineClosedAt;
+
+    /** 行结案人。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "行结案人", editable = false, order = 56)
+    private String lineClosedBy;
+
+    /** 行结案说明。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "行结案说明", editable = true, order = 57)
+    private String lineCloseReason;
+
+
 
     /** 留痕动作。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
