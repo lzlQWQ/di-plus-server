@@ -82,15 +82,29 @@ public class SrmSettingsUpdateDTO {
     @SerializeElementsAsString
     private List<Long> supplyScorerIds;
 
-    /** 第一总监。 */
-    @Schema(description = "第一总监")
+    /** 开发中心评分审批人。 */
+    @Schema(description = "开发中心评分审批人")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @SerializeAsString
+    private Long devApproverId;
+
+    /** 供应链中心评分审批人。 */
+    @Schema(description = "供应链中心评分审批人")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @SerializeAsString
+    private Long supplyApproverId;
+
+    /** 供应链总监。 */
+    @Schema(description = "供应链总监")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @SerializeAsString
     private Long firstDirectorId;
 
-    /** 第二总监。 */
-    @Schema(description = "第二总监")
+    /** 设计总监。 */
+    @Schema(description = "设计总监")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @SerializeAsString

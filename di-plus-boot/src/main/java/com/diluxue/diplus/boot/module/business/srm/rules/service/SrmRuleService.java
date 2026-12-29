@@ -21,6 +21,33 @@ import java.util.Map;
  */
 public interface SrmRuleService {
     /**
+     * 仅允许显式开启演练的开发服务使用当前管理端人员身份。
+     * @return 本人可按顺序办理自己提交的供应商申请，其他场景返回否
+     */
+    boolean adminTrial();
+
+    /**
+     * 获取换标、非最低价中标和重报的指定审批人，与开发中心共用人选。
+     * @param applicantId 当前业务申请人，无效、节点未配置或自审均阻断
+     * @return 已复核在岗的审批人
+     */
+    Long bidApprover(Long applicantId);
+
+    /**
+     * 核验合作状态变更的本人办理分支。
+     * @param applicantId 申请人
+     * @return 仅两中心在岗指定人返回真
+     */
+    boolean relationSelf(Long applicantId);
+
+    /**
+     * 解析合作状态变更的人员矩阵。
+     * @param applicantId 申请人
+     * @return 指定人本人或所属部门负责人，节点无效时阻断
+     */
+    Long relationApprover(Long applicantId);
+
+    /**
      * 判断当前公司接手人是否仍有效，无配置时返回否。
      * @param userId 待核验用户
      * @return 仅当前配置的有效人员返回真
@@ -136,6 +163,13 @@ public interface SrmRuleService {
     List<Long> directors(Long applicantId);
 
     /**
+     * 取得启停清退的全岗会签人和最后一位设计总监。
+     * @param applicantId 发起人，缺人、节点重复或自审时阻断
+     * @return 按用户标识排序的会签人和末位设计总监
+     */
+    List<Long> statusDirectors(Long applicantId);
+
+    /**
      * 查财务审批人并拦截自审。缺少必要配置或非法写入抛出业务异常。
      * @param applicantId 申请人
      * @return 查财务审批人并拦截自审的结果
@@ -151,10 +185,10 @@ public interface SrmRuleService {
     boolean canScore(String center, Long scorerId);
 
     /**
-     * 检查中心授权与实际部门负责人。缺少必要配置或非法写入抛出业务异常。
+     * 检查中心授权与指定审批人。缺少必要配置或非法写入抛出业务异常。
      * @param center 评分中心
      * @param scorerId 评分员
-     * @return 检查中心授权与实际部门负责人的结果
+     * @return 检查中心授权与指定审批人的结果
      */
     Long approver(String center, Long scorerId);
 

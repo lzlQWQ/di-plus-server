@@ -3,6 +3,14 @@ package com.diluxue.diplus.boot.module.business.srm.rules.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.diluxue.diplus.base.common.domain.SystemEnvironment;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
+import com.diluxue.diplus.base.common.enumeration.SystemEnvironmentEnum;
+import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
+import org.springframework.beans.factory.annotation.Value;
+import com.diluxue.diplus.boot.module.system.position.domain.entity.PositionEntity;
+import com.diluxue.diplus.boot.module.system.position.service.PositionService;
+import com.diluxue.diplus.boot.module.system.role.service.UserRoleService;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -96,6 +104,36 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
     private final ApplicationEventPublisher events;
     private final UserService users;
     private final DepartmentService departments;
+    private final SystemEnvironment environment;
+    private final PositionService positions;
+    private final UserRoleService userRoles;
+
+    /** 默认关闭，仅本地开发服务显式启用。 */
+    @Value("${diplus.srm.admin-trial:false}")
+    private boolean trialEnabled;
+
+    /** 先限制开发服务与管理端登录，再按本次请求的真实角色确认演练资格。 */
+    @Override
+    public boolean adminTrial() {
+        // 不允许测试服、生产、后台任务和开放平台借用管理员身份。
+        if (!trialEnabled || environment.getCurrentEnvironment() != SystemEnvironmentEnum.DEV
+                || environment.isProd() || RequestUtil.getInterfaceEntry() != ApiEntryEnum.ADMIN
+                || RequestUtil.getOpenAccount() != null) {
+            return false;
+        }
+        // 超级管理员和系统管理员角色共用相同的本人限制。
+        var actor = RequestUtil.getRequestUser();
+        if (actor == null || actor.getId() == null || actor.getUserType() != UserTypeEnum.ADMIN_USER) {
+            return false;
+        }
+        if (Boolean.TRUE.equals(actor.getAdministratorFlag())) {
+            return true;
+        }
+        // 使用登录态校验后的角色编码，不能用角色名称或请求参数推断。
+        var permission = RequestUtil.getUserPermission();
+        return permission != null && permission.getRoleList() != null && permission.getRoleList().contains("ADMIN");
+    }
+
 
     /** 组装固定筛选 -> 校验表头与动态字段 -> 分页后批量回填。 */
     @Override
@@ -566,6 +604,8 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         row.setId(current.getId());
         row.setVersion(current.getVersion());
         row.setReason(current.getReason());
+        // 提示当前请求的可用办理方式，不改变公司的配置。
+        row.setAdminTrial(adminTrial());
         // 不返回范围外人员关联键。某一组存在不可见人员时整组不可编辑，避免误删。
         Map<Long, String> names = permitted("system:user:query")
                 ? users.visibleNames(staff(current.getCenters())) : Map.of();
@@ -578,6 +618,12 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         }
         if (!visible.containsAll(row.getSupplyScorerIds())) {
             row.setSupplyScorerIds(null);
+        }
+        if (row.getDevApproverId() != null && !visible.contains(row.getDevApproverId())) {
+            row.setDevApproverId(null);
+        }
+        if (row.getSupplyApproverId() != null && !visible.contains(row.getSupplyApproverId())) {
+            row.setSupplyApproverId(null);
         }
         if (row.getFirstDirectorId() != null && !visible.contains(row.getFirstDirectorId())) {
             row.setFirstDirectorId(null);
@@ -598,7 +644,7 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         return row;
     }
 
-    /** 按评分员来源授权取可读用户 -> 批量查实际部门及负责人 -> 只展示有效路由或匿名错误。 */
+    /** 按评分员来源授权取可读用户 -> 按中心查指定审批人 -> 只展示有效路由或匿名错误。 */
     private List<SrmRouteVO> routes(SrmCenterBO centers, Map<Long, String> names) {
         // 两个中心的人员可见性单独授权。
         List<SrmRouteVO> result = new ArrayList<>();
@@ -616,10 +662,13 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
             }
             Long root = dev ? centers.getDevDepartmentId() : centers.getSupplyDepartmentId();
             Set<Long> scope = departmentScope(root, dev ? centers.getDevIncludeChildren() : centers.getSupplyIncludeChildren());
-            // 实际负责人只取所在部门配置，不能由页面提交。
-            Map<Long, Long> byDepartment = new HashMap<>();
-            departments.lambdaQuery().select(DepartmentEntity::getId, DepartmentEntity::getManagerId)
-                    .in(DepartmentEntity::getId, scope).list().forEach(d -> byDepartment.put(d.getId(), d.getManagerId()));
+            // 评分分支只认中心指定人，不借预览泄漏不可见配置。
+            Long manager = dev ? centers.getDevApproverId() : centers.getSupplyApproverId();
+            if (!access.canView(RESOURCE, dev ? "devApproverId" : "supplyApproverId")) {
+                continue;
+            }
+            // 缺失部门不能凭旧员工资料继续路由。
+            boolean validRoot = root != null && departments.getById(root) != null;
             // 按实际归属复核，离职、调岗与自审在预览时直接提示。
             for (UserEntity scorer : users.lambdaQuery().select(UserEntity::getId, UserEntity::getDepartmentId,
                     UserEntity::getDisabledFlag).in(UserEntity::getId, ids).orderByAsc(UserEntity::getId).list()) {
@@ -627,10 +676,9 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
                 route.setCenter(center);
                 route.setScorerId(scorer.getId());
                 route.setScorerName(names.get(scorer.getId()));
-                Long manager = byDepartment.get(scorer.getDepartmentId());
-                if (!Boolean.FALSE.equals(scorer.getDisabledFlag()) || !byDepartment.containsKey(root)
+                if (!Boolean.FALSE.equals(scorer.getDisabledFlag()) || !validRoot || !scope.contains(scorer.getDepartmentId())
                         || manager == null || manager.equals(scorer.getId())) {
-                    route.setReason("评分授权或实际负责人失效，禁止自审");
+                    route.setReason("请核对评分员范围和中心指定审批人，禁止自审");
                 } else {
                     managers.put(route, manager);
                 }
@@ -646,7 +694,7 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
                 if (readable.containsKey(id)) {
                     route.setApproverName(readable.get(id));
                 } else {
-                    route.setReason("实际负责人不可见或已失效");
+                    route.setReason("指定审批人不可见或已失效");
                 }
             });
         }
@@ -685,9 +733,10 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         }
         // 独立修改周期不需要员工资料权。变更某中心时检查该组的新旧人员，不能整组误删隐藏关联。
         checkOrganization(current.getCenters(), next);
-        if ((next.getFirstDirectorId() == null) != (next.getSecondDirectorId() == null)
+        // 有供应链总监岗位时，设计总监可独立配置；备用人员不能替代末级审批。
+        if (next.getFirstDirectorId() != null && next.getSecondDirectorId() == null
                 || next.getFirstDirectorId() != null && next.getFirstDirectorId().equals(next.getSecondDirectorId())) {
-            throw approvalError("两位总监必须同时配置且不能重复");
+            throw approvalError("设置备用供应链总监时须指定不同的设计总监");
         }
         if ((next.getReviewMode() == null) != (next.getReviewDueDays() == null)
                 || next.getReviewMode() != null && (!Set.of("HALF_YEAR", "DAYS_180").contains(next.getReviewMode())
@@ -704,10 +753,12 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         // 任一部门、含下级或评分人变化都会影响实际授权。
         boolean dev = !Objects.equals(old.getDevDepartmentId(), next.getDevDepartmentId())
                 || !Objects.equals(old.getDevIncludeChildren(), next.getDevIncludeChildren())
-                || !old.getDevScorerIds().equals(next.getDevScorerIds());
+                || !old.getDevScorerIds().equals(next.getDevScorerIds())
+                || !Objects.equals(old.getDevApproverId(), next.getDevApproverId());
         boolean supply = !Objects.equals(old.getSupplyDepartmentId(), next.getSupplyDepartmentId())
                 || !Objects.equals(old.getSupplyIncludeChildren(), next.getSupplyIncludeChildren())
-                || !old.getSupplyScorerIds().equals(next.getSupplyScorerIds());
+                || !old.getSupplyScorerIds().equals(next.getSupplyScorerIds())
+                || !Objects.equals(old.getSupplyApproverId(), next.getSupplyApproverId());
         if ((dev || supply) && !permitted("system:department:query")) {
             throw error("缺少部门查询权限");
         }
@@ -723,7 +774,8 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         }
         // 两位总监、财务与接手人分别授权，检查被移除的旧关联。
         List<Long> changed = new ArrayList<>();
-        for (var getter : List.<Function<SrmCenterBO, Long>>of(SrmCenterBO::getFirstDirectorId,
+        for (var getter : List.<Function<SrmCenterBO, Long>>of(SrmCenterBO::getDevApproverId,
+                SrmCenterBO::getSupplyApproverId, SrmCenterBO::getFirstDirectorId,
                 SrmCenterBO::getSecondDirectorId, SrmCenterBO::getFinanceId, SrmCenterBO::getSuccessorId)) {
             Long before = getter.apply(old);
             Long after = getter.apply(next);
@@ -744,10 +796,10 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         // 只对发生变化的新节点核验在用状态，不阻止其他配置独立维护。
         changed.forEach(this::active);
         if (dev) {
-            checkCenter(next.getDevDepartmentId(), next.getDevIncludeChildren(), next.getDevScorerIds());
+            checkCenter(next.getDevDepartmentId(), next.getDevIncludeChildren(), next.getDevScorerIds(), next.getDevApproverId());
         }
         if (supply) {
-            checkCenter(next.getSupplyDepartmentId(), next.getSupplyIncludeChildren(), next.getSupplyScorerIds());
+            checkCenter(next.getSupplyDepartmentId(), next.getSupplyIncludeChildren(), next.getSupplyScorerIds(), next.getSupplyApproverId());
         }
     }
 
@@ -774,9 +826,6 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         }
         if ((flags.getReviewScan() || flags.getReviewReminder()) && centers.getReviewMode() == null) {
             throw error("评估补扫与提醒须先配置周期和截止日");
-        }
-        if (flags.getRelationDual() && centers.getFirstDirectorId() == null) {
-            throw error("合作双审须先配置两位总监");
         }
         if ((flags.getBidDraft() || flags.getBidReminder()) && !flags.getBid()) {
             throw error("自动转草稿及询价提醒须先启用内部询价");
@@ -830,7 +879,7 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         // 只保留已配置人员，避免用空键反查人员表。
         Set<Long> ids = new HashSet<>(centers.getDevScorerIds());
         ids.addAll(centers.getSupplyScorerIds());
-        Stream.of(centers.getFirstDirectorId(), centers.getSecondDirectorId(), centers.getFinanceId(), centers.getSuccessorId())
+        Stream.of(centers.getDevApproverId(), centers.getSupplyApproverId(), centers.getFirstDirectorId(), centers.getSecondDirectorId(), centers.getFinanceId(), centers.getSuccessorId())
                 .filter(Objects::nonNull).forEach(ids::add);
         if (ids.contains(null)) {
             throw error("评分人不能为空");
@@ -838,14 +887,14 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         return ids;
     }
 
-    /** 空中心不授权 -> 其余检查有效部门、人员范围及实际负责人。 */
-    private void checkCenter(Long departmentId, Boolean children, List<Long> scorers) {
-        if (departmentId == null && scorers.isEmpty()) {
+    /** 空中心不授权 -> 其余检查有效部门、人员范围及中心指定人。 */
+    private void checkCenter(Long departmentId, Boolean children, List<Long> scorers, Long approver) {
+        if (departmentId == null && scorers.isEmpty() && approver == null) {
             return;
         }
-        if (departmentId == null || departments.getById(departmentId) == null || scorers.isEmpty()
+        if (departmentId == null || departments.getById(departmentId) == null
                 || new HashSet<>(scorers).size() != scorers.size()) {
-            throw error("请配置有效中心部门及不重复的评分人");
+            throw error("请配置有效中心部门，路由预览人员不能重复");
         }
         // 先查一次允许的部门，再逐一核对真实归属及审批人。
         Set<Long> allowed = departmentScope(departmentId, children);
@@ -853,8 +902,13 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
             if (!allowed.contains(active(scorer).getDepartmentId())) {
                 throw error("评分人不在所选部门范围");
             }
-            manager(scorer);
         }
+        // 同一个人可审批两个中心，但不可同时担任该中心评分员。
+        if (approver == null || scorers.contains(approver)) {
+            throw error("请为该中心指定评分审批人，不能选择本中心评分员");
+        }
+        // 评分审批人不一定属于评分部门，单独核验账号状态。
+        active(approver);
     }
 
     /** 取得指定部门 -> 配置含下级时展开部门树。 */
@@ -874,19 +928,33 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         if (scorerId == null || (!DEV.equals(center) && !SUPPLY.equals(center))) {
             return false;
         }
-        // 公司配置与申请中心一一对应。
-        SrmCenterBO c = latest(false).getCenters();
+        // 仅当前管理员本人能试办两个中心，不扩大其他人员的评分权限。
+        if (scorerId.equals(RequestUtil.getRequestUserId()) && adminTrial()) {
+            return true;
+        }
+        // 普通评分人按中心部门范围和在岗状态核验，预览人员不构成白名单。
+        return authorized(center, scorerId, latest(false).getCenters());
+    }
+
+    /** 在同一配置版本核对评分员授权，防止配置切换时跨版本取人。 */
+    private boolean authorized(String center, Long scorerId, SrmCenterBO c) {
         boolean dev = DEV.equals(center);
         Long department = dev ? c.getDevDepartmentId() : c.getSupplyDepartmentId();
-        if (department == null || !(dev ? c.getDevScorerIds() : c.getSupplyScorerIds()).contains(scorerId)
-                || departments.getById(department) == null) {
+        if (department == null || departments.getById(department) == null) {
             return false;
         }
-        // 评分人调岗或停用后原配置即失效。
+        // 调岗或停用后立即按当前人事资料重算，不沿用预览名单。
         UserEntity user = users.getById(scorerId);
-        return user != null && Boolean.FALSE.equals(user.getDisabledFlag())
-                && departmentScope(department, dev ? c.getDevIncludeChildren() : c.getSupplyIncludeChildren())
-                .contains(user.getDepartmentId());
+        if (user == null || !Boolean.FALSE.equals(user.getDisabledFlag())) {
+            return false;
+        }
+        // 评分员只可使用所在部门映射的中心；管理员可在两个已配置中心之间选择。
+        if (departmentScope(department, dev ? c.getDevIncludeChildren() : c.getSupplyIncludeChildren())
+                .contains(user.getDepartmentId()) || Boolean.TRUE.equals(user.getAdministratorFlag())) {
+            return true;
+        }
+        // 审批时查询申请人自己的有效角色，不能继承审批人或回调人的管理员身份。
+        return userRoles.getRoleIdList(scorerId).stream().anyMatch(role -> "ADMIN".equals(role.getRoleCode()));
     }
 
     /** 校验公司配置 -> 接手人失效时不能代办。 */
@@ -900,32 +968,71 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         return current != null && Boolean.FALSE.equals(current.getDisabledFlag());
     }
 
-    /** 复核评分员 -> 按实际部门检查负责人，失效或自审不提供预览。 */
+    /** 复核评分员授权，再按中心指定人预览，人员失效或配置缺失不回退到部门负责人。 */
     @Override
     public Long currentApprover(String center, Long scorerId) {
-        if (!canScore(center, scorerId)) {
+        // 未识别的中心不进入任一审批分支。
+        if (scorerId == null || (!DEV.equals(center) && !SUPPLY.equals(center))) {
             return null;
         }
-        // 仅将缺失、失效、自审视为无路由，数据库异常正常向上抛出。
-        UserEntity scorer = users.getById(scorerId);
-        if (scorer == null || scorer.getDepartmentId() == null || !Boolean.FALSE.equals(scorer.getDisabledFlag())) {
+        // 演练只指派本人，避免向真实审批人发送演练待办。
+        if (scorerId.equals(RequestUtil.getRequestUserId()) && adminTrial()) {
+            return scorerId;
+        }
+        // 评分员和审批人必须取同一版本的组织配置。
+        SrmCenterBO centers = latest(false).getCenters();
+        if (!authorized(center, scorerId, centers)) {
             return null;
         }
-        DepartmentEntity actual = departments.getById(scorer.getDepartmentId());
-        if (actual == null || actual.getManagerId() == null || actual.getManagerId().equals(scorerId)) {
+        // 不同中心可共用指定人，不能由申请人审批自己的普通申请。
+        Long id = DEV.equals(center) ? centers.getDevApproverId() : centers.getSupplyApproverId();
+        if (id == null || id.equals(scorerId)) {
             return null;
         }
-        UserEntity manager = users.getById(actual.getManagerId());
-        return manager != null && Boolean.FALSE.equals(manager.getDisabledFlag()) ? manager.getId() : null;
+        // 每次审批前复核在职状态，不吞掉存储异常。
+        UserEntity reviewer = users.getById(id);
+        return reviewer != null && Boolean.FALSE.equals(reviewer.getDisabledFlag()) ? id : null;
     }
 
-    /** 校验评分授权 -> 返回申请人所在实际部门的负责人。 */
+    /** 与预览共用授权与路由逻辑，节点无效时阻断提交。 */
     @Override
     public Long approver(String center, Long scorerId) {
-        if (!canScore(center, scorerId)) {
-            throw error("没有本中心评分授权");
+        // 不透露不可见的审批人身份。
+        Long reviewer = currentApprover(center, scorerId);
+        if (reviewer == null) {
+            throw approvalError("请核对该中心的评分授权和指定审批人" + APPROVAL_SETTINGS);
         }
-        return manager(scorerId);
+        return reviewer;
+    }
+
+    /** 询价审批与开发中心评分共用指定人员，申请人无需具备开发中心评分资格。 */
+    @Override
+    public Long bidApprover(Long applicantId) {
+        // 不以申请人主管替代指定的开发中心副总监。
+        return reviewer(latest(false).getCenters().getDevApproverId(), applicantId, "开发中心评分审批人", APPROVAL_SETTINGS);
+    }
+
+    /** 仅两个中心明确指定的审批人走本人分支，未配置不授予本人资格。 */
+    @Override
+    public boolean relationSelf(Long applicantId) {
+        if (applicantId == null) {
+            return false;
+        }
+        // 从同一版配置取两位指定人，不能仅凭角色、部门或岗位推断。
+        SrmCenterBO centers = latest(false).getCenters();
+        if (!applicantId.equals(centers.getDevApproverId()) && !applicantId.equals(centers.getSupplyApproverId())) {
+            return false;
+        }
+        // 离岗后已有的用户标识不能继续命中矩阵。
+        UserEntity applicant = users.getById(applicantId);
+        return applicant != null && Boolean.FALSE.equals(applicant.getDisabledFlag());
+    }
+
+    /** 先匹配指定人，再从组织架构解析其余发起人的直接主管。 */
+    @Override
+    public Long relationApprover(Long applicantId) {
+        // DI Plus 人员档案无独立汇报线，沿用所在部门负责人。
+        return relationSelf(applicantId) ? applicantId : manager(applicantId);
     }
 
     /** 读取申请人当前部门 -> 读取负责人 -> 拦截空节点和自审。 */
@@ -937,8 +1044,35 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         if (department == null) {
             throw approvalError("申请人所属部门无效");
         }
-        // 评分和合作申请按实际部门路由，不能引导至供应商的总监设置。
+        // 合作申请按实际部门路由，不能引导至供应商的总监设置。
         return reviewer(department.getManagerId(), applicantId, "部门负责人", "，请联系管理员核对部门设置");
+    }
+
+    /** 查询全部机构的供应链总监岗位，会签后由配置中的设计总监办理。 */
+    @Override
+    public List<Long> statusDirectors(Long applicantId) {
+        // 全公司按同名职务汇总，不能使用发起人可见的通讯录范围裁掉部分会签人。
+        var jobs = positions.list(Wrappers.lambdaQuery(PositionEntity.class).select(PositionEntity::getId)
+                .eq(PositionEntity::getPositionName, "供应链总监").eq(PositionEntity::getDeleted, 0));
+        // 仅未设置该职务的旧公司可按原来的显式人员配置办理。
+        if (jobs.isEmpty()) {
+            return directors(applicantId);
+        }
+        // 同一用户只处理一次，人员顺序不随查询计划改变。
+        var signers = users.list(Wrappers.lambdaQuery(UserEntity.class).select(UserEntity::getId)
+                .in(UserEntity::getPositionId, jobs.stream().map(PositionEntity::getId).toList())
+                .eq(UserEntity::getDeleted, 0).eq(UserEntity::getDisabledFlag, false)
+                .orderByAsc(UserEntity::getId)).stream().map(UserEntity::getId).distinct().toList();
+        if (signers.isEmpty()) {
+            throw approvalError("供应链总监岗位没有在岗人员，请先维护岗位人员");
+        }
+        // 末级审批人独立核验，不能混入会签人员或申请人。
+        Long designDirector = reviewer(latest(false).getCenters().getSecondDirectorId(), applicantId, "设计总监", APPROVAL_SETTINGS);
+        if (signers.contains(applicantId) || signers.contains(designDirector)) {
+            throw approvalError("供应链总监会签人员不能同时担任申请人或设计总监");
+        }
+        // 最后一项由设计总监独立办理。
+        return Stream.concat(signers.stream(), Stream.of(designDirector)).toList();
     }
 
     /** 读取同版总监配置 -> 区分缺失和重复 -> 按审批顺序核验自审及账号状态。 */
@@ -947,21 +1081,21 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         // 尚未保存过组织配置时两个节点均为空，不能将其视为同一人。
         SrmCenterBO c = latest(false).getCenters();
         if (c.getFirstDirectorId() == null && c.getSecondDirectorId() == null) {
-            throw approvalError("尚未配置第一总监和第二总监" + APPROVAL_SETTINGS);
+            throw approvalError("尚未配置供应链总监和设计总监" + APPROVAL_SETTINGS);
         }
         // 仅在有实际人员关联时检查节点冲突。
         if (Objects.equals(c.getFirstDirectorId(), c.getSecondDirectorId())) {
-            throw approvalError("第一总监和第二总监不能是同一人" + APPROVAL_SETTINGS);
+            throw approvalError("供应链总监和设计总监不能是同一人" + APPROVAL_SETTINGS);
         }
         // 历史配置缺少单个节点时指出具体角色，保留先后审批顺序。
-        return List.of(reviewer(c.getFirstDirectorId(), applicantId, "第一总监", APPROVAL_SETTINGS),
-                reviewer(c.getSecondDirectorId(), applicantId, "第二总监", APPROVAL_SETTINGS));
+        return List.of(reviewer(c.getFirstDirectorId(), applicantId, "供应链总监", APPROVAL_SETTINGS),
+                reviewer(c.getSecondDirectorId(), applicantId, "设计总监", APPROVAL_SETTINGS));
     }
 
     /** 查询当前财务节点 -> 复核是否可审批。 */
     @Override
     public Long finance(Long applicantId) {
-        // 资料变更只需要财务节点，不依赖两位总监。
+        // 仅历史在途申请继续复核已指派的财务节点。
         return reviewer(latest(false).getCenters().getFinanceId(), applicantId, "财务审核人", APPROVAL_SETTINGS);
     }
 

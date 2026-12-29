@@ -18,7 +18,7 @@ import java.util.List;
 @Data
 @FieldResource(value = "srmRules", name = "评分与公司配置", purpose = FieldResource.Purpose.OUTPUT)
 public class SrmSettingsVO {
-    /** 实际部门审批路线，逐人核验人员查询范围。 */
+    /** 中心指定审批路线，逐人核验人员查询范围。 */
     @Schema(description = "实际评分审批路径")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实际评分审批路径", order = 60)
@@ -77,17 +77,37 @@ public class SrmSettingsVO {
     @SerializeElementsAsString
     private List<Long> supplyScorerIds;
 
-    /** 第一总监。 */
-    @Schema(description = "第一总监")
+    /** 开发中心评分审批人。 */
+    @Schema(description = "开发中心评分审批人")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "第一总监", editable = true, order = 9)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "开发中心评分审批人", editable = true, order = 61)
+    @SerializeAsString
+    private Long devApproverId;
+
+    /** 供应链中心评分审批人。 */
+    @Schema(description = "供应链中心评分审批人")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应链中心评分审批人", editable = true, order = 62)
+    @SerializeAsString
+    private Long supplyApproverId;
+
+    /** 服务端根据环境与当前会话计算，不接受前端提交。 */
+    @Schema(description = "当前管理员可在开发环境演练本人供应商流程")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private Boolean adminTrial;
+
+    /** 供应链总监。 */
+    @Schema(description = "供应链总监")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应链总监", editable = true, order = 9)
     @SerializeAsString
     private Long firstDirectorId;
 
-    /** 第二总监。 */
-    @Schema(description = "第二总监")
+    /** 设计总监。 */
+    @Schema(description = "设计总监")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "第二总监", editable = true, order = 10)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "设计总监", editable = true, order = 10)
     @SerializeAsString
     private Long secondDirectorId;
 
