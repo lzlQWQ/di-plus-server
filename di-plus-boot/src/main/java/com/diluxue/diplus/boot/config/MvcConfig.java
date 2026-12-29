@@ -1,5 +1,11 @@
 package com.diluxue.diplus.boot.config;
 
+import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordActionDTO;
+import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordAddDTO;
+import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordEditDTO;
+import com.diluxue.diplus.boot.module.business.externalrecord.domain.vo.ExternalRecordCreation;
+import com.diluxue.diplus.boot.module.business.externalrecord.domain.vo.ExternalRecordLineVO;
+import com.diluxue.diplus.boot.module.business.externalrecord.domain.vo.ExternalRecordVO;
 import com.diluxue.diplus.boot.module.business.aps.node.domain.dto.ApsNodeAddDTO;
 import com.diluxue.diplus.boot.module.business.aps.node.domain.dto.ApsNodeUpdateDTO;
 import com.diluxue.diplus.boot.module.business.aps.node.domain.vo.ApsNodeExcelVO;
@@ -168,6 +174,8 @@ import com.diluxue.diplus.boot.module.business.partner.factory.domain.vo.Partner
 import com.diluxue.diplus.boot.module.business.partner.factory.domain.vo.PartnerFactoryTypeVO;
 import com.diluxue.diplus.boot.module.business.partner.factory.domain.vo.PartnerFactoryVO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierExternalAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierExternalUpdateDTO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierAttachmentAddDTO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierAttachmentUpdateDTO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierPayTypeAddDTO;
@@ -988,6 +996,8 @@ public class MvcConfig implements WebMvcConfigurer {
                 PartnerSupplierVO.class,
                 PartnerSupplierVO.CreateFields.class,
                 PartnerSupplierAddDTO.class,
+                PartnerSupplierExternalAddDTO.class,
+                PartnerSupplierExternalUpdateDTO.class,
                 PartnerSupplierUpdateDTO.class,
                 PartnerSupplierExcelVO.class,
                 PartnerTranslationExcelVO.class,
@@ -1069,6 +1079,9 @@ public class MvcConfig implements WebMvcConfigurer {
                 MaterialOverageControlVO.class,
                 MaterialOverageControlExcelVO.class,
                 MaterialOverageControlLogVO.class,
+                // 只读工作台与外部来源入口共用展示目录，首次接收单独授权。
+                ExternalRecordVO.class, ExternalRecordLineVO.class, ExternalRecordCreation.class,
+                ExternalRecordAddDTO.class, ExternalRecordEditDTO.class, ExternalRecordActionDTO.class,
                 // 排产档案三档（生产节点、生产流程、生产周期）全部主从受控模型与导出模型（18 个受控模型）
                 ApsNodeVO.class,
                 ApsNodeAddDTO.class,

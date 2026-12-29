@@ -14,6 +14,13 @@
   <select id="get" resultType="com.diluxue.diplus.boot.module.system.design.WebhookDao$Config">
     SELECT id,resource_code,category,name,sealed_config,disabled,version FROM support_webhook WHERE id=#{id}
   </select>
+  <select id="subscriptions" resultType="com.diluxue.diplus.boot.module.system.design.WebhookDao$Config">
+    SELECT id,resource_code,category,name,sealed_config,disabled,version FROM support_webhook
+    WHERE resource_code=#{resource} AND disabled=0 ORDER BY id
+  </select>
+  <select id="issued" resultType="boolean">
+    SELECT EXISTS(SELECT 1 FROM support_webhook_event WHERE request_id=#{requestId})
+  </select>
   <insert id="add">
     INSERT INTO support_webhook(id,resource_code,category,name,sealed_config,create_by,update_by)
     VALUES(#{c.id},#{c.resource},#{c.category},#{c.name},#{c.sealed},#{user},#{user})

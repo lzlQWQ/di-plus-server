@@ -19,6 +19,10 @@ public interface WebhookDao {
     Integer applicationVersion(@Param("account") Long account);
     String dictionaryLabel(@Param("id") Long id,@Param("code") String code);
     List<Config> list(@Param("resource") String resource);
+    /** 按唯一资源前缀索引读取启用的订阅，避免每个接收方单独加载配置。 */
+    List<Config> subscriptions(@Param("resource") String resource);
+    /** 检查回写请求是否复用了本系统发出的事件编号，按请求唯一键查找。 */
+    boolean issued(@Param("requestId") String requestId);
     Config get(@Param("id") long id);
     int add(@Param("c") Config c,@Param("user") Long user);
     int update(@Param("c") Config c,@Param("user") Long user);

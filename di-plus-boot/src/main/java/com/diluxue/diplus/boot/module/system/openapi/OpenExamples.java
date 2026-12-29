@@ -29,6 +29,7 @@ final class OpenExamples {
             case "cost" -> cost(key);
             case "cutting" -> cutting(key);
             case "dispatch" -> dispatch(key);
+            case "external-record" -> externalRecord(key);
             case "finance" -> finance(key);
             case "material" -> material(key);
             case "order" -> order(key);
@@ -46,6 +47,46 @@ final class OpenExamples {
             case "workpay" -> workpay(key);
             default -> Map.of();
         };
+    }
+
+    /**
+     * 各页面独立授权的外部已办记录使用同一组来源样例。
+     * 执行流程：构造独立来源与明细 -> 按操作设置递增版本 -> 分离写入和回查示例。
+     * @param key 已按页面展开的授权键
+     * @return 当前操作的合成请求或返回值
+     */
+    private static Map<String, Object> externalRecord(String key) {
+        // 更正提交完整的记录，来源标识不随标题或明细改变。
+        var module = OpenRoutes.externalModule(key.split("/")[3]);
+        if (module == null) return Map.of();
+        boolean receipt = module.accountReceipt();
+        String externalId = receipt ? "OA-001" : "OA-2026-001";
+        if (key.endsWith("/withdrawal") || key.endsWith("/restoration")) {
+            // 撤销和恢复只提交原因，不替换原始明细。
+            boolean withdraw = key.endsWith("/withdrawal");
+            return Map.of("body", Map.of("externalId", externalId, "sourceVersion", withdraw ? "3" : "4",
+                    "reason", withdraw ? "来源撤销" : "来源恢复"), "data", "10001");
+        }
+        // 关联号只用于跨系统对照，不指向任何真实业务记录。
+        var line = Map.of("lineNo", "1", "itemCode", "DEMO-STYLE-01", "quantity", "1.0000", "unit", "件", "referenceLineNo", "1");
+        boolean create = key.startsWith("POST ");
+        var record = new java.util.LinkedHashMap<String, Object>(Map.of("externalId", externalId, "sourceVersion", create ? "1" : "2",
+                "docNo", externalId, "title", receipt ? module.title() : create ? "外部审批完成" : "外部审批完成（已更正）",
+                "completedAt", create ? "2026-12-28 08:00:00" : "2026-12-28 09:00:00"));
+        // 收款账户只交换办结回执，不能提供自定义标题、关联号和明细。
+        if (!receipt) {
+            record.put("referenceNo", "REF-001");
+            record.put("lines", List.of(line));
+        }
+        if (!key.startsWith("GET ")) return Map.of("body", record, "data", "10001");
+        // 查询返回本地记录编号，用于按主键打开详情。
+        var item = new java.util.LinkedHashMap<String, Object>(record);
+        item.put("id", "10001");
+        item.put("kind", module.name());
+        item.put("withdrawn", false);
+        if (!key.endsWith("/page")) return Map.of("data", item);
+        item.remove("lines");
+        return Map.of("data", Map.of("list", List.of(item), "pageNum", 1, "pageSize", 20, "total", 1, "pages", 1, "emptyFlag", false));
     }
 
     /**
@@ -1043,6 +1084,13 @@ final class OpenExamples {
      */
     private static Map<String, Object> partner(String key) {
         return switch (key) {
+            case "POST /openapi/partner/supplier/external" ->
+                    Map.of("body", Map.of("name", "DEMO-外部供方", "supplierType", 3, "externalCode", "EXT-001",
+                            "externalMode", "DISPLAY", "externalBasis", "DEMO-外部准入单-001"), "data", 10001);
+            case "PUT /openapi/partner/supplier/external" ->
+                    Map.of("body", Map.of("id", "10001", "version", 1, "extensionVersion", 1, "name", "DEMO-外部供方",
+                            "supplierType", 3, "externalCode", "EXT-001", "externalMode", "DISPLAY",
+                            "externalBasis", "DEMO-外部准入单-002"));
             case "GET /openapi/partner/supplier/{id}/accounts", "GET /openapi/partner/factory/{id}/accounts" ->
                     Map.of("data", List.of(Map.of("id", "22", "archiveId", "10001", "bankAccount", "****1234",
                             "status", 0, "remark", "待复核")));
@@ -2358,6 +2406,14 @@ final class OpenExamples {
                     Map.of("query", Map.of("report", "RATIO"), "data", List.of(Map.of("id", "10001",
                             "createTime", "2026-12-29 16:00:00", "report", "RATIO", "groupBy", "TOTAL",
                             "startDate", "2026-12-01", "endDate", "2026-12-29")));
+            case "POST /openapi/srm/bid/artworks" ->
+                    Map.of("query", Map.of("sampleId", "201", "categoryId", "31"), "body", Map.of("file", "@artwork.png"),
+                            "data", Map.of("id", "302", "fileName", "artwork.png", "fileType", "png", "fileSize", 4096));
+            case "POST /openapi/srm/bid/proofs" ->
+                    Map.of("query", Map.of("id", "10001", "assignmentId", "71"), "body", Map.of("file", "@proof.pdf"),
+                            "data", Map.of("id", "301", "fileName", "proof.pdf", "fileType", "pdf", "fileSize", 8192));
+            case "GET /openapi/srm/bid/{id}/files/{fileId}", "DELETE /openapi/srm/bid/files/{fileId}" ->
+                    Map.of("path", Map.of("fileId", "301"));
             case "GET /openapi/srm/bid/page" ->
                     Map.of("data", Map.of("list", List.of(Map.of("id", "10001", "version", 1, "status", "OPEN",
                         "deadline", "2027-01-05 18:00:00", "sampleId", "201", "teamName", "样品组", "processNo", "01")),

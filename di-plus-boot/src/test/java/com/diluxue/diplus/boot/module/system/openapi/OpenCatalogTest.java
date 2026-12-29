@@ -7,10 +7,12 @@ import com.diluxue.diplus.boot.module.business.aps.node.domain.entity.ApsNodeEnt
 import com.diluxue.diplus.boot.module.business.aps.period.domain.entity.ApsPeriodEntity;
 import com.diluxue.diplus.boot.module.business.aps.workflow.domain.entity.ApsWorkflowEntity;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
+import com.diluxue.diplus.boot.module.business.externalrecord.service.ExternalRecordModule;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
 import org.junit.jupiter.api.Test;
 import static org.mockito.Mockito.*;
 import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
@@ -89,6 +91,9 @@ class OpenCatalogTest {
                     assertNotNull(op.get("x-response-example"),key);
                     // 拦截所有新入口把表头复杂对象作为普通查询参数发布。
                     if (op.get("parameters") instanceof List<?> params) {
+                        // 所有显式代办必须在应用名单内，不能让新业务继续使用旧回退说明。
+                        assertTrue(params.stream().map(p -> (Map<?, ?>) p).anyMatch(p -> "X-Act-As".equals(p.get("name"))
+                                && p.get("description").toString().contains("403 DELEGATE_DENIED")), key);
                         var names = params.stream().map(p -> (Map<?, ?>) p).filter(p -> "query".equals(p.get("in")))
                                 .map(p -> p.get("name")).toList();
                         assertTrue(Collections.disjoint(names, Set.of("headerFilters", "headerSort")), key);
@@ -97,6 +102,9 @@ class OpenCatalogTest {
                 }
             }
             assertEquals(routes.catalog().size(),unique.size());
+            verifyBusinessCoverage(mvc, routes);
+            verifyExternalRecords(routes, docs);
+            verifySourceAndWebhook(routes, docs);
             // 普通表头使用 Spring 索引参数，不能把筛选组当作任意 JSON 参数传给接口。
             for (String page : List.of("mps/order", "sales/order", "stock/transfer", "sample/quote",
                     "notice/fabric", "cooperation/material", "cooperation/outside", "order/material-plan",
@@ -173,6 +181,139 @@ class OpenCatalogTest {
     }
 
     /**
+     * 从真实的管理端请求反查开放接口，避免只验证已登记的操作。
+     * 执行流程：按请求方法和路径收集实际映射 -> 排除已审定的内部操作 -> 核验同一处理方法和对应的授权键。
+     * @param mvc 真实 MVC 映射
+     * @param routes 开放业务目录
+     */
+    private void verifyBusinessCoverage(RequestMappingHandlerMapping mvc, OpenRoutes routes) {
+        // 公司级策略、页面历史、按钮选行及后台资源目录不提供外部授权。
+        var internal = Set.of("GET /admin/automation", "PUT /admin/automation",
+                "GET /admin/pageFields/{kind}/{id}/history", "GET /admin/pageFields/{kind}/webhook-sections",
+                "GET /admin/pageFields/{kind}/{id}/webhook-rows", "GET /admin/external-record/modules");
+        var handlers = new HashMap<String, java.lang.reflect.Method>();
+        mvc.getHandlerMethods().forEach((mapping, handler) -> {
+            // 动态模板也要单独核验对应的外部 MVC 映射，不能只按控制器类名核对。
+            for (var verb : mapping.getMethodsCondition().getMethods()) {
+                for (var path : mapping.getPatternValues()) {
+                    String key = verb.name() + " " + path;
+                    assertNull(handlers.put(key, handler.getMethod()), key);
+                }
+            }
+        });
+        // 模板必须至少展开一项并且属于同一请求方法。固定路径必须精确一致。
+        var bindings = new HashMap<java.lang.reflect.Method, Set<String>>();
+        for (var route : routes.catalog()) {
+            var method = routes.binding(route.key()).handler().getMethod();
+            bindings.computeIfAbsent(method, ignored -> new HashSet<>()).add(route.key());
+        }
+        assertTrue(handlers.keySet().containsAll(internal));
+        handlers.forEach((key, method) -> {
+            if (!key.contains(" /admin/")) return;
+            String open = key.replace(" /admin/", " /openapi/");
+            if (internal.contains(key)) {
+                assertFalse(handlers.containsKey(open), key);
+                return;
+            }
+            assertEquals(method, handlers.get(open), key);
+            var keys = bindings.getOrDefault(method, Set.of());
+            if (open.matches(".*\\{(kind|transition|review|matchAction|action)(:.*)?}.*")) {
+                String verb = open.substring(0, open.indexOf(' ') + 1);
+                assertTrue(keys.stream().anyMatch(item -> item.startsWith(verb)), key);
+            } else {
+                assertTrue(keys.contains(open), key);
+            }
+        });
+    }
+
+    /**
+     * 执行流程：按所有页面资源逆向核对六个操作及其独立授权 -> 验证撤销与更正的来源版本。
+     * @param routes 实际开放目录
+     * @param docs 按授权键生成的契约
+     */
+    private void verifyExternalRecords(OpenRoutes routes, OpenSpecification docs) {
+        // 页面操作权限不能替代外部已办权限，恢复也不能借用撤销权。
+        var actions = Map.of("GET /page", "", "GET /{id}", "", "POST ", "add", "PUT ", "edit",
+                "PUT /withdrawal", "withdraw", "PUT /restoration", "restore");
+        var modules = ExternalRecordModule.values();
+        var names = new HashSet<String>();
+        for (var module : modules) {
+            assertTrue(names.add(module.name()), module.name());
+            assertFalse(module.queryPermissions().isEmpty(), module.name());
+            String root = " /openapi/external-record/" + module.name();
+            for (var entry : actions.entrySet()) {
+                String key = entry.getKey().replace(" ", root);
+                var grants = new HashSet<>(module.queryPermissions());
+                grants.add("system:externalRecord:query");
+                if (!entry.getValue().isEmpty()) grants.add("system:externalRecord:" + entry.getValue());
+                verifyGrants(routes, key, grants);
+                assertTrue(routes.binding(key).route().group().startsWith("外部已办记录·"), key);
+            }
+        }
+        // 验证通用页面和独立维护的非页面字段资源均可同步。
+        for (var page : PageModule.values()) assertTrue(names.contains(page.name()), page.name());
+        assertTrue(names.containsAll(List.of("partnerBank", "productCustomerPrice", "srmEvidence", "stockMovement")));
+        // 已办记录正文独立于原生单据的来源请求头。
+        String path = " /openapi/external-record/" + PageModule.values()[0].name();
+        for (String key : List.of("POST" + path, "PUT" + path, "PUT" + path + "/withdrawal", "PUT" + path + "/restoration")) {
+            var request = (Map<?, ?>) operation(docs, key).get("x-request-example");
+            assertFalse(((Map<?, ?>) request.get("headers")).containsKey("X-Source-Id"), key);
+            assertEquals("OA-2026-001", ((Map<?, ?>) request.get("body")).get("externalId"), key);
+            assertNotNull(((Map<?, ?>) request.get("body")).get("sourceVersion"), key);
+        }
+        // 回执禁止透传本地账户资料。请求示例与账户白名单保持一致。
+        for (var module : modules) {
+            if (!module.accountReceipt()) continue;
+            String key = "POST /openapi/external-record/" + module.name();
+            var request = (Map<?, ?>) operation(docs, key).get("x-request-example");
+            var body = (Map<?, ?>) request.get("body");
+            assertEquals(Set.of("externalId", "sourceVersion", "docNo", "title", "completedAt"), body.keySet(), key);
+            assertEquals(module.title(), body.get("title"), key);
+        }
+    }
+
+    /**
+     * 执行流程：验证来源绑定和版本更正 -> 核对原 POST 空正文回查 -> 排除非写入操作订阅。
+     * @param routes 已登记的业务路由
+     * @param docs 实际导出的接口契约
+     */
+    private void verifySourceAndWebhook(OpenRoutes routes, OpenSpecification docs) {
+        // 供应商承接需要来源头。原生档案仍可单独提交，不强制绑定。
+        for (String path : List.of("/openapi/partner/supplier/external", "/openapi/product/item")) {
+            String key = "POST " + path;
+            var create = operation(docs, key);
+            var update = operation(docs, "PUT " + path);
+            var lookup = (Map<?, ?>) ((Map<?, ?>) create.get("x-source-lookup-example")).get("request");
+            assertEquals(path, lookup.get("url"));
+            assertFalse(lookup.containsKey("body"));
+            assertFalse(((Map<?, ?>) lookup.get("headers")).containsKey("X-Source-Version"));
+            assertEquals("true", ((Map<?, ?>) lookup.get("headers")).get("X-Source-Lookup"));
+            assertFalse(update.containsKey("x-source-lookup-example"));
+            var parameters = (List<?>) update.get("parameters");
+            assertTrue(parameters.stream().map(p -> (Map<?, ?>) p).anyMatch(p -> "X-Source-Id".equals(p.get("name"))
+                    && Boolean.valueOf(path.endsWith("/external")).equals(p.get("required"))), key);
+            assertNotNull(create.get("x-webhook-example"), key);
+        }
+        // 共享单据 DTO 包含 Java record，不能因缺少传统 getId 而静默失去更正能力。
+        for (String key : List.of("POST /openapi/accounting/book", "PUT /openapi/accounting/book",
+                "POST /openapi/accounting/template", "PUT /openapi/accounting/template",
+                "POST /openapi/accounting/voucher/external", "PUT /openapi/accounting/voucher",
+                "POST /openapi/finance/prepayment/matches", "PUT /openapi/finance/prepayment/matches",
+                "POST /openapi/pieces/stock/cutIn", "PUT /openapi/pieces/stock",
+                "POST /openapi/stock/incoming/direct-receipts", "PUT /openapi/stock/incoming",
+                "POST /openapi/order/production-order/mps", "PUT /openapi/order/production-order")) {
+            assertTrue(OpenSourceAspect.supports(routes.binding(key).handler(), key), key);
+            assertTrue(operation(docs, key).get("parameters").toString().contains("X-Source-Version"), key);
+        }
+        // 查询、上传暂存文件均不能当成正式业务写入。
+        for (String key : List.of("GET /openapi/srm/bid/page", "POST /openapi/srm/bid/proofs")) {
+            var operation = operation(docs, key);
+            assertFalse(operation.containsKey("x-source-lookup-example"), key);
+            assertFalse(operation.containsKey("x-webhook-example"), key);
+        }
+    }
+
+    /**
      * 执行流程：从供应商业务和账户原文映射反查目录 -> 核验代办限制、示例和权限 ->
      * 确认动态列仅供读取定义，并验证选商、改分、定标及明文分别授权。
      * @param mvc 当前控制器实际注册的请求映射
@@ -213,8 +354,10 @@ class OpenCatalogTest {
         // 实际目录只包含业务入口、获准元数据和三个账户原文操作。
         var actual = new HashSet<String>();
         for (var route : routes.catalog()) {
-            // 使用已登记的权限识别代办名单受限接口，防止旧模块意外改变策略。
-            if (!route.requiresListedDelegate()) continue;
+            // 仅统计供方模块、页面扩展和账户原文。外部已办独立授权，即使复用供方查询权也不计入此处。
+            String path = route.key().split(" ", 2)[1];
+            if (!path.startsWith("/openapi/srm/") && !path.startsWith("/openapi/pageFields/srm")
+                    && !(path.startsWith("/openapi/partner/") && path.endsWith("/plaintext"))) continue;
             // 授权为空时必须拒绝，文档须包含拒绝代办的说明。
             actual.add(route.key());
             assertFalse(route.allowed(List.of()), route.key());
@@ -239,6 +382,18 @@ class OpenCatalogTest {
         // 定标和换标具有独立的应用键和业务权限。
         verifyGrants(routes, "POST /openapi/srm/bid/award", Set.of("srm:bid:query", "srm:bid:award"));
         verifyGrants(routes, "POST /openapi/srm/bid/change", Set.of("srm:bid:query", "srm:bid:change"));
+        // 图稿与凭证分别授权，上传响应不向外部应用提供文件键或存储位置。
+        verifyGrants(routes, "POST /openapi/srm/bid/artworks", Set.of("srm:bid:query", "srm:bid:add", "support:file:upload"));
+        verifyGrants(routes, "POST /openapi/srm/bid/proofs", Set.of("srm:bid:query", "srm:bid:quote", "support:file:upload"));
+        verifyGrants(routes, "GET /openapi/srm/bid/{id}/files/{fileId}", Set.of("srm:bid:query"));
+        verifyGrants(routes, "DELETE /openapi/srm/bid/files/{fileId}", Set.of("srm:bid:query", "support:file:upload"));
+        for (String key : List.of("POST /openapi/srm/bid/artworks", "POST /openapi/srm/bid/proofs")) {
+            var upload = operation(docs, key);
+            var request = (Map<?, ?>) upload.get("x-request-example");
+            var response = (Map<?, ?>) upload.get("x-response-example");
+            assertEquals("multipart/form-data", request.get("contentType"), key);
+            assertEquals(Set.of("id", "fileName", "fileType", "fileSize"), ((Map<?, ?>) response.get("data")).keySet(), key);
+        }
         // 对照领域流程核实实际发布的文字、请求与响应示例，不只检查 Java 模型存在。
         verifySupplierFlows(docs);
         // 主档与变更申请的原文查询各自要求来源操作和敏感查看许可。

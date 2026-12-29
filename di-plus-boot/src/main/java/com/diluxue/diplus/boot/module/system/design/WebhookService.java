@@ -9,12 +9,20 @@ import com.diluxue.diplus.base.module.support.audit.security.*;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
 import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemService;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
+import com.diluxue.diplus.boot.module.system.openapi.OpenRoutes;
+import com.diluxue.diplus.boot.module.system.openapi.WebhookOperations;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+import java.time.Instant;
 import java.util.*;
 import static com.diluxue.diplus.boot.module.system.design.PageDesignService.*;
+import static com.diluxue.diplus.boot.module.system.openapi.WebhookOperations.operation;
 
 /** 内部配置按角色独立管理；按钮只引用配置 ID，发送时重新从业务服务取得数据。 */
 @Service
@@ -27,6 +35,8 @@ public class WebhookService {
     @org.springframework.beans.factory.annotation.Autowired
     @org.springframework.context.annotation.Lazy
     private WebhookSources business;
+    @Autowired
+    private WebhookOperations operations;
     private final WebhookDao dao;
     private final WebhookTransport transport;
     private final WebhookPayload payload;
@@ -45,10 +55,22 @@ public class WebhookService {
     public record Input(int version,String resource,String category,String name,
             @AuditField(policy=AuditFieldPolicy.IGNORE) String address,
             @AuditField(policy=AuditFieldPolicy.IGNORE) List<Header> headers,
-            @AuditField(policy=AuditFieldPolicy.IGNORE) List<WebhookPayload.Node> mapping) {}
-    record Secret(String address,Map<String,String> headers,List<WebhookPayload.Node> mapping) {}
+            @AuditField(policy=AuditFieldPolicy.IGNORE) List<WebhookPayload.Node> mapping,
+            @AuditField(policy=AuditFieldPolicy.IGNORE) Boolean allowOpen) {}
+    /** 旧密封配置没有操作键和外部来源，读取后自然保持关闭。 */
+    record Secret(String address,Map<String,String> headers,List<WebhookPayload.Node> mapping,
+                  String operation,boolean allowOpen) {
+        /** 原页面密封契约没有动作和开放来源授权。 */
+        Secret(String address, Map<String,String> headers, List<WebhookPayload.Node> mapping) {
+            this(address, headers, mapping, null, false);
+        }
+    }
     public record View(String id,String resource,String category,String name,boolean disabled,int version,
-                       String origin,List<String> headers,List<WebhookPayload.Node> mapping) {}
+                       String origin,List<String> headers,List<WebhookPayload.Node> mapping,Boolean allowOpen) {}
+    /** 配置页按业务分组展示动作，资源码仅用于引用，不代表权限。 */
+    public record Subscription(String resource, String key, String group, String title, boolean bind) {}
+    /** 独立订阅固定载荷，绝不附加操作者、请求头、输入或业务内容。 */
+    record Notice(String requestId, String operation, String occurredAt, List<String> ids) {}
     public record Options(List<View> items,List<WebhookPayload.Source> sources,List<String> view,List<String> add,List<String> edit) {}
     public record Run(String button,int revision,List<Long> ids,WebhookPayload.Selection selection) {}
     public record Status(int version,boolean disabled) {}
@@ -66,19 +88,52 @@ public class WebhookService {
     private boolean view(String key){return access.canView("systemWebhook","ext_"+key);}
     private boolean write(String key,boolean add){return view(key) && access.canEdit("systemWebhook","ext_"+key+(add?"_new":""));}
     private static void resource(String key){require(key!=null && allowed(key,"query") && !PageModule.valueOf(key).extensionOnly());}
+    /**
+     * 管理入口只识别正式业务操作或已有页面资源，独立订阅不参与页面按钮绑定。
+     * @param key 配置所属资源
+     * @return 当前用户能否查看，失效路由拒绝访问
+     */
+    private boolean visible(String key) {
+        // 操作资源按原路由的权限交集检查，页面沿用原有查询规则。
+        if (!operation(key)) return key != null && allowed(key,"query") && !PageModule.valueOf(key).extensionOnly();
+        var route = operations.catalog().get(key);
+        return route != null && WebhookOperations.permitted(route);
+    }
+
+    /**
+     * 仅返回有操作权限的业务目录和绑定权，不能通过目录接口读取密封配置。
+     * @param configured 是否仅列出已保存的订阅
+     * @return 按正式开放目录排序的已授权项，无查询权限时拒绝
+     */
+    public List<Subscription> operations(boolean configured) {
+        // 仅列表初始化时加载已保存的资源码，不解密任何配置。
+        permit("query");
+        var existing = new HashSet<String>();
+        if (configured) dao.list(null).forEach(item -> existing.add(item.resource()));
+        // 绑定能力按当前会话计算，后续保存及启用时重新检查。
+        boolean bind = granted("system:webhook:bind") && view("mapping");
+        var result = new ArrayList<Subscription>();
+        operations.catalog().forEach((resource, route) -> {
+            if ((!configured || existing.contains(resource)) && WebhookOperations.permitted(route)) {
+                result.add(new Subscription(resource,route.key(),route.group(),route.title(),bind));
+            }
+        });
+        return result;
+    }
     private WebhookDao.Config read(long id){
         var config=dao.get(id);
         check(config!=null,"配置不可用");
-        resource(config.resource());
+        require(visible(config.resource()));
         return config;
     }
 
     /** 分类与列表共用同一可见集合，不向普通调用者泄露地址及头部。 */
     public Options list(String resource){
         permit("query");
-        if(resource!=null)resource(resource);
-        var items=dao.list(resource).stream().filter(c->allowed(c.resource(),"query")).map(c->model(c,null)).toList();
-        var sources=resource!=null && view("mapping")?List.copyOf(payload.catalog(resource,design.schema(resource)).values()):List.<WebhookPayload.Source>of();
+        // 独立动作没有业务字段目录，禁止借此读取来源详情。
+        if(resource!=null)require(visible(resource));
+        var items=dao.list(resource).stream().filter(c->visible(c.resource())).map(c->model(c,null)).toList();
+        var sources=resource!=null && !operation(resource) && view("mapping")?List.copyOf(payload.catalog(resource,design.schema(resource)).values()):List.<WebhookPayload.Source>of();
         return new Options(items,sources,FIELDS.keySet().stream().filter(this::view).toList(),
                 FIELDS.keySet().stream().filter(k->write(k,true)).toList(),FIELDS.keySet().stream().filter(k->write(k,false)).toList());
     }
@@ -94,7 +149,8 @@ public class WebhookService {
         return new View(c.id().toString(),c.resource(),view("category")?c.category():null,view("name")?c.name():null,
                 c.disabled(),c.version(),detail!=null && view("address")?"https://"+java.net.URI.create(detail.address()).getRawAuthority():null,
                 detail!=null && view("headers")?List.copyOf(detail.headers().keySet()):null,
-                detail!=null && view("mapping")?detail.mapping():null);
+                detail!=null && view("mapping")?detail.mapping():null,
+                detail!=null && operation(c.resource()) && view("mapping")?detail.allowOpen():null);
     }
 
     private Secret secret(WebhookDao.Config config){
@@ -106,7 +162,10 @@ public class WebhookService {
     public String save(Long id,Input input){
         boolean add=id==null;
         permit("query");permit(add?"add":"update");
-        resource(input.resource());
+        // 独立订阅无需页面发布，保存本身就会改变绑定，新增及修改都需绑定权限。
+        require(visible(input.resource()));
+        var route = operation(input.resource()) ? operations.catalog().get(input.resource()) : null;
+        if (route != null) require(granted("system:webhook:bind") && view("mapping"));
         var previous=add?null:read(id);
         String resource=input.resource();
         check(add || previous.version()==input.version() && previous.resource().equals(resource),"配置已更新，请刷新后重试");
@@ -127,10 +186,18 @@ public class WebhookService {
         var mapping=input.mapping();
         if(mapping!=null || add)require(write("mapping",add) && view("mapping"));
         else mapping=old.mapping();
-        payload.validate(mapping,payload.catalog(resource,design.schema(resource)),"",0,new int[1]);
+        // 开放来源属于映射策略，按映射的新增、编辑字段权控制。页面投递仍须校验原字段映射。
+        if (input.allowOpen() != null) require(route != null && write("mapping", add));
+        boolean allowOpen = input.allowOpen() != null ? input.allowOpen() : old != null && old.allowOpen();
+        if (route != null) {
+            check(mapping != null && mapping.isEmpty(), "业务订阅仅允许固定通知内容");
+        } else {
+            payload.validate(mapping,payload.catalog(resource,design.schema(resource)),"",0,new int[1]);
+        }
         long key=add?ids.nextLongId():id;
         String sealed;
-        try{sealed=transport.seal("config:"+key,JSON.writeValueAsBytes(new Secret(address,headers,mapping)));}
+        // 操作键随目的地址密封，防止队列或配置被错误地跨业务引用。
+        try{sealed=transport.seal("config:"+key,JSON.writeValueAsBytes(new Secret(address,headers,mapping,route==null?null:route.key(),allowOpen)));}
         catch(Exception ex){throw new IllegalStateException("配置密封失败");}
         var next=new WebhookDao.Config(key,resource,category,name,sealed,false,input.version());
         RequestUtil.verifyCurrentSession();
@@ -165,7 +232,9 @@ public class WebhookService {
 
     public void status(long id,Status input){
         permit("query");permit("status");
-        read(id);
+        // 停用无需绑定权，重新生效等同于重新绑定。
+        var config = read(id);
+        if (!input.disabled() && operation(config.resource())) require(granted("system:webhook:bind") && view("mapping"));
         RequestUtil.verifyCurrentSession();
         check(dao.status(id,input.version(),input.disabled(),RequestUtil.getRequestUserId())==1,"版本冲突，请刷新");
     }
@@ -174,7 +243,7 @@ public class WebhookService {
         permit("logs");
         require(view("name") && view("category"));
         if(id!=null)read(id);
-        return dao.logs(id,resource).stream().filter(e->allowed(e.resource(),"query")).toList();
+        return dao.logs(id,resource).stream().filter(e->visible(e.resource())).toList();
     }
 
     /** 比较新旧快照 -> 逐个检查绑定和触发时机 -> 不允许跨资源绑定。 */
@@ -358,6 +427,9 @@ public class WebhookService {
     /** 原业务成功后通知 -> 仅处理当前已发布并且未隐藏的服务端动作。 */
     void afterSuccess(String resource,Publication page,String trigger,List<Long> records){
         if(!granted("system:webhook:send"))return;
+        // 既有自动页面联动也不得再次广播由本系统通知触发的开放回写。
+        if (RequestUtil.getOpenAccount() != null && RequestContextHolder.getRequestAttributes()
+                instanceof ServletRequestAttributes context && returned(context.getRequest())) return;
         boolean saving=Set.of("create","update","inspectionBatch","deliveryBatch","recheck",
                 "reservationBatch","allocationBatch","copyBatch").contains(trigger);
         var context=saving?saveContext(page):null;
@@ -455,15 +527,8 @@ public class WebhookService {
             for(var id:unique) rows.add(loaded(resource,id,paths));
             byte[] body=payload.render(secret.mapping(),rows,schema,run.selection(),requestId,action);
             design.requireMappedPeople(resource,schema,paths,unique,run.selection());
-            RequestUtil.verifyCurrentSession();
-            Long account=RequestUtil.getOpenAccount();
-            // 在两次原请求会话复核之间读取版本，避免撤权后误用新版本投递旧请求。
-            Integer appVersion = account == null ? null : dao.applicationVersion(account);
-            require(account == null || appVersion != null);
-            var snapshot=new Snapshot(account,account==null?null:redis.getOrInitLoginGeneration(account),
-                    redis.getOrInitLoginGeneration(RequestUtil.getRequestUserId()),appVersion,body);
-            RequestUtil.verifyCurrentSession();
-            envelope=transport.seal("event:"+event,JSON.writeValueAsBytes(snapshot));
+            // 与独立业务订阅共用相同的身份及加密边界。
+            envelope = envelope(event,body);
         }catch(Exception error){
             dao.enqueue(new WebhookDao.Event(event,requestId,target.id(),target.version(),resource,run.button(),unique.size(),
                     "REJECTED",null,transport.keyId(),run.revision(),RequestUtil.getRequestUserId()));
@@ -475,7 +540,113 @@ public class WebhookService {
         return requestId;
     }
 
-    /** 原子领取 -> 核对配置和页面未撤销 -> 一次投递后清除正文，超时状态不自动重试。 */
+    /**
+     * 在两次原请求会话复核之间读取版本，避免撤权后误用新版本投递旧请求。
+     * @param event 发件箱主键
+     * @param body 按授权裁剪后的正文
+     * @return 包含身份代次与正文的密文
+     * @throws Exception 授权或密封异常由调用者记为拒绝，不保存明文
+     */
+    private String envelope(long event, byte[] body) throws Exception {
+        // 复核应用版本和专用账号，以便队列投递前再次比对。
+        RequestUtil.verifyCurrentSession();
+        Long account = RequestUtil.getOpenAccount();
+        Integer appVersion = account == null ? null : dao.applicationVersion(account);
+        require(account == null || appVersion != null);
+        // 单独记录实际操作人员的权限代次，代办人也能单独撤权。
+        var snapshot = new Snapshot(account, account == null ? null : redis.getOrInitLoginGeneration(account),
+                redis.getOrInitLoginGeneration(RequestUtil.getRequestUserId()), appVersion, body);
+        RequestUtil.verifyCurrentSession();
+        return transport.seal("event:" + event, JSON.writeValueAsBytes(snapshot));
+    }
+
+    /**
+     * 识别显式来源标记及直接复用事件号的开放回写。
+     * @param request 已认证的开放请求
+     * @return 已经完成一次投递链路时为真，禁止二次广播
+     */
+    private boolean returned(HttpServletRequest request) {
+        // 回写可使用新的请求编号，但必须透传原通知来源标记。
+        if (request.getHeader("X-Webhook-Origin") != null) return true;
+        // 直接复用事件号的调用也要去重，非 UUID 编号不必访问队列表。
+        String requestId = request.getHeader("X-Request-Id");
+        return requestId != null && requestId.length() == 36 && dao.issued(requestId.toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * 在业务成功后分发独立订阅，按配置分别入队，发送失败不得回滚原单或阻断其他接收方。
+     * @param route 服务端已解析的写动作
+     * @param records 业务结果中的安全主键，无稳定标识时为空
+     * @param request 当前请求，仅检查来源和防回环标记
+     */
+    void operationSuccess(OpenRoutes.Route route, List<String> records, HttpServletRequest request) {
+        // 逐个动作复核权限。外部请求还需要唯一且明确的通知标记及原始接口的应用授权。
+        if (!granted("system:webhook:send") || !WebhookOperations.permitted(route)) return;
+        boolean open = RequestUtil.getOpenAccount() != null;
+        if (open && (!Collections.list(request.getHeaders("X-Webhook-Notify")).equals(List.of("1"))
+                || returned(request))) return;
+        // 无订阅不触发密钥读取、远程验证或配置解密。
+        String resource = WebhookOperations.resource(route.key());
+        var targets = dao.subscriptions(resource);
+        if (targets.isEmpty()) return;
+        // 每个接收方分配不同事件号，以同一动作时间标记成功时刻。
+        String occurredAt = Instant.now().toString();
+        for (var target : targets) {
+            try {
+                // 地址与配置不写入日志，不向其他订阅泄露失败接收方。
+                queue(target, route, new Notice(UUID.randomUUID().toString(), route.key(), occurredAt, records), open);
+            } catch (RuntimeException unavailable) {
+                log.warn("业务订阅入队失败，资源 {}", resource);
+            }
+        }
+    }
+
+    /**
+     * 配置与动作绑定必须一致。未开启外部来源直接跳过，核验失败仅记拒绝摘要。
+     * @param target 已启用的配置
+     * @param route 当前写操作
+     * @param notice 固定元数据
+     * @param open 是否经开放网关执行
+     */
+    private void queue(WebhookDao.Config target, OpenRoutes.Route route, Notice notice, boolean open) {
+        // 密封用途与主键绑定，未使用的编号不会形成事件记录。
+        long id = ids.nextLongId();
+        String encrypted = null;
+        try {
+            // 复核密封的操作键和应用路由，不能把一个模块的订阅指向另一模块。
+            var config = secret(target);
+            require(route.key().equals(config.operation()));
+            if (open && !config.allowOpen()) return;
+            RequestUtil.requireOpenRoute(route.key());
+            encrypted = envelope(id, JSON.writeValueAsBytes(notice));
+        } catch (Exception unavailable) {
+            // 失败摘要不含原始异常、记录标识和密钥信息。
+            log.warn("业务订阅核验失败，资源 {}", target.resource());
+        }
+        // 订阅不依赖页面版本，固定使用零。配置有任何变动仍按原版本条件取消。
+        dao.enqueue(new WebhookDao.Event(id, notice.requestId(), target.id(), target.version(), target.resource(),
+                "operation", notice.ids().size(), encrypted == null ? "REJECTED" : "PENDING", encrypted,
+                transport.keyId(), 0, RequestUtil.getRequestUserId()));
+    }
+
+    /**
+     * 领取后再次确认通知来源。页面检查发布版本，独立订阅检查当前路由及密封的来源策略。
+     * @param event 已原子领取的事件
+     * @param secret 当前版本的密封配置
+     * @param snapshot 事件身份和密封正文
+     * @return 来源和订阅均未失效时允许继续认证
+     */
+    private boolean current(WebhookDao.Event event, Secret secret, Snapshot snapshot) {
+        // 页面沿用已有发布版本检查，禁止独立操作配置混入。
+        if (!operation(event.resource())) return secret.operation() == null
+                && decode(layouts.current(event.resource())).revision() == event.revision();
+        // 下架、改名导致操作键变化或者撤销外部来源，都不再投递。
+        var route = operations.catalog().get(event.resource());
+        return event.revision() == 0 && route != null && route.key().equals(secret.operation())
+                && (snapshot.account() == null || secret.allowOpen());
+    }
+
+    /** 原子领取 -> 核对配置和业务来源未撤销 -> 一次投递后清除正文，超时状态不自动重试。 */
     @Scheduled(fixedDelay=4000,initialDelay=12000)
     public void dispatch(){
         dao.expire();
@@ -486,11 +657,11 @@ public class WebhookService {
                 var event=dao.event(id);
                 if(event==null)continue;
                 var config=dao.get(event.hookId());
-                if(config!=null && !config.disabled() && config.version()==event.hookVersion() && decode(layouts.current(event.resource())).revision()==event.revision()){
+                if(config!=null && !config.disabled() && config.version()==event.hookVersion() && config.resource().equals(event.resource())){
                     var secret=secret(config);
                     var snapshot=JSON.readValue(transport.open("event:"+id,event.envelope()),Snapshot.class);
                     // 管理端只校验原操作者。开放请求还须复核应用账号和授权版本，旧消息缺少版本时取消。
-                    if(snapshot.actorGeneration().equals(redis.getOrInitLoginGeneration(event.actor())) &&
+                    if(current(event,secret,snapshot) && snapshot.actorGeneration().equals(redis.getOrInitLoginGeneration(event.actor())) &&
                             (snapshot.account()==null || snapshot.appVersion()!=null
                                     && snapshot.accountGeneration().equals(redis.getOrInitLoginGeneration(snapshot.account()))
                                     && snapshot.appVersion().equals(dao.applicationVersion(snapshot.account())))){

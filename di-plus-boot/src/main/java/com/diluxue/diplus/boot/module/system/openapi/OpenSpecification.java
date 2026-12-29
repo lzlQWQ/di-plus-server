@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.module.support.config.ConfigService;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.service.WarehouseUsage;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.CooperationExcelVO;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
+import com.diluxue.diplus.boot.module.business.externalrecord.service.ExternalRecordModule;
 import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceExcelVO;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.business.notice.domain.vo.NoticeExcelVO;
@@ -113,6 +114,8 @@ public class OpenSpecification {
         private final StockKind stock;
         private final StockReportKind report;
         private final SupplyKind kind;
+        /** 外部已办资源独立于原生页面字段，账户回执还限定标题及说明。 */
+        private final ExternalRecordModule externalRecord;
         private final Map<String,JsonNode> models = new TreeMap<>();
         private final List<Map<String,Object>> parameters = new ArrayList<>();
         private final Map<String,Object> op = new LinkedHashMap<>();
@@ -128,6 +131,7 @@ public class OpenSpecification {
             String[] key = binding.route().key().split(" ",2);
             verb = key[0];
             path = key[1];
+            externalRecord = path.startsWith("/openapi/external-record/") ? OpenRoutes.externalModule(path.split("/")[3]) : null;
             url = path;
             // 同一业务前缀中还存在独立控制器。仅使用统一单据处理器时才套用其枚举和扁平模型。
             Class<?> handler = binding.handler().getBeanType();
@@ -183,10 +187,28 @@ public class OpenSpecification {
             op.put("description",("GET".equals(verb) ? "允许只读或读写应用。" : "仅允许读写应用。")
                     + "需单独授权该接口，账号仍受字段及记录范围限制。"
                     + "业务权限为 " + String.join(route.any() ? " 或 " : " 和 ",route.permissions()));
-            // 同一业务的提交、审批和动态字段使用独立授权，按入口补充状态、数据来源和代办要求。
-            if (route.requiresListedDelegate()) {
-                op.put("description", op.get("description") + "。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。"
-                        + supplierNotes());
+            // 所有入口一致核验代办人。供应商业务说明仅适用于供方操作及账户原文查询。
+            op.put("description", op.get("description") + "。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。");
+            if (path.startsWith("/openapi/srm/") || path.startsWith("/openapi/pageFields/srm")
+                    || path.startsWith("/openapi/partner/") && path.endsWith("/plaintext")) {
+                op.put("description", op.get("description") + supplierNotes());
+            }
+            // 外部已办不替代本地业务单，单独说明其来源、状态和关联规则。
+            if (externalRecord != null) {
+                op.put("description", op.get("description") + "独立保存外部已办记录，不生成本地审批、库存、资金或其他业务单据。"
+                        + "写入使用正文中的 externalId 和递增 sourceVersion，同版本同内容同操作返回原记录，旧版本或同版冲突拒绝。"
+                        + "更正须传单号、标题和办结时间。"
+                        + (externalRecord.accountReceipt() ? "仅登记办结回执，标题固定为「" + externalRecord.title()
+                        + "」。externalId 和 docNo 须以英文字母开头，仅含英文字母、数字及连字符，数字合计各不超过八个。"
+                        + "禁止提交账户资料、关联号或明细。撤销原因固定为「来源撤销」，恢复原因固定为「来源恢复」。"
+                        : "referenceNo 和 referenceLineNo 用于对照。referenceNo 与 lines 省略则保留，分别用空字符串与空数组清空。"
+                        + "lines 最多 100 行，quantity 为十进制字符串。"));
+            }
+            if (path.equals("/openapi/partner/supplier/external")) {
+                op.put("description", op.get("description") + "承接外部准入结果。externalMode 为 DISPLAY（展示）、MATERIAL（物料）、"
+                        + "PURCHASE（采购）、SUSPENDED（暂停）或 REVOKED（撤销）。MATERIAL、PURCHASE 分别要求启用和供方准入两项权限，"
+                        + "PURCHASE 另验审核权。仅这两种状态可传 categoryIds、primaryCategoryId 和 ownerId 初始化首批供货组合。"
+                        + "其余状态要求停用权。更正前读取最新档案版本和扩展版本，改名另验改名权，选填文本省略保留、空串清除。");
             }
             // 同一 DTO 在不同动作下有不同的必填条件和来源授权。
             String usage = actionNotes(route.key());
@@ -754,12 +776,16 @@ public class OpenSpecification {
             op.put("parameters",parameters);
             parameters.add(Map.of("in","header","name","X-Request-Id","required",true,"description","每次调用生成新值，应用内唯一",
                     "schema",Map.of("type","string","pattern","^[A-Za-z0-9._-]{1,64}$"),"example","demo-0001"));
-            // 代办身份不在名单时的处理方式与当前操作的网关判定保持一致。
+            // 显式指定代办账号必须先授权，未传时使用应用专属账号。
             parameters.add(Map.of("in","header","name","X-Act-As","required",false,"description",
-                    route.requiresListedDelegate() ? "代办用户主键，名单外返回 403 DELEGATE_DENIED" : "代办用户主键，名单外按应用执行",
+                    "代办用户主键，名单外返回 403 DELEGATE_DENIED",
                     "schema",Map.of("type","string")));
             request.put("method",verb);
-            request.put("headers",Map.of("X-App-Id","<APP_ID>","X-App-Key","<APP_KEY>","X-Request-Id","<UNIQUE_REQUEST_ID>"));
+            // 仅对网关实际允许的操作提供来源绑定、回查与订阅示例。
+            var headers = new LinkedHashMap<>(Map.of("X-App-Id","<APP_ID>","X-App-Key","<APP_KEY>","X-Request-Id","<UNIQUE_REQUEST_ID>"));
+            request.put("headers", headers);
+            if (OpenSourceAspect.supports(binding.handler(), route.key())) sourceHeaders(headers);
+            if (WebhookOperations.subscribable(route, binding.handler())) webhookHeaders();
             for (Parameter p : method.getParameters()) bind(p);
             if (examples.get("query") instanceof Map<?, ?> values) {
                 // 分页大小须来自当前公司的分页设置，不能由脱敏示例覆盖。
@@ -776,6 +802,71 @@ public class OpenSpecification {
                     "components",Map.of("schemas",models,"securitySchemes",Map.of(
                             "AppId",header("X-App-Id"),"AppKey",header("X-App-Key"))),
                     "security",List.of(Map.of("AppId",List.of(),"AppKey",List.of())));
+        }
+
+        /**
+         * 按网关实际支持的请求标注来源绑定及回查方式。
+         * 执行流程：确认是否强制绑定 -> 区分写入和回查 -> 生成请求头与独立的回查样例。
+         * @param headers 本次写入请求示例中的请求头
+         */
+        private void sourceHeaders(Map<String, String> headers) {
+            // 外部供方同步不能省略来源。回查复用新建路由，不提交业务正文。
+            boolean required = OpenSourceAspect.required(binding.route().key());
+            boolean create = "POST".equals(verb);
+            int limit = required ? 100 : 128;
+            String id = "OA-2026-001";
+            parameters.add(Map.of("in", "header", "name", "X-Source-Id", "required", required, "example", id,
+                    "description", "来源记录唯一标识。更正和回查使用首次绑定的原值",
+                    "schema", Map.of("type", "string", "pattern", "^[A-Za-z0-9._:-]{1," + limit + "}$")));
+            parameters.add(Map.of("in", "header", "name", "X-Source-Version", "required", required && !create,
+                    "description", "按来源写入时必填，回查时省略", "example", create ? "1" : "2",
+                    "schema", Map.of("type", "string", "pattern", "^[1-9][0-9]{0,18}$")));
+            // 两个来源头在写入时必须成对出现，避免文档生成器误用为乐观锁版本。
+            headers.put("X-Source-Id", id);
+            headers.put("X-Source-Version", create ? "1" : "2");
+            op.put("description", op.get("description") + (required ? "写入必须" : "绑定来源时须")
+                    + "同时传 X-Source-Id 和 X-Source-Version（递增正整数），正文不超过 4 MiB。"
+                    + "限同应用、账号、执行人和已绑定的业务记录。最新版本同方法同原文重试仍须使用新的 X-Request-Id，"
+                    + "命中重放时返回 X-Source-Replayed: true。旧版本、内容冲突或更正目标不符返回 409 SOURCE_CONFLICT。"
+                    + "回查须使用首次创建时的 POST 路径，更正另验修改权、原单状态和本地主键及版本。");
+            // 这些独立创建入口在更正时复用原业务单据，来源回查不能改用原生单头的 POST。
+            String updatePath = switch (path) {
+                case "/openapi/order/production-order/mps" -> "/openapi/order/production-order";
+                case "/openapi/stock/incoming/direct-receipts" -> "/openapi/stock/incoming";
+                case "/openapi/accounting/voucher/external" -> "/openapi/accounting/voucher";
+                default -> path.startsWith("/openapi/pieces/stock/") ? "/openapi/pieces/stock" : null;
+            };
+            if (create && updatePath != null) op.put("description", op.get("description") + "可修改时使用 PUT " + updatePath + "。");
+            if (!create) return;
+            // 回查与创建使用相同的权限，但不能携带正文或来源版本。
+            parameters.add(Map.of("in", "header", "name", "X-Source-Lookup", "required", false, "example", "true",
+                    "description", "仅按来源回查时传 true，省略正文和 X-Source-Version",
+                    "schema", Map.of("type", "string", "enum", List.of("true"))));
+            var lookup = new LinkedHashMap<>(headers);
+            lookup.remove("X-Source-Version");
+            lookup.put("X-Source-Lookup", "true");
+            op.put("x-source-lookup-example", Map.of("request", Map.of("method", verb, "url", path, "headers", lookup),
+                    "response", Map.of("ok", true, "code", 0, "data", Map.of("id", "10001", "version", "2"))));
+            op.put("description", op.get("description") + "创建时必须提交正文。仅回查时传 X-Source-Id 和 X-Source-Lookup: true，"
+                    + "不传正文或来源版本。返回本地主键和最新来源版本，无匹配返回 404 SOURCE_NOT_FOUND。");
+        }
+
+        /**
+         * 执行流程：展示显式触发条件 -> 区分主动写入和回写 -> 提供只含元数据的回调样例。
+         */
+        private void webhookHeaders() {
+            // 默认示例不主动要求外发，接收方回写时标注原始事件。
+            parameters.add(Map.of("in", "header", "name", "X-Webhook-Notify", "required", false,
+                    "description", "已订阅的业务操作需要通知时传 1，回写时省略",
+                    "schema", Map.of("type", "string", "enum", List.of("1"))));
+            parameters.add(Map.of("in", "header", "name", "X-Webhook-Origin", "required", false,
+                    "description", "接收方回写时传原通知的 requestId，避免重复触发",
+                    "schema", Map.of("type", "string")));
+            op.put("description", op.get("description") + "需在 Webhook 中订阅本操作并允许开放调用，"
+                    + "另授 system:webhook:send，显式传 X-Webhook-Notify: 1 才可入队。接收方按独立授权回查，"
+                    + "ids 可能为空。回写时不传 Notify，使用 X-Webhook-Origin 传原事件 requestId。");
+            op.put("x-webhook-example", Map.of("requestId", "demo-event-01", "operation", binding.route().key(),
+                    "occurredAt", "2026-12-30T00:00:00Z", "ids", List.of("10001")));
         }
 
         private Object header(String name) {
@@ -848,7 +939,7 @@ public class OpenSpecification {
                 properties.putObject("lotId").put("type", "string").put("pattern", "^[1-9][0-9]{0,18}$");
             }
             // 这些单笔操作返回 Long。LongJsonSerializer 只把超过安全整数范围的值转成字符串。
-            if (name.equals("ResponseDTOLong") && (path.startsWith("/openapi/attendance/")
+            if (name.equals("ResponseDTOLong") && (path.startsWith("/openapi/attendance/") || path.equals("/openapi/partner/supplier/external")
                     || path.startsWith("/openapi/performance/account") || path.startsWith("/openapi/pieces/stock/")
                     || path.equals("/openapi/quality/criterion"))) {
                 var data = properties.putObject("data").put("description", "主键在安全整数范围内返回数字，超出时返回十进制字符串");
@@ -865,6 +956,31 @@ public class OpenSpecification {
                 // 订单共用 DTO，只在支持该来源或审批条件的业务入口公开相应字段。
                 JsonNode model = Json.mapper().valueToTree(s);
                 if (model.path("properties") instanceof ObjectNode properties) {
+                    // 上传结果只包含允许对外传递的四个展示字段，不提供存储位置或签名链接。
+                    if (name.equals("FileVO") && (path.equals("/openapi/srm/bid/artworks") || path.equals("/openapi/srm/bid/proofs"))) {
+                        properties.retain("id", "fileName", "fileType", "fileSize");
+                        properties.putObject("id").put("type", "string");
+                    }
+                    // 来源版本按十进制文本收发，避免外部系统丢失大整数精度。
+                    if (externalRecord != null && properties.has("sourceVersion")) {
+                        properties.putObject("sourceVersion").put("type", "string").put("pattern", "^[1-9][0-9]{0,18}$");
+                        if (name.equals("ExternalRecordVO")) properties.putObject("id").put("type", "string");
+                        // 账户回执只允许固定标题和固定理由，不提供任意文本或行的写入位置。
+                        if (externalRecord.accountReceipt()) {
+                            properties.remove(List.of("referenceNo", "lines"));
+                            if (properties.path("title") instanceof ObjectNode title) title.putArray("enum").add(externalRecord.title());
+                            if (!"GET".equals(verb) && properties.path("reason") instanceof ObjectNode reason) {
+                                reason.putArray("enum").add(path.endsWith("/withdrawal") ? "来源撤销" : "来源恢复");
+                            }
+                        }
+                    }
+                    if (path.equals("/openapi/partner/supplier/external") && name.startsWith("PartnerSupplierExternal")) {
+                        // ID 以字符串传输，审核与扩展版本保留整数。
+                        for (String id : List.of("id", "primaryCategoryId", "ownerId")) {
+                            if (properties.has(id)) properties.putObject(id).put("type", "string");
+                        }
+                        if (properties.path("categoryIds") instanceof ObjectNode categories) categories.putObject("items").put("type", "string");
+                    }
                     // 投标结算按十进制字符串提交，服务端按合同单价和保证金各自的小数位校验。
                     if (path.equals("/openapi/project/bid/contract") && name.equals("ContractLine")) {
                         properties.putObject("orderPrice").put("type", "string").put("description", "中标合同正单价，最多六位小数");
@@ -1032,7 +1148,8 @@ public class OpenSpecification {
             if (MultipartFile.class.isAssignableFrom(p.getType())) {
                 payload("multipart/form-data",Map.of("type","object","required",List.of(name),
                         "properties",Map.of(name,Map.of("type","string","format","binary"))),
-                        Map.of(name, evidence || path.equals("/openapi/finance/tradefee/attachments/uploads") ? "@receipt.png" : "@demo.xlsx"),true);
+                        examples.getOrDefault("body", Map.of(name, evidence || path.equals("/openapi/finance/tradefee/attachments/uploads")
+                                ? "@receipt.png" : "@demo.xlsx")),true);
                 return;
             }
             if (body != null && sampleKind == SampleKind.quote && path.endsWith("/batches")) {
@@ -2118,7 +2235,15 @@ public class OpenSpecification {
                 };
                 case "bid" -> "按需求行和报价轮次复核，操作传询价单最新版本。代录报价须在截止前。转采购价草稿另需 POST /openapi/material/pricing。"
                         + switch (path) {
-                    case "/openapi/srm/bid/quote" -> "金属件 price 为单价，quantity 为单套用量。绣花和压条 price 为整行报价，moldFee 传 0，allocated 传 false。税费和开模费单列。";
+                    case "/openapi/srm/bid/artworks" -> "另授 POST /openapi/srm/bid。用样品与分类上传绣花图稿，仅限小于 10 MiB 的 JPG、JPEG、PNG 或 WebP，"
+                            + "媒体类型须与扩展名一致。返回的 id 填入 EMBROIDERY 行的 artworkId。";
+                    case "/openapi/srm/bid/proofs" -> "另授 POST /openapi/srm/bid/quote。用询价与分派主键上传报价凭证，仅限小于 10 MiB 的 JPG、JPEG、PNG、WebP 或 PDF，"
+                            + "媒体类型须与扩展名一致。返回的 id 填入报价的 proofId。";
+                    case "/openapi/srm/bid/{id}/files/{fileId}" -> "另授 GET /openapi/srm/bid/{id}。仅下载当前可见且已绑定的文件。";
+                    case "/openapi/srm/bid/files/{fileId}" -> "仅回收本应用当前执行人上传且未绑定的文件，须保留相应业务权限。";
+                    case "/openapi/srm/bid" -> "绣花图稿使用 POST /openapi/srm/bid/artworks 上传，返回的 id 填入 lines[].artworkId。";
+                    case "/openapi/srm/bid/quote" -> "凭证使用 POST /openapi/srm/bid/proofs 上传，返回的 id 填入 proofId。"
+                            + "金属件 price 为单价，quantity 为单套用量。绣花和压条 price 为整行报价，moldFee 传 0，allocated 传 false。税费和开模费单列。";
                     case "/openapi/srm/bid/award" -> "按总价、开模费依次升序比较，均取两位小数。全部有效报价可比且选中排名第一的报价记录时首次定标直接归档。"
                             + "其他定标须填原因并提交开发中心指定审批人。";
                     case "/openapi/srm/bid/change", "/openapi/srm/bid/reopen" -> "换标、重报均由开发中心指定审批人审核，换标选最低价也要审批。";
@@ -2632,6 +2757,8 @@ public class OpenSpecification {
                     && values.containsKey(name)) example = values.get(name);
             // 账户示例路径分别绑定档案和子行，保证与示例响应中的两个主键一致。
             if (pathValue && name.equals("accountId") && path.endsWith("/plaintext")) example = "22";
+            // 与报价上传示例保持一致，不能用询价单号代替凭证主键。
+            if (pathValue && examples.get("path") instanceof Map<?, ?> values && values.containsKey(name)) example = values.get(name);
             // 与进出口费用详情的受控凭据主键保持一致。
             if (pathValue && name.equals("fileId") && path.startsWith("/openapi/finance/tradefee/attachments/")) example = "10008";
             if (path.startsWith("/openapi/product/image-search/")) {
@@ -2650,6 +2777,8 @@ public class OpenSpecification {
                     || (path.equals("/openapi/stock/report/events") && name.equals("lotId"))
                     || (path.equals("/openapi/order/production-order/sample-transfers") && name.equals("sampleOrderId"))
                     || (path.startsWith("/openapi/finance/tradefee/attachments/") && Set.of("fileId", "documentId").contains(name))
+                    || (path.startsWith("/openapi/srm/bid/") && Set.of("fileId", "id", "sampleId", "categoryId", "assignmentId").contains(name))
+                    || (path.startsWith("/openapi/external-record/") && name.equals("id"))
                     || (path.equals("/openapi/sales/order/{id}/piece-codes") && name.equals("id"))) {
                 // 业务主键的查询和路径参数按十进制字符串发送。
                 type = Json.mapper().valueToTree(Map.of("type", "string", "pattern", "^[1-9][0-9]{0,18}$"));
@@ -2678,7 +2807,9 @@ public class OpenSpecification {
 
         private void payload(String contentType,Object type,Object example,boolean required) {
             if (contentType.equals("application/json")) example = examples.getOrDefault("body", example);
-            op.put("requestBody",Map.of("required",required,"content",Map.of(contentType,Map.of("schema",type,"example",example))));
+            // 只有显式回查可省略 POST 正文。普通写入仍按 DTO 必填字段校验。
+            op.put("requestBody",Map.of("required",required && !op.containsKey("x-source-lookup-example"),
+                    "content",Map.of(contentType,Map.of("schema",type,"example",example))));
             request.put("contentType",contentType);
             request.put("body",example);
         }
@@ -3752,7 +3883,14 @@ public class OpenSpecification {
         private void response(Type result) {
             Map<String,Object> responses = new LinkedHashMap<>();
             // 申请附件按私有文件实际格式返回，不能作为通用 Excel 导出。
-            if (result == void.class && path.equals("/openapi/srm/relation/changes/{id}/attachment")) {
+            if (result == void.class && path.equals("/openapi/srm/bid/{id}/files/{fileId}")) {
+                // 图稿和凭证通过询价单授权读取，返回实际文件格式。
+                var attachment = Map.of("schema", Map.of("type", "string", "format", "binary"));
+                responses.put("200", Map.of("description", "询价图稿或报价凭证，按 Content-Disposition 保存",
+                        "content", Map.of("application/pdf", attachment, "image/png", attachment,
+                                "image/jpeg", attachment, "image/webp", attachment)));
+                op.put("x-response-example", "HTTP 200 · Content-Type: application/pdf · 二进制附件");
+            } else if (result == void.class && path.equals("/openapi/srm/relation/changes/{id}/attachment")) {
                 // 只按申请键读取已绑定文件，不向外公开存储地址。
                 var attachment = Map.of("schema", Map.of("type", "string", "format", "binary"));
                 responses.put("200", Map.of("description", "有权预览的申请附件，禁止缓存",
@@ -4293,17 +4431,43 @@ public class OpenSpecification {
                     response.put("msg", "启停须通过收款账户变更复核");
                 }
                 op.put("x-response-example",response);
+                // 来源回查复用新建路径，data 返回主键与来源版本。普通新建响应仍按实际 DTO 输出。
+                Object successful = type;
+                if (op.containsKey("x-source-lookup-example")) {
+                    var decimal = Map.of("type", "string", "pattern", "^[0-9]+$");
+                    var source = Map.of("type", "object", "required", List.of("id", "version"),
+                            "properties", Map.of("id", decimal, "version", decimal));
+                    var lookup = Map.of("type", "object", "required", List.of("ok", "code", "data"), "properties",
+                            Map.of("ok", Map.of("type", "boolean"), "code", Map.of("type", "integer"), "data", source));
+                    successful = Map.of("oneOf", List.of(type, lookup));
+                }
                 responses.put("200",Map.of("description",Boolean.TRUE.equals(op.get("deprecated"))
                         ? "原启停入口只返回业务错误，须改用收款账户变更。" : importing
                         ? "导入成功需同时满足 ok=true、code=0 和 data.status=SUCCESS。VALIDATION_FAILED 表示整批未保存，请修正后使用新请求号。"
                         : "业务成功需同时满足 ok=true、code=0。字段按实际权限返回。",
-                        "content",Map.of("application/json",Map.of("schema",type,"example",response))));
+                        "content",Map.of("application/json",Map.of("schema",successful,"example",response))));
             }
             Map.of("400","REQUEST_ID_REQUIRED","401","INVALID_APP","403","ENDPOINT_DENIED",
                     "409","DUPLICATE_REQUEST","429","RATE_LIMIT").forEach((status,msg) ->
                     responses.put(status,Map.of("description",msg,"content",Map.of("application/json",
                             Map.of("example",Map.of("ok",false,"code",Integer.parseInt(status),"msg",msg))))));
+            // 绑定来源的请求有额外体积限制，仅支持回查的入口返回来源未找到。
+            if (OpenSourceAspect.supports(binding.handler(), binding.route().key())) {
+                responses.put("413", sourceError(413, "SOURCE_TOO_LARGE"));
+                if (op.containsKey("x-source-lookup-example")) responses.put("404", sourceError(404, "SOURCE_NOT_FOUND"));
+            }
             op.put("responses",responses);
+        }
+
+        /**
+         * 执行流程：保留来源错误状态 -> 写入网关实际返回的拒绝示例。
+         * @param status HTTP 状态
+         * @param message 来源拒绝原因
+         * @return OpenAPI 错误响应定义
+         */
+        private Map<String, Object> sourceError(int status, String message) {
+            return Map.of("description", message, "content", Map.of("application/json",
+                    Map.of("example", Map.of("ok", false, "code", status, "msg", message))));
         }
 
         /**

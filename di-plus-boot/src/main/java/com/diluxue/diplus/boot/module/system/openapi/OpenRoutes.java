@@ -6,6 +6,8 @@ import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.Coop
 import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.CooperationRowController;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
 import com.diluxue.diplus.boot.module.business.design.controller.admin.PageRecordController;
+import com.diluxue.diplus.boot.module.business.externalrecord.controller.admin.ExternalRecordController;
+import com.diluxue.diplus.boot.module.business.externalrecord.service.ExternalRecordModule;
 import com.diluxue.diplus.boot.module.system.design.PrintPreviewService;
 import com.diluxue.diplus.boot.module.business.finance.controller.admin.FinanceController;
 import com.diluxue.diplus.boot.module.business.finance.controller.admin.FinanceExcelController;
@@ -73,17 +75,6 @@ public class OpenRoutes implements SmartInitializingSingleton {
     }
 
     public record Route(String key, String group, String title, List<String> permissions, boolean any) {
-        /**
-         * 供应商管理和新增的账户原文接口不能把代办请求降为专用账号执行。
-         * 执行流程：检查已登记的操作权限 -> 含供应商管理或账户明文权限时要求代办人员在名单内，其他操作保留原策略。
-         * @return 显式传入的代办身份是否必须获应用授权
-         */
-        boolean requiresListedDelegate() {
-            // 以已解析的权限判断，同时覆盖共用入口下各供应商管理动态字段资源。
-            return permissions.stream().anyMatch(permission -> permission.startsWith("srm:")
-                    || permission.equals("partner:accountChange:plaintext"));
-        }
-
         boolean allowed(List<String> granted) {
             return granted != null && !permissions.isEmpty() &&
                     (any ? permissions.stream().anyMatch(granted::contains) : granted.containsAll(permissions));
@@ -103,7 +94,13 @@ public class OpenRoutes implements SmartInitializingSingleton {
                     if (!original.startsWith("/admin/")) continue;
                     String path = "/openapi/" + original.substring("/admin/".length());
                     int before = all.size();
-                    if (method.getBeanType() == PageRecordController.class) {
+                    if (method.getBeanType() == ExternalRecordController.class) {
+                        // 无页面字段的档案和报表也可以单独登记外部已办，统一使用已办模块清单。
+                        for (var module : ExternalRecordModule.values()) {
+                            var route = describe(method, verb.name(), path, module.name(), "");
+                            if (route != null) all.put(route.key(), new Binding(route, method));
+                        }
+                    } else if (method.getBeanType() == PageRecordController.class) {
                         for (var module : PageModule.values()) {
                             Route r=describe(method,verb.name(),path,module.name(),"");
                             if (r!=null) all.put(r.key(),new Binding(r,method));
@@ -274,6 +271,10 @@ public class OpenRoutes implements SmartInitializingSingleton {
                     : List.of("stock:sale:transfer", "stock:sale:query", "stock:sale:add"));
             return new Route(key, StockKind.allocate.title, method.getMethodAnnotation(Operation.class).summary(),
                     List.copyOf(needed), false);
+        }
+        // 已办记录使用独立的授权键。不能由页面字段写入权推断，也不开放后台的模块枚举。
+        if (type == ExternalRecordController.class) {
+            return externalRecordRoute(key, kind, method);
         }
         if (type == PageRecordController.class) {
             var m=Stream.of(PageModule.values()).filter(v -> v.name().equals(kind)).findFirst().orElse(null);
@@ -592,6 +593,46 @@ public class OpenRoutes implements SmartInitializingSingleton {
         return new Route(key, group,
                 operation == null ? method.getMethod().getName() : operation.summary(),
                 List.of(grant.value()),grant.mode() == SaMode.OR);
+    }
+
+    /**
+     * 外部已办记录仅按已登记的页面资源和六项业务操作对外授权。
+     * 执行流程：核对路径和动作 -> 按页面解析查询权 -> 追加已办记录操作权限 -> 固化应用授权键。
+     * @param key MVC 方法及路径模板
+     * @param kind 页面资源名
+     * @param method 已办记录控制器的实际处理方法
+     * @return 对应业务模块内的独立授权项，未知资源或操作返回空
+     */
+    private Route externalRecordRoute(String key, String kind, HandlerMethod method) {
+        // 只允许本地显式登记的页面，不能把管理端保留路径当作页面。
+        var module = externalModule(kind);
+        if (module == null) return null;
+        // 读写均需模块和外部已办记录查询权限，撤销和恢复另行授权。
+        String action = switch (key) {
+            case "GET /openapi/external-record/{kind}/page", "GET /openapi/external-record/{kind}/{id}" -> "query";
+            case "POST /openapi/external-record/{kind}" -> "add";
+            case "PUT /openapi/external-record/{kind}" -> "edit";
+            case "PUT /openapi/external-record/{kind}/withdrawal" -> "withdraw";
+            case "PUT /openapi/external-record/{kind}/restoration" -> "restore";
+            default -> null;
+        };
+        if (action == null) return null;
+        // 保持与管理端的动作名称一致，页面标题区分同组的不同资源。
+        var permissions = new LinkedHashSet<>(module.queryPermissions());
+        permissions.add("system:externalRecord:query");
+        if (!"query".equals(action)) permissions.add("system:externalRecord:" + action);
+        return new Route(key.replace("{kind}", kind), "外部已办记录·" + module.group(),
+                module.title() + " · " + method.getMethodAnnotation(Operation.class).summary(), List.copyOf(permissions), false);
+    }
+
+    /**
+     * 开放授权、操作示例和字段模型共同使用同一份已办模块定义。
+     * 执行流程：按实际资源名精确匹配 -> 返回已登记的模块，未知资源不开放。
+     * @param kind 业务资源名
+     * @return 对应的已办资源或空
+     */
+    static ExternalRecordModule externalModule(String kind) {
+        return ExternalRecordModule.values().stream().filter(item -> item.name().equals(kind)).findFirst().orElse(null);
     }
 
     /**
@@ -1032,6 +1073,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
     private String category(String key) {
         String[] path = key.split("/");
         return switch (path[2]) {
+            case "external-record" -> "外部已办记录";
             case "pageFields" -> {
                 var module=PageModule.valueOf(path[3]);
                 String area=module.prefix.split(":")[0];

@@ -6,18 +6,34 @@ import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmi
 import com.diluxue.diplus.boot.module.system.design.WebhookService;
 import com.diluxue.diplus.boot.module.system.design.WebhookDao;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import java.util.List;
 
-/** 管理端配置入口；实际投递只允许从已发布的业务资源触发。 */
+/** 管理端配置入口。页面绑定和成功业务操作各自校验，均不接受即时指定的投递地址。 */
 @RestController
+@Tag(name="Webhook 管理")
 @RequestMapping("/admin/system/webhooks")
 @RequiredArgsConstructor
 @OperateLog(recordResponseData=false)
 public class WebhookController {
     private final WebhookService service;
+
+    /**
+     * 从正式业务目录筛选可订阅动作，列表初始化仅取已配置部分。
+     * @param configured 是否只返回已有订阅
+     * @return 当前账号的动作目录和绑定能力，权限不足时由服务拒绝
+     */
+    @GetMapping("/operations")
+    @SaCheckPermission(value="system:webhook:query",type="admin")
+    @Operation(summary="查询 Webhook 业务写入订阅目录")
+    public ResponseDTO<List<WebhookService.Subscription>> queryOperations(
+            @RequestParam(defaultValue="false") boolean configured) {
+        // 沿用配置查询权限及统一响应。
+        return ResponseDTO.ok(service.operations(configured));
+    }
 
     @GetMapping
     @SaCheckPermission(value="system:webhook:query",type="admin")
