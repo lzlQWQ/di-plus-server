@@ -146,6 +146,24 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     BID_PROJECT(DataChangeLogBusinessTypeEnum.BID_PROJECT_VALUE, "招投标项目", true),
     BASIC_AGREEMENT(DataChangeLogBusinessTypeEnum.BASIC_AGREEMENT_VALUE, "往来框架协议", true),
     PARTNER_ACCOUNT_CHANGE(DataChangeLogBusinessTypeEnum.PARTNER_ACCOUNT_CHANGE_VALUE, "收款账户变更", true),
+    /** 供货分类变更仅由授权业务入口读取。 */
+    SRM_DIRECTORY(DataChangeLogBusinessTypeEnum.SRM_DIRECTORY_VALUE, "供货分类", true),
+    /** 供应商准入及变更变更仅由授权业务入口读取。 */
+    SRM_PROFILE(DataChangeLogBusinessTypeEnum.SRM_PROFILE_VALUE, "供应商准入及变更", true),
+    /** 供货组合变更仅由授权业务入口读取。 */
+    SRM_RELATION(DataChangeLogBusinessTypeEnum.SRM_RELATION_VALUE, "供货组合", true),
+    /** 供货组合变更变更仅由授权业务入口读取。 */
+    SRM_RELATION_CHANGE(DataChangeLogBusinessTypeEnum.SRM_RELATION_CHANGE_VALUE, "供货组合变更", true),
+    /** 供应商评分申请变更仅由授权业务入口读取。 */
+    SRM_SCORE(DataChangeLogBusinessTypeEnum.SRM_SCORE_VALUE, "供应商评分申请", true),
+    /** 供应商评估变更仅由授权业务入口读取。 */
+    SRM_REVIEW(DataChangeLogBusinessTypeEnum.SRM_REVIEW_VALUE, "供应商评估", true),
+    /** 内部询价变更仅由授权业务入口读取。 */
+    SRM_BID(DataChangeLogBusinessTypeEnum.SRM_BID_VALUE, "内部询价", true),
+    /** 供方资料迁移变更仅由授权业务入口读取。 */
+    SRM_MIGRATION(DataChangeLogBusinessTypeEnum.SRM_MIGRATION_VALUE, "供方资料迁移", true),
+    /** 供应商评价规则变更仅由授权业务入口读取。 */
+    SRM_RULES(DataChangeLogBusinessTypeEnum.SRM_RULES_VALUE, "供应商评价规则", true),
     PERSONNEL_CAPACITY(DataChangeLogBusinessTypeEnum.PERSONNEL_CAPACITY_VALUE, "班组日人力", true),
     FINANCE_TEMPLATE(DataChangeLogBusinessTypeEnum.FINANCE_TEMPLATE_VALUE, "制证模板", true),
     BASIC_CAPACITY(DataChangeLogBusinessTypeEnum.BASIC_CAPACITY_VALUE, "工厂产能计划", true),
@@ -362,6 +380,24 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     public static final int BASIC_AGREEMENT_VALUE = 1239;
     /** 收款账户变更审计编码。 */
     public static final int PARTNER_ACCOUNT_CHANGE_VALUE = 1240;
+    /** 供货分类审计编码。 */
+    public static final int SRM_DIRECTORY_VALUE = 1901;
+    /** 供应商准入及变更审计编码。 */
+    public static final int SRM_PROFILE_VALUE = 1902;
+    /** 供货组合审计编码。 */
+    public static final int SRM_RELATION_VALUE = 1904;
+    /** 供货组合变更审计编码。 */
+    public static final int SRM_RELATION_CHANGE_VALUE = 1905;
+    /** 供应商评分申请审计编码。 */
+    public static final int SRM_SCORE_VALUE = 1906;
+    /** 供应商评估审计编码。 */
+    public static final int SRM_REVIEW_VALUE = 1907;
+    /** 内部询价审计编码。 */
+    public static final int SRM_BID_VALUE = 1908;
+    /** 供方资料迁移审计编码。 */
+    public static final int SRM_MIGRATION_VALUE = 1909;
+    /** 供应商评价规则审计编码。 */
+    public static final int SRM_RULES_VALUE = 1910;
     /** 班组日人力审计编码。 */
     public static final int PERSONNEL_CAPACITY_VALUE = 1242;
     /** 制证模板审计编码。 */

@@ -172,6 +172,16 @@ public enum BizOrderTypeEnum {
     WORKPAY_SHEET("WP", "工票计件与工资月结"),
     QUALITY_WORKSHOP("WQ", "车间质检任务"),
     PARTNER_ACCOUNT_CHANGE("ZB", "收款账户变更"),
+    /** 供货分类编号。 */
+    SRM_DIRECTORY("SX", "供货分类"),
+    /** 供应商准入及变更编号。 */
+    SRM_PROFILE("SV", "供应商准入及变更"),
+    /** 供货组合变更编号。 */
+    SRM_RELATION_CHANGE("SM", "供货组合变更"),
+    /** 供应商评分申请编号。 */
+    SRM_SCORE("SZ", "供应商评分申请"),
+    /** 内部询价编号。 */
+    SRM_BID("SB", "内部询价"),
     PRODUCT_LABEL("LB", "条码打印单"),
     PRODUCT_PRICE_RATIO("QX", "价格系数"),
     SALES_PACKAGING("PW", "客户包装方案"),
