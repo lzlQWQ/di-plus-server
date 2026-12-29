@@ -85,5 +85,10 @@ public interface StockReportDao {
      * @since 2026/12/28
      */
     public record Safety(Long id, Long documentId, Long warehouseId, Long materialId, Long styleId,
-                         String unit, BigDecimal lowerQuantity, BigDecimal upperQuantity) {}
+                         String unit, BigDecimal lowerQuantity, BigDecimal upperQuantity, String color, String spec, String materialBarcode) {
+        /** 空维度沿用整商品口径。列表、下钻和转采购必须按同一规则归集。 */
+        public boolean matches(String lotColor, String lotSpec) {
+            return (color == null || color.equals(lotColor)) && (spec == null || spec.equals(lotSpec));
+        }
+    }
 }

@@ -69,12 +69,24 @@
                DATE_FORMAT(m.event_time, '%Y-%m-%d %H:%i:%s') AS event_time,
                CASE m.action_name
                    WHEN 'stock-in' THEN CASE m.stock_kind WHEN 'selfin' THEN '自制成品入库'
+                       WHEN 'toolin' THEN '工具入库' WHEN 'consumein' THEN '易耗品入库'
+                       WHEN 'tooltransfer' THEN '工具调入' WHEN 'consumetransfer' THEN '易耗品调入'
+                       WHEN 'toolcount' THEN '工具盘盈' WHEN 'consumecount' THEN '易耗品盘盈'
                        WHEN 'salereturn' THEN '客户退货入库' ELSE '库存入库' END
                    WHEN 'stock-out' THEN CASE m.stock_kind WHEN 'factoryreject' THEN '成品次品退厂'
+                       WHEN 'toolout' THEN '工具出库' WHEN 'consumeout' THEN '易耗品出库'
+                       WHEN 'tooltransfer' THEN '工具调出' WHEN 'consumetransfer' THEN '易耗品调出'
+                       WHEN 'toolcount' THEN '工具盘亏' WHEN 'consumecount' THEN '易耗品盘亏'
                        WHEN 'sale' THEN '成品销售出库' ELSE '库存出库' END
                    WHEN 'stock-revin' THEN CASE m.stock_kind WHEN 'selfin' THEN '自制成品入库冲销'
+                       WHEN 'toolin' THEN '工具入库冲销' WHEN 'consumein' THEN '易耗品入库冲销'
+                       WHEN 'tooltransfer' THEN '工具调入冲销' WHEN 'consumetransfer' THEN '易耗品调入冲销'
+                       WHEN 'toolcount' THEN '工具盘盈冲销' WHEN 'consumecount' THEN '易耗品盘盈冲销'
                        WHEN 'salereturn' THEN '客户退货冲销' ELSE '入库冲销' END
                    WHEN 'stock-revout' THEN CASE m.stock_kind WHEN 'factoryreject' THEN '成品次品退厂冲销'
+                       WHEN 'toolout' THEN '工具出库冲销' WHEN 'consumeout' THEN '易耗品出库冲销'
+                       WHEN 'tooltransfer' THEN '工具调出冲销' WHEN 'consumetransfer' THEN '易耗品调出冲销'
+                       WHEN 'toolcount' THEN '工具盘亏冲销' WHEN 'consumecount' THEN '易耗品盘亏冲销'
                        WHEN 'sale' THEN '成品销售出库冲销' ELSE '出库冲销' END
                    WHEN 'coop-post' THEN IF(m.coop_kind='refund','外协退料',IF(m.delta > 0, '外协入库', '外协出库'))
                    WHEN 'coop-reverse' THEN IF(m.coop_kind='refund','外协退料冲销',IF(m.delta > 0, '外协出库冲销', '外协入库冲销'))
@@ -108,7 +120,8 @@
     <!-- 从生效设置取数，不依赖库存批次，保留零库存商品的预警依据。 -->
     <select id="limits" resultType="com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao$Safety">
         SELECT l.id, l.document_id, d.warehouse_id, l.material_id, l.style_id, l.unit,
-               l.quantity AS lower_quantity, l.upper_quantity
+               l.quantity AS lower_quantity, l.upper_quantity, l.color, l.spec,
+               (<include refid="com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao.materialBarcode"/>) AS material_barcode
         FROM stock_document d
         JOIN stock_line l ON l.document_id = d.id AND l.deleted = 0
         WHERE d.kind = 'safety' AND d.status = 'APPROVED' AND d.deleted = 0

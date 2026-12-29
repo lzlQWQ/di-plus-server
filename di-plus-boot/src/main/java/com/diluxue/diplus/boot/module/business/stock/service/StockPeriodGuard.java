@@ -28,6 +28,18 @@ public class StockPeriodGuard {
     private final BasicWarehouseDao warehouses;
     private final StockMonthDao months;
 
+    /** 送货按填单日期关期，不借用下游实际入库仓。锁持有到原写事务结束。 */
+    public void requireDeliveryOpen(LocalDate date) {
+        // 与月结共用单例行，先取得当前读再检查首个开放日。
+        var state = months.delivery(false);
+        if (state == null || date == null) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "请检查送货月结初始化和业务日期");
+        }
+        if (state.latest != null && date.isBefore(state.latest.plusMonths(1))) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "送货期间已月结，请先反月结");
+        }
+    }
+
     /** 成品过账或冲销前，在原事务内复核实际仓、目标仓的成品期间。 */
     public void requireOpen(Long warehouseId, Long targetWarehouseId, LocalDate date) {
         // 成品锁期与物料隔离。

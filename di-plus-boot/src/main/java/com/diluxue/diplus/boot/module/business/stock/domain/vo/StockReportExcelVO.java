@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.stock.domain.vo;
 
 import com.diluxue.diplus.base.common.util.ExcelUtil.DynamicColumn;
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -15,7 +16,7 @@ import java.util.function.Function;
 public record StockReportExcelVO(
         String warehouseName, String category, String itemCode, String itemName,
         String brandName, String subItemCode, String subItemName,
-        String unit, String mpsNo, String po, String color, String size, String spec, String binName, String batch,
+        String unit, String mpsNo, String po, String color, String size, String spec, String materialBarcode, String binName, String batch,
         String balance, String reserved, String available, String lastInboundTime, String lastOutboundTime, String ageDays,
         String opening, String inbound, String outbound, String closing,
         String lowerQuantity, String upperQuantity, String warningStatus) {
@@ -37,6 +38,7 @@ public record StockReportExcelVO(
             Map.entry("color", new Column("颜色", StockReportExcelVO::color)),
             Map.entry("size", new Column("尺码", StockReportExcelVO::size)),
             Map.entry("spec", new Column("规格", StockReportExcelVO::spec)),
+            Map.entry("materialBarcode", new Column("物料规格条码", StockReportExcelVO::materialBarcode)),
             Map.entry("binName", new Column("库位", StockReportExcelVO::binName)),
             Map.entry("batch", new Column("批号", StockReportExcelVO::batch)),
             Map.entry("balance", new Column("实存数量", StockReportExcelVO::balance)),
@@ -58,7 +60,7 @@ public record StockReportExcelVO(
         return new StockReportExcelVO(
                 row.warehouseName, row.category, row.itemCode, row.itemName,
                 row.brandName, row.subItemCode, row.subItemName,
-                row.unit, row.mpsNo, row.po, row.color, row.size, row.spec, row.binName, row.batch,
+                row.unit, row.mpsNo, row.po, row.color, row.size, row.spec, row.materialBarcode, row.binName, row.batch,
                 number(row.balance), number(row.reserved), number(row.available),
                 row.lastInboundTime, row.lastOutboundTime, row.ageDays,
                 number(row.opening), number(row.inbound), number(row.outbound), number(row.closing),
@@ -68,6 +70,19 @@ public record StockReportExcelVO(
     /** 表头筛选和排序复用工作簿列白名单，不读取主键或未展示的来源字段。 */
     public String display(String key) {
         return COLUMNS.get(key).reader().apply(this);
+    }
+
+    /** 六张报表共用授权后的展示值，工作簿保持筛选后顺序，未匹配来源为空白。 */
+    public static <T> List<DynamicColumn> withArchives(List<DynamicColumn> fixed, List<StockReportVO.SourceColumn> columns,
+                                                      List<T> rows, Function<T, Map<String, String>> values) {
+        // 固定表头可能是不可变列表，仅在有档案列时追加。
+        if (columns.isEmpty()) return fixed;
+        var result = new ArrayList<>(fixed);
+        for (var column : columns) {
+            result.add(new DynamicColumn(column.title(), rows.stream()
+                    .<Object>map(row -> values.apply(row).getOrDefault(column.key(), "")).toList()));
+        }
+        return result;
     }
 
     /** 执行流程：区分空白与零值 -> 去掉无效尾零并保留全部有效小数。 */

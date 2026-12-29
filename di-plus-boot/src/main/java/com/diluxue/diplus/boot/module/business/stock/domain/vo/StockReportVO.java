@@ -5,6 +5,10 @@ import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.util.StdConverter;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
+import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import lombok.Getter;
 
 /**
@@ -44,6 +48,8 @@ public class StockReportVO {
     public String color;
     /** 尺码。 */
     public String size;
+    /** 仅预警主表按当前已授权物料档案精确投影。 */
+    public String materialBarcode;
     /** 规格。 */
     public String spec;
     /** 库位。 */
@@ -85,9 +91,22 @@ public class StockReportVO {
     public BigDecimal upperQuantity;
     /** 预警状态。 */
     public String warningStatus;
+    /** 仅含已授权商品主档的可见列表列，以来源资源区分同名字段。 */
+    public Map<String, String> extensions;
+    /** 独立备注由原报表核验来源，按备注资源的逐字段权限投影。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public ReportNotes.Value note;
+
+    /** 服务端发布的表头契约，不下发字典原值、人员主键或编辑权限。 */
+    public record SourceColumn(String key, String title, boolean searchable, boolean numeric) {}
 
     /** 当前筛选范围内的报表分页。 */
-    public record Page(List<StockReportVO> list, long total) {}
+    public record Page(List<StockReportVO> list, long total, List<SourceColumn> extensionColumns) {
+        /** 不展示档案列的嵌入反查仍沿用原投影。 */
+        public Page(List<StockReportVO> list, long total) {
+            this(list, total, List.of());
+        }
+    }
 
     /** 单个批次的流水分页。 */
     public record Events(List<Event> list, long total) {}

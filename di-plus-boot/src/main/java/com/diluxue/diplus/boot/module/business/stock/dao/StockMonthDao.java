@@ -5,7 +5,6 @@ import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockMonth;
 import com.diluxue.diplus.boot.module.business.stock.service.StockLots.Lot;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.LocalDateTime;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -54,9 +53,28 @@ public interface StockMonthDao extends BaseMapper<StockMonth> {
 
     /**
      * 整仓封账前核对每个中间月末，禁止用后续月份的入库抵平前期负数。
-     * @param ids 经整仓来源授权复核的物料批次
+     * @param ids 经整仓来源授权复核的成品或物料批次
      * @param end 最后待结月份的下一月首日零点
      * @return 任一月末余额为负返回真，查询失败回滚
      */
     boolean hasDeficit(@Param("ids") List<Long> ids, @Param("end") LocalDateTime end);
+
+    /** 锁定、解锁及重算保留原月结人和时间，更新版本及独立审计。 */
+    int revise(@Param("state") StockMonth state, @Param("locked") boolean locked);
+
+    /** 供应商送货按业务日期独立封账，关期边界和版本始终在同一行。 */
+    class Delivery {
+        /** 最早封账月份，最后一次撤销时一并释放。 */
+        public LocalDate firstPeriod;
+        /** 最后封账月份，空表示未封账。 */
+        public LocalDate latest;
+        /** 每次单月推进或撤销递增。 */
+        public Integer version;
+    }
+
+    /** 普通查询使用一致性快照，送货写入共享锁，送货月结独占锁。 */
+    Delivery delivery(@Param("exclusive") Boolean exclusive);
+
+    /** 仅在关期行仍是期望版本时推进或撤回一个月。 */
+    int changeDelivery(@Param("state") Delivery state, @Param("previous") LocalDate previous, @Param("userId") Long userId);
 }

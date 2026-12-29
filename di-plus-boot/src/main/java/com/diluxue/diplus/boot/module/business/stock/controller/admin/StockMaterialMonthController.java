@@ -41,6 +41,56 @@ public class StockMaterialMonthController {
     private final StockMonthService service;
     private final ResponseUtil responses;
 
+    /** 物料锁月，每个仓库均复核整仓版本。 */
+    @PostMapping("/locks")
+    @RepeatSubmit
+    @SaCheckPermission(type = "admin", value = {"stock:materialMonth:query", "basic:warehouse:query", "supply:inbound:inventory", "stock:materialMonth:lock"})
+    @Operation(summary = "物料锁月")
+    public ResponseDTO<Void> executeLock(@Valid @RequestBody Change change) {
+        service.revise(change, true, StockMonthService.Revision.LOCK);
+        return ResponseDTO.ok();
+    }
+
+    /** 物料解锁月份，每个仓库均复核整仓版本。 */
+    @PostMapping("/unlocks")
+    @RepeatSubmit
+    @SaCheckPermission(type = "admin", value = {"stock:materialMonth:query", "basic:warehouse:query", "supply:inbound:inventory", "stock:materialMonth:unlock"})
+    @Operation(summary = "物料解锁月份")
+    public ResponseDTO<Void> executeUnlock(@Valid @RequestBody Change change) {
+        service.revise(change, true, StockMonthService.Revision.UNLOCK);
+        return ResponseDTO.ok();
+    }
+
+    /** 物料重算月结，每个仓库均复核整仓版本。 */
+    @PostMapping("/recalculations")
+    @RepeatSubmit
+    @SaCheckPermission(type = "admin", value = {"stock:materialMonth:query", "basic:warehouse:query", "supply:inbound:inventory", "stock:materialMonth:recalculate"})
+    @Operation(summary = "物料重算月结")
+    public ResponseDTO<Void> executeRecalculate(@Valid @RequestBody Change change) {
+        service.revise(change, true, StockMonthService.Revision.RECALCULATE);
+        return ResponseDTO.ok();
+    }
+
+    /** 物料批量月结，每个仓库均复核整仓版本。 */
+    @PostMapping("/batch-closures")
+    @RepeatSubmit
+    @SaCheckPermission(type = "admin", value = {"stock:materialMonth:query", "basic:warehouse:query", "supply:inbound:inventory", "stock:materialMonth:close", "stock:materialMonth:batchClose"})
+    @Operation(summary = "物料批量月结")
+    public ResponseDTO<Void> batchClose(@Valid @RequestBody StockMonthController.BatchClosure change) {
+        service.batchClose(change.rows(), true);
+        return ResponseDTO.ok();
+    }
+
+    /** 物料与成品单独授权，不允许客户端指定账簿。 */
+    @PutMapping("/notes")
+    @RepeatSubmit
+    @SaCheckPermission(type = "admin", value = {"stock:materialMonth:query", "basic:warehouse:query", "supply:inbound:inventory"})
+    @Operation(summary = "保存物料月结批次独立备注")
+    public ResponseDTO<Void> updateNote(@Valid @RequestBody StockMonthController.Note body) {
+        service.saveNote(body, true);
+        return ResponseDTO.ok();
+    }
+
     /** 仅接受物料报表实际展示的明细列，面辅料的来源权限在服务层逐行复核。 */
     @Getter
     @Setter

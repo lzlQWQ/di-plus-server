@@ -5,6 +5,9 @@ import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.module.support.dict.service.DictService;
+import com.diluxue.diplus.boot.module.business.material.category.service.MaterialCategoryService;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.basic.location.dao.BasicLocationDao;
 import com.diluxue.diplus.boot.module.business.basic.location.domain.entity.BasicLocationEntity;
@@ -19,6 +22,10 @@ import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao.Safety;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO.SourceColumn;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService.Visible;
+import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import com.diluxue.diplus.boot.module.business.stock.service.StockLots.Lot;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
@@ -47,6 +54,8 @@ import static com.diluxue.diplus.boot.module.business.stock.service.StockService
 class StockReportSources {
     @org.springframework.beans.factory.annotation.Autowired
     private MpsService mps;
+    @org.springframework.beans.factory.annotation.Autowired
+    private PageDesignService design;
 
     /** 按批量来源范围裁剪制单号，其他维度仍按仓库及商品授权。 */
     Map<Long, String> mpsNumbers(Set<Long> ids) {
@@ -54,6 +63,10 @@ class StockReportSources {
         return mps.historyLines(ids).entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().number()));
     }
 
+    @Autowired
+    private MaterialCategoryService stockCategories;
+    @Autowired
+    private DictService stockDictionary;
     private final FieldAccess fields;
     private final DataScopeResolver resolver;
     private final DataScopeOperations scopes;
@@ -124,7 +137,105 @@ class StockReportSources {
     record Product(Long materialId, Long styleId) {}
 
     /** 权限按商品类别计算一次，避免按每一行反复查询。 */
-    record Item(String category, String code, String name, Set<String> visible) {}
+    record Item(String category, String code, String name, Set<String> visible, Map<String, String> extensions) {
+        /** 同一商品的所有批次共享当前请求内的展示值，避免按批次重复加载。 */
+        Item(String category, String code, String name, Set<String> visible) {
+            this(category, code, name, visible, new LinkedHashMap<>());
+        }
+    }
+
+    /** 仅从目标报表已允许辨认的商品来源取列表字段。空页同样核验，不信任前端指定的资源。 */
+    Map<String, Visible> archiveFields(StockReportKind kind, String category, Set<String> keys, boolean materialMonth) {
+        // 混合页的列标题和非空值也能指示类别，隐藏类别时整列不输出。
+        if (!keys.containsAll(List.of("itemCode", "itemName")) || kind != finished && !keys.contains("category")) {
+            return Map.of();
+        }
+        // 预警只接受获准查看的设置行类别，明确筛选时排除其他资源。
+        var result = new LinkedHashMap<String, Visible>();
+        if (!materialMonth && kind.materialKind() == null && (StringUtils.isBlank(category) || "成品".equals(category))
+                && (kind != warning || see(StockKind.safety.resource, "styleId"))
+                && (kind == finished || see(finished.resource, "category")) && canReadStyles(kind)) {
+            appendFields("productItem", result);
+        }
+        if (kind != finished && !"成品".equals(category) && (kind != warning || see(StockKind.safety.resource, "materialId"))
+                && supply.canReadLots()) {
+            for (var type : MaterialArchive.values()) {
+                if (kind.materialKind() != null && !type.accessory()) continue;
+                if (StringUtils.isNotBlank(category) && !category.equals(type.accessory() ? "辅料" : "面料")) continue;
+                if (granted(type.permission + "query") && see(type.resource, "code", "name")) appendFields(type.resource, result);
+            }
+        }
+        return result;
+    }
+
+    /** schema 已校验逐字段与人员查看权限，明细字段不能提升为主表维度。 */
+    private void appendFields(String resource, Map<String, Visible> result) {
+        // 公司布局隐藏的字段不随档案同步到报表。
+        var schema = design.schema(resource);
+        var hidden = schema.appearance() == null ? List.<String>of() : schema.appearance().hidden();
+        for (var field : schema.fields()) {
+            if (!field.field().detail() && field.field().active() && field.field().inList() && !hidden.contains(field.field().code())) {
+                result.put(resource + "_" + field.field().code(), field);
+            }
+        }
+    }
+
+    /** 按资源标识区分同名列，禁止向报表下发字典、人员目录和原始可写定义。 */
+    static List<SourceColumn> archiveColumns(Map<String, Visible> fields) {
+        return fields.entrySet().stream().map(entry -> {
+            // 名称取当前已授权的定义，键带固定来源前缀。
+            var field = entry.getValue().field();
+            var key = entry.getKey();
+            var prefix = key.startsWith("productItem_") ? "款号" : key.startsWith("materialItem_") ? "面料" : "辅料";
+            return new SourceColumn(key, prefix + " · " + field.name(), field.searchable(), field.kind() == PageDesignService.Kind.NUMBER);
+        }).toList();
+    }
+
+    /** 只接收来源授权服务已裁剪的当前档案值，人员与字典按工作簿统一口径展示。 */
+    private record ArchiveRow(Long getId, Map<String, Visible> columns, Map<String, String> display) implements PageDesignService.Row {
+        @Override
+        public void setExtensions(Map<String, List<String>> values) {
+            columns.forEach((key, column) -> {
+                // 真实零值保留；缺失的值不补成零或空字符串。
+                var raw = values.get(column.field().code());
+                if (raw == null || raw.isEmpty()) return;
+                // 纯文本保留原始井号。可导入工作簿才需要对井号转义。
+                var value = column.field().kind() == PageDesignService.Kind.TEXT
+                        ? raw.getFirst() : PageWorkbook.display(column, raw);
+                if (!value.isEmpty()) display.put(key, value);
+            });
+        }
+    }
+
+    /** 在 items 已通过档案范围校验之后，按唯一商品主键、资源分批读取，拒绝双重或缺失身份。 */
+    void fillArchives(Map<Product, Item> items, Map<String, Visible> fields) {
+        if (fields.isEmpty() || items.isEmpty()) return;
+        for (var resource : List.of("productItem", "materialItem", "materialAccessory")) {
+            // 面辅料共表但字段、记录范围和设计分开。
+            var columns = new LinkedHashMap<String, Visible>();
+            fields.forEach((key, value) -> {
+                if (key.startsWith(resource + "_")) columns.put(key, value);
+            });
+            if (columns.isEmpty()) continue;
+            // 同一商品只读一次，不把批次键当作主档键。
+            var rows = new ArrayList<ArchiveRow>();
+            items.forEach((product, item) -> {
+                if ((product.styleId() == null) == (product.materialId() == null)
+                        || !item.visible().containsAll(List.of("itemCode", "itemName"))) return;
+                // 成品键必须指向款号，面辅料键须对应实际档案类别。
+                if (product.styleId() != null && resource.equals("productItem") && "成品".equals(item.category())) {
+                    rows.add(new ArchiveRow(product.styleId(), columns, item.extensions()));
+                } else if (product.materialId() != null && (resource.equals("materialItem") && "面料".equals(item.category())
+                        || resource.equals("materialAccessory") && "辅料".equals(item.category()))) {
+                    rows.add(new ArchiveRow(product.materialId(), columns, item.extensions()));
+                }
+            });
+            // 批次较多时限制每次 IN 参数长度。
+            for (int offset = 0; offset < rows.size(); offset += SKU_CHUNK) {
+                design.fill(resource, rows.subList(offset, Math.min(offset + SKU_CHUNK, rows.size())));
+            }
+        }
+    }
 
     /** 不以无权限来源是否存在作为错误提示。 */
     static void require(boolean condition) {
@@ -143,6 +254,12 @@ class StockReportSources {
     Set<String> access(StockReportKind kind, boolean export) {
         require(granted(kind.permission + "query") && (!export || granted(kind.permission + "export"))
                 && granted("basic:warehouse:query") && see("basicWarehouse", "code", "name"));
+        // 查报表、流水与导出都需核对真实档案类型来源。
+        if (kind.materialKind() != null) {
+            require(granted("material:category:query") && see("materialCategory", "kindId")
+                    && granted("material:accessory:query") && see("materialAccessory", "code", "name", "categoryId")
+                    && supply.canReadLots());
+        }
         var keys = new HashSet<>(kind.columns);
         keys.addAll(kind.eventFields);
         keys.removeIf(key -> !fields.canView(kind.resource, key));
@@ -162,6 +279,11 @@ class StockReportSources {
             if (!see(safety.resource, "quantity")) keys.remove("lowerQuantity");
             if (!see(safety.resource, "upperQuantity")) keys.remove("upperQuantity");
             if (!see(safety.resource, "unit")) keys.remove("unit");
+            if (!see(safety.resource, "color")) keys.remove("color");
+            if (!see(safety.resource, "spec")) keys.remove("spec");
+            if (!see(safety.resource, "materialBarcode") || !keys.containsAll(List.of("color", "spec"))) {
+                keys.remove("materialBarcode");
+            }
             if (!keys.containsAll(List.of("available", "lowerQuantity", "upperQuantity"))) keys.remove("warningStatus");
         }
         return keys;
@@ -192,6 +314,14 @@ class StockReportSources {
                 .isNotNull(BasicWarehouseEntity::getParentId));
         require(warehouse != null && StringUtils.isNotBlank(warehouse.getName()) && warehouse.getName().length() <= 160);
         return warehouse.getName();
+    }
+
+    /** 独立备注不变更库存数量，写入仍必须具备实际仓库的查询和操作范围。 */
+    void requireNoteWarehouse(Long warehouseId) {
+        require(warehouseId != null && warehouses(warehouseId).containsKey(warehouseId));
+        var scope = resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE);
+        require(scope.kind() == ResolvedDataScope.Kind.ALL
+                || scope.kind() == ResolvedDataScope.Kind.WAREHOUSES && scope.warehouseIds().contains(warehouseId));
     }
 
     /** 库位主键还必须与该批次仓库匹配，避免串仓。 */
@@ -240,6 +370,7 @@ class StockReportSources {
         if (kind != finished && !"成品".equals(category) && !visible.containsAll(requested)
                 && (kind != warning || see(safety.resource, "materialId")) && supply.canReadLots()) {
             for (var type : MaterialArchive.values()) {
+                if (kind.materialKind() != null && !type.accessory()) continue;
                 if (StringUtils.isNotBlank(category) && !category.equals(type.accessory() ? "辅料" : "面料")) continue;
                 if (granted(type.permission + "query") && see(type.resource, "code", "name")) {
                     visible.addAll(materialKeys(type, keys));
@@ -251,7 +382,7 @@ class StockReportSources {
 
     /** 成品来源的查询前置条件同时用于表头和逐款复核。 */
     private boolean canReadStyles(StockReportKind kind) {
-        return granted("product:item:query") && see("productItem", "code", "name")
+        return kind.materialKind() == null && granted("product:item:query") && see("productItem", "code", "name")
                 && (kind == finished || granted(finished.permission + "query")
                     && see(finished.resource, "warehouseName", "itemCode", "itemName", "batch"));
     }
@@ -275,12 +406,17 @@ class StockReportSources {
         }
         var materialIds = products.stream().map(Product::materialId).filter(Objects::nonNull).collect(Collectors.toSet());
         if (kind == finished || materialIds.isEmpty() || !supply.canReadLots()) return out;
+        // 先收窄档案再进行分组、筛选、分页及导出，禁止按名称猜测类型。
+        var categoryIds = kind.materialKind() == null ? null : kind.categoryIds(stockDictionary, stockCategories, false);
+        if (categoryIds != null && categoryIds.isEmpty()) return out;
         for (var type : MaterialArchive.values()) {
             if (!granted(type.permission + "query") || !see(type.resource, "code", "name")) continue;
+            if (categoryIds != null && !type.accessory()) continue;
             var visible = materialKeys(type, keys);
             var q = Wrappers.lambdaQuery(MaterialItemEntity.class)
                     .select(MaterialItemEntity::getId, MaterialItemEntity::getCode, MaterialItemEntity::getName)
                     .eq(MaterialItemEntity::getAccessoryFlag, type.accessory()).in(MaterialItemEntity::getId, materialIds);
+            if (categoryIds != null) q.in(MaterialItemEntity::getCategoryId, categoryIds);
             materials.selectList(scopes.query(q, type.scope, MaterialItemEntity::getDepartmentId))
                     .forEach(row -> out.put(new Product(row.getId(), null),
                             new Item(type.accessory() ? "辅料" : "面料", row.getCode(), row.getName(), visible)));
@@ -296,6 +432,7 @@ class StockReportSources {
                     && !see(finished.resource, key));
             restrictQuantities(visible, see(finished.resource, "balance"), see(finished.resource, "available"));
         }
+        visible.remove("materialBarcode");
         if (!see("productItem", "colors")) visible.remove("color");
         if (!see("productItem", "sizes")) visible.remove("size");
         if (!visible.contains("lastInboundTime")) visible.remove("ageDays");
@@ -327,6 +464,7 @@ class StockReportSources {
         if (!see(source, "binId")) visible.remove("binName");
         if (!see(source, "spec") || !see(type.resource, "specifications")) visible.remove("spec");
         if (!see(source, "color") || !see(type.resource, "colors")) visible.remove("color");
+        if (!visible.containsAll(List.of("color", "spec")) || !see(type.resource, "barcodes")) visible.remove("materialBarcode");
         if (!see(source, "unit") || !see(type.resource, "purchaseUnitId")) visible.remove("unit");
         restrictQuantities(visible, see(source, "balance"), see(source, "available"));
         return visible;

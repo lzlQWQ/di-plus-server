@@ -28,6 +28,7 @@
             SELECT src.id, src.warehouse_id, src.bin_id, src.material_id, src.batch, src.color, src.spec, src.unit
             FROM (<include refid="com.diluxue.diplus.boot.module.business.stock.dao.StockLotDao.sources"/>) src
             WHERE src.warehouse_id = #{warehouseId} AND src.material_id IS NOT NULL AND src.style_id IS NULL
+              AND src.origin_kind NOT IN ('toolin','consumein','tooltransfer','consumetransfer')
         ), first_post AS (
             SELECT e.lot_id, MIN(e.event_time) AS first_event
             FROM material m JOIN supply_event e ON e.lot_id = m.id
@@ -72,6 +73,26 @@
             ) checks_by_month WHERE closing &lt; 0
         )
     </select>
+    <!-- 锁月及重算只变更控制字段，不能覆盖原月结人和月结时间。 -->
+    <update id="revise">
+        UPDATE stock_month SET locked = #{locked}, version = version + 1
+        WHERE id = #{state.id} AND warehouse_id = #{state.warehouseId}
+          AND period_start = #{state.periodStart} AND stock_type = #{state.stockType}
+          AND closed = 1 AND locked = #{state.locked} AND version = #{state.version}
+    </update>
+    <select id="delivery" resultType="com.diluxue.diplus.boot.module.business.stock.dao.StockMonthDao$Delivery"
+            useCache="false" flushCache="true">
+        SELECT first_period, latest, version FROM stock_delivery_month WHERE id = 1
+        <if test="exclusive != null">
+            <choose><when test="exclusive">FOR UPDATE</when><otherwise>FOR SHARE</otherwise></choose>
+        </if>
+    </select>
+    <update id="changeDelivery">
+        UPDATE stock_delivery_month
+        SET first_period = #{state.firstPeriod}, latest = #{state.latest}, version = version + 1,
+            update_by = #{userId}, update_time = CURRENT_TIMESTAMP
+        WHERE id = 1 AND version = #{state.version} AND latest &lt;=&gt; #{previous}
+    </update>
     <!-- 反月结保留原记录，历史期间持续引用仓库。 -->
     <sql id="referencesWarehouse">
         EXISTS(SELECT 1 FROM stock_month WHERE warehouse_id = #{id} FOR SHARE)

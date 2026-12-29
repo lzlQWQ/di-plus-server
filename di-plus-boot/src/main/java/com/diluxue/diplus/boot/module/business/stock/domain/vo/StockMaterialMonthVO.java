@@ -8,6 +8,10 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
+import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import lombok.Getter;
 
 /**
@@ -18,10 +22,16 @@ import lombok.Getter;
  */
 @Getter
 @JsonInclude(JsonInclude.Include.NON_NULL)
-@FieldResource(value = "stockMaterialMonth", name = "物料月结报表", purpose = FieldResource.Purpose.OUTPUT, plain = "id")
+@FieldResource(value = "stockMaterialMonth", name = "物料月结报表", purpose = FieldResource.Purpose.OUTPUT, plain = {"id", "extensions"})
 public class StockMaterialMonthVO {
     /** 已授权的批次行键，始终以字符串传输。 */
     public String id;
+    /** 按授权来源商品主键回填的当前档案展示值，非历史过账快照。 */
+    public Map<String, String> extensions;
+    /** 独立备注由原报表核验来源，按备注资源的逐字段权限投影。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public ReportNotes.Value note;
     /** 仓库，受月结和来源双重授权。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "仓库", editable = false, order = 10)
     public String warehouseName;
@@ -70,8 +80,10 @@ public class StockMaterialMonthVO {
     @Getter
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @FieldResource(value = "stockMaterialMonth", name = "物料月结报表", purpose = FieldResource.Purpose.OUTPUT,
-            plain = {"version", "total", "list", "canOperate"})
+            plain = {"version", "total", "list", "canOperate", "extensionColumns"})
     public static class Page {
+        /** 已核准来源及商品字段权限的主档列，不接收前端自报字段。 */
+        public List<StockReportVO.SourceColumn> extensionColumns = List.of();
         /** 防止反结、重结之后旧请求改变本仓状态。 */
         public int version;
         /** 当前身份能否操作整仓，仍需单独持有月结或反月结权限。 */
@@ -92,6 +104,9 @@ public class StockMaterialMonthVO {
         /** 本仓所选期间的月结状态。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "月结状态", editable = false, order = 2)
         public Boolean closed;
+        /** 反结与重算前须解除锁月。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "锁月状态", editable = false, order = 6)
+        public Boolean locked;
         /** 本仓所选期间的月结时间。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "月结时间", editable = false, order = 3)
         public String closedTime;

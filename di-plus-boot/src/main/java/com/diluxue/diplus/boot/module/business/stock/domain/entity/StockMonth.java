@@ -29,6 +29,8 @@ public class StockMonth extends BaseEntity {
     public LocalDate periodStart;
     /** 本月是否仍然封账。 */
     public Boolean closed;
+    /** 仅已结期间允许追加锁定，解锁仍维持封账。 */
+    public Boolean locked;
     /** 首次月结为一，每次反结或重结递增。 */
     @Version
     public Integer version;

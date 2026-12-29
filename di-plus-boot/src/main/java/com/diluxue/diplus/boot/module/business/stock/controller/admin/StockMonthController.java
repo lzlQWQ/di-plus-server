@@ -21,6 +21,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
@@ -45,6 +46,49 @@ public class StockMonthController {
     private final StockMonthService service;
     private final ResponseUtil responses;
 
+    /** 成品锁月，每个仓库均复核整仓版本。 */
+    @PostMapping("/locks")
+    @RepeatSubmit
+    @SaCheckPermission(type = "admin", value = {"stock:month:query", "basic:warehouse:query", "stock:finished:query", "product:item:query", "stock:month:lock"})
+    @Operation(summary = "成品锁月")
+    public ResponseDTO<Void> executeLock(@Valid @RequestBody Change change) {
+        service.revise(change, false, StockMonthService.Revision.LOCK);
+        return ResponseDTO.ok();
+    }
+
+    /** 成品解锁月份，每个仓库均复核整仓版本。 */
+    @PostMapping("/unlocks")
+    @RepeatSubmit
+    @SaCheckPermission(type = "admin", value = {"stock:month:query", "basic:warehouse:query", "stock:finished:query", "product:item:query", "stock:month:unlock"})
+    @Operation(summary = "成品解锁月份")
+    public ResponseDTO<Void> executeUnlock(@Valid @RequestBody Change change) {
+        service.revise(change, false, StockMonthService.Revision.UNLOCK);
+        return ResponseDTO.ok();
+    }
+
+    /** 成品重算月结，每个仓库均复核整仓版本。 */
+    @PostMapping("/recalculations")
+    @RepeatSubmit
+    @SaCheckPermission(type = "admin", value = {"stock:month:query", "basic:warehouse:query", "stock:finished:query", "product:item:query", "stock:month:recalculate"})
+    @Operation(summary = "成品重算月结")
+    public ResponseDTO<Void> executeRecalculate(@Valid @RequestBody Change change) {
+        service.revise(change, false, StockMonthService.Revision.RECALCULATE);
+        return ResponseDTO.ok();
+    }
+
+    /** 成品批量月结，每个仓库均复核整仓版本。 */
+    @PostMapping("/batch-closures")
+    @RepeatSubmit
+    @SaCheckPermission(type = "admin", value = {"stock:month:query", "basic:warehouse:query", "stock:finished:query", "product:item:query", "stock:month:close", "stock:month:batchClose"})
+    @Operation(summary = "成品批量月结")
+    public ResponseDTO<Void> batchClose(@Valid @RequestBody StockMonthController.BatchClosure change) {
+        service.batchClose(change.rows(), false);
+        return ResponseDTO.ok();
+    }
+
+    /** 同月按仓提交版本，不接受客户端指定账簿。 */
+    public record BatchClosure(@NotEmpty @Size(max = 30) List<@NotNull @Valid Change> rows) {}
+
     /** 月结明细查询共用仓库、期间及表头协议，整仓封账只接收 Change。 */
     @Getter
     @Setter
@@ -61,6 +105,14 @@ public class StockMonthController {
         private String color;
         /** 隐藏期末数量为零的批次。 */
         private Boolean hideZero;
+        /** 独立备注只影响明细查排，不参与封账范围计算。 */
+        @Size(max = 8192) @AuditField(policy = AuditFieldPolicy.IGNORE)
+        private String noteFilter;
+        /** 当前可见的备注列编码。 */
+        @Size(max = 64)
+        private String noteSort;
+        /** 备注列排序方向。 */
+        private Boolean noteAsc;
 
         /** 保留原分页边界，非空和单页上限沿用 PageParam。 */
         @Override @Min(1) @Max(1000000)
@@ -89,6 +141,8 @@ public class StockMonthController {
     @PageParam.Headers({"warehouseName", "itemCode", "itemName", "brandName", "subItemCode", "subItemName",
             "batch", "binName", "unit", "po", "color", "size", "spec", "opening", "inbound", "outbound", "closing"})
     public static class Query extends MonthQuery {
+        @Schema(description = "只查期初或期末为负的批次")
+        private Boolean abnormalOnly;
         @Size(max = 255)
         private String size;
         @Size(max = 255)
@@ -115,6 +169,21 @@ public class StockMonthController {
     /** 月结仅接受仓库、月份、整仓状态版本和是否连续补结。 */
     public record Change(@NotNull @Positive Long warehouseId, @NotBlank @Pattern(regexp = MONTH) String month,
             @NotNull @PositiveOrZero Integer version, Boolean catchUp) {}
+
+    /** 月结批次备注按账簿、仓库和月份隔离，备注版本独立于封账版本。 */
+    public record Note(@NotNull @Positive Long warehouseId, @NotBlank @Pattern(regexp = MONTH) String month,
+            @NotNull @Positive Long lotId, @NotNull @Min(0) Integer version,
+            @NotEmpty @Size(max = 100) @AuditField(policy = AuditFieldPolicy.IGNORE) Map<String, List<String>> extensions) {}
+
+    /** 重新核验本仓、本月和当前成品批次。 */
+    @PutMapping("/notes")
+    @RepeatSubmit
+    @SaCheckPermission(type = "admin", value = {"stock:month:query", "basic:warehouse:query", "stock:finished:query", "product:item:query"})
+    @Operation(summary = "保存成品月结批次独立备注")
+    public ResponseDTO<Void> updateNote(@Valid @RequestBody Note body) {
+        service.saveNote(body, false);
+        return ResponseDTO.ok();
+    }
 
     /** 解析仓库筛选 -> 仅返回当前账号可查询的实际仓库。 */
     @GetMapping("/options/warehouseId")

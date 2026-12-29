@@ -9,6 +9,7 @@ import com.diluxue.diplus.base.common.util.ResponseUtil;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
+import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportExcelVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportKind;
@@ -21,11 +22,14 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import java.io.IOException;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
+import java.util.ArrayList;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -36,7 +40,7 @@ import org.springframework.web.bind.annotation.*;
  * @since 2026/12/28
  */
 @RestController
-@RequestMapping("/admin/stock/{kind:finished|summary|report|warning}")
+@RequestMapping("/admin/stock/{kind:tool|consume|finished|summary|report|warning}")
 @SaCheckLogin(type = "admin")
 @RequiredArgsConstructor
 @Tag(name = "库存报表")
@@ -77,7 +81,8 @@ public class StockReportController {
             @RequestParam(required = false) @Positive Long lotId, HttpServletResponse response)
             throws IOException {
         if (lotId != null) {
-            if (query.headerSort() != null || query.headerFilters() != null && !query.headerFilters().isEmpty()) {
+            if (query.noteFilter() != null || query.noteSort() != null || query.noteAsc() != null
+                    || query.headerSort() != null || query.headerFilters() != null && !query.headerFilters().isEmpty()) {
                 responses.write(response, ResponseDTO.userErrorParam("批次流水不接受报表或批次表头条件"));
                 return;
             }
@@ -96,8 +101,32 @@ public class StockReportController {
             return;
         }
         var rows = sheet.rows().stream().map(StockReportExcelVO::of).toList();
-        ExcelUtil.exportExcelWithDynamicColumns(response, kind.title + ".xlsx", null, rows,
-                StockReportExcelVO.columns(sheet.columns(), rows));
+        var columns = new ArrayList<>(StockReportExcelVO.withArchives(StockReportExcelVO.columns(sheet.columns(), rows),
+                sheet.extensionColumns(), sheet.rows(), row -> row.extensions));
+        columns.addAll(sheet.noteColumns());
+        ExcelUtil.exportExcelWithDynamicColumns(response, kind.title + ".xlsx", null, rows, columns);
+    }
+
+    /** 成品台账的批量编辑逐条提交各自的版本与修改，禁止传入整组广播值。 */
+    public record Change(@NotNull @Positive Long lotId, @NotNull @Min(0) Integer version,
+            @NotEmpty @Size(max = 100) @AuditField(policy = AuditFieldPolicy.IGNORE) Map<String, List<String>> extensions) {}
+
+    /** 只接受批次主键和独立备注版本，不接受汇总金额或档案字段。 */
+    public record Note(@NotNull @Positive Long lotId, @Positive Long groupKey, @NotNull @Min(0) Integer version,
+            @NotEmpty @Size(max = 100) @AuditField(policy = AuditFieldPolicy.IGNORE) Map<String, List<String>> extensions,
+            @Size(min = 1, max = 99) @AuditField(policy = AuditFieldPolicy.IGNORE) List<@NotNull @Valid Change> additional) {
+        public Note(Long lotId, Long groupKey, Integer version, Map<String, List<String>> extensions) {
+            this(lotId, groupKey, version, extensions, null);
+        }
+    }
+
+    /** 各报表分开鉴权，只能对可下钻的真实批次保存。 */
+    @PutMapping("/notes")
+    @RepeatSubmit
+    @Operation(summary = "保存库存批次独立备注")
+    public ResponseDTO<Void> updateNote(@PathVariable StockReportKind kind, @Valid @RequestBody Note body) {
+        service.saveNote(kind, body);
+        return ResponseDTO.ok();
     }
 
     /** groupKey 由已授权的汇总行提供，服务端按相同条件重新确定成员。收发存日期含首尾。 */
@@ -110,7 +139,17 @@ public class StockReportController {
             @Schema(description = "子款号模糊匹配", example = "A01") @Size(max = 255) String subItemCode,
             @Schema(description = "子款名模糊匹配", example = "短款") @Size(max = 255) String subItemName,
             @AuditField(policy = AuditFieldPolicy.IGNORE) @Valid @Size(max = 64)
-            List<PageParam.@NotNull HeaderFilter> headerFilters, @Valid PageParam.HeaderSort headerSort) {
+            List<PageParam.@NotNull HeaderFilter> headerFilters, @Valid PageParam.HeaderSort headerSort,
+            @Size(max = 8192) @AuditField(policy = AuditFieldPolicy.IGNORE) String noteFilter,
+            @Size(max = 64) String noteSort, Boolean noteAsc) {
+        /** 反查与通用表头不查询独立备注。 */
+        public Query(int pageNum, int pageSize, String keyword, Long warehouseId, String category, String color,
+                     String size, String spec, String po, Boolean hideZero, String warningStatus, LocalDate dateStart,
+                     LocalDate dateEnd, Long groupKey, String brandName, String subItemCode, String subItemName,
+                     List<PageParam.HeaderFilter> headerFilters, PageParam.HeaderSort headerSort) {
+            this(pageNum, pageSize, keyword, warehouseId, category, color, size, spec, po, hideZero, warningStatus,
+                    dateStart, dateEnd, groupKey, brandName, subItemCode, subItemName, headerFilters, headerSort, null, null, null);
+        }
         /** 款号反查和原有查询不带表头条件。 */
         public Query(int pageNum, int pageSize, String keyword, Long warehouseId, String category, String color,
                      String size, String spec, String po, Boolean hideZero, String warningStatus, LocalDate dateStart,

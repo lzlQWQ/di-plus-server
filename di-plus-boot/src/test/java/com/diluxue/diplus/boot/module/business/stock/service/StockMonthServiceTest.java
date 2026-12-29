@@ -18,6 +18,10 @@ import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockMonth
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMaterialMonthExcelVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMaterialMonthVO;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
+import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
+import com.diluxue.diplus.boot.module.business.finance.monthcost.service.MonthCostService;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockDeliveryMonthController;
+import org.springframework.test.util.ReflectionTestUtils;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockMonthController.Query;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockMonthDao;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockMonthDao.Batch;
@@ -66,6 +70,9 @@ class StockMonthServiceTest {
     private final UserPermission permissions = new UserPermission();
     /** 模拟状态版本、仓月唯一约束以及成品流水来源。 */
     private final StockMonthDao months = mock(StockMonthDao.class);
+    private final MonthCostService cost = mock(MonthCostService.class);
+    private final AutomationService automation = mock(AutomationService.class);
+    private final SupplyService delivery = mock(SupplyService.class);
     /** 按月重算复用已有收发存。 */
     private final StockReportDao reports = mock(StockReportDao.class);
     /** 台账与款号来源范围。 */
@@ -78,13 +85,18 @@ class StockMonthServiceTest {
     private final FieldAccess fields = mock(FieldAccess.class);
     /** 检测提交前不发布审计。 */
     private final AuditEventPublisher publisher = mock(AuditEventPublisher.class);
+    private final com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes notes =
+            mock(com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes.class);
     /** 真实编排，替换持久化及鉴权依赖。 */
     private final StockMonthService service = new StockMonthService(months, reports, sources, warehouses, scopes,
-            fields, mock(UserDao.class), publisher, mock(DataChangeLogDao.class));
+            fields, mock(UserDao.class), publisher, mock(DataChangeLogDao.class), notes);
 
     /** 授权一个仓库和一个款号 -> 初始无结账记录 -> 注册事务回调容器。 */
     @BeforeEach
     void setUp() {
+        ReflectionTestUtils.setField(service, "monthCost", cost);
+        ReflectionTestUtils.setField(service, "automation", automation);
+        ReflectionTestUtils.setField(service, "supply", delivery);
         // 普通身份，实际校验每一个独立操作。
         permissions.setPermissionList(List.of("stock:month:query", "stock:month:export", "stock:month:close",
                 "stock:month:reopen", "product:item:query"));
@@ -166,6 +178,132 @@ class StockMonthServiceTest {
         return sort;
     }
 
+    /** 月结后的期间、未来批次和没有仓库操作权的期间不能保存。 */
+    @Test
+    void monthlyNoteBindsActualWarehouseMonthAndBatch() {
+        var data = Map.of("ext_88", List.of("复核中"));
+        var body = new com.diluxue.diplus.boot.module.business.stock.controller.admin.StockMonthController.Note(
+                1L, "2025-01", 101L, 0, data);
+        when(warehouses.shareByIds(List.of(1L))).thenReturn(List.of(new BasicWarehouseEntity()));
+        when(months.latest(List.of(1L))).thenReturn(FIRST.plusMonths(1));
+        assertThrows(BusinessException.class, () -> service.saveNote(body, false));
+        when(months.latest(List.of(1L))).thenReturn(FIRST);
+        var future = batch(101L, 7L);
+        future.firstEvent = FIRST.plusMonths(2).atStartOfDay();
+        when(months.batches(1L)).thenReturn(List.of(future));
+        assertThrows(BusinessException.class, () -> service.saveNote(body, false));
+        when(months.batches(1L)).thenReturn(List.of(batch(101L, 7L)));
+        verifyNoInteractions(notes);
+        service.saveNote(body, false);
+        verify(notes).save("stockMonthNote", "1:2025-01:101", 0, data);
+        when(scopes.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES, 1L, List.of(), null, List.of(2L)));
+        assertThrows(BusinessException.class, () -> service.saveNote(body, false));
+        verifyNoMoreInteractions(notes);
+    }
+
+    @Test
+    void lockRequiresPermissionAndClosedStateAndPreventsReopening() {
+        var row = closed(FIRST);
+        row.locked = false;
+        var change = new Change(1L, "2024-12", 1, false);
+        when(months.selectList(any())).thenReturn(List.of(row));
+        when(months.revise(row, true)).thenReturn(1);
+        assertThrows(BusinessException.class, () -> service.revise(change, false, StockMonthService.Revision.LOCK));
+        permissions.setPermissionList(List.of("stock:month:query", "stock:month:lock", "stock:month:reopen", "product:item:query"));
+        service.revise(change, false, StockMonthService.Revision.LOCK);
+        verify(months).revise(row, true);
+        row.locked = true;
+        assertThrows(BusinessException.class, () -> service.change(change, false));
+        assertThrows(BusinessException.class, () -> service.revise(change, false, StockMonthService.Revision.LOCK));
+    }
+
+    @Test
+    void recalculateChecksEveryLaterMonthAndReconcilesQuantities() {
+        permissions.setPermissionList(List.of("stock:month:query", "stock:month:recalculate", "product:item:query"));
+        var first = closed(FIRST);
+        var second = closed(FIRST.plusMonths(1));
+        var change = new Change(1L, "2024-12", 2, false);
+        when(months.selectList(any())).thenReturn(List.of(first, second));
+        when(months.revise(any(), eq(false))).thenReturn(1);
+        when(reports.periods(anyList(), any(), any())).thenReturn(List.of(amounts("101")));
+        service.revise(change, false, StockMonthService.Revision.RECALCULATE);
+        verify(months).revise(same(first), eq(false));
+        verify(months).revise(same(second), eq(false));
+        verify(cost).requireOpen("finished", 1L, "2025-01");
+        var bad = amounts("101");
+        bad.closing = BigDecimal.ZERO;
+        when(reports.periods(anyList(), any(), any())).thenReturn(List.of(bad));
+        assertThrows(BusinessException.class, () -> service.revise(change, false, StockMonthService.Revision.RECALCULATE));
+    }
+
+    @Test
+    void batchAndAutoLockNeedSeparatePermissionsAndDeficitBlocksFinishedClosing() {
+        var row = new Change(1L, "2024-12", 0, false);
+        assertThrows(BusinessException.class, () -> service.batchClose(List.of(row), false));
+        permissions.setPermissionList(List.of("stock:month:query", "stock:month:batchClose", "stock:month:close", "product:item:query"));
+        assertThrows(BusinessException.class, () -> service.batchClose(List.of(row, row), false));
+        when(months.hasDeficit(anyList(), any())).thenReturn(true, false);
+        assertThrows(BusinessException.class, () -> service.batchClose(List.of(row), false));
+        when(automation.get(StockMonthPolicies.AUTO_LOCK)).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.batchClose(List.of(row), false));
+        verify(months, never()).insert(any(StockMonth.class));
+    }
+
+    @Test
+    void financialHoldAndAutomaticLockCannotBeBypassed() {
+        var row = closed(FIRST);
+        row.locked = false;
+        when(months.selectList(any())).thenReturn(List.of(row));
+        doThrow(new BusinessException(com.diluxue.diplus.base.common.code.UserErrorCode.PARAM_ERROR, "成本已审核"))
+                .when(cost).requireOpen("finished", 1L, "2024-12");
+        assertThrows(BusinessException.class, () -> service.change(new Change(1L, "2024-12", 1, false), false));
+        verify(months, never()).update(any(StockMonth.class), any());
+        permissions.setPermissionList(List.of("stock:month:query", "stock:month:lock", "stock:month:close", "product:item:query"));
+        when(automation.get(StockMonthPolicies.AUTO_LOCK)).thenReturn(true);
+        service.change(new Change(1L, "2025-01", 1, false), true);
+        verify(months).insert(argThat((StockMonth state) -> state.closed && state.locked));
+    }
+
+    @Test
+    void deliveryStatusHidesUnauthorizedCountsAndCannotCloseFromEmptyState() {
+        var registry = new FieldAccess(com.diluxue.diplus.boot.module.business.stock.domain.vo.StockDeliveryMonthVO.class);
+        assertFalse(registry.definition("stockDeliveryMonth", "closed").editable());
+        permissions.setPermissionList(List.of("stock:deliveryMonth:query", "stock:deliveryMonth:close"));
+        var state = new StockMonthDao.Delivery();
+        state.version = 0;
+        when(months.delivery(nullable(Boolean.class))).thenReturn(state);
+        when(fields.canView("stockDeliveryMonth", "count")).thenReturn(false);
+        when(fields.canView("stockDeliveryMonth", "history")).thenReturn(false);
+        assertNull(service.deliveryStatus("2024-12").count);
+        var change = new StockDeliveryMonthController.Change("2024-12", 0);
+        assertThrows(BusinessException.class, () -> service.changeDelivery(change, true));
+        when(delivery.deliveryMonth(FIRST, true, true)).thenReturn(1);
+        when(months.changeDelivery(eq(state), isNull(), any())).thenReturn(1);
+        service.changeDelivery(change, true);
+        assertEquals(FIRST, state.latest);
+        assertEquals(FIRST, state.firstPeriod);
+    }
+
+    @Test
+    void deliveryUsesSeparateSharedLockAndRejectsStaleOrOutOfOrderClosures() {
+        permissions.setPermissionList(List.of("stock:deliveryMonth:query", "stock:deliveryMonth:close", "stock:deliveryMonth:reopen"));
+        var state = new StockMonthDao.Delivery();
+        state.version = 1;
+        state.latest = state.firstPeriod = FIRST;
+        when(months.delivery(anyBoolean())).thenReturn(state);
+        var guard = new StockPeriodGuard(warehouses, months);
+        assertThrows(BusinessException.class, () -> guard.requireDeliveryOpen(FIRST.plusDays(30)));
+        guard.requireDeliveryOpen(FIRST.plusMonths(1));
+        assertThrows(BusinessException.class, () -> service.changeDelivery(new StockDeliveryMonthController.Change("2025-01", 0), true));
+        assertThrows(BusinessException.class, () -> service.changeDelivery(new StockDeliveryMonthController.Change("2025-02", 1), true));
+        when(months.changeDelivery(eq(state), eq(FIRST), any())).thenReturn(1);
+        service.changeDelivery(new StockDeliveryMonthController.Change("2024-12", 1), false);
+        verify(delivery).deliveryMonth(FIRST, false, false);
+        assertNull(state.latest);
+        assertNull(state.firstPeriod);
+    }
+
     @Test
     void bothMonthQueriesBindIndexedGetHeadersAndKeepLongWarehouseIds() {
         for (var query : List.of(new Query(), new MaterialQuery())) {
@@ -228,6 +366,34 @@ class StockMonthServiceTest {
             assertThrows(BusinessException.class, () -> service.materialPage(query));
             assertThrows(BusinessException.class, () -> service.materialExport(query));
         }
+    }
+
+    /** 面辅料同名列保持独立，月结的数量及可操作范围不会因来源筛选改变。 */
+    @Test
+    void materialMonthArchivesPreserveSourceAndFilterBeforePagination() {
+        materialSetup();
+        var field = "materialItem_ext_88";
+        var other = "materialAccessory_ext_88";
+        when(sources.archiveFields(eq(StockReportKind.report), isNull(), anySet(), eq(true)))
+                .thenReturn(Map.of(field, StockReportServiceTest.archiveNumber(), other, StockReportServiceTest.archiveNumber()));
+        doAnswer(call -> {
+            Map<Product, Item> items = call.getArgument(0);
+            items.get(new Product(17L, null)).extensions().put(field, "0");
+            items.get(new Product(18L, null)).extensions().put(other, "8");
+            return null;
+        }).when(sources).fillArchives(anyMap(), anyMap());
+        when(reports.periods(anyCollection(), any(), any())).thenReturn(List.of(amounts("101"), amounts("102")));
+        var query = new MaterialQuery(1L, "2025-01", 1, 1, null, null, null, null, false, false);
+        query.setHeaderSort(sort(field, false));
+        var page = service.materialPage(query);
+        assertEquals(2, page.total);
+        assertEquals(Map.of(field, "0"), page.list.getFirst().extensions);
+        query.setHeaderFilters(List.of(filter(field, "0")));
+        assertEquals(1, service.materialPage(query).total);
+        var sheet = service.materialExport(query);
+        assertEquals(List.of("0"), sheet.columns().stream().filter(c -> "面料 · 等级".equals(c.title())).findFirst().orElseThrow().values());
+        query.setHeaderFilters(List.of(filter(other, "8"), filter(field, "0")));
+        assertEquals(0, service.materialPage(query).total);
     }
 
     @Test
@@ -297,6 +463,13 @@ class StockMonthServiceTest {
         var deficit = config.getMappedStatement(StockMonthDao.class.getName() + ".hasDeficit")
                 .getBoundSql(Map.of("ids", List.of(), "end", FIRST.atStartOfDay()));
         assertTrue(deficit.getSql().contains("1 = 0"));
+        var delivery = config.getMappedStatement(StockMonthDao.class.getName() + ".delivery");
+        assertTrue(delivery.getBoundSql(Map.of("exclusive", true)).getSql().contains("FOR UPDATE"));
+        assertTrue(delivery.getBoundSql(Map.of("exclusive", false)).getSql().contains("FOR SHARE"));
+        assertFalse(delivery.getBoundSql(Collections.singletonMap("exclusive", null)).getSql().contains("FOR "));
+        var revision = config.getMappedStatement(StockMonthDao.class.getName() + ".revise").getBoundSql(Map.of()).getSql();
+        assertTrue(revision.contains("closed = 1 AND locked = ? AND version = ?"));
+        assertTrue(revision.contains("version = version + 1"));
     }
 
     /** 按主键顺序共享锁两仓 -> 任一仓已结阻断边界内业务 -> 边界后允许。 */

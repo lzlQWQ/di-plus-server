@@ -13,6 +13,8 @@ import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockLots.Lot;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.Item;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.Product;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService.Visible;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -33,8 +35,10 @@ class StockReportServiceTest {
     private final StockReportSources sources = mock(StockReportSources.class);
     private final StockLots lots = mock(StockLots.class);
     private final StockReportDao dao = mock(StockReportDao.class);
-    private final StockReportService service = new StockReportService(sources, lots, dao);
-    private static final Safety LIMIT = new Safety(123L, 2L, 1L, null, 9L, "件", BigDecimal.TEN, BigDecimal.valueOf(15));
+    private final com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes notes =
+            mock(com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes.class);
+    private final StockReportService service = new StockReportService(sources, lots, dao, notes);
+    private static final Safety LIMIT = new Safety(123L, 2L, 1L, null, 9L, "件", BigDecimal.TEN, BigDecimal.valueOf(15), null, null, null);
 
     /** 每项测试显式设置可见商品与返回字段，未授权商品不会进入集合。 */
     private void visible(StockReportKind kind, Set<String> keys) {
@@ -65,6 +69,116 @@ class StockReportServiceTest {
         return new Query(1, 20, keyword, null, null, null, null, null, null, false, null, null, null, group, null, null, null);
     }
 
+    /** 两种专用台账均先验证原单范围，再按建批来源字段裁剪筛选、明细和导出。 */
+    @Test
+    void dedicatedReportsRespectOriginScopeAndFields() {
+        var inventory = mock(StockReferences.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "inventorySources", inventory);
+        for (var kind : List.of(tool, consume)) {
+            var keys = Set.of("warehouseName", "itemCode", "itemName", "batch", "balance", "color", "binName", "spec");
+            when(sources.access(eq(kind), anyBoolean())).thenReturn(keys);
+            when(sources.warehouses(null)).thenReturn(Map.of(1L, "一号仓"));
+            when(sources.items(eq(kind), eq(keys), anySet())).thenReturn(Map.of(new Product(7L, null),
+                    new Item("辅料", "GJ-01", "样品", keys)));
+            // 同仓另一部门入库行不得参与汇总，授权行的颜色及库位不能从筛选与导出恢复。
+            var allowed = lot(10L, "3");
+            allowed.styleId = null;
+            allowed.materialId = 7L;
+            allowed.spec = "小号";
+            allowed.hiddenSourceFields = Set.of("color", "binId");
+            var denied = lot(20L, "5");
+            denied.styleId = null;
+            denied.materialId = 7L;
+            var candidates = List.of(allowed, denied);
+            when(lots.dedicated(kind, Set.of(1L), null, false)).thenReturn(candidates);
+            when(inventory.dedicatedSources(kind, candidates)).thenReturn(List.of(allowed));
+            var color = new Query(1, 20, null, null, null, "蓝色", null, null,
+                    null, false, null, null, null, null, null, null, null);
+            assertEquals(0L, service.page(kind, color).total());
+            var exported = service.export(kind, filter(null, 10L));
+            assertFalse(exported.columns().contains("color"));
+            assertFalse(exported.columns().contains("binName"));
+            assertEquals(1, exported.rows().size());
+            assertEquals("小号", exported.rows().getFirst().spec);
+            assertNull(exported.rows().getFirst().color);
+            assertEquals("3", exported.rows().getFirst().balance.toString());
+        }
+        verifyNoInteractions(notes);
+    }
+
+    /** 分组和批次分别复核。任何串仓、串组或预警来源不符的请求均不可写入。 */
+    @Test
+    void independentNotesCheckActualBatchAndGroup() {
+        var keys = Set.of("warehouseName", "itemCode", "itemName", "batch", "balance", "size");
+        visible(summary, keys);
+        visible(finished, keys);
+        visible(warning, keys);
+        var data = Map.of("ext_88", List.of("待核对"));
+        var body = new com.diluxue.diplus.boot.module.business.stock.controller.admin.StockReportController.Note(3L, 1L, 0, data);
+        assertThrows(BusinessException.class, () -> service.saveNote(finished, body));
+        var first = lot(1L, "7");
+        var selected = lot(3L, "2");
+        when(lots.byIds(Set.of(1L, 3L), false)).thenReturn(List.of(first, selected));
+        first.warehouseId = 2L;
+        assertThrows(BusinessException.class, () -> service.saveNote(summary, body));
+        first.warehouseId = 1L;
+        first.size = "M";
+        assertThrows(BusinessException.class, () -> service.saveNote(summary, body));
+        when(lots.byIds(Set.of(3L), false)).thenReturn(List.of(selected));
+        assertThrows(BusinessException.class, () -> service.saveNote(warning, body));
+        verifyNoInteractions(notes);
+        first.size = "L";
+        service.saveNote(summary, body);
+        verify(notes).save("stockSummaryNote", "3", 0, data);
+        doThrow(new BusinessException("无仓库操作权")).when(sources).requireNoteWarehouse(1L);
+        assertThrows(BusinessException.class, () -> service.saveNote(summary, body));
+        verifyNoMoreInteractions(notes);
+    }
+
+    /** 批量编辑逐行保留版本，校验所有仓库后按稳定顺序写入。 */
+    @Test
+    void batchChangesRequireAllLotsAndIndividualVersions() {
+        var keys = Set.of("warehouseName", "itemCode", "itemName", "batch");
+        visible(finished, keys);
+        visible(summary, keys);
+        var create = Map.of("ext_88", List.of("新批次"));
+        var modify = Map.of("ext_89", List.of("更新"));
+        var change = new com.diluxue.diplus.boot.module.business.stock.controller.admin.StockReportController.Change(1L, 2, modify);
+        var body = new com.diluxue.diplus.boot.module.business.stock.controller.admin.StockReportController.Note(
+                3L, null, 0, create, List.of(change));
+        var duplicate = new com.diluxue.diplus.boot.module.business.stock.controller.admin.StockReportController.Note(
+                1L, null, 0, create, List.of(change));
+        assertThrows(BusinessException.class, () -> service.saveNote(summary, body));
+        assertThrows(BusinessException.class, () -> service.saveNote(finished, duplicate));
+        var first = lot(1L, "7");
+        var third = lot(3L, "2");
+        when(lots.byIds(Set.of(1L, 3L), false)).thenReturn(List.of(first), List.of(third, first));
+        assertThrows(BusinessException.class, () -> service.saveNote(finished, body));
+        third.warehouseId = 2L;
+        doThrow(new BusinessException("无仓库操作权")).when(sources).requireNoteWarehouse(2L);
+        assertThrows(BusinessException.class, () -> service.saveNote(finished, body));
+        verifyNoInteractions(notes);
+        third.warehouseId = 1L;
+        service.saveNote(finished, body);
+        var order = inOrder(notes);
+        order.verify(notes).save("stockFinishedNote", "1", 2, modify);
+        order.verify(notes).save("stockFinishedNote", "3", 0, create);
+    }
+
+    /** 汇总主行和导出不带最小批次的独立备注。 */
+    @Test
+    void summaryNotesAppearOnlyOnDrilledLots() {
+        visible(summary, Set.of("warehouseName", "itemCode", "itemName", "batch", "balance"));
+        when(lots.list(Set.of(1L), false)).thenReturn(List.of(lot(1L, "1"), lot(2L, "2")));
+        assertNull(service.page(summary, filter(null, null)).list().getFirst().note);
+        assertTrue(service.export(summary, filter(null, null)).noteColumns().isEmpty());
+        verifyNoInteractions(notes);
+        var value = new com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes.Value(1,
+                Map.of("ext_88", List.of("已核对")));
+        when(notes.read("stockSummaryNote", List.of("1", "2"))).thenReturn(Map.of("2", value));
+        assertEquals(value, service.page(summary, filter(null, 1L)).list().getLast().note);
+    }
+
     /** 数量精度、异尺码/异仓分组、伪造分组和不可见商品。 */
     @Test
     void groupsThenDrillsOnlyVisibleMembers() {
@@ -90,6 +204,27 @@ class StockReportServiceTest {
         assertEquals(0, service.page(summary, filter(null, 5L)).total());
         assertEquals(0, service.page(summary, filter("LOT-2", 1L)).total());
         assertEquals(0, service.page(summary, filter("蓝色", null)).total());
+    }
+
+    /** 预警主表、下钻与字段撤权按同一条规则校验，不因其他颜色库存充足而漏掉缺口。 */
+    @Test
+    void warningColorGovernsBothTotalsAndDrill() {
+        visible(warning, Set.copyOf(warning.columns));
+        var blue = new Safety(123L, 2L, 1L, null, 9L, "件", BigDecimal.TEN, null, "蓝色", null, null);
+        when(sources.safety(Set.of(1L))).thenReturn(List.of(blue));
+        var red = lot(2, "20");
+        red.color = "红色";
+        when(lots.list(Set.of(1L), false)).thenReturn(List.of(lot(1, "5"), red));
+        var row = service.page(warning, filter(null, null)).list().getFirst();
+        assertEquals("蓝色", row.color);
+        assertEquals(BigDecimal.valueOf(4), row.available);
+        assertEquals("低于下限", row.warningStatus);
+        var batches = service.page(warning, filter(null, 123L));
+        assertEquals(1, batches.total());
+        assertEquals("1", batches.list().getFirst().id);
+        visible(warning, Set.of("itemCode", "available"));
+        assertEquals(0, service.page(warning, filter(null, null)).total());
+        assertEquals(0, service.page(warning, filter(null, 123L)).total());
     }
 
     /** 同一商品没有库存也须预警，边界值不误报，无状态权时默认展示全部。 */
@@ -288,10 +423,15 @@ class StockReportServiceTest {
     @Test
     void skuFieldPermissionsAreReadOnlyAndRequireBothSources() {
         var registry = new FieldAccess(StockReportFields.Finished.class, StockReportFields.Report.class,
-                StockReportFields.Summary.class, StockReportFields.Warning.class);
+                StockReportFields.Summary.class, StockReportFields.Warning.class,
+                StockReportFields.Tool.class, StockReportFields.Consume.class);
         for (var kind : StockReportKind.values()) {
             for (var key : StockReportSources.SKU_KEYS) {
-                assertFalse(registry.definition(kind.resource, key).editable());
+                // 工具和易耗品没有成品规格，权限目录不得授予无效字段。
+                if (kind.materialKind() != null) assertFalse(kind.columns.contains(key)
+                        || registry.catalog().stream().anyMatch(field -> field.resourceCode().equals(kind.resource)
+                        && field.fieldCode().equals(key)));
+                else assertFalse(registry.definition(kind.resource, key).editable());
             }
         }
         var fields = mock(FieldAccess.class);
@@ -455,6 +595,86 @@ class StockReportServiceTest {
         assertEquals(row.balance, row.reserved.add(row.available));
         assertEquals(BigDecimal.TEN, row.available);
         assertEquals(1, service.page(summary, header(1, "batch", "lot-3", "available", 2L)).total());
+    }
+
+    /** 模拟已发布的主档数值字段，用于检查不同资源的同码字段及撤权。 */
+    static Visible archiveNumber() {
+        return new Visible(new PageDesignService.Field("ext_88", "等级", PageDesignService.Kind.NUMBER,
+                null, "record", true, true, true, false, true), false, false, List.of());
+    }
+
+    /** 汇总只带唯一商品值，筛选与完整导出复用同一次序，目标字段撤权时空页也拒绝。 */
+    @Test
+    void archiveSortPrecedesPagingAndDoesNotChangeTheGroup() {
+        var keys = Set.of("category", "itemCode", "itemName", "balance");
+        visible(summary, keys);
+        var key = "productItem_ext_88";
+        var fields = Map.of(key, archiveNumber());
+        when(sources.archiveFields(summary, null, keys, false)).thenReturn(fields);
+        when(sources.items(eq(summary), eq(keys), anySet())).thenReturn(Map.of(
+                new Product(null, 9L), new Item("成品", "A", "外套", keys, Map.of(key, "2")),
+                new Product(null, 10L), new Item("成品", "B", "衬衫", keys, Map.of(key, "10")),
+                new Product(null, 11L), new Item("成品", "C", "裤子", keys)));
+        var large = lot(3, "4");
+        large.styleId = 10L;
+        var empty = lot(4, "8");
+        empty.styleId = 11L;
+        when(lots.list(Set.of(1L), false)).thenReturn(List.of(lot(1, "2"), lot(2, "7"), large, empty));
+        var first = service.page(summary, header(1, "category", "成品", key, null));
+        assertEquals(3, first.total());
+        assertEquals("款号 · 等级", first.extensionColumns().getFirst().title());
+        assertEquals("B", first.list().getFirst().itemCode);
+        var selected = service.page(summary, header(1, key, "2", key, null));
+        assertEquals(1, selected.total());
+        assertEquals(new BigDecimal("9"), selected.list().getFirst().balance);
+        var all = service.export(summary, header(2, "category", "成品", key, null));
+        assertEquals(List.of("10", "2", ""), StockReportExcelVO.withArchives(List.of(), all.extensionColumns(),
+                all.rows(), r -> r.extensions).getFirst().values());
+        when(sources.archiveFields(summary, null, keys, false)).thenReturn(Map.of());
+        when(sources.warehouses(null)).thenReturn(Map.of());
+        assertThrows(BusinessException.class, () -> service.export(summary, header(1, key, "2", key, null)));
+    }
+
+    /** 同一编号在不同档案中不能相互覆盖，双来源或缺少查看权的主键不参与批量读取。 */
+    @Test
+    void archiveLookupBatchesAndKeepsOnlyAuthorizedMasterFields() {
+        var access = mock(FieldAccess.class);
+        when(access.canView(anyString(), anyString())).thenReturn(true);
+        var design = mock(PageDesignService.class);
+        var supply = mock(com.diluxue.diplus.boot.module.business.supply.service.SupplyService.class);
+        when(supply.canReadLots()).thenReturn(true);
+        var real = new StockReportSources(access, null, null, null, null, null, null, null, dao, supply, null);
+        org.springframework.test.util.ReflectionTestUtils.setField(real, "design", design);
+        var keys = Set.of("category", "itemCode", "itemName");
+        var child = new Visible(new PageDesignService.Field("ext_89", "颜色说明", PageDesignService.Kind.TEXT,
+                null, "rows.colors", true, true, true, false, true), false, false, List.of());
+        when(design.schema(anyString())).thenReturn(new PageDesignService.Schema(2, List.of(archiveNumber(), child), List.of(), null));
+        doAnswer(call -> {
+            List<PageDesignService.Row> rows = call.getArgument(1);
+            assertEquals(1, rows.size());
+            assertEquals(7L, rows.getFirst().getId());
+            rows.getFirst().setExtensions(Map.of("ext_88", List.of("productItem".equals(call.getArgument(0)) ? "0" : "9"),
+                    "ext_89", List.of("明细说明")));
+            return null;
+        }).when(design).fill(anyString(), anyList());
+        try (var grants = mockStatic(StockService.class)) {
+            grants.when(() -> StockService.granted(anyString())).thenReturn(true);
+            grants.when(() -> StockService.granted("material:accessory:query")).thenReturn(false);
+            var columns = real.archiveFields(warning, null, keys, false);
+            assertEquals(Set.of("productItem_ext_88", "materialItem_ext_88"), columns.keySet());
+            var style = new Item("成品", "A", "外套", keys);
+            var material = new Item("面料", "B", "棉布", keys);
+            var ambiguous = new Item("成品", "C", "双来源", keys);
+            real.fillArchives(Map.of(new Product(null, 7L), style, new Product(7L, null), material,
+                    new Product(9L, 9L), ambiguous, new Product(3L, null), new Item("面料", "D", "隐藏", Set.of())), columns);
+            assertEquals(Map.of("productItem_ext_88", "0"), style.extensions());
+            assertEquals(Map.of("materialItem_ext_88", "9"), material.extensions());
+            assertTrue(ambiguous.extensions().isEmpty());
+            verify(design, times(2)).fill(anyString(), anyList());
+            when(access.canView("stockSafety", "styleId")).thenReturn(false);
+            assertTrue(real.archiveFields(warning, "成品", keys, false).isEmpty());
+            assertTrue(real.archiveFields(summary, null, Set.of("itemName", "itemCode"), false).isEmpty());
+        }
     }
 
     /** 库位与库龄也要完整回填后再分页，不能按字符串把 9 排在 100 前面。 */
