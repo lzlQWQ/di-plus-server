@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.finance.tradefee.dao.TradeFeeDao">
+    <!-- 仅在主单及原出库已核权、锁定的事务内调用。占用表只有有效行，作废后物理释放。 -->
+    <insert id="reserveInvoiceLines">
+        INSERT INTO finance_trade_fee_claim (id, trade_fee_id, create_by, create_time, update_by, update_time)
+        SELECT l.id, f.id, f.create_by, f.create_time, f.update_by, f.update_time
+        FROM finance_trade_fee f
+        JOIN stock_line l ON l.document_id = f.source_id AND l.deleted = 0
+        WHERE f.id = #{id} AND f.deleted = 0 AND f.kind = '出口发票' AND f.claim_key IS NOT NULL
+          AND l.id IN
+        <foreach collection="lineIds" item="lineId" open="(" separator="," close=")">#{lineId}</foreach>
+        ORDER BY l.id
+    </insert>
+    <select id="lockInvoiceLines" resultType="long" flushCache="true" useCache="false">
+        SELECT c.id FROM finance_trade_fee_claim c
+        WHERE c.trade_fee_id = #{id} ORDER BY c.id FOR UPDATE
+    </select>
+    <delete id="releaseInvoiceLines">
+        DELETE FROM finance_trade_fee_claim
+        WHERE trade_fee_id = #{id}
+          AND EXISTS (SELECT 1 FROM finance_trade_fee f
+                      WHERE f.id = #{id} AND f.deleted = 0 AND f.kind = '出口发票'
+                        AND f.status = '已作废' AND f.claim_key IS NULL)
+    </delete>
+</mapper>

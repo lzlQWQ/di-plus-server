@@ -15,11 +15,117 @@ import java.util.List;
 import static org.mockito.Mockito.*;
 import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.entity.TradeFeeEntity;
 import java.math.BigDecimal;
+import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
+import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.dto.TradeFeeUpdateDTO.Allocation;
+import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.vo.TradeFeeVO;
+import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.vo.TradeFeeVO.Source;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DuplicateKeyException;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** 进出口单据的审批边界、占用与计算。 */
 class TradeFeeServiceTest {
+    /** 发票共享出库单，重复占用任意一行或少认领一行都必须整体失败。 */
+    @Test void reserveInvoiceLinesChecksEveryLineAndTheAffectedCount() {
+        var dao = mock(TradeFeeDao.class);
+        var service = new TradeFeeService(dao,null,null,null,null,null,null,null,null,null,null,null,
+                null,null,null,null,null,null,null,null,null,null,null);
+        var invoice = new TradeFeeEntity();
+        invoice.kind = "出口发票";
+        invoice.id = 27L;
+        invoice.sourceLineId = 8L;
+        when(dao.reserveInvoiceLines(27L,List.of(8L))).thenReturn(1);
+        service.syncInvoiceClaims(invoice,true);
+        verify(dao).reserveInvoiceLines(27L,List.of(8L));
+        invoice.invoiceLineIds = List.of(8L,9L,11L);
+        when(dao.reserveInvoiceLines(27L,invoice.invoiceLineIds)).thenReturn(3,2)
+                .thenThrow(new DuplicateKeyException("stock line already claimed"));
+        service.syncInvoiceClaims(invoice,true);
+        assertThrows(BusinessException.class,() -> service.syncInvoiceClaims(invoice,true));
+        assertThrows(BusinessException.class,() -> service.syncInvoiceClaims(invoice,true));
+    }
+
+    /** 同数量不同货品也不允许更新，作废只释放当前发票，不改历史引用。 */
+    @Test void editsRequireExactClaimSetAndVoidingReleasesAllRows() {
+        var dao = mock(TradeFeeDao.class);
+        var service = new TradeFeeService(dao,null,null,null,null,null,null,null,null,null,null,null,
+                null,null,null,null,null,null,null,null,null,null,null);
+        var invoice = new TradeFeeEntity();
+        invoice.kind = "进口费用";
+        service.syncInvoiceClaims(invoice,true);
+        verifyNoInteractions(dao);
+        invoice.kind = "出口发票";
+        invoice.id = 27L;
+        invoice.status = "已审核";
+        invoice.sourceLineId = 8L;
+        invoice.invoiceLineIds = List.of(8L,9L);
+        when(dao.lockInvoiceLines(27L)).thenReturn(List.of(8L,10L)).thenReturn(invoice.invoiceLineIds);
+        assertThrows(BusinessException.class,() -> service.syncInvoiceClaims(invoice,false));
+        service.syncInvoiceClaims(invoice,false);
+        verify(dao,never()).releaseInvoiceLines(anyLong());
+        invoice.status = "已作废";
+        when(dao.releaseInvoiceLines(27L)).thenReturn(1,2);
+        assertThrows(BusinessException.class,() -> service.syncInvoiceClaims(invoice,false));
+        service.syncInvoiceClaims(invoice,false);
+        assertEquals(List.of(8L,9L),invoice.invoiceLineIds);
+    }
+
+    @Test void multipleSalesLinesRequireAllRowsSameDocumentPriceAndUnit() {
+        var doc = new TradeFeeEntity();
+        doc.sourceId = 7L;
+        doc.sourceLineId = 8L;
+        assertEquals(List.of(8L),TradeFeeService.invoiceIds(doc));
+        doc.invoiceLineIds = List.of(8L,9L);
+        assertEquals(List.of(8L,9L),TradeFeeService.invoiceIds(doc));
+        var a = new Source("7","8",1,"SO#1","白",new BigDecimal("1.1"),BigDecimal.TEN,"件");
+        var b = new Source("7","9",1,"SO#2","蓝",new BigDecimal("2.9"),new BigDecimal("10.00"),"件");
+        var merged = TradeFeeService.mergeInvoice(doc,List.of(a,b));
+        assertEquals("SO",merged.sourceNumber());
+        assertEquals(new BigDecimal("4.0"),merged.quantity());
+        assertNull(TradeFeeService.mergeInvoice(doc,List.of(a)));
+        assertNull(TradeFeeService.mergeInvoice(doc,List.of(a,a)));
+        assertNull(TradeFeeService.mergeInvoice(doc,List.of(a,new Source("6","9",1,"XX","蓝",BigDecimal.ONE,BigDecimal.TEN,"件"))));
+        assertNull(TradeFeeService.mergeInvoice(doc,List.of(a,new Source("7","9",1,"SO#2","蓝",BigDecimal.ONE,BigDecimal.TEN,"箱"))));
+        assertNull(TradeFeeService.mergeInvoice(doc,List.of(a,new Source("7","9",1,"SO#2","蓝",BigDecimal.ONE,BigDecimal.ONE,"件"))));
+    }
+
+    @Test void tradeFieldsBindWithoutNewResourceOrUnclassifiedProperties() {
+        assertDoesNotThrow(() -> new FieldAccess(TradeFeeVO.class,TradeFeeVO.Create.class));
+    }
+
+    @Test void volumeSharesPreserveAmountAndRejectUnpayablePortions() {
+        var equal = List.of(new Allocation(1L,1,BigDecimal.ONE),new Allocation(2L,1,BigDecimal.ONE),
+                new Allocation(3L,1,BigDecimal.ONE));
+        assertEquals(List.of(new BigDecimal("3.33"),new BigDecimal("3.34"),new BigDecimal("3.33")),
+                TradeFeeService.shares(BigDecimal.TEN,equal));
+        var unequal = List.of(new Allocation(1L,1,new BigDecimal("2.000001")),new Allocation(2L,2,BigDecimal.ONE));
+        assertEquals(List.of(new BigDecimal("6.67"),new BigDecimal("3.33")),TradeFeeService.shares(BigDecimal.TEN,unequal));
+        assertThrows(BusinessException.class,()->TradeFeeService.shares(new BigDecimal("0.02"),equal));
+    }
+
+    @Test void protectedEvidenceCannotCrossDocumentOrBusinessBoundaries() {
+        var file = new FileVO();
+        var folder = FileFolderTypeEnum.FINANCE_EXPENSE;
+        file.setFileType("jpg");
+        file.setFileSize(512);
+        file.setFolderType(folder.getValue());
+        file.setFileKey(folder.getFolder()+"tradefee-new/photo.jpg");
+        assertTrue(TradeFeeService.validImage(file,null));
+        assertFalse(TradeFeeService.validImage(file,10L));
+        file.setBusinessId(10L);
+        assertTrue(TradeFeeService.validImage(file,10L));
+        assertFalse(TradeFeeService.validImage(file,11L));
+        file.setFileKey(folder.getFolder()+"imageFileId1-new/photo.jpg");
+        assertFalse(TradeFeeService.validImage(file,10L));
+        file.setFileKey(folder.getFolder()+"tradefee-10/photo.jpg");
+        file.setFileType("svg");
+        assertFalse(TradeFeeService.validImage(file,10L));
+        file.setFileType("png");
+        file.setFileSize(10*1024*1024);
+        assertFalse(TradeFeeService.validImage(file,10L));
+    }
+
     /** 已有核价标志不能代替当前差异说明，金额相等时不强求无关字段。 */
     @Test void staleVerificationCannotBypassPriceDifference() {
         var doc = new TradeFeeEntity();
@@ -50,7 +156,7 @@ class TradeFeeServiceTest {
         when(design.schema("financeTradeFee")).thenReturn(new PageDesignService.Schema(0,List.of(),List.of(),null));
         when(dao.selectPage(any(Page.class),any())).thenReturn(new Page<TradeFeeEntity>());
         var service = new TradeFeeService(dao,null,null,null,null,null,null,null,null,null,null,null,
-                scopes,null,fields,design,null,null,null,null);
+                scopes,null,fields,design,null,null,null,null,null,null,null);
         var query = new TradeFeeQueryDTO();
         query.setPageNum(1L);
         query.setPageSize(10L);

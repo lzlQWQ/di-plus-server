@@ -46,6 +46,18 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperatio
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
+import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
+import com.diluxue.diplus.base.module.support.file.domain.dto.FileUploadDTO;
+import com.diluxue.diplus.base.module.support.file.domain.entity.FileEntity;
+import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import com.diluxue.diplus.base.module.support.file.service.FileService;
+import com.diluxue.diplus.base.module.support.securityprotect.service.SecurityFileService;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceExpenseFiles;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceExpenseSources;
+import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.dto.TradeFeeUpdateDTO.Allocation;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.web.multipart.MultipartFile;
+import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.*;
@@ -53,6 +65,7 @@ import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.BeanUtils;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.beans.BeanWrapperImpl;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
@@ -125,6 +138,13 @@ public class TradeFeeService {
     private final ObjectProvider<AutomationService> automation;
     private final AuditEventPublisher publisher;
     private final DataChangeLogDao logs;
+    private final FileService files;
+    private final SecurityFileService security;
+    private final ObjectProvider<FinanceExpenseFiles> expenseFiles;
+    /** 与通用财务凭据相同的容量限制，文件夹按业务类型隔离。 */
+    private static final long FILE_LIMIT = 10L * 1024 * 1024;
+    /** 航次和港口只能在创建分摊单据时录入。 */
+    private static final Set<String> ROUTE = Set.of("voyage","departurePortId","arrivalPortId");
 
     /** 独立注册进出口费用开关，避免公司策略与费用单服务相互依赖。 */
     @Component
@@ -210,7 +230,100 @@ public class TradeFeeService {
     /** 使用列表同一授权投影 -> 返回当前版本。 */
     public TradeFeeVO detail(Long id) {
         require("query");
-        return project(List.of(read(id,false))).getFirst();
+        var doc = read(id,false);
+        var result = project(List.of(doc)).getFirst();
+        if (view("attachments") && doc.attachmentIds != null) {
+            result.attachments = files.getFileListByIds(doc.attachmentIds).stream()
+                    .filter(file -> doc.id.equals(file.getBusinessId()) && validImage(file,doc.id))
+                    .map(FinanceExpenseSources::metadata).toList();
+        }
+        return result;
+    }
+
+    /** 草稿专用目录，文件管理的通用直链入口禁止访问。 */
+    private static String slot(Long id) {
+        return "tradefee-" + (id == null ? "new" : id);
+    }
+
+    /** 校验类型、大小、目录和所属单据。新建时上传的凭据绑定后仍使用原目录。 */
+    static boolean validImage(FileVO file, Long id) {
+        String key = file.getFileKey();
+        var folder = FileFolderTypeEnum.FINANCE_EXPENSE;
+        return folder.equalsValue(file.getFolderType()) && FileFolderTypeEnum.isFinanceExpenseKey(key)
+                && file.getFileSize() != null && file.getFileSize() > 0 && file.getFileSize() < FILE_LIMIT
+                && StringUtils.equalsAnyIgnoreCase(file.getFileType(),"jpg","jpeg","png","webp")
+                && (key.startsWith(folder.getFolder() + slot(id) + "/")
+                    || id != null && id.equals(file.getBusinessId()) && key.startsWith(folder.getFolder() + slot(null) + "/"));
+    }
+
+    /** 上传前核对字段、状态及写范围，不能通过关联人员只读权限上传。 */
+    private void writable(Long id) {
+        require(id == null ? "add" : "update");
+        permit(view("attachments","kind","status") && fields.canEdit(id == null ? R+"Create" : R,"attachments")
+                && granted("support:file:upload"));
+        if (id == null) {
+            department();
+        } else {
+            var q = Wrappers.lambdaQuery(TradeFeeEntity.class).eq(TradeFeeEntity::getId,id).in(TradeFeeEntity::getStatus,OPEN);
+            permit(dao.exists(scopes.query(q,SCOPE,TradeFeeEntity::getDepartmentId)));
+        }
+    }
+
+    /** 上传财务图片 -> 仅返回受控预览需要的元数据。 */
+    public FileVO upload(Long id, MultipartFile file) {
+        writable(id);
+        check(file.getSize() < FILE_LIMIT && StringUtils.endsWithAny(StringUtils.lowerCase(file.getOriginalFilename(),Locale.ROOT),
+                ".jpg",".jpeg",".png",".webp"),"请选择小于 10 MiB 的 JPG、PNG 或 WebP 图片");
+        var validation = security.checkImage(file,"进出口费用凭据");
+        check(Boolean.TRUE.equals(validation.getOk()),validation.getMsg());
+        var request = new FileUploadDTO();
+        request.setFolder(FileFolderTypeEnum.FINANCE_EXPENSE.getValue());
+        request.setSubFolder(slot(id));
+        request.setFile(file);
+        RequestUtil.verifyCurrentSession();
+        var result = files.upload(request,RequestUtil.getRequestUser());
+        check(Boolean.TRUE.equals(result.getOk()),"凭据上传失败，请检查文件和存储服务");
+        var stored = files.getFileListByIds(List.of(result.getData().getId()));
+        permit(stored.size() == 1 && validImage(stored.getFirst(),id));
+        return FinanceExpenseSources.metadata(stored.getFirst());
+    }
+
+    /** 每次访问都复查当前绑定和查看范围，未绑定凭据只允许上传人临时预览。 */
+    public void stream(Long documentId, Long fileId, boolean download, HttpServletResponse response) throws IOException {
+        require("query");
+        permit(view("attachments"));
+        var stored = files.getFileListByIds(List.of(fileId));
+        permit(stored.size() == 1 && validImage(stored.getFirst(),documentId));
+        var file = stored.getFirst();
+        if (file.getBusinessId() == null) {
+            writable(documentId);
+            permit(RequestUtil.getRequestUserId() != null && RequestUtil.getRequestUserId().equals(file.getCreateBy()));
+        } else {
+            permit(file.getBusinessId().equals(documentId));
+            var doc = read(documentId,false);
+            permit(doc.attachmentIds != null && doc.attachmentIds.contains(fileId));
+        }
+        RequestUtil.verifyCurrentSession();
+        expenseFiles.getObject().streamAuthorized(file,download,response);
+    }
+
+    /** 保存事务内认领新增文件，移除后的旧凭据仍不可移交其他单据。 */
+    private void bind(TradeFeeEntity doc, TradeFeeEntity old) {
+        if (doc.attachmentIds == null || doc.attachmentIds.isEmpty()) return;
+        var prior = old == null || old.attachmentIds == null ? List.<Long>of() : old.attachmentIds;
+        var added = doc.attachmentIds.stream().filter(id -> !prior.contains(id)).sorted().toList();
+        if (added.isEmpty()) return;
+        permit(granted("support:file:upload") && RequestUtil.getRequestUserId() != null);
+        var stored = files.getFileListByIds(added);
+        permit(stored.size() == added.size());
+        for (var file : stored) {
+            permit(validImage(file,old == null ? null : old.id) && file.getBusinessId() == null
+                    && RequestUtil.getRequestUserId().equals(file.getCreateBy()));
+            permit(files.lambdaUpdate().eq(FileEntity::getId,file.getId())
+                    .eq(FileEntity::getFolderType,FileFolderTypeEnum.FINANCE_EXPENSE.getValue())
+                    .eq(FileEntity::getCreateBy,RequestUtil.getRequestUserId()).isNull(FileEntity::getBusinessId)
+                    .set(FileEntity::getBusinessId,doc.id).update());
+        }
     }
 
     /** 来源候选、详情、转单共用原单字段与按钮复核。 */
@@ -247,6 +360,7 @@ public class TradeFeeService {
         var refs = references.getObject();
         refs.preload(sale, docs, rows);
         var out = new ArrayList<Source>();
+        boolean showUnit = inventory.getObject().authorized(sale,"unit");
         for (var line : rows) {
             // 同时复核配货行、销售行及源客户。
             var doc = headers.get(line.documentId);
@@ -260,7 +374,7 @@ public class TradeFeeService {
             String style = refs.label(sale,"styleId",line.styleId);
             if (style == null || lot == null || line.skuId != null && sku == null) continue;
             out.add(new Source(doc.id.toString(),line.id.toString(),doc.version,doc.number+"#"+line.sequence,
-                    String.join(" · ",style,sku == null ? "未分码" : sku,lot),line.quantity,line.price));
+                    String.join(" · ",style,sku == null ? "未分码" : sku,lot),line.quantity,line.price,showUnit ? line.unit : null));
         }
         return out;
     }
@@ -285,7 +399,7 @@ public class TradeFeeService {
         // 复用采购入库的仓库与物料授权。
         var rows = ids == null ? supply.selectPage(new Page<>(page,60,false),q).getRecords() : supply.selectList(q);
         return rows.stream().filter(row -> supplies.getObject().canUseLot(row,null,lock))
-                .map(row -> new Source(row.id.toString(),null,row.version,row.number,row.batch,row.quantity,null)).toList();
+                .map(row -> new Source(row.id.toString(),null,row.version,row.number,row.batch,row.quantity,null,null)).toList();
     }
 
     /** 候选先做来源权限投影 -> 按单号、货品或批次检索 -> 排除已占用销售行。 */
@@ -301,13 +415,10 @@ public class TradeFeeService {
             // 授权裁剪后可能为空，不能据此判定已无后续单据。
             if (!rows.isEmpty()) {
                 var keys = rows.stream().map(r -> Long.valueOf(r.sourceId())).distinct().toList();
-                var used = export ? dao.selectList(Wrappers.lambdaQuery(TradeFeeEntity.class)
-                        .select(TradeFeeEntity::getSourceLineId).eq(TradeFeeEntity::getKind,kind)
-                        .isNotNull(TradeFeeEntity::getClaimKey).in(TradeFeeEntity::getSourceId,keys))
-                        .stream().map(r->r.sourceLineId.toString()).collect(Collectors.toSet()) : Set.of();
+                var used = export ? claimed(keys,null) : Set.<Long>of();
                 // 防止通过搜索无权字段探测来源。
                 for (var r : rows) {
-                    if (export && used.contains(r.sourceLineId())) continue;
+                    if (export && used.contains(Long.valueOf(r.sourceLineId()))) continue;
                     if (StringUtils.isBlank(keyword) || StringUtils.containsIgnoreCase(r.sourceNumber()+" "+r.goods(),keyword.trim())) result.add(r);
                     if (result.size()==100) break;
                 }
@@ -325,6 +436,39 @@ public class TradeFeeService {
                 .eq(SupplyRecord::getKind,Inbound.name()).eq(SupplyRecord::getStatus,"POSTED"),Inbound.scope,SupplyRecord::getDepartmentId));
     }
 
+    /** 只读取已选出库单的有效占用，跨部门不披露发票明细。 */
+    private Set<Long> claimed(Collection<Long> sourceIds, Long exceptId) {
+        var active = dao.selectList(Wrappers.lambdaQuery(TradeFeeEntity.class)
+                .select(TradeFeeEntity::getSourceLineId,TradeFeeEntity::getInvoiceLineIds)
+                .eq(TradeFeeEntity::getKind,"出口发票").isNotNull(TradeFeeEntity::getClaimKey)
+                .in(TradeFeeEntity::getSourceId,sourceIds).ne(exceptId != null,TradeFeeEntity::getId,exceptId));
+        return active.stream().flatMap(doc -> invoiceIds(doc).stream()).collect(Collectors.toSet());
+    }
+
+    /** 单张发票的全部销售行，兼容升级前的单行发票。 */
+    static List<Long> invoiceIds(TradeFeeEntity doc) {
+        return doc.invoiceLineIds == null ? List.of(doc.sourceLineId) : doc.invoiceLineIds;
+    }
+
+    /** 同一销售单、单位和单价才可合票。所有来源行均须有权查看，禁止部分合计。 */
+    static Source mergeInvoice(TradeFeeEntity doc, List<Source> items) {
+        if (items.size() != doc.invoiceLineIds.size() || items.stream().anyMatch(Objects::isNull)) return null;
+        var first = items.getFirst();
+        if (StringUtils.isBlank(first.unit()) || first.price() == null || first.price().signum() <= 0) return null;
+        BigDecimal quantity = BigDecimal.ZERO;
+        for (int i = 0; i < items.size(); i++) {
+            var item = items.get(i);
+            if (!doc.sourceId.toString().equals(item.sourceId()) || !doc.invoiceLineIds.get(i).toString().equals(item.sourceLineId())
+                    || !first.unit().equals(item.unit()) || item.price() == null || first.price().compareTo(item.price()) != 0
+                    || item.quantity() == null || item.quantity().signum() <= 0) return null;
+            quantity = quantity.add(item.quantity());
+        }
+        check(quantity.precision() - quantity.scale() <= 14,"合票数量超出范围，请拆分开票");
+        return new Source(first.sourceId(),first.sourceLineId(),first.sourceVersion(),
+                StringUtils.substringBeforeLast(first.sourceNumber(),"#"),first.goods()+" 等 "+items.size()+" 行",
+                quantity,first.price(),first.unit());
+    }
+
     /** 只为已授权原单生成标签 -> 不可见时一并清掉来源数值。 */
     private List<TradeFeeVO> project(List<TradeFeeEntity> docs) {
         if (docs.isEmpty()) return List.of();
@@ -333,7 +477,9 @@ public class TradeFeeService {
                 .stream().collect(Collectors.toMap(Source::sourceLineId,x->x));
         var inbound = imports(docs.stream().filter(d->"进口费用".equals(d.kind)).map(d->d.sourceId).toList(),false,1)
                 .stream().collect(Collectors.toMap(Source::sourceId,x->x));
-        var fees = docs.stream().map(d->d.feeId).filter(Objects::nonNull).distinct().toList();
+        var fees = docs.stream().flatMap(doc -> java.util.stream.Stream.of(doc.feeId,
+                        view("departurePortId") ? doc.departurePortId : null, view("arrivalPortId") ? doc.arrivalPortId : null))
+                .filter(Objects::nonNull).distinct().toList();
         var names = new HashMap<Long,String>();
         // 车间检验可选引用，没有原单权限时不回显编号和受检量。
         var qualityIds = docs.stream().filter(d->"费用申请".equals(d.kind) && d.sourceId!=null)
@@ -374,6 +520,14 @@ public class TradeFeeService {
             if (view("updateTime")) v.updateTime = d.getUpdateTime();
             var origin = d.sourceLineId != null ? sales.get(d.sourceLineId.toString())
                     : !"进口费用".equals(d.kind) || d.sourceId == null ? null : inbound.get(d.sourceId.toString());
+            if (d.invoiceLineIds != null) {
+                var items = d.invoiceLineIds.stream().map(id -> sales.get(id.toString())).toList();
+                origin = mergeInvoice(d,items);
+                if (origin != null) {
+                    v.sourceLineIds = items.stream().map(Source::sourceLineId).toList();
+                    v.invoiceLines = items;
+                }
+            }
             if (origin != null && origin.sourceId().equals(d.sourceId.toString())) {
                 v.sourceId = d.sourceId;
                 v.sourceLineId = d.sourceLineId;
@@ -389,6 +543,21 @@ public class TradeFeeService {
                 v.feeId = d.feeId;
                 v.feeName = names.get(d.feeId);
                 if (view("feeAmount")) v.feeAmount = d.feeAmount;
+                if (origin != null && d.allocationNumber != null) {
+                    if (view("voyage")) v.voyage = d.voyage;
+                    if (view("allocationNumber","number")) v.allocationNumber = d.allocationNumber;
+                    if (view("volume")) v.volume = d.volume;
+                    if (view("totalVolume","volume")) v.totalVolume = d.totalVolume;
+                    if (view("allocationTotal","feeAmount")) v.allocationTotal = d.allocationTotal;
+                    if (view("departurePortId") && names.containsKey(d.departurePortId)) {
+                        v.departurePortId = d.departurePortId;
+                        v.departurePortName = names.get(d.departurePortId);
+                    }
+                    if (view("arrivalPortId") && names.containsKey(d.arrivalPortId)) {
+                        v.arrivalPortId = d.arrivalPortId;
+                        v.arrivalPortName = names.get(d.arrivalPortId);
+                    }
+                }
             }
             if ("费用申请".equals(d.kind) && quality.get(d.sourceId)!=null) {
                 v.sourceId = d.sourceId;
@@ -434,6 +603,11 @@ public class TradeFeeService {
         // 按真实单头重新读取行，不信任客户端提供的单价和数量。
         var rows = export ? sales(List.of(d.sourceId),true,1) : imports(List.of(d.sourceId),true,1);
         var row = rows.stream().filter(r->Objects.equals(r.sourceLineId(),Objects.toString(d.sourceLineId,null))).findFirst().orElse(null);
+        if (d.invoiceLineIds != null) {
+            var byLine = rows.stream().collect(Collectors.toMap(Source::sourceLineId,item -> item));
+            row = mergeInvoice(d,d.invoiceLineIds.stream().map(id -> byLine.get(id.toString())).toList());
+            check(row != null,"请选择有权查看、同一出库单、同单位和同价的有效货品行");
+        }
         permit(row != null);
         check(Objects.equals(row.sourceVersion(),d.sourceVersion) || !creating && row.quantity().compareTo(d.quantity)==0
                 && (!export || Objects.equals(row.price(),d.price)),"来源已变化，请重新选单");
@@ -481,7 +655,7 @@ public class TradeFeeService {
         // 主键和版本由 DTO 独立接收，来源在创建后不可替换。
         for (var item : values.entrySet()) {
             String key = item.getKey();
-            permit((EDIT.contains(key) || add && Set.of("kind","sourceId","sourceLineId").contains(key))
+            permit((EDIT.contains(key) || add && (ROUTE.contains(key) || Set.of("kind","sourceId","sourceLineId").contains(key)))
                     && view(key) && fields.canEdit(add ? R+"Create" : R,key));
             String value = StringUtils.trimToNull(item.getValue());
             if (key.endsWith("Id")) {
@@ -511,6 +685,84 @@ public class TradeFeeService {
             default -> "外贸费用";
         };
         trades.getObject().reference(d.feeId,kind);
+        if (d.departurePortId != null) {
+            permit(view("departurePortId","arrivalPortId","voyage","volume","totalVolume","allocationTotal","allocationNumber"));
+            for (Long port : List.of(d.departurePortId,d.arrivalPortId).stream().sorted().toList()) {
+                trades.getObject().reference(port,"港口");
+            }
+        }
+    }
+
+    /** 上传与实际建档共用部门范围。 */
+    private Long department() {
+        var id = RequestUtil.getRequestUser().getDepartmentId();
+        var scope = resolver.resolve(SCOPE);
+        permit(id != null && switch (scope.kind()) {
+            case ALL,SELF,SELF_OR_DEPARTMENTS -> true;
+            case DEPARTMENTS -> scope.departmentIds().contains(id);
+            default -> false;
+        });
+        return id;
+    }
+
+    /** 累计体积按分四舍五入，再取相邻差；避免逐行取整后尾差吞掉末批费用。 */
+    static List<BigDecimal> shares(BigDecimal amount, List<Allocation> items) {
+        var total = items.stream().map(Allocation::volume).reduce(BigDecimal.ZERO,BigDecimal::add);
+        var result = new ArrayList<BigDecimal>();
+        BigDecimal cumulative = BigDecimal.ZERO;
+        BigDecimal allocated = BigDecimal.ZERO;
+        for (var item : items) {
+            cumulative = cumulative.add(item.volume());
+            var target = amount.multiply(cumulative).divide(total,2,RoundingMode.HALF_UP);
+            var share = target.subtract(allocated);
+            check(share.signum() > 0,"分摊后存在不足一分的批次，请核对体积与费用总额");
+            result.add(share);
+            allocated = target;
+        }
+        return result;
+    }
+
+    /** 按入库主键排序锁定所有来源，逐批复查仓库和版本，在同一事务生成独立审批单据。 */
+    private String allocate(TradeFeeEntity base, TradeFeeUpdateDTO input) {
+        require("source");
+        permit(view("sourceId","number","volume","allocationNumber","allocationTotal","totalVolume")
+                && fields.canEdit(R+"Create","sourceId") && fields.canEdit(R+"Create","volume"));
+        check(base.voyage != null && base.departurePortId != null && base.arrivalPortId != null
+                && !base.departurePortId.equals(base.arrivalPortId),"请填写船名航次或航班，起运港与到达港不能相同");
+        check(base.feeId != null && base.feeAmount != null && base.feeAmount.signum() > 0,"请填写进口费用项目和正数总额");
+        var items = input.getAllocations().stream().sorted(Comparator.comparing(Allocation::sourceId)).toList();
+        var ids = items.stream().map(Allocation::sourceId).distinct().toList();
+        check(items.size() == ids.size(),"同一入库批次不可重复分摊");
+        var amounts = shares(base.feeAmount,items);
+        var origins = imports(ids,true,1).stream().collect(Collectors.toMap(Source::sourceId,row -> row));
+        permit(origins.size() == ids.size());
+        base.totalVolume = items.stream().map(Allocation::volume).reduce(BigDecimal.ZERO,BigDecimal::add);
+        base.allocationTotal = base.feeAmount;
+        reference(base);
+        Long first = null;
+        for (int index = 0; index < items.size(); index++) {
+            var item = items.get(index);
+            var row = origins.get(item.sourceId().toString());
+            check(row != null && item.sourceVersion().equals(row.sourceVersion()) && row.quantity() != null
+                    && row.quantity().signum() > 0,"入库批次已变化，请重新选择");
+            var doc = new TradeFeeEntity();
+            BeanUtils.copyProperties(base,doc);
+            doc.sourceId = item.sourceId();
+            doc.sourceVersion = item.sourceVersion();
+            doc.quantity = row.quantity();
+            doc.volume = item.volume();
+            doc.feeAmount = amounts.get(index);
+            calculate(doc);
+            doc.number = numbers.generateOrderNo(BizOrderTypeEnum.FINANCE_TRADE_FEE);
+            if (index == 0) base.allocationNumber = doc.number;
+            doc.allocationNumber = base.allocationNumber;
+            design.validateRequired(R,doc,null);
+            persist(doc,null);
+            design.save(R,doc.id,input.getExtensions(),true);
+            audit(doc,"add",null);
+            if (index == 0) first = doc.id;
+        }
+        return first.toString();
     }
 
     /** 校验建档范围或锁原单版本 -> 复核原始业务 -> 生成单号并保存扩展和审计。 */
@@ -524,13 +776,7 @@ public class TradeFeeService {
         var d = new TradeFeeEntity();
         if (add) {
             // 只由登录人决定部门和建档权限。
-            d.departmentId = RequestUtil.getRequestUser().getDepartmentId();
-            var scope = resolver.resolve(SCOPE);
-            permit(d.departmentId!=null && switch (scope.kind()) {
-                case ALL,SELF,SELF_OR_DEPARTMENTS -> true;
-                case DEPARTMENTS -> scope.departmentIds().contains(d.departmentId);
-                default -> false;
-            });
+            d.departmentId = department();
             d.version = 0;
             d.deleted = false;
             d.status = "草稿";
@@ -542,7 +788,29 @@ public class TradeFeeService {
             BeanUtils.copyProperties(old,d);
         }
         // 未提交值沿用锁定快照，不能从客户端改写主键或审计列。
+        if (!add && old.allocationNumber != null) {
+            check(Collections.disjoint(input.getValues().keySet(),Set.of("feeId","feeAmount")),"分摊后的项目和金额不可直接更改");
+        }
         patch(d,input.getValues(),add);
+        if (input.getSourceLineIds() != null) {
+            check(add && "出口发票".equals(d.kind) && d.sourceLineId == null && d.sourceId != null,
+                    "合票仅限新增出口发票，不能与单行同时提交");
+            permit(view("sourceLineId") && fields.canEdit(R+"Create","sourceLineId"));
+            d.invoiceLineIds = input.getSourceLineIds().stream().distinct().sorted().toList();
+            check(d.invoiceLineIds.size() == input.getSourceLineIds().size(),"同一货品行不可重复开票");
+            d.sourceLineId = d.invoiceLineIds.getFirst();
+        }
+        if (input.getAllocations() != null) {
+            check(add && "进口费用".equals(d.kind) && d.sourceId == null && d.sourceLineId == null
+                    && d.sourceVersion == null && input.getAttachments() == null,"仅新增进口费用可分摊，请在生成各单后上传凭据");
+            return allocate(d,input);
+        }
+        check(Collections.disjoint(input.getValues().keySet(),ROUTE),"航次与港口只用于新增分摊");
+        if (input.getAttachments() != null) {
+            permit(view("attachments") && fields.canEdit(add ? R+"Create" : R,"attachments"));
+            check(new HashSet<>(input.getAttachments()).size() == input.getAttachments().size(),"请勿重复上传同一凭据");
+            d.attachmentIds = List.copyOf(input.getAttachments());
+        }
         origin(d,add);
         if (!add && "出口发票".equals(d.kind) && !Objects.equals(old.remark,d.remark)
                 && d.price != null && d.declarePrice != null && d.price.compareTo(d.declarePrice)!=0) {
@@ -554,6 +822,7 @@ public class TradeFeeService {
         design.validateRequired(R,d,old);
         if (add) d.number = numbers.generateOrderNo(BizOrderTypeEnum.FINANCE_TRADE_FEE);
         persist(d,add ? null : old.status);
+        bind(d,old);
         design.save(R,d.id,input.getExtensions(),add);
         audit(d,add ? "add":"update",add ? null : old.status);
         return d.id.toString();
@@ -562,16 +831,40 @@ public class TradeFeeService {
     /** 会话复核 -> 单据、状态、范围和版本共同约束更新 -> 唯一索引拦截重复占用。 */
     private void persist(TradeFeeEntity d, String previous) {
         RequestUtil.verifyCurrentSession();
-        if (d.claimKey != null) {
+        if (d.claimKey != null && "出口发票".equals(d.kind)) {
+            // 所有开票路径在 origin 中已锁住同一出库单。按实际有效行检查单开与合开的交叉占用。
+            check(Collections.disjoint(invoiceIds(d),claimed(List.of(d.sourceId),d.id)),"所选货品行已开票，请刷新后重选");
+        } else if (d.claimKey != null) {
             check(!dao.exists(Wrappers.lambdaQuery(TradeFeeEntity.class).eq(TradeFeeEntity::getClaimKey,d.claimKey)
                     .ne(d.id!=null, TradeFeeEntity::getId,d.id)),"货品已开票或此入库费用已申请");
         }
         if (previous == null) {
             check(dao.insert(d)==1,"进出口财务单据创建失败");
+            syncInvoiceClaims(d,true);
             return;
         }
         var q = Wrappers.lambdaUpdate(TradeFeeEntity.class).eq(TradeFeeEntity::getId,d.id).eq(TradeFeeEntity::getStatus,previous);
         check(dao.update(d,scopes.update(q,SCOPE,TradeFeeEntity::getDepartmentId))==1,"版本或状态已变化，请刷新");
+        syncInvoiceClaims(d,false);
+    }
+
+    /** 发票写入成功后，同一事务逐行核对数据库占用。冲突或不完整时回滚整张发票和下游费用。 */
+    void syncInvoiceClaims(TradeFeeEntity doc, boolean add) {
+        if (!"出口发票".equals(doc.kind)) return;
+        var expected = invoiceIds(doc);
+        if (add) {
+            try {
+                check(dao.reserveInvoiceLines(doc.id,expected) == expected.size(),"出库货品行已变化，无法完整开票");
+            } catch (DuplicateKeyException duplicate) {
+                throw new BusinessException(UserErrorCode.PARAM_ERROR,"所选货品行已开票，请刷新后重选");
+            }
+            return;
+        }
+        // 来源在创建后禁止调整，连非首行也必须与真实占用逐一相符。
+        check(expected.equals(dao.lockInvoiceLines(doc.id)),"发票来源占用不一致，请核对后再操作");
+        if ("已作废".equals(doc.status)) {
+            check(dao.releaseInvoiceLines(doc.id) == expected.size(),"出库货品行未全部释放，作废已取消");
+        }
     }
 
     /** 校验明确的审批层级 -> 限制退回、撤回与逆向必须逐级执行。 */
@@ -758,6 +1051,13 @@ public class TradeFeeService {
         if (view("feeName")) titles.put("feeName","费用名称");
         if (view("feeAmount")) titles.put("feeAmount","费用金额");
         if (view("voucher")) titles.put("voucher","凭证编号");
+        if (view("allocationNumber","number")) titles.put("allocationNumber","分摊批号");
+        if (view("voyage")) titles.put("voyage","船名航次或航班");
+        if (view("departurePortId")) titles.put("departurePortName","起运港");
+        if (view("arrivalPortId")) titles.put("arrivalPortName","到达港");
+        if (view("volume")) titles.put("volume","本批体积（立方米）");
+        if (view("totalVolume","volume")) titles.put("totalVolume","总体积（立方米）");
+        if (view("allocationTotal","feeAmount")) titles.put("allocationTotal","分摊前总额");
         if (view("remark")) titles.put("remark","事由");
         if (view("reason")) titles.put("reason","退回原因");
         if (view("expenseNumber")) titles.put("expenseNumber","异常费用单号");

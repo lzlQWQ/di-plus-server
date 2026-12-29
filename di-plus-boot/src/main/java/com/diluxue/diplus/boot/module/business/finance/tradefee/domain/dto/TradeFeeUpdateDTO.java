@@ -1,10 +1,12 @@
 package com.diluxue.diplus.boot.module.business.finance.tradefee.domain.dto;
 
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import lombok.Getter;
 import lombok.Setter;
@@ -31,6 +33,25 @@ public class TradeFeeUpdateDTO {
     /** 新增引用的来源版本。 */
     @PositiveOrZero
     private Integer sourceVersion;
+    /** 同一销售出库单下的多条货品行，与单行引用互斥。 */
+    @Size(min = 2, max = 50)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeElementsAsString
+    private List<@NotNull @Positive Long> sourceLineIds;
+    /** 缺省保留，空数组移除全部凭据。 */
+    @Size(max = 10)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeElementsAsString
+    private List<@NotNull @Positive Long> attachments;
+    /** 一次新建各入库批次费用单，明细不可由客户端指定分摊金额。 */
+    @Size(min = 2, max = 50)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<@Valid @NotNull Allocation> allocations;
+
+    /** 入库批次按立方米分摊，原单版本参与保存时的锁后核验。 */
+    public record Allocation(@SerializeAsString @NotNull @Positive Long sourceId, @NotNull @PositiveOrZero Integer sourceVersion,
+                             @NotNull @Positive @Digits(integer = 12, fraction = 6) BigDecimal volume) {}
+
     /** 已授权动态字段补丁。 */
     @AuditField(policy=AuditFieldPolicy.IGNORE)
     private Map<String,List<String>> extensions;

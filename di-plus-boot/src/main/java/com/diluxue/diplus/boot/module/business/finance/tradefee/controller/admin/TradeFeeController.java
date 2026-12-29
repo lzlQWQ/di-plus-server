@@ -11,6 +11,8 @@ import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.dto.Trade
 import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.dto.TradeFeeUpdateDTO;
 import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.vo.TradeFeeVO;
 import com.diluxue.diplus.boot.module.business.finance.tradefee.service.TradeFeeService;
+import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import org.springframework.web.multipart.MultipartFile;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
@@ -34,6 +36,25 @@ import org.springframework.web.bind.annotation.*;
 public class TradeFeeController {
     private final TradeFeeService service;
     private final ResponseUtil responses;
+
+    /** 上传到财务保护目录，业务保存时才绑定。 */
+    @PostMapping(value = "/attachments/uploads", consumes = "multipart/form-data")
+    @RepeatSubmit
+    @Operation(summary = "上传进出口费用凭据")
+    @SaCheckPermission(value = {"finance:tradefee:query", "support:file:upload"}, type = "admin")
+    public ResponseDTO<FileVO> upload(@RequestParam(required = false) @Positive Long documentId,
+                                       @RequestParam("file") MultipartFile file) {
+        return ResponseDTO.ok(service.upload(documentId, file));
+    }
+
+    /** 按原单关联和字段权限预览或下载单个凭据。 */
+    @GetMapping("/attachments/files/{fileId}")
+    @Operation(summary = "预览或下载进出口费用凭据")
+    @SaCheckPermission(value = "finance:tradefee:query", type = "admin")
+    public void downloadEvidence(@PathVariable @Positive Long fileId, @RequestParam(required = false) @Positive Long documentId,
+                                 @RequestParam(defaultValue = "false") boolean download, HttpServletResponse response) throws IOException {
+        service.stream(documentId, fileId, download, response);
+    }
 
     /** 授权分页 -> 返回可见字段和动态列。 */
     @GetMapping("/page")

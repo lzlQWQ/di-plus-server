@@ -4,6 +4,7 @@ import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import lombok.Getter;
 import lombok.Setter;
 import java.math.BigDecimal;
@@ -48,6 +49,12 @@ public class TradeFeeVO implements PageDesignService.Row {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "出库货品行", editable = false, order = 6)
     @SerializeAsString
     public Long sourceLineId;
+    /** 合票行主键沿用单行权限。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "sourceLineId")
+    public List<String> sourceLineIds;
+    /** 逐行重新核对仓库、来源及字段后提供明细。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "sourceLineId")
+    public List<Source> invoiceLines;
     /** 货品或批次。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品或批次", editable = false, order = 7)
     public String goods;
@@ -99,6 +106,39 @@ public class TradeFeeVO implements PageDesignService.Row {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新时间", editable = false, order = 22)
     public LocalDateTime updateTime;
 
+    /** 凭据附件。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "凭据附件", editable = true, order = 23)
+    public List<FileVO> attachments;
+    /** 船名航次或航班。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "船名航次或航班", editable = false, order = 24)
+    public String voyage;
+    /** 起运港。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "起运港", editable = false, order = 25)
+    @SerializeAsString
+    public Long departurePortId;
+    /** 起运港名称。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "departurePortId")
+    public String departurePortName;
+    /** 到达港。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "到达港", editable = false, order = 26)
+    @SerializeAsString
+    public Long arrivalPortId;
+    /** 到达港名称。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "arrivalPortId")
+    public String arrivalPortName;
+    /** 本批体积。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "本批体积", editable = false, order = 27)
+    public BigDecimal volume;
+    /** 总体积。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "总体积", editable = false, order = 28)
+    public BigDecimal totalVolume;
+    /** 分摊批号。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分摊批号", editable = false, order = 29)
+    public String allocationNumber;
+    /** 分摊总额。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分摊总额", editable = false, order = 30)
+    public BigDecimal allocationTotal;
+
     /** 新增单据可填写字段，来源创建后冻结。 */
     @FieldResource(value = "financeTradeFeeCreate", name = "进出口发票与费用申请·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class Create {
@@ -129,11 +169,28 @@ public class TradeFeeVO implements PageDesignService.Row {
         /** 事由。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "事由", editable = true, order = 17)
         public String remark;
+        /** 凭据附件。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "凭据附件", editable = true, order = 23)
+        public List<FileVO> attachments;
+        /** 船名航次或航班。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "船名航次或航班", editable = true, order = 24)
+        public String voyage;
+        /** 起运港。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "起运港", editable = true, order = 25)
+        @SerializeAsString
+        public Long departurePortId;
+        /** 到达港。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "到达港", editable = true, order = 26)
+        @SerializeAsString
+        public Long arrivalPortId;
+        /** 本批体积。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "本批体积", editable = true, order = 27)
+        public BigDecimal volume;
     }
 
     /** 只读来源，版本用于转入时复核。 */
     public record Source(String sourceId, String sourceLineId, Integer sourceVersion, String sourceNumber,
-                         String goods, BigDecimal quantity, BigDecimal price) {}
+                         String goods, BigDecimal quantity, BigDecimal price, String unit) {}
 
     /** 操作时间与脱敏摘要。 */
     public record History(LocalDateTime occurTime, String operation) {}
