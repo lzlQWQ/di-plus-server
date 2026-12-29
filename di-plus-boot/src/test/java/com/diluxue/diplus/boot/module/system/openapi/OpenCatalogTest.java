@@ -131,6 +131,8 @@ class OpenCatalogTest {
                     || key.matches(".* /openapi/supply/(FabricQuality|AccessoryQuality)/transitions/(submit|unsubmit)")));
             // 目录枚举只能证明已出现的接口有效，同时逆向核对全部外协入口是否齐全。
             assertAll("按业务分别检查授权和单据契约",
+                    // 从管理端真实映射反查供应商接口，避免漏登或合并不同操作的权限。
+                    () -> verifySupplierManagement(mvc, routes, docs),
                     () -> verifyBusinessExtensions(routes, docs),
                     () -> verifyCooperation(routes, docs),
                     // 库存有两套动态正则，必须确认真实 MVC 匹配结果与目录权限键一致。
@@ -159,6 +161,73 @@ class OpenCatalogTest {
             assertThrows(RuntimeException.class,()->docs.document("GET /admin/basic/warehouse/tree"));
             assertTrue(OpenGateway.api(new MockHttpServletRequest("GET","/openapi/product/item/page")));
             assertFalse(OpenGateway.api(new MockHttpServletRequest("GET","/admin/product/item/page")));
+        }
+    }
+
+    /**
+     * 执行流程：从供应商业务和账户原文映射反查目录 -> 核验代办限制、示例和权限 ->
+     * 确认动态列仅供读取定义，并验证选商、改分、定标及明文分别授权。
+     * @param mvc 当前控制器实际注册的请求映射
+     * @param routes 应用可获授权的接口目录
+     * @param docs 根据控制器和目录生成的文档
+     */
+    private void verifySupplierManagement(RequestMappingHandlerMapping mvc, OpenRoutes routes, OpenSpecification docs) {
+        // 用管理端路径推导期望集合，让缺少业务注解导致的漏登也可被发现。
+        var expected = new HashSet<String>();
+        mvc.getHandlerMethods().forEach((mapping, handler) -> {
+            // 账户原文在往来单位模块，不按供应商模块的路径前缀检索。
+            for (String path : mapping.getPatternValues()) {
+                // 仅覆盖本次新增的业务入口，不重复计入开放平台的映射。
+                if (!path.startsWith("/admin/srm/") && !(path.startsWith("/admin/partner/") && path.endsWith("/plaintext"))) {
+                    continue;
+                }
+                // 每种 HTTP 方法均须保留真实处理器，禁止以相似路径共享应用授权。
+                for (var verb : mapping.getMethodsCondition().getMethods()) {
+                    // 完整授权键必须独立且与真实处理器绑定。
+                    String key = verb.name() + path.replace("/admin/", " /openapi/");
+                    assertTrue(expected.add(key), key);
+                    assertEquals(handler.getMethod(), routes.binding(key).handler().getMethod(), key);
+                    // 附件由文档生成器直接给出真实媒体类型，其余操作均有独立脱敏样本。
+                    if (handler.getMethod().getReturnType() == void.class && !key.endsWith("/exports")) {
+                        assertTrue(operation(docs, key).get("x-response-example").toString().contains("application/pdf"), key);
+                    } else {
+                        assertFalse(OpenExamples.select(key).isEmpty(), key);
+                    }
+                }
+            }
+        });
+        // 仅能通过原业务提交扩展值，不允许单独写入、批量导入或外发。
+        for (String resource : List.of("Directory", "Profile", "ProfileChange", "Relation", "RelationChange", "Rules",
+                "Score", "Review", "Bid", "Migration")) {
+            // 固定十个资源，选择统计和评分证据无可写动态列。
+            expected.add("GET /openapi/pageFields/srm" + resource + "/extensions");
+        }
+        // 实际目录只包含业务入口、获准元数据和三个账户原文操作。
+        var actual = new HashSet<String>();
+        for (var route : routes.catalog()) {
+            // 使用已登记的权限识别代办名单受限接口，防止旧模块意外改变策略。
+            if (!route.requiresListedDelegate()) continue;
+            // 授权为空时必须拒绝，文档须包含拒绝代办的说明。
+            actual.add(route.key());
+            assertFalse(route.allowed(List.of()), route.key());
+            assertTrue(operation(docs, route.key()).get("parameters").toString().contains("DELEGATE_DENIED"), route.key());
+        }
+        // 正反两个方向核对完整覆盖，避免不应开放的内部操作被注册。
+        assertEquals(expected, actual);
+        // 公司开关对外必须经过选商授权，不能沿用网页登录即可探测的规则。
+        verifyGrants(routes, "GET /openapi/srm/selection/status", Set.of("srm:selection:select"));
+        // 提交评分不含审批，审批不能用保持评分权限替代。
+        verifyGrants(routes, "PUT /openapi/srm/score/approval", Set.of("srm:score:query", "srm:score:approve"));
+        // 定标和换标具有独立的应用键和业务权限。
+        verifyGrants(routes, "POST /openapi/srm/bid/award", Set.of("srm:bid:query", "srm:bid:award"));
+        verifyGrants(routes, "POST /openapi/srm/bid/change", Set.of("srm:bid:query", "srm:bid:change"));
+        // 主档与变更申请的原文查询各自要求来源操作和敏感查看许可。
+        verifyGrants(routes, "GET /openapi/partner/account-change/{id}/plaintext",
+                Set.of("partner:accountChange:query", "partner:accountChange:plaintext"));
+        for (String kind : List.of("supplier", "factory")) {
+            // 档案身份之间不共享收款账户查询权。
+            verifyGrants(routes, "GET /openapi/partner/" + kind + "/{id}/accounts/{accountId}/plaintext",
+                    Set.of("partner:" + kind + ":accountQuery", "partner:accountChange:plaintext"));
         }
     }
 

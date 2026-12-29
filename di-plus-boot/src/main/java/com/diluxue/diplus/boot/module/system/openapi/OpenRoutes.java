@@ -70,6 +70,17 @@ public class OpenRoutes implements SmartInitializingSingleton {
     }
 
     public record Route(String key, String group, String title, List<String> permissions, boolean any) {
+        /**
+         * 供应商管理和新增的账户原文接口不能把代办请求降为专用账号执行。
+         * 执行流程：检查已登记的操作权限 -> 含供应商管理或账户明文权限时要求代办人员在名单内，其他操作保留原策略。
+         * @return 显式传入的代办身份是否必须获应用授权
+         */
+        boolean requiresListedDelegate() {
+            // 以已解析的权限判断，同时覆盖共用入口下各供应商管理动态字段资源。
+            return permissions.stream().anyMatch(permission -> permission.startsWith("srm:")
+                    || permission.equals("partner:accountChange:plaintext"));
+        }
+
         boolean allowed(List<String> granted) {
             return granted != null && !permissions.isEmpty() &&
                     (any ? permissions.stream().anyMatch(granted::contains) : granted.containsAll(permissions));
@@ -526,6 +537,12 @@ public class OpenRoutes implements SmartInitializingSingleton {
                 }
             }
             return new Route(key,k.title,title,List.copyOf(permissions),false);
+        }
+        // 网页可先检查是否启用选商。外部系统还须获准选商，不向仅有应用凭据的调用方披露公司设置。
+        if (key.equals("GET /openapi/srm/selection/status")) {
+            // 与同一控制器的候选查询共享模块名，状态查询仍有自己的应用授权键。
+            return new Route(key, type.getAnnotation(Tag.class).name(), method.getMethodAnnotation(Operation.class).summary(),
+                    List.of("srm:selection:select"), false);
         }
         var grant = method.getMethodAnnotation(SaCheckPermission.class);
         if (grant == null || grant.value().length == 0 || grant.orRole().length > 0) return null;
@@ -999,6 +1016,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
             case "order", "sales" -> "订单与采购";
             case "process" -> "工序档案";
             case "partner", "customer" -> "往来单位";
+            case "srm" -> "供应商管理";
             case "supply" -> switch (SupplyKind.valueOf(path[3])) {
                 case Payment, Settlement, Subject -> "财务结算";
                 case Bom, Substitute, Schedule, Progress, Rate, Outsource, Accept -> "生产执行";

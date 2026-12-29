@@ -12,7 +12,10 @@ import com.diluxue.diplus.boot.module.system.login.manager.LoginManager;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentMatchers;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -28,6 +31,90 @@ import static org.junit.jupiter.api.Assertions.*;
 import static com.diluxue.diplus.base.common.domain.ResolvedDataScope.Kind.*;
 
 class OpenGatewayTest {
+    /**
+     * 校验供应商管理拒绝越权代办，原档案接口沿用已有策略。
+     * 执行流程：构造应用请求和实际网关 -> 模拟限速、重号、缺授权或代办名单 ->
+     * 被拒时确认未绑定身份，放行时核对最终执行人及模式。
+     * @param scenario 指定请求的唯一异常条件或成功场景
+     * @param status 预期 HTTP 状态
+     * @param outcome 错误标识或成功执行模式
+     * @throws Exception 模拟请求执行失败
+     */
+    @ParameterizedTest
+    @CsvSource({"quota,429,RATE_LIMIT", "duplicate,409,DUPLICATE_REQUEST", "denied,403,ENDPOINT_DENIED",
+            "unlisted,403,DELEGATE_DENIED", "listed,200,delegated", "legacy,200,application"})
+    void supplierDelegationRequiresAnExplicitGrant(String scenario, int status, String outcome) throws Exception {
+        // 同一未授权员工请求普通供应商查询时保留原有应用身份，新增的选商查询严格验证名单。
+        boolean legacy = scenario.equals("legacy");
+        // 两个接口均为仅查询操作，排除应用读写级别的干扰。
+        String path = legacy ? "/openapi/partner/supplier/page" : "/openapi/srm/selection/candidates";
+        // 用测试路径对应的真实权限码选择代办策略。
+        var route = new OpenRoutes.Route("GET " + path, "测试", "查询",
+                List.of(legacy ? "partner:supplier:query" : "srm:selection:select"), false);
+        // 每个用例使用一次性凭据，不读取本机或数据库密钥。
+        var secret = OpenGateway.secret();
+        // 通过网关正常解析请求头，显式指定第三个账号为代办人。
+        var request = new MockHttpServletRequest("GET", path);
+        request.setSecure(true);
+        request.addHeader("X-App-Id", "srm-test");
+        request.addHeader("X-App-Key", secret);
+        request.addHeader("X-Request-Id", "srm-request");
+        request.addHeader("X-Act-As", "3");
+        // HTTP 响应用于核对错误码及实际身份。
+        var response = new MockHttpServletResponse();
+        // 应用 1 使用专用账号 2，模拟持久层返回已启用的应用。
+        var row = mock(ResultSet.class);
+        when(row.getLong(1)).thenReturn(1L);
+        when(row.getLong(2)).thenReturn(2L);
+        when(row.getBytes(3)).thenReturn(OpenGateway.hash(secret));
+        when(row.getBoolean(4)).thenReturn(true);
+        when(row.getString(7)).thenReturn("READ");
+        // 使用网关实际的结果转换逻辑，限制授权查询必须匹配当前路径或其历史键。
+        var db = mock(JdbcTemplate.class);
+        when(db.query(contains("FROM open_app"), ArgumentMatchers.<RowMapper<Object>>any(), eq("srm-test")))
+                .thenAnswer(call -> List.of(call.<RowMapper<Object>>getArgument(1).mapRow(row, 0)));
+        when(db.queryForObject(contains("FROM open_endpoint"), eq(Integer.class), eq(1L), eq(route.key()),
+                eq(route.key().replace(" /openapi/", " /admin/")))).thenReturn(scenario.equals("denied") ? 0 : 1);
+        // 仅明确授权用例命中代办人员名单。
+        when(db.queryForObject(contains("FROM open_delegate"), eq(Integer.class), eq(1L), eq(3L)))
+                .thenReturn(scenario.equals("listed") ? 1 : 0);
+        // 模拟请求号唯一索引冲突，确保不触发代办绑定。
+        if (scenario.equals("duplicate")) {
+            when(db.update(contains("INSERT INTO open_request"), eq(1L), eq("srm-request")))
+                    .thenThrow(new DuplicateKeyException("duplicate"));
+        }
+        // 只在配额用例中拒绝扣减。
+        var tx = mock(TransactionTemplate.class);
+        when(tx.<Boolean>execute(any())).thenReturn(!scenario.equals("quota"));
+        // MVC 处理器只提供已登记的授权键，不执行实际业务。
+        var handler = mock(HandlerMethod.class);
+        // 固定匹配的路由，保证不同场景只改变授权数据。
+        var routes = mock(OpenRoutes.class);
+        when(routes.resolve(request, handler)).thenReturn(route);
+        // 观察业务身份绑定的账号，不能在拒绝后再换用专用账号。
+        var identity = mock(OpenIdentity.class);
+        // 实际执行网关过滤和授权，检查外部可见的状态与拒绝原因。
+        var gateway = new OpenGateway(db, tx, routes, identity);
+        try {
+            // 将实际过滤器与业务授权入口串在同一次请求。
+            gateway.doFilterInternal(request, response, (req, res) ->
+                    assertEquals(status == 200, gateway.authorize(request, response, handler)));
+        } finally {
+            // 清理成功分支注入的下游接口授权回调。
+            RequestUtil.remove();
+        }
+        assertEquals(status, response.getStatus());
+        if (status == 200) {
+            // 已明确授权的员工按本人执行，原路径名单外按专用账号执行。
+            assertEquals(outcome, response.getHeader("X-Execution-Mode"));
+            verify(identity).bind(eq(2L), eq(legacy ? 2L : 3L), eq(route), any());
+        } else {
+            // 被拒绝的请求没有绑定任何业务身份。
+            assertTrue(response.getContentAsString().contains(outcome));
+            verifyNoInteractions(identity);
+        }
+    }
+
     /**
      * 执行流程：模拟有效读写应用 -> 命中已登记的新动作但没有应用授权 -> 验证在绑定业务身份前拒绝。
      * @throws Exception 请求过滤或模拟应用读取失败

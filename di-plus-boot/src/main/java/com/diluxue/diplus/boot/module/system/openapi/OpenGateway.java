@@ -172,6 +172,8 @@ public class OpenGateway extends OncePerRequestFilter {
                 long user = Long.parseLong(requested);
                 if (db.queryForObject("SELECT count(*) FROM open_delegate WHERE app_id=? AND user_id=?",
                         Integer.class,app.id,user)==1) actor = user;
+                // 供应商管理指定的代办人未授权时，禁止改用应用身份绕过任务归属或读取账户原文。
+                else if (route.requiresListedDelegate()) return reject(call, res, 403, "DELEGATE_DENIED");
             } catch (NumberFormatException invalid) {
                 return reject(call,res,400,"INVALID_ACTOR");
             }

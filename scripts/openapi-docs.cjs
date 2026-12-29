@@ -58,7 +58,8 @@ async function publish(query, directory) {
       lines.push('## '+item.title,'','`'+key+'`','',op.description,'');
       const params=op.parameters.filter(p=>p.in!=='header');
       if(params.length)lines.push(params.map(p=>'`'+p.name+'`（'+(p.in==='path'?'路径':'查询')+'，'+(p.required?'必填':'选填')+'）').join('、'),'');
-      lines.push('### 请求示例','','```json',example(input),'```','','### 成功返回','','```json',example(output),'```','');
+      const resultTitle = op.deprecated && output.ok === false ? '### 停用后的拒绝示例' : '### 成功返回';
+      lines.push('### 请求示例','','```json',example(input),'```','',resultTitle,'','```json',example(output),'```','');
     }
     files.set(file,lines.join('\n'));
   }

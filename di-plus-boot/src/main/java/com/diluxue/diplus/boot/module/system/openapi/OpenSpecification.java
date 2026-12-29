@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.system.openapi;
 
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.module.support.config.ConfigService;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.service.WarehouseUsage;
@@ -181,6 +182,29 @@ public class OpenSpecification {
             op.put("description",("GET".equals(verb) ? "允许只读或读写应用。" : "仅允许读写应用。")
                     + "需单独授权该接口，账号仍受字段及记录范围限制。"
                     + "业务权限为 " + String.join(route.any() ? " 或 " : " 和 ",route.permissions()));
+            // 同一业务的提交、审批和动态字段使用独立授权，按入口补充状态、数据来源和代办要求。
+            if (route.requiresListedDelegate()) {
+                op.put("description", op.get("description") + "。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。"
+                        + supplierNotes());
+            }
+            // 物料和采购保留原入口，只有开启选商后才需同时复核选商事实。
+            if (path.matches("/openapi/material/(item|accessory)/(page|exports)")) {
+                op.put("description", op.get("description") + "。normalized 区分规范库和待整理。supplierId 为当前主供方，"
+                        + "formerSupplierId 查转供历史，另验 supplierHistory。supplierArchiveCode 是供方档案编码。");
+            }
+            if (Set.of("POST", "PUT").contains(verb) && path.matches("/openapi/(material/(item|accessory)|order/(fabric|accessory)-"
+                    + "(purchase(/warnings/\\{id})?|requisition/purchases))")) {
+                op.put("description", op.get("description") + "。启用选商后，另授 GET /openapi/srm/selection/candidates。"
+                        + "将候选 stamp 填入 selectionStamp，按提示提交 selectionConfirmed 和 selectionReason。"
+                        + "申购转单在各行传入。暂停、淘汰或无供货关系不得新选。");
+            }
+            // 已有账户的普通资料只允许修改备注，敏感变更改走单独的申请和审核。
+            if (path.matches("/openapi/partner/(supplier|factory)/accounts(/status)?")) {
+                op.put("description", op.get("description") + "。新户仅允许停用登记，普通编辑已有账户只改备注。"
+                        + "启停、户名、账号、银行及票税等变更须提交 POST /openapi/partner/account-change 并经财务复核。");
+                // 保留原授权键供升级和回收时核对，旧请求仅返回拒绝原因。
+                if (path.endsWith("/status")) op.put("deprecated", true);
+            }
             if (path.equals("/openapi/product/item") && verb.equals("POST")) {
                 op.put("description", op.get("description") + "。仅公司启用自动款名时允许留空 name，仍需款名新增权。");
             }
@@ -646,7 +670,9 @@ public class OpenSpecification {
             op.put("parameters",parameters);
             parameters.add(Map.of("in","header","name","X-Request-Id","required",true,"description","每次调用生成新值，应用内唯一",
                     "schema",Map.of("type","string","pattern","^[A-Za-z0-9._-]{1,64}$"),"example","demo-0001"));
-            parameters.add(Map.of("in","header","name","X-Act-As","required",false,"description","代办用户主键，名单外按应用执行",
+            // 代办身份不在名单时的处理方式与当前操作的网关判定保持一致。
+            parameters.add(Map.of("in","header","name","X-Act-As","required",false,"description",
+                    route.requiresListedDelegate() ? "代办用户主键，名单外返回 403 DELEGATE_DENIED" : "代办用户主键，名单外按应用执行",
                     "schema",Map.of("type","string")));
             request.put("method",verb);
             request.put("headers",Map.of("X-App-Id","<APP_ID>","X-App-Key","<APP_KEY>","X-Request-Id","<UNIQUE_REQUEST_ID>"));
@@ -682,6 +708,10 @@ public class OpenSpecification {
                         properties.remove(List.of("processingLineId", "processingNo"));
                     }
                     if (!purchase && name.startsWith("TradeOrder")) properties.remove(List.of("autoCloseOddments", "recheckedAt", "factoryFinancedAt"));
+                    // 生产订单和申购原单共用模型，只有采购单能在原单填写选商依据，申购转单另用独立行模型。
+                    if (!purchase && (name.startsWith("TradeOrder") || name.equals("OrderLineAddDTO"))) {
+                        properties.remove(List.of("selectionConfirmed", "selectionReason", "selectionStamp"));
+                    }
                     if (path.startsWith("/openapi/stock/") && path.endsWith("/notes")
                             && !path.endsWith("/finished/notes") && name.equals("Note")) properties.remove("additional");
                     if (progress && name.equals("Row") && verb.equals("POST")) {
@@ -1354,12 +1384,14 @@ public class OpenSpecification {
                     row.put("id","10002");
                     row.put("version",1);
                 }
-                if (!verb.equals("DELETE") && !path.endsWith("/status")) {
+                // 原有账户不允许以普通编辑直接覆盖结算资料。
+                if (verb.equals("PUT") && !path.endsWith("/status")) row.put("remark", "待复核");
+                if (verb.equals("POST")) {
                     row.put("payee","示例公司");
                     row.put("bankName","示例银行");
                     row.put("bankAccount","10000001");
                     row.put("accountType",2);
-                    row.put("status",1);
+                    row.put("status",0);
                 }
                 command.put("rows",List.of(row));
                 return command;
@@ -1585,7 +1617,41 @@ public class OpenSpecification {
             }
         }
 
+        /**
+         * 按实际业务入口说明组合校验和审批限制。
+         * 执行流程：区分账户明文与动态定义 -> 按业务模块列出来源、状态及版本约束，未知模块不追加说明。
+         * @return 当前操作的补充说明
+         */
+        private String supplierNotes() {
+            // 同一账号分别申请原文路径与查看权限，普通查询继续脱敏。
+            if (path.endsWith("/plaintext")) return "按单条记录核验账户或变更单归属、字段查看权并留痕。不要记录响应正文。";
+            // 说明字段须按原单状态和发布版本保存，不能借用通用写入绕过审批。
+            if (path.startsWith("/openapi/pageFields/")) return "仅查询已发布的有权字段定义，填值随原业务提交。";
+            // 路径已在目录中登记，按业务前缀选择当前操作需要的约束。
+            return switch (path.split("/")[3]) {
+                case "directory" -> "按完整分类路径和规范编码判重。原物料节点与规范分类主键不可混用，修改传最新版本，预检不落库。";
+                case "profile" -> "archiveType 为 1 表示供应商，2 表示加工厂。已有档案申请须带档案和扩展版本，审批使用申请版本。"
+                        + "准入指定唯一主要分类。总监与财务分开授权。";
+                case "relation" -> "供货范围按档案和规范分类唯一。变更时使用组合版本，办理申请使用申请版本，交接由接手人确认。";
+                case "rules" -> "公司共享。新增完整十项和六档门槛，示例权重及覆盖率仅供试算。发布使用草稿最新版本，重算仅限生效版本。";
+                case "score" -> "按组合与中心授权。提交使用当前评分版本和规则主键。审批用申请版本，复核新试算后用 currentVersion 确认 confirmVersion。";
+                case "review" -> "只处理有权任务。首评不能保持原分。批量保持逐行核对主键和版本，分别检查 success。";
+                case "evidence" -> "按组合查询，日期含首尾，最多 366 天。来源权限单独校验，未返回样本数不能推断为零。";
+                case "selection" -> "候选按物料、采购或询价场景核对，采购取全部行的交集。报表另验 report 对应权限，导出为 XLSX。";
+                case "bid" -> "按需求行和报价轮次复核，操作传询价单最新版本。代录报价须在截止前。转采购价草稿另需 POST /openapi/material/pricing。"
+                        + (path.endsWith("/approve") ? "审批联动转价还须启用公司开关、另授 POST /openapi/srm/bid/transfer，"
+                        + "并在 transfer 对象传本单、原版本及同一需求行的转价参数。" : "");
+                case "migration" -> "只接收受控来源批次，使用 SRM-1，每批 1 至 500 行。预检后按批次版本办理，开放接口不允许确认评分免审导入。";
+                default -> "";
+            };
+        }
+
         private void parameter(String name,JsonNode type,boolean pathValue,boolean required, PageParam.Headers headers) {
+            // 选商数据导出按完整授权范围执行；分页接口的页号和条数由公司策略控制。
+            if (path.startsWith("/openapi/srm/") && Set.of("pageNum", "pageSize").contains(name)) {
+                if (!path.endsWith("/page")) return;
+                required = true;
+            }
             if ("transferableOnly".equals(name) && path.startsWith("/openapi/order/") && !path.contains("-requisition/")) return;
             if ("requestType".equals(name) && path.startsWith("/openapi/order/") && !path.contains("-requisition/")) return;
             if (finance != null && Set.of("pendingOnly", "dueOnly").contains(name)
@@ -2056,6 +2122,8 @@ public class OpenSpecification {
             }
             if (!pathValue && !name.equals("pageSize") && examples.get("query") instanceof Map<?, ?> values
                     && values.containsKey(name)) example = values.get(name);
+            // 账户示例路径分别绑定档案和子行，保证与示例响应中的两个主键一致。
+            if (pathValue && name.equals("accountId") && path.endsWith("/plaintext")) example = "22";
             if (path.startsWith("/openapi/product/image-search/")) {
                 if (name.equals("source")) {
                     type = Json.mapper().valueToTree(Map.of("type", "string",
@@ -2997,7 +3065,14 @@ public class OpenSpecification {
          */
         private void response(Type result) {
             Map<String,Object> responses = new LinkedHashMap<>();
-            if (evidence && result == void.class) {
+            // 申请附件按私有文件实际格式返回，不能作为通用 Excel 导出。
+            if (result == void.class && path.equals("/openapi/srm/relation/changes/{id}/attachment")) {
+                // 只按申请键读取已绑定文件，不向外公开存储地址。
+                var attachment = Map.of("schema", Map.of("type", "string", "format", "binary"));
+                responses.put("200", Map.of("description", "有权预览的申请附件，禁止缓存",
+                        "content", Map.of("application/pdf", attachment, "image/png", attachment, "image/jpeg", attachment)));
+                op.put("x-response-example", "HTTP 200 · Content-Type: application/pdf · Cache-Control: private, no-store · 二进制文件");
+            } else if (evidence && result == void.class) {
                 // 预览使用实际图片类型，另存为时响应二进制附件。
                 var image = Map.of("schema", Map.of("type", "string", "format", "binary"));
                 responses.put("200", Map.of("description", "凭据图片流，download=true 时为附件",
@@ -3468,8 +3543,15 @@ public class OpenSpecification {
                 // 空响应操作不得复用同路径查询示例。
                 response.put("data", result.getTypeName().endsWith("<java.lang.Void>") ? null : data);
                 response.put("dataType",1);
+                // 停用直接启停后，按实际业务响应说明如何迁移，不能告诉应用该入口仍能改状态。
+                if (Boolean.TRUE.equals(op.get("deprecated"))) {
+                    response.put("ok", false);
+                    response.put("code", UserErrorCode.PARAM_ERROR.getCode());
+                    response.put("msg", "启停须通过收款账户变更复核");
+                }
                 op.put("x-response-example",response);
-                responses.put("200",Map.of("description",importing
+                responses.put("200",Map.of("description",Boolean.TRUE.equals(op.get("deprecated"))
+                        ? "原启停入口只返回业务错误，须改用收款账户变更。" : importing
                         ? "导入成功需同时满足 ok=true、code=0 和 data.status=SUCCESS。VALIDATION_FAILED 表示整批未保存，请修正后使用新请求号。"
                         : "业务成功需同时满足 ok=true、code=0。字段按实际权限返回。",
                         "content",Map.of("application/json",Map.of("schema",type,"example",response))));
