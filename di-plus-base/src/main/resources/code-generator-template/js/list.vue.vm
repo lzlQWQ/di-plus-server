@@ -6,7 +6,7 @@
 -->
 <template>
     <!---------- 查询表单form begin ----------->
-    <a-form v-if="$privilege('${permissions.queryPage}')" class="query-form" :disabled="locked" @finish="onSearch">
+    <a-form v-if="$privilege('${permissions.queryPage}')" class="query-form" :disabled="locked" @submit="onSearch">
         <a-row class="query-form-row">
 #foreach ($field in $queryFields)
 #if($field.queryTypeEnum == "Like")
@@ -47,7 +47,7 @@
                     </template>
                     查询
                 </a-button>
-                <a-button @click="resetQuery" class="margin-left10">
+                <a-button @click="resetQuery">
                     <template #icon>
                         <ReloadOutlined />
                     </template>

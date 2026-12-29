@@ -643,6 +643,10 @@ class CodeGeneratorConfigurationContractTest {
             assertTrue(generatedList.contains("<RecordTable"));
             assertTrue(generatedList.contains(":query=\"queryForm\""));
             assertTrue(generatedList.contains("@query-change=\"onSearch\""));
+            // 未绑定 model 时只有 submit 会触发。重置与查询的间距由查询栏统一控制。
+            assertTrue(generatedList.contains("@submit=\"onSearch\""));
+            assertFalse(generatedList.contains("@finish=\"onSearch\""));
+            assertFalse(generatedList.contains("margin-left10"));
             assertTrue(generatedList.contains("headerFilters: []"));
             assertTrue(generatedList.contains("headerSort: undefined"));
             assertTrue(generatedList.contains("class=\"record-count\""));
