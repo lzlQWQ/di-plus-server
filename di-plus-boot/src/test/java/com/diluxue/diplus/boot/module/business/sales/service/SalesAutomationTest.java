@@ -2,6 +2,16 @@ package com.diluxue.diplus.boot.module.business.sales.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
+import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
+import com.diluxue.diplus.boot.module.business.sales.dao.SalesCostDao;
+import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesCost;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.ProductionBomVO;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderVO;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemMaterialDao;
@@ -22,6 +32,10 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCus
 import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesLine;
 import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockVO;
+import com.diluxue.diplus.boot.module.business.sales.dao.SalesLineDao;
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +46,118 @@ import static org.mockito.Mockito.*;
 
 /** 自动化默认值、按款分单和确定性配货。 */
 class SalesAutomationTest {
+    /** 已授权销售转单 -> 在生产范围内查锁 -> 目标不可见时禁止触发作废。 */
+    @Test
+    void reverseLocksOnlyVisibleProduction() {
+        // 绑定真实 MP 列和生产订单本人范围。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "sales-revoke"), TradeOrderEntity.class);
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(OrderKind.PRODUCTION_ORDER.scope))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 42L, List.of()));
+        var fields = mock(FieldAccess.class);
+        when(fields.canView("productionOrder", "status")).thenReturn(true);
+        var sales = mock(SalesService.class);
+        when(sales.granted(anyString())).thenReturn(true);
+        // 已有明确关联，但目标订单因授权范围不可见。
+        var relation = new SalesProduction();
+        relation.setProductionId(88L);
+        var links = mock(SalesProductionDao.class);
+        when(links.selectList(any())).thenReturn(List.of(relation));
+        var orders = mock(TradeOrderDao.class);
+        var trade = mock(TradeOrderService.class);
+        var service = new SalesAutomation(null, sales, trade, orders, null, links, null, null, null, fields,
+                new DataScopeOperations(resolver), null, null);
+        assertThrows(BusinessException.class, () -> service.reverseSelected(9L, List.of(88L)));
+        // 查询必须已带锁和本人条件，禁止在范围校验之前误拒或直接作废。
+        verify(orders).selectOne(argThat(q -> q.getCustomSqlSegment().contains("create_by")
+                && q.getCustomSqlSegment().endsWith("FOR UPDATE")));
+        verifyNoInteractions(trade);
+    }
+
+    /** 仅授权面料 -> 选项限量，校验已存用料持共享锁 -> 缺原料整单拒绝。 */
+    @Test
+    void costMaterialsUseScopedLimitAndSharedLock() {
+        // 选择和保存都必须复用面料档案范围。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "sales-cost"), MaterialItemEntity.class);
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(MaterialArchive.FABRIC.scope))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 42L, List.of()));
+        var sales = mock(SalesService.class);
+        when(sales.canReadMaterial(MaterialArchive.FABRIC)).thenReturn(true);
+        when(sales.authorized(anyString())).thenReturn(true);
+        var materials = mock(MaterialItemDao.class);
+        var costs = mock(SalesCostDao.class);
+        var service = new SalesCosts(costs, materials, new DataScopeOperations(resolver), null, null);
+        assertTrue(service.options(sales, "布", null).isEmpty());
+        verify(materials).selectList(argThat(q -> q.getCustomSqlSegment().contains("create_by")
+                && q.getCustomSqlSegment().endsWith("LIMIT 100")));
+        // 既有成本行不能借由修改绕过原料范围。
+        var cost = new SalesCost();
+        cost.costMaterialId = 9L;
+        when(costs.selectList(any())).thenReturn(List.of(cost));
+        var order = new SalesOrder();
+        order.id = 2L;
+        assertThrows(BusinessException.class, () -> service.save(sales, order, List.of(), false));
+        verify(materials).selectList(argThat(q -> q.getCustomSqlSegment().contains("create_by")
+                && q.getCustomSqlSegment().endsWith("FOR SHARE")));
+    }
+
+    /** 交付跟踪映射仅使用已授权的行，排除同单其他来源及失权仓库。 */
+    @Test
+    void traceFollowsAllocationAndDirectSalesWithoutUnrelatedRows() {
+        var stock = mock(StockService.class);
+        var sources = mock(SalesLineDao.class);
+        var sales = mock(SalesService.class);
+        var service = new SalesAutomation(null, sales, null, null, null, null, sources, stock, null, null, null, null, null);
+        var doc = new SalesOrder();
+        doc.id = 9L;
+        when(sales.get(9L, false)).thenReturn(doc);
+        when(sales.authorized(anyString())).thenReturn(true);
+        when(sales.granted(anyString())).thenReturn(true);
+        when(sales.children(9L)).thenReturn(List.of(line(41L, 1L, null, "6"), line(42L, 2L, null, "9")));
+        when(stock.authorized(any(), anyString())).thenReturn(true);
+        when(sources.deliveryDocuments(anyString(), anyCollection(), anyCollection())).thenReturn(List.of(11L));
+        when(stock.salesTrace(eq(StockKind.allocate), anyCollection())).thenReturn(List.of(
+                new StockVO(Map.of("id", "11", "number", "A", "status", "POSTED", "warehouseName", "一仓", "lines",
+                        List.of(Map.of("id", "51", "salesLineId", "41", "quantity", "5")))),
+                new StockVO(Map.of("id", "12", "number", "B", "status", "POSTED", "lines",
+                        List.of(Map.of("id", "52", "salesLineId", "41", "quantity", "1"))))));
+        when(stock.salesTrace(eq(StockKind.sale), anyCollection())).thenReturn(List.of(
+                new StockVO(Map.of("id", "13", "number", "C", "status", "POSTED", "warehouseName", "一仓", "lines",
+                        List.of(Map.of("id", "61", "sourceLineId", "51", "quantity", "4"),
+                                Map.of("id", "62", "sourceLineId", "52", "quantity", "1"),
+                                Map.of("id", "63", "salesLineId", "42", "quantity", "2"),
+                                Map.of("id", "64", "salesLineId", "43", "quantity", "1"))))));
+        when(stock.salesTrace(eq(StockKind.salereturn), anyCollection())).thenReturn(List.of(
+                new StockVO(Map.of("id", "14", "number", "D", "status", "POSTED", "warehouseName", "二仓", "lines",
+                        List.of(Map.of("id", "71", "sourceLineId", "61", "quantity", "1"))))));
+        try (var requests = mockStatic(RequestUtil.class)) {
+            var rows = service.delivery(9L);
+            assertEquals(List.of("51", "61", "63", "71"), rows.stream().map(row -> row.get("id")).toList());
+            assertEquals(List.of("41", "41", "42", "41"), rows.stream().map(row -> row.get("salesLineId")).toList());
+            requests.verify(() -> RequestUtil.requireOpenRoute("GET /openapi/stock/sale/{id}"));
+        }
+    }
+
+    /** 生产通知及手工转生产共享下达校验，关闭行、历史有效来源均拒绝。 */
+    @Test
+    void manualProductionRefusesDuplicateOrClosedLines() {
+        var sales = mock(SalesService.class);
+        var sources = mock(SalesLineDao.class);
+        var service = new SalesAutomation(null, sales, null, null, null, null, sources, null, null, null, null, null, null);
+        var doc = new SalesOrder();
+        doc.id = 9L;
+        doc.lines = List.of(line(41L, 1L, null, "6"));
+        when(sales.lockApproved(9L, 2)).thenReturn(doc);
+        when(sales.authorized("lineClosed")).thenReturn(true);
+        when(sources.hasProduction(9L, List.of(41L))).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.produceSelected(9L, 2, List.of(41L)));
+        doc.lines.getFirst().lineClosed = true;
+        assertThrows(BusinessException.class, () -> service.produceSelected(9L, 2, List.of(41L)));
+        verify(sources, times(1)).hasProduction(9L, List.of(41L));
+        verify(sales, never()).recordProduction(any(), anyBoolean());
+    }
+
     @BeforeAll
     static void initializeMaterialColumns() {
         if (TableInfoHelper.getTableInfo(ProductItemMaterialEntity.class) == null) {

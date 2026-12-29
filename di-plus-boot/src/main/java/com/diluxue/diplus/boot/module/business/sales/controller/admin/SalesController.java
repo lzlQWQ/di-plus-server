@@ -97,6 +97,75 @@ public class SalesController {
         return ResponseDTO.ok(service.adjust(input));
     }
 
+    /** 按款审核销售订单，提交同单行键与当前单头版本。 */
+    @PostMapping("/approveStyle")
+    @RepeatSubmit
+    @Operation(summary = "按款审核销售订单")
+    public ResponseDTO<String> executeApproveStyle(@Valid @RequestBody SalesUpdateDTO.Selection input) {
+        // 统一校验来源、动作权限、记录范围及状态。
+        return ResponseDTO.ok(service.review("approveStyle", input));
+    }
+
+    /** 按款撤审销售订单，提交同单行键与当前单头版本。 */
+    @PostMapping("/unapproveStyle")
+    @RepeatSubmit
+    @Operation(summary = "按款撤审销售订单")
+    public ResponseDTO<String> executeUnapproveStyle(@Valid @RequestBody SalesUpdateDTO.Selection input) {
+        // 统一校验来源、动作权限、记录范围及状态。
+        return ResponseDTO.ok(service.review("unapproveStyle", input));
+    }
+
+    /** 关闭销售订单明细，提交同单行键与当前单头版本。 */
+    @PostMapping("/closeLine")
+    @RepeatSubmit
+    @Operation(summary = "关闭销售订单明细")
+    public ResponseDTO<String> executeCloseLine(@Valid @RequestBody SalesUpdateDTO.Selection input) {
+        // 统一校验来源、动作权限、记录范围及状态。
+        return ResponseDTO.ok(service.review("closeLine", input));
+    }
+
+    /** 恢复销售订单明细，提交同单行键与当前单头版本。 */
+    @PostMapping("/reopenLine")
+    @RepeatSubmit
+    @Operation(summary = "恢复销售订单明细")
+    public ResponseDTO<String> executeReopenLine(@Valid @RequestBody SalesUpdateDTO.Selection input) {
+        // 统一校验来源、动作权限、记录范围及状态。
+        return ResponseDTO.ok(service.review("reopenLine", input));
+    }
+
+    /** 按款财审销售订单，提交同单行键与当前单头版本。 */
+    @PostMapping("/financeStyle")
+    @RepeatSubmit
+    @Operation(summary = "按款财审销售订单")
+    public ResponseDTO<String> executeFinanceStyle(@Valid @RequestBody SalesUpdateDTO.Selection input) {
+        // 同时要求财审与按款财审权限。
+        return ResponseDTO.ok(service.review("financeStyle", input));
+    }
+
+    /** 按款撤销财审，其他款的财审结果不受影响。 */
+    @PostMapping("/unfinanceStyle")
+    @RepeatSubmit
+    @Operation(summary = "按款撤销销售订单财审")
+    public ResponseDTO<String> executeUnfinanceStyle(@Valid @RequestBody SalesUpdateDTO.Selection input) {
+        // 原单仍保持已审核，不能绕过独立反审。
+        return ResponseDTO.ok(service.review("unfinanceStyle", input));
+    }
+
+    /** 销售来源与库存来源逐级复核后查询交付进度。 */
+    @GetMapping("/{id}/delivery")
+    @Operation(summary = "查询销售订单交付进度")
+    public ResponseDTO<List<Map<String, Object>>> queryDelivery(@PathVariable Long id) {
+        return ResponseDTO.ok(automation.delivery(id));
+    }
+
+    /** 独立手工转生产动作，源单与目标单据同一事务提交。 */
+    @PostMapping("/produce")
+    @RepeatSubmit
+    @Operation(summary = "销售订单手工转生产")
+    public ResponseDTO<String> executeProduce(@Valid @RequestBody SalesUpdateDTO.Transition input) {
+        return ResponseDTO.ok(service.produce(input));
+    }
+
     /** 专用动作只提交单据键与版本。 */
     @PostMapping("/transitions/{transition}")
     @RepeatSubmit

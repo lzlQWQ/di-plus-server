@@ -62,6 +62,29 @@
                 JOIN trade_order p ON p.id=sp.production_id AND p.deleted=0 AND p.kind='PRODUCTION_ORDER'
                 WHERE sp.sales_id=#{orderId} AND p.status!='CANCELLED')
     </select>
+    <select id="hasProduction" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM sales_production sp
+          JOIN trade_order p ON p.id=sp.production_id AND p.kind='PRODUCTION_ORDER'
+          WHERE sp.sales_id=#{salesId} AND p.deleted=0 AND p.status!='CANCELLED'
+          AND sp.sales_line_id IN
+          <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>)
+    </select>
+    <!-- 仅使用真实直接销售来源或前一阶段已授权库存行，禁止通过单号或规格猜测交付关系。 -->
+    <select id="deliveryDocuments" resultType="java.lang.Long">
+        SELECT DISTINCT d.id FROM stock_line l
+          JOIN stock_document d ON d.id=l.document_id AND d.deleted=0
+         WHERE l.deleted=0 AND d.kind=#{kind} AND d.status!='VOID'
+           AND (0=1
+             <if test="!direct.isEmpty()">
+               OR l.sales_line_id IN
+               <foreach collection="direct" item="id" open="(" close=")" separator=",">#{id}</foreach>
+             </if>
+             <if test="!sources.isEmpty()">
+               OR l.source_line_id IN
+               <foreach collection="sources" item="id" open="(" close=")" separator=",">#{id}</foreach>
+             </if>)
+         ORDER BY d.id
+    </select>
     <select id="activeProduction" resultType="com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesProduction">
         SELECT sp.id, sp.production_id
           FROM sales_production sp

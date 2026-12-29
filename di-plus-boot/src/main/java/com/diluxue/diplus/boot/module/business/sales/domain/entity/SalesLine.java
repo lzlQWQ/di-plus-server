@@ -37,6 +37,12 @@ public class SalesLine extends BaseEntity implements DetailColumn {
     /** 明细备注。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String lineRemark;
+    /** 提交后按真实款号审核的标记。 */
+    public Boolean styleApproved;
+    /** 财审按真实款号分批办理，最后一款完成时同步单头。 */
+    public Boolean styleFinanceApproved;
+    /** 关闭未配余量，保留原占用与历史。 */
+    public Boolean lineClosed;
     /** 乐观锁版本。 */
     @Version
     public Integer version;

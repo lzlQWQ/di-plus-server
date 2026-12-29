@@ -29,6 +29,13 @@ public interface SalesLineDao extends BaseMapper<SalesLine> {
     /** 核实是否存在未作废的下游，包括未发但已关闭的配货。 */
     boolean hasDownstream(@Param("orderId") Long orderId);
 
+    /** 在销售头锁下检查选中销售行的有效下达，作废记录保留追溯。 */
+    boolean hasProduction(@Param("salesId") Long salesId, @Param("ids") Collection<Long> ids);
+
+    /** 仅定位候选库存单键。后续按原库存业务授权投影，不得把候选主键直接对外提供。 */
+    List<Long> deliveryDocuments(@Param("kind") String kind, @Param("direct") Collection<Long> direct,
+                                 @Param("sources") Collection<Long> sources);
+
     /** 在销售锁内定位唯一有效关联，返回前还须按目标生产订单操作范围授权。 */
     com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesProduction activeProduction(
             @Param("salesId") Long salesId, @Param("lineId") Long lineId);

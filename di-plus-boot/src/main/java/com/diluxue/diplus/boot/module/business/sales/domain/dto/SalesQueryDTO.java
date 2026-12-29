@@ -30,7 +30,7 @@ import org.springframework.format.annotation.DateTimeFormat;
  */
 @Getter
 @Setter
-@PageParam.Headers(resource = "salesOrder", value = {"number", "status", "customerName:customerId", "shop",
+@PageParam.Headers(resource = "salesOrder", value = {"number", "status", "financeApproved", "customerName:customerId", "shop",
         "date", "dueDate", "totalQuantity", "totalAmount", "remark", "createTime", "updateTime"})
 public class SalesQueryDTO extends ExtensionQuery {
     /** 按销售单号查询。 */
@@ -103,7 +103,8 @@ public class SalesQueryDTO extends ExtensionQuery {
         // 共享客户档案按已授权名称匹配。合计依赖全部明细可见，无法确认时视为空值。
         Map<String, String> labels = Map.of(
                 "customerName", "(SELECT a.name FROM customer_archive a WHERE a.id=sales_order.customer_id AND a.deleted=0)",
-                "status", "(CASE status WHEN 'DRAFT' THEN '草稿' WHEN 'APPROVED' THEN '已审核'"
+                "financeApproved", "IF(finance_approved=1, '已财审', '未财审')",
+                "status", "(CASE status WHEN 'DRAFT' THEN '草稿' WHEN 'SUBMITTED' THEN '已提交' WHEN 'APPROVED' THEN '已审核'"
                         + " WHEN 'CLOSED' THEN '已结案' WHEN 'VOID' THEN '已作废' END)",
                 "totalQuantity", "IF(all_lines_visible, total_quantity, NULL)",
                 "totalAmount", "IF(all_lines_visible, total_amount, NULL)");

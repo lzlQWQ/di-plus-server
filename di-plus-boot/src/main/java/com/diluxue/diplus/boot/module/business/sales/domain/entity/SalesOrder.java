@@ -24,6 +24,8 @@ public class SalesOrder extends BaseEntity implements PageDesignService.Row {
     public String number;
     /** 状态。 */
     public String status;
+    /** 财审标记。仅专用财审和撤销财审动作可修改。 */
+    public Boolean financeApproved;
     /** 建档部门。 */
     public Long departmentId;
     /** 开单日期。 */
@@ -57,4 +59,8 @@ public class SalesOrder extends BaseEntity implements PageDesignService.Row {
     @TableField(exist = false)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     public List<SalesLine> lines;
+    /** 销售成本动态列工作簿仅使用已核验的费用明细。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public List<SalesCost> costs;
 }

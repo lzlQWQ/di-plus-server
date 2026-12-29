@@ -66,7 +66,7 @@ public class SalesExcelController {
     public void exportRowFields(@PathVariable Long id, @RequestParam String section, HttpServletResponse response)
             throws IOException {
         // 使用原单与来源均在授权范围内的行集合。
-        var document = service.rowWorkbook(id, false);
+        var document = service.rowWorkbook(id, section, false);
         // 由公共组件生成含页面版本、订单版本及稳定明细键的工作簿。
         workbook.exportRows(PageModule.salesOrder, section, document, document.getVersion(), response);
     }
@@ -86,7 +86,7 @@ public class SalesExcelController {
     public ResponseDTO<SalesExcelVO.RowPreview> previewRowFields(
             @PathVariable Long id, @RequestParam String section, @RequestParam("file") MultipartFile file) {
         // 复核当前用户有权修改本单明细及所有来源可用。
-        var document = service.rowWorkbook(id, true);
+        var document = service.rowWorkbook(id, section, true);
         // 校验原始行归属、版本、可写列、字典及人员，预览不写入业务数据。
         var patches = workbook.previewRows(PageModule.salesOrder, section, document, document.getVersion(), file);
         // 以明细键为索引，保持与公共明细编辑器的返回契约一致。

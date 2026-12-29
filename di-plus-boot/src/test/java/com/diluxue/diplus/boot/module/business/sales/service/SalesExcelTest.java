@@ -300,7 +300,7 @@ class SalesExcelTest {
             line.rowExtensions = Map.of("dyn_qty", List.of(i == 0 ? "0" : "0.00000011"));
         }
         // 来源检查在销售服务测试中独立验证，工作簿解析及导出使用公共实现。
-        when(service.rowWorkbook(eq(91L), anyBoolean())).thenReturn(document);
+        when(service.rowWorkbook(eq(91L), anyString(), anyBoolean())).thenReturn(document);
         var records = mock(PageRecords.class);
         var field = new Field("dyn_qty", "配货系数", Kind.NUMBER, null, "rows.lines", true, true, true, false, true);
         var schema = new Schema(7, List.of(new Visible(field, true, true, List.of())), List.of(), null);

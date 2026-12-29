@@ -3,11 +3,11 @@
 <mapper namespace="com.diluxue.diplus.boot.module.business.sales.dao.SalesOrderDao">
     <!-- 明细动态筛选及合计列查排须复核全部规格。只投影单头，防止重复规格放大总数。 -->
     <select id="selectScopedPage" resultType="com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder">
-        SELECT id, number, status, biz_date AS `date`, customer_id, shop, due_date, remark, version,
+        SELECT id, number, status, finance_approved, biz_date AS `date`, customer_id, shop, due_date, remark, version,
                IF(all_lines_visible, total_quantity, NULL) AS total_quantity,
                IF(all_lines_visible, total_amount, NULL) AS total_amount, create_time, update_time
           FROM (
-              SELECT so.id, so.number, so.status, so.biz_date, so.customer_id, so.shop, so.due_date,
+              SELECT so.id, so.number, so.status, so.finance_approved, so.biz_date, so.customer_id, so.shop, so.due_date,
                      so.remark, so.version, so.total_quantity, so.total_amount, so.create_time, so.update_time,
                      so.department_id, so.create_by,
                      (EXISTS (SELECT 1 FROM sales_order_line x WHERE x.order_id=so.id AND x.deleted=0)

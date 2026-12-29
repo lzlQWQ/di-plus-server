@@ -73,7 +73,7 @@ class SalesStyleUsageTest {
             dto.applyHeaders(wrapper);
             wrapper.orderByDesc(SalesOrder::getCreateTime, SalesOrder::getId);
             var stmt = salesMapper().getMappedStatement(SalesOrderDao.class.getName() + ".selectScopedPage", false);
-            var sql = stmt.getBoundSql(Map.of("scope", self, "visibility", new Visibility(self, false), "ew", wrapper))
+            var sql = stmt.getBoundSql(Map.of("scope", self, "visibility", new Visibility(self, false, false, null), "ew", wrapper))
                     .getSql().replaceAll("\\s+", " ");
             assertTrue(sql.contains("a.name FROM customer_archive") && sql.contains("a.deleted=0"));
             assertTrue(sql.contains("CASE status WHEN 'DRAFT' THEN '草稿'"));
@@ -98,7 +98,7 @@ class SalesStyleUsageTest {
         var config = salesMapper();
         // 只解析反查语句依赖的映射，款号删除校验等其余模块由整库测试覆盖。
         var stmt = config.getMappedStatement(SalesLineDao.class.getName() + ".usageSkus", false);
-        var sql = stmt.getBoundSql(Map.of("scope", self, "visibility", new Visibility(self, false), "styleId", 42L))
+        var sql = stmt.getBoundSql(Map.of("scope", self, "visibility", new Visibility(self, false, false, null), "styleId", 42L))
                 .getSql().replaceAll("\\s+", " ");
         assertTrue(sql.contains("p.id = ?"));
         assertTrue(sql.contains("p.create_by = ?"));
@@ -115,12 +115,12 @@ class SalesStyleUsageTest {
         var lines = mock(SalesLineDao.class);
         var scopes = mock(DataScopeOperations.class);
         var resolver = mock(DataScopeResolver.class);
-        var service = spy(new SalesService(orders, lines, null, scopes, resolver, null, null, null, null, null, null));
+        var service = spy(new SalesService(null, orders, lines, null, scopes, resolver, null, null, null, null, null, null, null, null));
         doNothing().when(service).require("query");
         doReturn(true).when(service).authorized(anyString());
         when(resolver.resolve(PRODUCT_ITEM)).thenReturn(self);
         when(resolver.resolve(PRODUCT_BRAND)).thenReturn(self);
-        when(lines.usageSkus(self, new Visibility(self, true), 42L)).thenReturn(List.of(901L, 902L));
+        when(lines.usageSkus(self, new Visibility(self, true, false, null), 42L)).thenReturn(List.of(901L, 902L));
         when(scopes.read(any(), eq(SALES_ORDER), any(), any())).thenAnswer(invocation -> {
             LambdaQueryWrapper<SalesOrder> q = invocation.getArgument(0);
             return q.eq(SalesOrder::getCreateBy, 8L);

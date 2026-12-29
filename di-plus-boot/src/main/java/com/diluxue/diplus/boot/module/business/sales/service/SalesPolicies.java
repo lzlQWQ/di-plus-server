@@ -9,6 +9,8 @@ import org.springframework.stereotype.Component;
 @Component
 public final class SalesPolicies implements AutomationService.Policies {
     private static final String GROUP = "销售订单";
+    static final Key<Boolean> SUBMIT = Key.flag("imsOrderSubmit", GROUP, "销售订单先提交再审核",
+            "启用后须先提交，再整单或按款审核。关闭时仍可主动提交，已提交单据继续原流程。");
     static final Key<Boolean> PRODUCTION = Key.flag("genCheckImsOrder", GROUP, "审核转生产订单",
             "按款号生成草稿，带入面辅料清单，每个规格、PO 分行。需要销售转产和生产新增权限。");
     static final Key<Boolean> APPROVE_PRODUCTION = Key.flag("salesToProductionApprove", GROUP, "自动审核生产订单",
@@ -31,7 +33,7 @@ public final class SalesPolicies implements AutomationService.Policies {
     /** 返回本组参数 -> 公司配置页统一绑定查看与修改授权。 */
     @Override
     public List<Key<?>> keys() {
-        return List.of(PRODUCTION, APPROVE_PRODUCTION, SYNC_QTY, SYNC_PRICE, SYNC_APPROVED,
+        return List.of(SUBMIT, PRODUCTION, APPROVE_PRODUCTION, SYNC_QTY, SYNC_PRICE, SYNC_APPROVED,
                 ALLOCATE, WAREHOUSE, APPROVE_ALLOCATION, POST_ALLOCATION);
     }
 }

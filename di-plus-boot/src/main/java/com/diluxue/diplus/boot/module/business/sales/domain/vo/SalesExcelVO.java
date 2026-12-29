@@ -33,5 +33,10 @@ public record SalesExcelVO(List<Map<String, String>> rows, List<DynamicColumn> c
             Map.entry("color", "颜色"), Map.entry("size", "尺码"), Map.entry("po", "PO"),
             Map.entry("quantity", "订单数量"), Map.entry("price", "销售单价"), Map.entry("amount", "明细金额"),
             Map.entry("used", "已配及直销占用"), Map.entry("available", "剩余可配"),
+            Map.entry("financeApproved", "财审状态"), Map.entry("styleApproved", "款审状态"), Map.entry("lineClosed", "明细关闭"),
+            Map.entry("styleFinanceApproved", "款财审状态"),
+            Map.entry("costMaterialName", "销售物料"), Map.entry("costItem", "费用项目或用料部位"),
+            Map.entry("costQuantity", "成本数量"), Map.entry("costPrice", "成本单价"), Map.entry("costAmount", "成本金额"),
+            Map.entry("costRemark", "费用备注"), Map.entry("costTotal", "成本合计"), Map.entry("estimatedProfit", "预计利润"),
             Map.entry("lineRemark", "明细备注"), Map.entry("rowExtensions", "明细动态字段"));
 }

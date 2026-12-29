@@ -35,6 +35,9 @@ public class SalesUpdateDTO {
     /** 缺省保留原明细，提交时要求完整的可见行键。 */
     @Size(min = 1, max = 500)
     private List<@NotNull @Valid Item> lines;
+    /** 缺省保留原成本。空集合代表移除全部原成本行。 */
+    @Size(max = 500)
+    private List<@NotNull @Valid Item> costs;
     /** 单头动态值走设计模块存储。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Map<String, List<String>> extensions;
@@ -88,4 +91,9 @@ public class SalesUpdateDTO {
 
     /** 专用操作仅接收标识和版本。 */
     public record Transition(@Positive @NotNull Long id, @NotNull @PositiveOrZero Integer version) {}
+
+    /** 按款或按行的同单批量操作，禁止空选或隐式全选。 */
+    public record Selection(@Positive @NotNull @SerializeAsString Long id,
+                            @NotNull @PositiveOrZero Integer version,
+                            @NotNull @Size(min = 1, max = 500) List<@NotNull @Positive Long> lineIds) {}
 }

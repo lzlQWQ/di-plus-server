@@ -46,13 +46,27 @@ public class SalesAudit {
         update("修改", DataChangeLogActionEnum.UPDATE),
         adjust("审核后调量", DataChangeLogActionEnum.UPDATE),
         reprice("审核后调价", DataChangeLogActionEnum.UPDATE),
+        submit("提交", DataChangeLogActionEnum.UPDATE),
+        withdraw("撤回", DataChangeLogActionEnum.UPDATE),
+        approveStyle("按款审核", DataChangeLogActionEnum.UPDATE),
+        unapproveStyle("按款撤审", DataChangeLogActionEnum.UPDATE),
+        finance("财审", DataChangeLogActionEnum.UPDATE),
+        unfinance("撤销财审", DataChangeLogActionEnum.UPDATE),
+        financeStyle("按款财审", DataChangeLogActionEnum.UPDATE),
+        unfinanceStyle("按款撤销财审", DataChangeLogActionEnum.UPDATE),
+        closeLine("关闭明细", DataChangeLogActionEnum.UPDATE),
+        reopenLine("恢复明细", DataChangeLogActionEnum.UPDATE),
         approve("审核", DataChangeLogActionEnum.UPDATE),
+        produce("手工转生产", DataChangeLogActionEnum.UPDATE),
+        cancelProduce("撤销转生产", DataChangeLogActionEnum.UPDATE),
         unapprove("反审核", DataChangeLogActionEnum.UPDATE),
         post("过账", DataChangeLogActionEnum.UPDATE),
         reverse("冲销", DataChangeLogActionEnum.UPDATE),
         close("关闭未配余量", DataChangeLogActionEnum.UPDATE),
         reopen("恢复", DataChangeLogActionEnum.UPDATE),
         delete("删除", DataChangeLogActionEnum.DELETE),
+        closeAdvance("关闭待预收", DataChangeLogActionEnum.UPDATE),
+        reopenAdvance("恢复待预收", DataChangeLogActionEnum.UPDATE),
         cancel("作废", DataChangeLogActionEnum.UPDATE);
 
         /** 用于日志的中文动作前缀。 */
@@ -100,7 +114,9 @@ public class SalesAudit {
             changes.add(AuditFieldChange.builder().field("status").label("状态").before(previous).after(after).build());
         }
         // 乐观锁成功更新后版本已由 MyBatis-Plus 自增，删除则仍持有删除前的版本。
-        changes.add(AuditFieldChange.builder().field("version").label("版本")
+        // 待预收只变更来源状态行，不得把状态行版本误记成销售单版本。
+        boolean pool = op == Operation.closeAdvance || op == Operation.reopenAdvance;
+        changes.add(AuditFieldChange.builder().field(pool ? "poolVersion" : "version").label(pool ? "待预收版本" : "版本")
                 .before(switch (op.action) {
                     case INSERT -> null;
                     case DELETE -> doc.version.toString();

@@ -45,11 +45,12 @@ public class SalesImporter extends AbstractExcelImporter<SalesImportDTO, SalesUp
     private static final List<String> HEAD = List.of("date", "customerId", "shop", "dueDate", "remark");
     private static final List<String> LINE = List.of("skuId", "po", "quantity", "price", "lineRemark");
     private static final Set<String> REQUIRED = Set.of("date", "customerId", "dueDate", "lines", "skuId", "quantity");
-    private static final List<String> HEAD_OUT = List.of("number", "status", "date", "customerName", "shop", "dueDate",
-            "remark", "totalQuantity", "totalAmount", "createTime", "updateTime");
+    private static final List<String> HEAD_OUT = List.of("number", "status", "financeApproved", "date", "customerName", "shop", "dueDate",
+            "remark", "totalQuantity", "totalAmount", "costTotal", "estimatedProfit", "createTime", "updateTime");
+    private static final List<String> COST_OUT = List.of("costMaterialName", "costItem", "costQuantity", "costPrice", "costAmount", "costRemark");
     private static final List<String> LINE_OUT = List.of("styleCode", "styleName", "brandName", "subItemCode",
-            "barcode", "color", "size", "po", "quantity", "price", "amount", "used", "available", "lineRemark");
-    private static final Map<String, String> STATES = Map.of("DRAFT", "草稿", "APPROVED", "已审核", "CLOSED", "已结案", "VOID", "已作废");
+            "barcode", "color", "size", "po", "quantity", "price", "amount", "used", "available", "styleApproved", "styleFinanceApproved", "lineClosed", "lineRemark");
+    private static final Map<String, String> STATES = Map.of("DRAFT", "草稿", "SUBMITTED", "已提交", "APPROVED", "已审核", "CLOSED", "已结案", "VOID", "已作废");
     /** 单据和工作表各自的上限，表头占一行。 */
     private static final int MAX_LINES = 500;
     private static final int MAX_EXPORT_ROWS = 1_048_575;
@@ -96,7 +97,8 @@ public class SalesImporter extends AbstractExcelImporter<SalesImportDTO, SalesUp
         }
         references.clear();
         keys.clear();
-        dynamic = design.schema("salesOrder").fields().stream().filter(Visible::create).toList();
+        dynamic = design.schema("salesOrder").fields().stream().filter(Visible::create)
+                .filter(v -> !v.field().detail() || "rows.lines".equals(v.field().anchor())).toList();
         keys.add("groupKey");
         HEAD.stream().filter(this::writable).forEach(keys::add);
         if (dynamic.stream().anyMatch(v -> !v.field().detail())) keys.add("extensions");
@@ -328,29 +330,40 @@ public class SalesImporter extends AbstractExcelImporter<SalesImportDTO, SalesUp
         service.require("query");
         service.require("export");
         boolean showLines = service.authorized("lines");
-        var visible = design.schema("salesOrder").fields().stream().filter(v -> showLines || !v.field().detail()).toList();
+        boolean showCosts = service.authorized("costs");
+        var visible = design.schema("salesOrder").fields().stream().filter(v -> !v.field().detail()
+                || showLines && "rows.lines".equals(v.field().anchor())
+                || showCosts && "rows.costs".equals(v.field().anchor())).toList();
         var titles = new LinkedHashMap<String, String>();
         HEAD_OUT.stream().filter(service::authorized).forEach(key -> titles.put(key, TITLES.get(key)));
         if (showLines) LINE_OUT.stream().filter(service::authorized).forEach(key -> titles.put(key, TITLES.get(key)));
+        if (showCosts) COST_OUT.stream().filter(service::authorized).forEach(key -> titles.put(key, TITLES.get(key)));
         for (var v : visible) {
             var field = v.field();
-            titles.put("dynamic:" + field.code(), (field.detail() ? "明细 · " : "单头 · ") + field.name() + " [" + field.code() + "]");
+            String section = "rows.costs".equals(field.anchor()) ? "费用" : field.detail() ? "明细" : "单头";
+            titles.put("dynamic:" + field.code(), section + " · " + field.name() + " [" + field.code() + "]");
         }
         if (titles.isEmpty()) {
             log.error("销售订单导出 - 无授权列");
             throw new BusinessException(UserErrorCode.NO_PERMISSION, "没有可导出的字段");
         }
         // 明细组无权或所有明细列均被裁剪时，禁止通过重复单头行数推断明细数量。
-        boolean expand = showLines && (LINE_OUT.stream().anyMatch(titles::containsKey) || visible.stream().anyMatch(v -> v.field().detail()));
+        boolean expand = showLines && (LINE_OUT.stream().anyMatch(titles::containsKey)
+                || visible.stream().anyMatch(v -> "rows.lines".equals(v.field().anchor())));
+        boolean expandCosts = showCosts && (COST_OUT.stream().anyMatch(titles::containsKey)
+                || visible.stream().anyMatch(v -> "rows.costs".equals(v.field().anchor())));
         var rows = new ArrayList<Map<String, String>>();
         for (var order : service.export(query)) {
             var lines = expand && order.get("lines") instanceof List<?> list ? list : List.of();
-            if (rows.size() + Math.max(1, lines.size()) > MAX_EXPORT_ROWS) {
+            var costs = expandCosts && order.get("costs") instanceof List<?> items ? items : List.of();
+            if (rows.size() + Math.max(1, lines.size() + costs.size()) > MAX_EXPORT_ROWS) {
                 log.error("销售订单导出 - 工作表容量超限");
                 throw new BusinessException(UserErrorCode.PARAM_ERROR, "超出工作表容量，请缩小筛选范围");
             }
-            if (lines.isEmpty()) rows.add(cells(order, Map.of(), titles.keySet(), visible));
-            else for (var item : lines) rows.add(cells(order, (Map<?, ?>) item, titles.keySet(), visible));
+            // 独立分组顺序输出，禁止将成本与销售明细做笛卡尔积放大金额。
+            if (lines.isEmpty() && costs.isEmpty()) rows.add(cells(order, Map.of(), titles.keySet(), visible));
+            for (var item : lines) rows.add(cells(order, (Map<?, ?>) item, titles.keySet(), visible));
+            for (var item : costs) rows.add(cells(order, (Map<?, ?>) item, titles.keySet(), visible));
         }
         // 公共工作簿组件只接收经过字段裁剪的文本。
         var columns = new ArrayList<DynamicColumn>();
@@ -364,7 +377,7 @@ public class SalesImporter extends AbstractExcelImporter<SalesImportDTO, SalesUp
         var cells = new HashMap<String, String>();
         for (String key : fields) {
             if (key.startsWith("dynamic:")) continue;
-            var raw = (LINE_OUT.contains(key) ? line : order).get(key);
+            var raw = (LINE_OUT.contains(key) || COST_OUT.contains(key) ? line : order).get(key);
             cells.put(key, display(key, raw));
         }
         for (var v : visible) {
@@ -382,8 +395,12 @@ public class SalesImporter extends AbstractExcelImporter<SalesImportDTO, SalesUp
         String text = raw.toString();
         return switch (key) {
             case "status" -> STATES.getOrDefault(text, text);
+            case "financeApproved", "styleFinanceApproved" -> Boolean.parseBoolean(text) ? "已财审" : "未财审";
+            case "styleApproved" -> Boolean.parseBoolean(text) ? "已审核" : "待审核";
+            case "lineClosed" -> Boolean.parseBoolean(text) ? "已关闭" : "开放";
             case "createTime", "updateTime" -> text.replace('T', ' ');
-            case "price", "quantity", "amount", "totalAmount", "totalQuantity", "available", "used" ->
+            case "price", "quantity", "amount", "totalAmount", "totalQuantity", "available", "used",
+                    "costQuantity", "costPrice", "costAmount", "costTotal", "estimatedProfit" ->
                     new BigDecimal(text).stripTrailingZeros().toPlainString();
             default -> text;
         };

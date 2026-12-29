@@ -26,6 +26,7 @@ import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesProducti
 import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesProductionVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReferences;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import jakarta.validation.Validator;
@@ -63,26 +64,84 @@ public class SalesAutomation {
     private final Validator validator;
     private final ProductItemMaterialDao materials;
 
+    /** 整单直审前读取公司开关，已提交的订单不受后续切换影响。 */
+    public boolean submissionRequired() {
+        // 使用自动化中心统一的租户配置和缺省值。
+        return policies.get(SUBMIT);
+    }
+
     /** 读取当前公司策略 -> 复核转单及来源 -> 在同一审核事务生成下游。 */
     @Transactional(propagation = Propagation.MANDATORY)
     public void approved(SalesOrder doc, List<SalesLine> rows) {
         if (policies.get(PRODUCTION)) {
             sales.require("production");
-            permit(List.of("number", "date", "dueDate", "customerId", "skuId", "po", "quantity", "price")
-                    .stream().allMatch(sales::authorized));
-            // 只按授权规格中的真实款号分单，保留重复规格的独立销售行。
-            var products = sales.products(rows.stream().map(SalesLine::getSkuId).distinct().sorted().toList(),
-                    null, true, true, false).stream().collect(Collectors.toMap(ProductCustomerPriceVO::getSkuId, v -> v));
-            permit(rows.stream().allMatch(row -> products.containsKey(row.skuId)));
-            PRODUCTION_ORDER.withTarget(() -> {
-                requireProduction("add");
-                RequestUtil.requireOpenRoute("POST /openapi/order/production-order");
-                RequestUtil.requireOpenRoute("GET /openapi/order/production-order/snapshots");
-                for (var group : byStyle(rows, products).values()) produce(doc, group, products);
-                return null;
-            });
+            generate(doc, rows, true);
         }
         if (policies.get(ALLOCATE)) allocateStock(doc, rows);
+    }
+
+    /** 手工或生产通知转产。先锁定授权销售订单，精确校验关联行及占用，始终只生成草稿。 */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<Long> produceSelected(Long salesId, Integer version, List<Long> lineIds) {
+        sales.require("produce");
+        permit(sales.authorized("lineClosed"));
+        var doc = sales.lockApproved(salesId, version);
+        check(lineIds != null && !lineIds.isEmpty() && lineIds.size() <= 500, "请选择销售明细");
+        var rows = SalesService.selection(doc.lines, lineIds, null);
+        check(rows.stream().noneMatch(row -> Boolean.TRUE.equals(row.lineClosed)), "销售明细已关闭");
+        check(!salesLines.hasProduction(salesId, lineIds), "所选销售明细已转生产，请勿重复下达");
+        sales.recordProduction(doc, false);
+        return generate(doc, rows, false);
+    }
+
+    /** 校验通知持有的销售转产关联，按目标主键顺序逐单作废草稿。原关联保留备查。 */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void reverseSelected(Long salesId, List<Long> productionIds) {
+        sales.require("produce");
+        requireProduction("cancel");
+        RequestUtil.requireOpenRoute("PUT /openapi/order/production-order/cancel");
+        permit(fields.canView("productionOrder", "status"));
+        var doc = sales.lockApproved(salesId, null);
+        check(productionIds != null && !productionIds.isEmpty() && productionIds.size() <= 500, "缺少生产通知目标");
+        var keys = productionIds.stream().distinct().sorted().toList();
+        var linked = links.selectList(Wrappers.lambdaQuery(SalesProduction.class)
+                .eq(SalesProduction::getSalesId, salesId).in(SalesProduction::getProductionId, keys));
+        check(keys.size() == productionIds.size() && linked.stream().map(SalesProduction::getProductionId)
+                .distinct().count() == keys.size(), "通知目标与销售转产关系不符");
+        PRODUCTION_ORDER.withTarget(() -> {
+            for (var key : keys) {
+                var query = Wrappers.lambdaQuery(TradeOrderEntity.class).eq(TradeOrderEntity::getId, key)
+                        .eq(TradeOrderEntity::getKind, PRODUCTION_ORDER.name());
+                // 仅在生产订单写入范围内锁定目标，撤回时以锁内的状态和版本为准。
+                var row = orders.selectOne(scopes.query(query, PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId)
+                        .last("FOR UPDATE"));
+                check(row != null && "DRAFT".equals(row.getStatus()), "仅可撤销本人操作范围内的生产草稿");
+                var action = new OrderActionDTO();
+                action.setId(key);
+                action.setVersion(row.getVersion());
+                trade.transition(action, "cancel");
+            }
+            return null;
+        });
+        sales.recordProduction(doc, true);
+    }
+
+    /** 只按来源真实款主键生成，自动审单权限不能被手工或通知转产复用。 */
+    private List<Long> generate(SalesOrder doc, List<SalesLine> rows, boolean automatic) {
+        permit(List.of("number", "date", "dueDate", "customerId", "skuId", "po", "quantity", "price")
+                .stream().allMatch(sales::authorized));
+        var products = sales.products(rows.stream().map(SalesLine::getSkuId).distinct().sorted().toList(),
+                null, true, true, false).stream().collect(Collectors.toMap(ProductCustomerPriceVO::getSkuId, v -> v));
+        permit(rows.stream().allMatch(row -> products.containsKey(row.skuId)));
+        var result = new ArrayList<Long>();
+        PRODUCTION_ORDER.withTarget(() -> {
+            requireProduction("add");
+            RequestUtil.requireOpenRoute("POST /openapi/order/production-order");
+            RequestUtil.requireOpenRoute("GET /openapi/order/production-order/snapshots");
+            for (var group : byStyle(rows, products).values()) result.add(produce(doc, group, products, automatic));
+            return null;
+        });
+        return result;
     }
 
     /** 按款主键稳定分组 -> 组内保持销售行顺序以建立一对一映射。 */
@@ -139,7 +198,7 @@ public class SalesAutomation {
     }
 
     /** 显式检查全部映射列 -> 生产服务创建草稿 -> 持久化真实行键 -> 独立审核。 */
-    private void produce(SalesOrder doc, List<SalesLine> rows, Map<Long, ProductCustomerPriceVO> products) {
+    private Long produce(SalesOrder doc, List<SalesLine> rows, Map<Long, ProductCustomerPriceVO> products, boolean automatic) {
         for (var key : List.of("orderDate", "deliveryDate", "partyId", "externalNo", "lines")) {
             fields.requireEdit("productionOrderCreate", key);
             permit(fields.canView("productionOrder", key));
@@ -179,7 +238,7 @@ public class SalesAutomation {
             link.setProductionId(target);
             check(links.insert(link) == 1, "转产关联保存失败");
         }
-        if (policies.get(APPROVE_PRODUCTION)) {
+        if (automatic && policies.get(APPROVE_PRODUCTION)) {
             requireProduction("approve");
             RequestUtil.requireOpenRoute("PUT /openapi/order/production-order/approve");
             var action = new OrderActionDTO();
@@ -187,6 +246,7 @@ public class SalesAutomation {
             action.setVersion(0);
             trade.transition(action, "approve");
         }
+        return target;
     }
 
     /** 锁定目标仓 -> 取可见的完整候选集 -> 复用配货单保存及独立流转。 */
@@ -278,21 +338,89 @@ public class SalesAutomation {
         });
     }
 
+    /** 已授权的销售行依次追溯配货、直接或承接销售、客户退货。任一阶段失权不沿其继续下钻。 */
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> delivery(Long id) {
+        sales.require("delivery");
+        permit(List.of("number", "status", "quantity", "skuId", "customerId").stream().allMatch(sales::authorized));
+        var doc = sales.get(id, false);
+        var rows = sales.children(id);
+        sales.verifySources(doc, rows, false, false);
+        var salesIds = rows.stream().map(SalesLine::getId).collect(Collectors.toSet());
+        var result = new ArrayList<Map<String, Object>>();
+        var allocations = movement(allocate, salesIds, Map.of(), result);
+        var shipments = movement(StockKind.sale, salesIds, allocations, result);
+        movement(StockKind.salereturn, Set.of(), shipments, result);
+        return result;
+    }
+
+    /** 查询候选后重新套用库存部门、人员、仓库及字段授权。只返回当前阶段已核实的原行映射。 */
+    private Map<Long, Long> movement(StockKind kind, Set<Long> direct, Map<Long, Long> sources,
+                                    List<Map<String, Object>> target) {
+        if (!sales.granted(kind.permission + "query") || direct.isEmpty() && sources.isEmpty()) return Map.of();
+        RequestUtil.requireOpenRoute("GET /openapi/stock/" + kind.name() + "/{id}");
+        if (!List.of("number", "status", "lines", "warehouseId", "quantity").stream().allMatch(key -> stock.authorized(kind, key))) {
+            return Map.of();
+        }
+        // 一次最多取二十张可见单据进入原库存投影，避免按销售明细逐行查询。
+        var result = new LinkedHashMap<Long, Long>();
+        var ids = salesLines.deliveryDocuments(kind.name(), direct, sources.keySet());
+        for (int from = 0; from < ids.size(); from += 20) {
+            for (var doc : stock.salesTrace(kind, ids.subList(from, Math.min(from + 20, ids.size())))) {
+                var header = doc.fields();
+                if (!header.containsKey("warehouseName") || !header.containsKey("number")
+                        || !(header.get("lines") instanceof List<?> items)) continue;
+                for (var item : items) {
+                    if (!(item instanceof Map<?, ?> row) || row.get("quantity") == null) continue;
+                    Long source = null;
+                    if (row.get("salesLineId") != null) {
+                        Long key = Long.valueOf(row.get("salesLineId").toString());
+                        if (direct.contains(key)) source = key;
+                    } else if (row.get("sourceLineId") != null) {
+                        source = sources.get(Long.valueOf(row.get("sourceLineId").toString()));
+                    }
+                    if (source == null) continue;
+                    var entry = new LinkedHashMap<String, Object>();
+                    entry.put("id", row.get("id"));
+                    entry.put("documentId", header.get("id"));
+                    entry.put("kind", kind.name());
+                    entry.put("salesLineId", source.toString());
+                    entry.put("quantity", row.get("quantity"));
+                    for (var key : List.of("number", "status", "warehouseName", "date")) {
+                        if (header.containsKey(key)) entry.put(key, header.get(key));
+                    }
+                    result.put(Long.valueOf(row.get("id").toString()), source);
+                    target.add(entry);
+                }
+            }
+        }
+        return result;
+    }
+
     /** 校验销售单来源与生产查看权限 -> 按目标可读范围过滤 -> 只返回授权单号和状态。 */
     @Transactional(readOnly = true)
     public List<SalesProductionVO> trace(Long id) {
         var doc = sales.get(id, false);
-        sales.verifySources(doc, sales.children(id), false, false);
+        var children = sales.children(id);
+        sales.verifySources(doc, children, false, false);
         requireProduction("query");
         RequestUtil.requireOpenRoute("GET /openapi/order/production-order/{id}");
         permit(sales.authorized("number") && fields.canView("productionOrder", "orderNo")
                 && fields.canView("productionOrder", "status"));
-        var targets = links.selectList(Wrappers.lambdaQuery(SalesProduction.class).eq(SalesProduction::getSalesId, id))
-                .stream().map(SalesProduction::getProductionId).distinct().toList();
+        var relations = links.selectList(Wrappers.lambdaQuery(SalesProduction.class).eq(SalesProduction::getSalesId, id));
+        var targets = relations.stream().map(SalesProduction::getProductionId).distinct().toList();
         if (targets.isEmpty()) return List.of();
+        // 历史作废单可能关联已删除的销售行；保留原单追溯但不展示失效行键。
+        var current = children.stream().map(SalesLine::getId).collect(Collectors.toSet());
+        Map<Long, List<String>> groups = fields.canView("productionOrder", "lines")
+                ? relations.stream().filter(link -> current.contains(link.getSalesLineId()))
+                .collect(Collectors.groupingBy(SalesProduction::getProductionId,
+                        Collectors.mapping(link -> link.getSalesLineId().toString(), Collectors.toList())))
+                : Map.of();
         var q = Wrappers.lambdaQuery(TradeOrderEntity.class).in(TradeOrderEntity::getId, targets)
                 .eq(TradeOrderEntity::getKind, PRODUCTION_ORDER.name()).orderByDesc(TradeOrderEntity::getId);
         return orders.selectList(scopes.read(q, PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId)).stream()
-                .map(order -> new SalesProductionVO(order.getId(), order.getOrderNo(), order.getStatus())).toList();
+                .map(order -> new SalesProductionVO(order.getId(), order.getOrderNo(), order.getStatus(),
+                        groups.getOrDefault(order.getId(), List.of()))).toList();
     }
 }

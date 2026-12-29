@@ -72,7 +72,8 @@ public class SalesBridge {
                 .eq(skuId!=null,SalesLine::getSkuId,skuId).eq(id!=null,SalesLine::getId,id)
                 .orderByDesc(SalesLine::getOrderId).orderByAsc(SalesLine::getSeq));
         var used = service.used(rows.stream().map(SalesLine::getId).toList(),null);
-        var free = rows.stream().filter(row->row.quantity.compareTo(used.getOrDefault(row.id,BigDecimal.ZERO))>0).toList();
+        var free = rows.stream().filter(row -> !Boolean.TRUE.equals(row.lineClosed))
+                .filter(row->row.quantity.compareTo(used.getOrDefault(row.id,BigDecimal.ZERO))>0).toList();
         return render(docs,free,true);
     }
 
@@ -84,6 +85,28 @@ public class SalesBridge {
     /** 转单与退货复核操作范围，不把人员关联的只读数据提升为可操作来源。 */
     public Map<Long,String> operationLabels(Collection<Long> ids) {
         return labels(ids,false);
+    }
+
+    /** 按销售行读取已保存单价。复核销售操作范围、原规格和单价查看权，不按现行价档回刷。 */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<Long, BigDecimal> prices(Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) return Map.of();
+        service.require("query");
+        permit(service.authorized("price") && service.authorized("po"));
+        var keys = ids.stream().distinct().sorted().toList();
+        // 先按销售头固定顺序加锁，再重新检查行归属、可见性和有效价格。
+        var relation = lines.selectList(Wrappers.lambdaQuery(SalesLine.class).in(SalesLine::getId, keys));
+        check(relation.size() == keys.size(), "销售来源已变化，请刷新");
+        var heads = relation.stream().map(SalesLine::getOrderId).distinct().sorted().toList();
+        for (Long id : heads) {
+            var doc = service.get(id, true);
+            check(Set.of("APPROVED", "CLOSED").contains(doc.status), "销售来源不可用");
+        }
+        permit(operationLabels(keys).size() == keys.size());
+        var result = lines.selectList(Wrappers.lambdaQuery(SalesLine.class).in(SalesLine::getId, keys)
+                .in(SalesLine::getOrderId, heads).orderByAsc(SalesLine::getId).last("FOR SHARE"));
+        check(result.size() == keys.size() && result.stream().allMatch(row -> row.price != null), "销售来源已变化，请刷新");
+        return result.stream().collect(Collectors.toMap(SalesLine::getId, SalesLine::getPrice));
     }
 
     private Map<Long,String> labels(Collection<Long> ids,boolean read) {
@@ -153,6 +176,7 @@ public class SalesBridge {
         for (var row : rows) {
             var original = source.get(row.salesLineId);
             check(row.sourceLineId==null && original!=null,"配货转销售不能重复绑定销售订单");
+            check(!consuming || !Boolean.TRUE.equals(original.lineClosed), "销售订单明细已关闭，不能新增占用");
             check(original.skuId.equals(row.skuId) && (original.po==null || original.po.equals(row.po)),
                     "销售订单与库存的货品规格或 PO 不符");
             check(row.quantity!=null && row.quantity.signum()>0,"数量必须大于零");
