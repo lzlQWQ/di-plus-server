@@ -519,9 +519,8 @@ public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, Basi
         // 所属仓库仅由专用移仓入口修改。
         BeanUtil.copyProperties(merged, row);
         row.setWarehouseId(old.getWarehouseId());
-        row.setCode(row.getCode().strip());
+        if (fields.submitted(input, "code")) row.setCode(row.getCode().strip());
         row.setName(row.getName().strip());
-        check(!old.getAutoCode() || old.getCode().equals(row.getCode()), "自动编码不可修改");
         if (!old.getCode().equals(row.getCode())) row.setNaturalCodeKey(naturalKey(row.getCode()));
         if (!old.getEnabled().equals(row.getEnabled())) status(row.getEnabled());
         var patch = changes(old, row);
@@ -698,7 +697,9 @@ public class BasicLocationServiceImpl extends ServiceImpl<BasicLocationDao, Basi
         // 更新列白名单不含定位、版本、审计和关联展示字段。
         var changes = Wrappers.lambdaUpdate(BasicLocationEntity.class);
         changes.set(!Objects.equals(old.getWarehouseId(), row.getWarehouseId()), BasicLocationEntity::getWarehouseId, row.getWarehouseId());
-        changes.set(!Objects.equals(old.getCode(), row.getCode()), BasicLocationEntity::getCode, row.getCode());
+        if (!Objects.equals(old.getCode(), row.getCode())) {
+            changes.set(BasicLocationEntity::getCode, row.getCode()).set(BasicLocationEntity::getAutoCode, false);
+        }
         changes.set(!Objects.equals(old.getName(), row.getName()), BasicLocationEntity::getName, row.getName());
         changes.set(!Objects.equals(old.getEnabled(), row.getEnabled()), BasicLocationEntity::getEnabled, row.getEnabled());
         changes.set(!Objects.equals(old.getIsEmptyBox(), row.getIsEmptyBox()), BasicLocationEntity::getIsEmptyBox, row.getIsEmptyBox());

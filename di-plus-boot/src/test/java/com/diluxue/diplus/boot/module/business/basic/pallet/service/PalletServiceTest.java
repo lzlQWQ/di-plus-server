@@ -51,17 +51,12 @@ class PalletServiceTest {
                 PalletUpdateDTO.Key.class, PalletExcelVO.class));
     }
 
-    /** 旧码保留前导零，自动编码不允许改写。 */
+    /** 编辑保留前导零和大小写，禁止留空重发。 */
     @Test
-    void preservesIdentity() {
-        var row = new PalletEntity();
-        row.setCode("001");
-        row.setAutoCode(false);
-        assertEquals("0002", PalletService.editedCode(row, " 0002 "));
-        row.setAutoCode(true);
-        assertEquals("001", PalletService.editedCode(row, "001"));
-        assertThrows(BusinessException.class, () -> PalletService.editedCode(row, "002"));
-        assertThrows(BusinessException.class, () -> PalletService.editedCode(row, " "));
+    void preservesEditedCode() {
+        assertEquals("0002a", PalletService.editedCode(" 0002a "));
+        assertThrows(BusinessException.class, () -> PalletService.editedCode(" "));
+        assertThrows(BusinessException.class, () -> PalletService.editedCode(null));
     }
 
     /** 最后一箱卸盘后件数必须归零，禁止负数以及空箱占位。 */

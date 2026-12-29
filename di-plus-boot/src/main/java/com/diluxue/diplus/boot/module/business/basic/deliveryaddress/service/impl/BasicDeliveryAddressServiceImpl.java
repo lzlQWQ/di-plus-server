@@ -184,7 +184,9 @@ public class BasicDeliveryAddressServiceImpl extends ServiceImpl<BasicDeliveryAd
         // 只更新改变的列，包括显式清空。
         var update = Wrappers.lambdaUpdate(BasicDeliveryAddressEntity.class).eq(BasicDeliveryAddressEntity::getId, old.getId());
         var patch = new BasicDeliveryAddressEntity();
-        update.set(!Objects.equals(old.getCode(), row.getCode()), BasicDeliveryAddressEntity::getCode, row.getCode());
+        if (fields.submitted(input, "code") && !Objects.equals(old.getCode(), row.getCode())) {
+            update.set(BasicDeliveryAddressEntity::getCode, row.getCode()).set(BasicDeliveryAddressEntity::getAutoCode, false);
+        }
         update.set(!Objects.equals(old.getName(), row.getName()), BasicDeliveryAddressEntity::getName, row.getName());
         update.set(!Objects.equals(old.getShortName(), row.getShortName()), BasicDeliveryAddressEntity::getShortName, row.getShortName());
         update.set(!Objects.equals(old.getAddress(), row.getAddress()), BasicDeliveryAddressEntity::getAddress, row.getAddress());
@@ -300,7 +302,6 @@ public class BasicDeliveryAddressServiceImpl extends ServiceImpl<BasicDeliveryAd
             if (row.getAutoCode()) row.setCode(numbers.generateOrderNo(BizOrderTypeEnum.BASIC_DELIVERY_ADDRESS));
         } else {
             check(row.getCode() != null, "档案编码不能为空");
-            check(!Boolean.TRUE.equals(old.getAutoCode()) || old.getCode().equals(row.getCode()), "自动编码不可修改");
         }
     }
 

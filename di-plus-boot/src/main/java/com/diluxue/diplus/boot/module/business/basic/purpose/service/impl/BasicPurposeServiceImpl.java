@@ -145,13 +145,13 @@ public class BasicPurposeServiceImpl extends ServiceImpl<BasicPurposeDao, BasicP
         check(StringUtils.isNotBlank(row.getCode()), "已有编码不能清空");
         row.setCode(row.getCode().trim());
         row.setName(row.getName().trim());
-        check(!old.getAutoCode() || old.getCode().equals(row.getCode()), "自动编码不可修改");
         check(!old.getSystemPreset(), "预置用途不能编辑");
         design.validateRequired(RESOURCE, row, old);
         // 显式清空与未提交不同，动态字段独立变更也推进版本。
         var update = patch(old);
-        update.set(!Objects.equals(old.getCode(), row.getCode()),
-                BasicPurposeEntity::getCode, row.getCode());
+        if (fields.submitted(input, "code") && !Objects.equals(old.getCode(), row.getCode())) {
+            update.set(BasicPurposeEntity::getCode, row.getCode()).set(BasicPurposeEntity::getAutoCode, false);
+        }
         update.set(!Objects.equals(old.getName(), row.getName()),
                 BasicPurposeEntity::getName, row.getName());
         update.set(!Objects.equals(old.getPurposeType(), row.getPurposeType()),

@@ -179,7 +179,9 @@ public class BasicDeliveryCategoryServiceImpl extends ServiceImpl<BasicDeliveryC
         // 只更新改变的列，包括显式清空。
         var update = Wrappers.lambdaUpdate(BasicDeliveryCategoryEntity.class).eq(BasicDeliveryCategoryEntity::getId, old.getId());
         var patch = new BasicDeliveryCategoryEntity();
-        update.set(!Objects.equals(old.getCode(), row.getCode()), BasicDeliveryCategoryEntity::getCode, row.getCode());
+        if (fields.submitted(input, "code") && !Objects.equals(old.getCode(), row.getCode())) {
+            update.set(BasicDeliveryCategoryEntity::getCode, row.getCode()).set(BasicDeliveryCategoryEntity::getAutoCode, false);
+        }
         update.set(!Objects.equals(old.getName(), row.getName()), BasicDeliveryCategoryEntity::getName, row.getName());
         update.set(!Objects.equals(old.getParentId(), row.getParentId()), BasicDeliveryCategoryEntity::getParentId, row.getParentId());
         // 共享本次锁定的主记录与版本，扩展值变化也须推进主版本。
@@ -263,7 +265,6 @@ public class BasicDeliveryCategoryServiceImpl extends ServiceImpl<BasicDeliveryC
             if (row.getAutoCode()) row.setCode(numbers.generateOrderNo(BizOrderTypeEnum.BASIC_DELIVERY_CATEGORY));
         } else {
             check(row.getCode() != null, "档案编码不能为空");
-            check(!Boolean.TRUE.equals(old.getAutoCode()) || old.getCode().equals(row.getCode()), "自动编码不可修改");
         }
         if (!Objects.equals(row.getParentId(), old == null ? null : old.getParentId())) {
             check(categoryAccess(), "需要分类查询和名称查看权");

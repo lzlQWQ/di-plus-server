@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.basic;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import cn.dev33.satoken.stp.StpLogic;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.domain.RequestUser;
@@ -394,6 +395,33 @@ class WarehouseArchiveTest {
         assertEquals("仓库不存在或不可访问",
                 assertThrows(BusinessException.class, () -> service.queryDetail(3L)).getMessage());
         verify(warehouses, never()).selectById(3L);
+    }
+
+    /** 只有改码才写入手工来源，保留原编号时不触发版本更新。 */
+    @Test
+    void marksCodeManualOnlyWhenChanged() {
+        var service = warehouseService(null);
+        var old = node(2, 1L);
+        old.setAutoCode(true);
+        when(warehouses.lockByIds(List.of(2L))).thenReturn(List.of(old));
+        var input = new BasicWarehouseUpdateDTO();
+        input.setId(2L);
+        input.setVersion(1);
+        input.setCode(" CK2 ");
+        RequestUtil.recordSubmittedProperties(input, Set.of("id", "version", "code"));
+        service.update(input);
+        verify(warehouses, never()).update(any(), any());
+
+        when(warehouses.update(any(), any())).thenAnswer(call -> {
+            LambdaUpdateWrapper<BasicWarehouseEntity> patch = call.getArgument(1);
+            assertTrue(patch.getSqlSet().contains("auto_code"));
+            assertTrue(patch.getParamNameValuePairs().containsValue(false));
+            assertTrue(patch.getParamNameValuePairs().containsValue("001a"));
+            return 1;
+        });
+        input.setCode(" 001a ");
+        service.update(input);
+        verify(warehouses).update(any(), any());
     }
 
     /** 由普通仓改为只能作为客户默认仓的线边仓，已有调入引用阻止变更。 */

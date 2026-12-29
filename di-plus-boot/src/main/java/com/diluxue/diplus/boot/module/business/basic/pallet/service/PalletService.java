@@ -491,7 +491,8 @@ public class PalletService {
         log.info("托盘档案 - 修改, id: {}", input.getId());
         var old = find(input.getId(), input.getVersion(), true);
         var row = fields.merge(BeanUtil.copy(old, PalletUpdateDTO.class), input);
-        String code = editedCode(old, row.getCode());
+        String code = fields.submitted(input, "code") ? editedCode(row.getCode()) : old.getCode();
+        boolean codeChanged = !code.equals(old.getCode());
         boolean move = !Objects.equals(old.getWarehouseId(), row.getWarehouseId());
         // 原仓位未变时允许独立修改非仓位资料，不额外要求装箱权限。
         if (move || !Objects.equals(old.getLocationId(), row.getLocationId())) verifyMove(old, row);
@@ -511,7 +512,8 @@ public class PalletService {
         }
         String remark = StringUtils.stripToNull(row.getRemark());
         var changes = Wrappers.lambdaUpdate(PalletEntity.class)
-                .set(!code.equals(old.getCode()), PalletEntity::getCode, code)
+                .set(codeChanged, PalletEntity::getCode, code)
+                .set(codeChanged, PalletEntity::getAutoCode, false)
                 .set(!row.getName().strip().equals(old.getName()), PalletEntity::getName, row.getName().strip())
                 .set(move, PalletEntity::getWarehouseId, row.getWarehouseId())
                 .set(!Objects.equals(old.getLocationId(), row.getLocationId()), PalletEntity::getLocationId, row.getLocationId())
@@ -589,10 +591,10 @@ public class PalletService {
                 .set(PalletEntity::getBoxCount, count).set(PalletEntity::getQuantity, pieces));
     }
 
-    /** 去除手填旧码两端空白 -> 按原记录来源锁定自动编码。 */
-    static String editedCode(PalletEntity old, String input) {
+    /** 编辑时保留手填编码的大小写和前导零，不允许清空后重新发号。 */
+    static String editedCode(String input) {
         String code = StringUtils.stripToNull(input);
-        check(code != null && (!old.getAutoCode() || old.getCode().equals(code)), "自动编码不可修改，旧编码不能为空");
+        check(code != null, "托盘编码不能为空");
         return code;
     }
 

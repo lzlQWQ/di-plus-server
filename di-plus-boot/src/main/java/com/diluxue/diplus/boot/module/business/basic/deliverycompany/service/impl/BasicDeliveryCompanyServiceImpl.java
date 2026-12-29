@@ -191,7 +191,9 @@ public class BasicDeliveryCompanyServiceImpl extends ServiceImpl<BasicDeliveryCo
         // 只更新改变的列，包括显式清空。
         var update = Wrappers.lambdaUpdate(BasicDeliveryCompanyEntity.class).eq(BasicDeliveryCompanyEntity::getId, old.getId());
         var patch = new BasicDeliveryCompanyEntity();
-        update.set(!Objects.equals(old.getCode(), row.getCode()), BasicDeliveryCompanyEntity::getCode, row.getCode());
+        if (fields.submitted(input, "code") && !Objects.equals(old.getCode(), row.getCode())) {
+            update.set(BasicDeliveryCompanyEntity::getCode, row.getCode()).set(BasicDeliveryCompanyEntity::getAutoCode, false);
+        }
         update.set(!Objects.equals(old.getName(), row.getName()), BasicDeliveryCompanyEntity::getName, row.getName());
         update.set(!Objects.equals(old.getCategoryId(), row.getCategoryId()), BasicDeliveryCompanyEntity::getCategoryId, row.getCategoryId());
         update.set(!Objects.equals(old.getShortName(), row.getShortName()), BasicDeliveryCompanyEntity::getShortName, row.getShortName());
@@ -285,7 +287,6 @@ public class BasicDeliveryCompanyServiceImpl extends ServiceImpl<BasicDeliveryCo
             if (row.getAutoCode()) row.setCode(numbers.generateOrderNo(BizOrderTypeEnum.BASIC_DELIVERY_COMPANY));
         } else {
             check(row.getCode() != null, "档案编码不能为空");
-            check(!Boolean.TRUE.equals(old.getAutoCode()) || old.getCode().equals(row.getCode()), "自动编码不可修改");
         }
         if (!Objects.equals(row.getCategoryId(), old == null ? null : old.getCategoryId())) {
             check(categoryAccess(), "需要分类查询和名称查看权");

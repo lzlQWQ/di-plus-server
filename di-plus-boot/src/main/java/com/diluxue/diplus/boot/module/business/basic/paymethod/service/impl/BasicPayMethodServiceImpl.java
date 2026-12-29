@@ -160,13 +160,13 @@ public class BasicPayMethodServiceImpl extends ServiceImpl<BasicPayMethodDao, Ba
         check(StringUtils.isNotBlank(row.getCode()), "已有编码不能清空");
         row.setCode(row.getCode().trim());
         row.setName(row.getName().trim());
-        check(!old.getAutoCode() || old.getCode().equals(row.getCode()), "自动编码不可修改");
         validateMapping(old.getCategory(), row.getNcCode(), row.getNcName());
         design.validateRequired(RESOURCE, row, old);
         // 显式清空与未提交不同，动态字段独立变更也推进版本。
         var update = patch(old);
-        update.set(!Objects.equals(old.getCode(), row.getCode()),
-                BasicPayMethodEntity::getCode, row.getCode());
+        if (fields.submitted(input, "code") && !Objects.equals(old.getCode(), row.getCode())) {
+            update.set(BasicPayMethodEntity::getCode, row.getCode()).set(BasicPayMethodEntity::getAutoCode, false);
+        }
         update.set(!Objects.equals(old.getName(), row.getName()),
                 BasicPayMethodEntity::getName, row.getName());
         update.set(!Objects.equals(old.getNcCode(), row.getNcCode()),

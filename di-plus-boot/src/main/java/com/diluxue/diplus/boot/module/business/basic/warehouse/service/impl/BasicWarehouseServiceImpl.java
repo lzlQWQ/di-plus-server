@@ -648,9 +648,8 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
         var merged = fields.merge(BeanUtil.copy(old, BasicWarehouseUpdateDTO.class), input);
         var row = BeanUtil.copy(old, BasicWarehouseEntity.class);
         BeanUtil.copyProperties(merged, row);
-        row.setCode(row.getCode().strip());
+        if (fields.submitted(input, "code")) row.setCode(row.getCode().strip());
         row.setName(row.getName().strip());
-        check(!old.getAutoCode() || old.getCode().equals(row.getCode()), "自动编码不可修改");
         if (!Objects.equals(old.getWarehouseInId(), row.getWarehouseInId()) && old.getLocationInId() != null) {
             fields.requireEdit(RESOURCE, "locationInId");
             if (!fields.submitted(input, "locationInId")) row.setLocationInId(null);
@@ -823,7 +822,9 @@ public class BasicWarehouseServiceImpl extends ServiceImpl<BasicWarehouseDao, Ba
         var changes = Wrappers.lambdaUpdate(BasicWarehouseEntity.class);
         changes.set(!Objects.equals(old.getParentId(), row.getParentId()), BasicWarehouseEntity::getParentId, row.getParentId());
         changes.set(!Objects.equals(old.getSortOrder(), row.getSortOrder()), BasicWarehouseEntity::getSortOrder, row.getSortOrder());
-        changes.set(!Objects.equals(old.getCode(), row.getCode()), BasicWarehouseEntity::getCode, row.getCode());
+        if (!Objects.equals(old.getCode(), row.getCode())) {
+            changes.set(BasicWarehouseEntity::getCode, row.getCode()).set(BasicWarehouseEntity::getAutoCode, false);
+        }
         changes.set(!Objects.equals(old.getName(), row.getName()), BasicWarehouseEntity::getName, row.getName());
         changes.set(!Objects.equals(old.getCustomerId(), row.getCustomerId()), BasicWarehouseEntity::getCustomerId, row.getCustomerId());
         changes.set(!Objects.equals(old.getCompanyId(), row.getCompanyId()), BasicWarehouseEntity::getCompanyId, row.getCompanyId());

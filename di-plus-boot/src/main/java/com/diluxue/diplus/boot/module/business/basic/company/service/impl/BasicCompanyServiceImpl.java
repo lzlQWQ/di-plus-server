@@ -195,7 +195,9 @@ public class BasicCompanyServiceImpl extends ServiceImpl<BasicCompanyDao, BasicC
         // 只更新改变的列，包括显式清空。
         var update = Wrappers.lambdaUpdate(BasicCompanyEntity.class).eq(BasicCompanyEntity::getId, old.getId());
         var patch = new BasicCompanyEntity();
-        update.set(!Objects.equals(old.getCode(), row.getCode()), BasicCompanyEntity::getCode, row.getCode());
+        if (fields.submitted(input, "code") && !Objects.equals(old.getCode(), row.getCode())) {
+            update.set(BasicCompanyEntity::getCode, row.getCode()).set(BasicCompanyEntity::getAutoCode, false);
+        }
         update.set(!Objects.equals(old.getName(), row.getName()), BasicCompanyEntity::getName, row.getName());
         update.set(!Objects.equals(old.getShortName(), row.getShortName()), BasicCompanyEntity::getShortName, row.getShortName());
         update.set(!Objects.equals(old.getLinkName(), row.getLinkName()), BasicCompanyEntity::getLinkName, row.getLinkName());
@@ -303,7 +305,6 @@ public class BasicCompanyServiceImpl extends ServiceImpl<BasicCompanyDao, BasicC
             if (row.getAutoCode()) row.setCode(numbers.generateOrderNo(BizOrderTypeEnum.BASIC_COMPANY));
         } else {
             check(row.getCode() != null, "公司编码不能为空");
-            check(!Boolean.TRUE.equals(old.getAutoCode()) || old.getCode().equals(row.getCode()), "自动编码不可修改");
         }
         if (!Objects.equals(row.getCurrencyId(), old == null ? null : old.getCurrencyId())) {
             currencies.verifyReference(row.getCurrencyId());
