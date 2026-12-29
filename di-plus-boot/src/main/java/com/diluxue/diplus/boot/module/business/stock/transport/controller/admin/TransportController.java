@@ -199,11 +199,11 @@ public class TransportController {
         return ResponseDTO.ok(service.transition(input, "reopen"));
     }
 
-    /** 核对权限 -> 转自制入库预约与装运单 -> 返回授权结果。 */
+    /** 核对权限 -> 从预约与装运单转成品入库 -> 返回授权结果。 */
     @PutMapping("/convert")
     @RepeatSubmit
     @SaCheckPermission(value = {"stock:transport:query", "stock:transport:convert"}, type = "admin")
-    @Operation(summary = "转自制入库预约与装运单")
+    @Operation(summary = "从预约与装运单转成品入库")
     public ResponseDTO<String> executeConvert(@Valid @RequestBody TransportUpdateDTO.Action input) {
         // 交由业务层验证记录及来源。
         return ResponseDTO.ok(service.transition(input, "convert"));

@@ -175,7 +175,7 @@ public class OrderTaskController {
     /** 校验任务版本 -> 只取生产单内已审核的可转报工。 */
     @GetMapping("/{id}/receipts")
     @SaCheckPermission(value = {"order:task:query", "order:task:receipt", "stock:selfin:query", "stock:selfin:add", "stock:selfin:transfer"}, type = "admin")
-    @Operation(summary = "从订单任务转自制入库")
+    @Operation(summary = "从订单任务转成品入库")
     public ResponseDTO<OrderTaskVO.Transfer> queryReceipt(@PathVariable @Positive Long id, @RequestParam @PositiveOrZero Integer version,
             @RequestParam(required = false) @Size(max = 100) String keyword) {
         // 关键词只用于缩小当前任务来源范围。

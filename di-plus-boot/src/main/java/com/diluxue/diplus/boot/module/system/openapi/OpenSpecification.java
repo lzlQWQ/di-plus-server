@@ -1833,7 +1833,7 @@ public class OpenSpecification {
                 case "/openapi/product/size/imports", "/openapi/product/color/imports" ->
                         Map.of("code","DEMO-01","name","示例","parentCode","GROUP-01");
                 case "/openapi/basic/transport/imports" -> Map.of("name","专车","arrivalDays","3");
-                case "/openapi/basic/warehouse-rule/imports" -> Map.of("name","自制入库默认仓","business","selfin",
+                case "/openapi/basic/warehouse-rule/imports" -> Map.of("name","成品入库默认仓","business","selfin",
                         "warehouseCode","DEMO-WH-01","priority","100");
                 case "/openapi/partner/supplier/imports" -> Map.of("code","DEMO-01","name","示例供应商","supplierType","1");
                 default -> Map.of();
@@ -3266,7 +3266,7 @@ public class OpenSpecification {
             var rule = new LinkedHashMap<String, Object>();
             if (saved) rule.putAll(Map.of("id", "10001", "version", 1));
             // 允许编辑的最小业务资料和规则优先级。
-            rule.putAll(Map.of("name", "自制入库默认仓", "business", StockKind.selfin.name(), "warehouseId", "10005", "priority", 100));
+            rule.putAll(Map.of("name", "成品入库默认仓", "business", StockKind.selfin.name(), "warehouseId", "10005", "priority", 100));
             return rule;
         }
 
@@ -4137,7 +4137,7 @@ public class OpenSpecification {
                 if (documentFields() && path.endsWith("/page")) {
                     // 预览界面的版本可以直接作为后续修改示例的并发控制值。
                     data = Map.of("total", 1, "rows", List.of(Map.of("id", "10001", "version", 1, "editable", true,
-                            warehouseRuleFields() ? "label" : "code", warehouseRuleFields() ? "自制入库默认仓" : "DEMO-001", "extensions",
+                            warehouseRuleFields() ? "label" : "code", warehouseRuleFields() ? "成品入库默认仓" : "DEMO-001", "extensions",
                             Map.of("ext_10003", List.of("样例")))));
                 }
                 boolean importing = result.getTypeName().contains("ExcelImportResultVO");

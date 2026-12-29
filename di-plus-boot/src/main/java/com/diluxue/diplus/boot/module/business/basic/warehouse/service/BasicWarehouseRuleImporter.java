@@ -178,9 +178,11 @@ public class BasicWarehouseRuleImporter extends AbstractExcelImporter<BasicWareh
             var input = new BasicWarehouseRuleAddDTO();
             input.setName(StringUtils.stripToNull(row.getName()));
             if (!names.add(input.getName())) errors.add(line, "name", "名称已占用或批内重复");
+            // 旧工作簿可继续填写调整前的类别名，匹配后只保存原业务键。
             var business = StringUtils.stripToNull(row.getBusiness());
+            // 未匹配时沿用工作簿行级错误，保留批内其他行的校验结果。
             var usage = Arrays.stream(WarehouseUsage.values())
-                    .filter(u -> u.name().equals(business) || u.getDesc().equals(business)).findFirst();
+                    .filter(u -> u.matches(business, true)).findFirst();
             if (usage.isEmpty()) errors.add(line, "business", "请检查业务类型");
             else input.setBusiness(usage.get().name());
             input.setWarehouseId(reference(warehouses, row.getWarehouseCode(), "warehouseCode", line, errors));

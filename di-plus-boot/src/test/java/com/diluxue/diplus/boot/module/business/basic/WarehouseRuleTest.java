@@ -36,6 +36,12 @@ class WarehouseRuleTest {
             assertSame(usage, WarehouseUsage.of(usage.getValue(), false));
             assertTrue(WarehouseUsage.types(usage.name(), null).contains(GENERAL.getValue()));
         }
+        // 新旧模板指向同一类别，保存后按业务键查询并以新名称导出。
+        assertSame(WarehouseUsage.selfin, WarehouseUsage.of("自制成品入库", true));
+        assertSame(WarehouseUsage.selfin, WarehouseUsage.of("成品入库", true));
+        assertEquals("成品入库", WarehouseUsage.of("selfin", false).getDesc());
+        // 中文名称兼容仅限工作簿，不放宽业务接口。
+        assertThrows(BusinessException.class, () -> WarehouseUsage.of("成品入库", false));
         assertThrows(BusinessException.class, () -> WarehouseUsage.of("自制成品入库", false));
         assertThrows(BusinessException.class, () -> WarehouseUsage.types("unknown", "fabric"));
         assertTrue(WarehouseUsage.receipt.acceptsCategory());

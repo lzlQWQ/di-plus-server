@@ -11,8 +11,8 @@ public final class ReceiptPolicies implements AutomationService.Policies {
     /** 参数界面聚合分组。 */
     private static final String GROUP = "成品入库";
     /** 仅适用于实际自制件。 */
-    static final Key<Boolean> SELF = Key.flag("imsInsourcingInGenImsOut", GROUP, "自制入库生成销售出库",
-            "过账时按实际入库件数和原仓生成销售出库，须在单头指定客户。");
+    static final Key<Boolean> SELF = Key.flag("imsInsourcingInGenImsOut", GROUP, "成品入库单生成销售出库",
+            "仅适用于自制成品，过账时按实际入库件数和原仓生成销售出库，须在单头指定客户。");
     /** 仅适用于外购正向入库。 */
     static final Key<Boolean> BUY = Key.flag("imsProcessInGenImsOut", GROUP, "外购入库生成销售出库",
             "须指定客户，退货不生成，不以外购价格代替售价。");

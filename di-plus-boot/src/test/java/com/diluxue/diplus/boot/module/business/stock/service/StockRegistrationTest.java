@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.stock.service;
 
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.boot.config.MvcConfig;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
@@ -70,6 +71,19 @@ class StockRegistrationTest {
             assertFalse(expected.containsKey("eventMark"));
             assertEquals(expected, catalog.get(kind.resource), kind.title);
         }
+    }
+
+    /** 核对成品入库单正式名称 -> 确认历史授权键与单号场景稳定 -> 只读预览原前缀。 */
+    @Test
+    void finishedReceiptKeepsNumberAndAccessKeys() {
+        // 名称统一后仍沿用原库存类别、数据范围与授权资源。
+        assertEquals("成品入库单", StockKind.selfin.title);
+        assertEquals("stock:selfin:", StockKind.selfin.permission);
+        assertEquals("stockSelfin", StockKind.selfin.resource);
+        assertEquals(729, StockKind.selfin.scope.getValue());
+        // 通用单号预览不占用编号，仍按 KZ、十二位时间和四位示例尾号展示。
+        assertEquals(BizOrderTypeEnum.STOCK_SELFIN, StockKind.selfin.number);
+        assertTrue(BizNoUtil.example(StockKind.selfin.number).matches("KZ[0-9]{12}0000"));
     }
 
     /** 执行流程：检查编号和范围唯一 -> 核对批次依赖及安全库存例外。 */

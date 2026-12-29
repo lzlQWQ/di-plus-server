@@ -97,8 +97,8 @@ public enum StockKind {
             "materialId styleId color spec quantity upperQuantity lineRemark",
             "unit materialBarcode",
             "date warehouseId quantity"),
-    /** 自制成品入库单。商品和款色码从已审报工的生产行取得。 */
-    selfin("自制成品入库单", "date warehouseId customerId receiptImage remark",
+    /** 成品入库单。商品和款色码从已审报工的生产行取得。 */
+    selfin("成品入库单", "date warehouseId customerId receiptImage remark",
             "progressId dispatchId skuId binId batch quantity rollCount lineRemark",
             "styleId mpsLineId po color size unit available",
             "date warehouseId progressId quantity"),

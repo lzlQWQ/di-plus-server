@@ -93,7 +93,7 @@ public class StockService {
 
     /** 已锁交接单时检查下游占用 -> 有效自制入库尚未作废则禁止撤回交接。 */
     public void requireDispatchFree(Long id) {
-        check(lines.receiptUsage(id, null).signum() == 0, "交接已用于自制入库，请先作废入库单");
+        check(lines.receiptUsage(id, null).signum() == 0, "交接已用于成品入库，请先作废入库单");
     }
 
     /** 按交接键归并本单请求 -> 同序加锁 -> 在已核实的报工制单行上额外限制签收数量。 */

@@ -355,8 +355,8 @@ public final class StockFields {
     @FieldResource(value = "stockConsumecount", name = "易耗品盘点单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Consumecount extends DedicatedCount {}
 
-    /** 自制成品入库单新增填写。 */
-    @FieldResource(value = "stockSelfinCreate", name = "自制成品入库单·新增", purpose = FieldResource.Purpose.OUTPUT)
+    /** 成品入库单新增填写。 */
+    @FieldResource(value = "stockSelfinCreate", name = "成品入库单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class SelfinCreate extends BaseEntry {
         /** 入库凭图依原单独立授权。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库凭图", editable = true, order = 351)
@@ -387,8 +387,8 @@ public final class StockFields {
         private Boolean quantity;
     }
 
-    /** 自制成品入库单查看和修改。 */
-    @FieldResource(value = "stockSelfin", name = "自制成品入库单", purpose = FieldResource.Purpose.OUTPUT)
+    /** 成品入库单查看和修改。 */
+    @FieldResource(value = "stockSelfin", name = "成品入库单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Selfin extends SelfinCreate {
         /** 财审状态依原单独立授权。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "财审状态", editable = false, order = 354)

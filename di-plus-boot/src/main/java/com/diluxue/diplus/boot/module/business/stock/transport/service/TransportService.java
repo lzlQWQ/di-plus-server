@@ -755,7 +755,7 @@ public class TransportService {
             stock.require(StockKind.selfin, "void");
             remove = doc.getStockDocumentId();
             var receipt = stock.detail(StockKind.selfin, remove);
-            check("DRAFT".equals(receipt.get("status")), "请在原自制入库单冲销、撤审至草稿后再撤转");
+            check("DRAFT".equals(receipt.get("status")), "请在原成品入库单冲销、撤审至草稿后再撤转");
             version = (Integer) receipt.get("version");
             doc.setStockDocumentId(null);
         }
@@ -874,7 +874,7 @@ public class TransportService {
             case "recall" -> "撤销派工";
             case "finish" -> "完结";
             case "reopen" -> "撤销完结";
-            case "convert" -> "转自制入库";
+            case "convert" -> "转成品入库";
             case "cancelConversion" -> "撤销转入库";
             case "void" -> "作废";
             default -> operation;

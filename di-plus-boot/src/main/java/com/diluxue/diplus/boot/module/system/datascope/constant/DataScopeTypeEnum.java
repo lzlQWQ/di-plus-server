@@ -104,7 +104,7 @@ public enum DataScopeTypeEnum implements BaseEnum {
     /** 安全库存设置。 */
     STOCK_SAFETY(728, 728, "安全库存设置", "按建档部门和创建人控制"),
     /** 自制入库单范围独立于来源报工。 */
-    STOCK_SELFIN(729, 729, "自制成品入库单", "按建档部门和创建人控制"),
+    STOCK_SELFIN(729, 729, "成品入库单", "按建档部门和创建人控制"),
     /** 成品次品退厂单。 */
     STOCK_FACTORYREJECT(730, 730, "成品次品退厂单", "按建档部门和创建人控制"),
     /** 配货单。 */

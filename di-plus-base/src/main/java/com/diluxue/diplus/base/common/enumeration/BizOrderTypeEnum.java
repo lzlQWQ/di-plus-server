@@ -97,7 +97,7 @@ public enum BizOrderTypeEnum {
     /** 安全库存设置。 */
     STOCK_SAFETY("KA", "安全库存设置"),
     /** 自制成品按合格报工量入库。 */
-    STOCK_SELFIN("KZ", "自制成品入库单"),
+    STOCK_SELFIN("KZ", "成品入库单"),
     /** 成品次品退厂单。 */
     STOCK_FACTORYREJECT("KF", "成品次品退厂单"),
     /** 配货单。 */

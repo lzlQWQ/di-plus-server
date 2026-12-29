@@ -60,7 +60,7 @@ public enum WarehouseUsage implements BaseEnum {
     /** 销售成品。 */
     sale("成品销售出库", "finished"),
     /** 生产报工完工入库。 */
-    selfin("自制成品入库", "finished"),
+    selfin("成品入库", "finished"),
     /** 面料拆卷。 */
     roll("面料卷匹登记", "fabric"),
     /** 安全上下限。 */
@@ -113,11 +113,24 @@ public enum WarehouseUsage implements BaseEnum {
         return java.util.stream.Stream.concat(left.stream(), right.stream()).collect(Collectors.toUnmodifiableSet());
     }
 
-    /** 匹配接口的英文业务类别，工作簿可另传中文名称。未知业务拒绝。 */
+    /**
+     * 核对业务编码 -> 工作簿允许当前名称及旧模板的成品入库名称 -> 其余值交调用方按行提示。
+     * @param business 规则中的业务类型
+     * @param allowLabel 仅工作簿导入可使用中文名称
+     * @return 是否对应当前业务
+     */
+    boolean matches(String business, boolean allowLabel) {
+        // 旧模板曾使用“自制成品入库”，仅在导入时识别，保存和业务接口仍使用 selfin。
+        return name().equals(business) || allowLabel && (desc.equals(business)
+                || this == selfin && "自制成品入库".equals(business));
+    }
+
+    /** 遍历已登记用途 -> 返回匹配项 -> 未知业务按原契约拒绝。 */
     public static WarehouseUsage of(String business, boolean allowLabel) {
         // 只从固定业务目录匹配，不能将外部字符串直接用作权限前缀。
         for (var usage : values()) {
-            if (usage.name().equals(business) || allowLabel && usage.desc.equals(business)) return usage;
+            // 与导入逐行校验共享同一匹配规则。
+            if (usage.matches(business, allowLabel)) return usage;
         }
         log.error("默认仓库规则 - 未识别业务类型, allowLabel: {}", allowLabel);
         throw new BusinessException(UserErrorCode.PARAM_ERROR, "请检查仓库业务类型");

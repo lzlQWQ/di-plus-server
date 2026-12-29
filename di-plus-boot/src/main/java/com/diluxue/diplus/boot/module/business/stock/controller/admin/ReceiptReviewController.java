@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/** 自制成品入库财审和撤销财审，两项操作独立授权。 */
+/** 成品入库单财审和撤销财审，两项操作独立授权。 */
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/admin/stock")
@@ -23,20 +23,20 @@ import org.springframework.web.bind.annotation.RestController;
 public class ReceiptReviewController {
     private final StockService stock;
 
-    /** 校验自制入库版本列表 -> 交原单服务批量财审 -> 返回本次处理的主键。 */
+    /** 校验成品入库单版本列表 -> 交原单服务批量财审 -> 返回本次处理的主键。 */
     @PostMapping("/selfin/reviews/financeApprove")
     @RepeatSubmit
-    @Operation(summary = "自制成品入库批量财审")
+    @Operation(summary = "成品入库单批量财审")
     @SaCheckPermission(value = {"stock:selfin:query", "stock:selfin:financeApprove"}, type = "admin")
     public ResponseDTO<List<String>> executeFinancialApprovalSelfIn(@Valid @RequestBody StockUpdateDTO.ReceiptBatch batch) {
         // 来源类别由固定路由决定，不接受外部切换。
         return ResponseDTO.ok(stock.reviewReceipt(batch, true));
     }
 
-    /** 校验自制入库版本列表 -> 交原单服务批量撤销财审 -> 返回本次处理的主键。 */
+    /** 校验成品入库单版本列表 -> 交原单服务批量撤销财审 -> 返回本次处理的主键。 */
     @PostMapping("/selfin/reviews/financeReverse")
     @RepeatSubmit
-    @Operation(summary = "自制成品入库批量撤销财审")
+    @Operation(summary = "成品入库单批量撤销财审")
     @SaCheckPermission(value = {"stock:selfin:query", "stock:selfin:financeReverse"}, type = "admin")
     public ResponseDTO<List<String>> executeFinancialReversalSelfIn(@Valid @RequestBody StockUpdateDTO.ReceiptBatch batch) {
         // 来源类别由固定路由决定，不接受外部切换。
