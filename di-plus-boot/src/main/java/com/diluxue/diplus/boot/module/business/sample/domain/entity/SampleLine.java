@@ -36,6 +36,9 @@ public class SampleLine extends BaseEntity implements DetailColumn {
     /** 单价。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public BigDecimal price;
+    /** 报价净用量的追加损耗百分比，历史含损耗用量留空。 */
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public BigDecimal lossRate;
     /** 颜色。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String color;
@@ -52,6 +55,9 @@ public class SampleLine extends BaseEntity implements DetailColumn {
     /** 样板节点。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long nodeId;
+    /** 样板派工组。 */
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public String teamName;
     /** 排期工序对应的评审问题。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long repairLineId;
@@ -73,6 +79,18 @@ public class SampleLine extends BaseEntity implements DetailColumn {
     /** 评审图片只能绑定通用目录的授权文件。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long reviewImageId;
+    /** 评审图片 2 只作补充展示，不绑定主图坐标及批注。 */
+    @TableField(value = "review_image2_id", updateStrategy = FieldStrategy.ALWAYS)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public Long reviewImage2Id;
+    /** 评审图片 3 只作补充展示，不绑定主图坐标及批注。 */
+    @TableField(value = "review_image3_id", updateStrategy = FieldStrategy.ALWAYS)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public Long reviewImage3Id;
+    /** 评审图片 4 只作补充展示，不绑定主图坐标及批注。 */
+    @TableField(value = "review_image4_id", updateStrategy = FieldStrategy.ALWAYS)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public Long reviewImage4Id;
     /** 位置采用百分数以适配图片缩放。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public BigDecimal pointX;

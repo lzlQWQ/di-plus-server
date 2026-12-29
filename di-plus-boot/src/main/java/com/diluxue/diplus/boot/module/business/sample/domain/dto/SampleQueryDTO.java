@@ -40,6 +40,10 @@ public class SampleQueryDTO extends ExtensionQuery {
     @Size(max=100)
     @AuditField(policy=AuditFieldPolicy.IGNORE)
     private String keyword;
+    /** 样板派工扫码，仅按完整任务码匹配。 */
+    @Size(max=64)
+    @AuditField(policy=AuditFieldPolicy.IGNORE)
+    private String taskCode;
     /** 单据流转状态。 */
     @Size(max=20)
     private String status;

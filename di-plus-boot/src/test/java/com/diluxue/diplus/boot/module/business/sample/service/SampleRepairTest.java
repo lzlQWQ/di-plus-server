@@ -4,16 +4,30 @@ import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.module.support.audit.async.AuditEventPublisher;
+import com.diluxue.diplus.base.module.support.audit.event.DataChangeAuditEventCommand;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.test.util.ReflectionTestUtils;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.boot.module.business.sample.dao.SampleDocumentDao;
 import com.diluxue.diplus.boot.module.business.sample.dao.SampleLineDao;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SamplePlanDTO;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleUpdateDTO;
 import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDocument;
 import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleLine;
+import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDetail;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
+import java.util.LinkedHashMap;
+import java.io.ByteArrayInputStream;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.AfterEach;
 import static com.diluxue.diplus.boot.module.business.sample.service.SampleKind.*;
@@ -37,6 +51,196 @@ class SampleRepairTest {
 
     @AfterEach void clearUser() {
         RequestUtil.remove();
+    }
+
+    /** 附表不混入配码，全部列可映射，必填只作用于本组。 */
+    @Test void independentGroupsAndNumericBoundaries() {
+        var bean=new org.springframework.beans.BeanWrapperImpl(new SampleDetail());
+        var input=new org.springframework.beans.BeanWrapperImpl(new SampleUpdateDTO());
+        var doc=new org.springframework.beans.BeanWrapperImpl(new SampleDocument());
+        for (var kind:List.of(order,review)) kind.sections().forEach((name,columns) -> {
+            assertTrue(input.isWritableProperty(name));
+            assertTrue(doc.isWritableProperty(name));
+            assertTrue(columns.containsAll(kind.requiredIn(name)));
+            assertTrue(columns.stream().allMatch(bean::isWritableProperty));
+        });
+        var row=new SampleDetail();
+        row.packQuantity=new BigDecimal("1.5");
+        assertThrows(BusinessException.class,() -> SampleService.checkDetail(row));
+        row.packQuantity=new BigDecimal("2");
+        row.lossRate=new BigDecimal("100.01");
+        assertThrows(BusinessException.class,() -> SampleService.checkDetail(row));
+        row.lossRate=new BigDecimal("100");
+        row.verifyFrequency=BigDecimal.ZERO;
+        assertThrows(BusinessException.class,() -> SampleService.checkDetail(row));
+        row.verifyFrequency=BigDecimal.ONE;
+        assertDoesNotThrow(() -> SampleService.checkDetail(row));
+    }
+
+    /** 按实际逐件序号展开，表内图片不依赖链接，用户输入始终是文本。 */
+    @Test void evidenceSheetsRespectProjectionAndShareImageBytes() throws Exception {
+        var sample=new SampleLine();
+        sample.quantity=BigDecimal.valueOf(2);
+        sample.color="藏青";
+        sample.size="M";
+        var opinion=new SampleLine();
+        opinion.issue="=2+1";
+        opinion.reviewImageId=9L;
+        opinion.reviewImage2Id=10L;
+        opinion.reviewImage3Id=9L;
+        opinion.reviewImage4Id=9L;
+        opinion.annotation="不可见";
+        var keys=new LinkedHashMap<String,String>();
+        keys.put("issue","问题");
+        keys.put("reviewImageId","图片");
+        keys.put("reviewImage3Id","第三图");
+        keys.put("reviewImage4Id","第四图");
+        assertEquals(java.util.Set.of(9L),SampleService.pictureIds(List.of(opinion),keys.keySet()));
+        assertEquals(java.util.Set.of(10L),SampleService.pictureIds(List.of(opinion),List.of("reviewImage2Id")));
+        var picture=java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/w8AAgMBAp6lmV8AAAAASUVORK5CYII=");
+        var bytes=SampleService.evidenceBook(Map.of("YP-A-2",sample),List.of(opinion,opinion),keys,Map.of(9L,picture),Map.of("评审单号","PS01"));
+        try (var book=new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
+            assertEquals(2,book.getNumberOfSheets());
+            assertEquals("YP-A-2-2",book.getSheet("样品条码").getRow(2).getCell(0).getStringCellValue());
+            var reviews=book.getSheet("评审意见");
+            assertEquals(5,reviews.getRow(0).getLastCellNum());
+            assertEquals("PS01",reviews.getRow(1).getCell(0).getStringCellValue());
+            assertEquals("=2+1",reviews.getRow(1).getCell(1).getStringCellValue());
+            assertEquals(6,reviews.getDrawingPatriarch().getShapes().size());
+            assertEquals(1,book.getAllPictures().size());
+            assertArrayEquals(picture,book.getAllPictures().getFirst().getData());
+        }
+        assertThrows(BusinessException.class,() -> SampleService.evidenceBook(Map.of(),List.of(opinion),keys,Map.of(9L,new byte[0]),Map.of()));
+    }
+
+    /** 缺少来源关键字段或目标新增权限时，在访问任何单据之前拒绝。 */
+    @Test void noEvidenceOrReferenceBypass() {
+        var service=service();
+        assertTrue(service.authorized(order,"pieceCode"));
+        assertTrue(service.authorized(loan,"pieceCode"));
+        when(fields.canView("sampleOrder","pieceCode")).thenReturn(false);
+        assertFalse(service.authorized(loan,"pieceCode"));
+        assertThrows(BusinessException.class,() -> service.exportEvidence(review,8L,0));
+        assertThrows(BusinessException.class,() -> service.exportEvidence(order,8L,0));
+        assertThrows(BusinessException.class,() -> service.transferSource(order,8L));
+        assertThrows(BusinessException.class,() -> service.transferSource(schedule,8L));
+        verifyNoInteractions(documents,lines);
+    }
+
+    /** 真实投影只显示授权列，隐藏图片时既不下载也不输出坐标和批注。 */
+    @Test void exportDoesNotLoadHiddenFiles() throws Exception {
+        var service=service();
+        var styles=mock(ProductItemDao.class);
+        var files=mock(FileService.class);
+        ReflectionTestUtils.setField(service,"styles",styles);
+        ReflectionTestUtils.setField(service,"files",files);
+        var item=new ProductItemEntity();
+        item.setId(55L);
+        item.setCode("KH01");
+        item.setName("试样");
+        when(styles.selectPage(any(),any())).thenReturn(new Page<ProductItemEntity>().setRecords(List.of(item)));
+        var assessment=new SampleDocument();
+        assessment.id=10L;
+        assessment.version=0;
+        assessment.sourceId=11L;
+        var sample=new SampleDocument();
+        sample.id=11L;
+        sample.styleId=55L;
+        sample.number="YP";
+        sample.status="APPROVED";
+        when(documents.selectOne(any())).thenReturn(assessment,sample);
+        var sku=new SampleLine();
+        sku.seq=1;
+        sku.quantity=BigDecimal.ONE;
+        var issue=new SampleLine();
+        issue.issue="左袖过长";
+        issue.reviewImageId=9L;
+        issue.reviewImage2Id=10L;
+        issue.reviewImage3Id=11L;
+        issue.reviewImage4Id=12L;
+        issue.annotation="越权文字";
+        when(lines.selectList(any())).thenReturn(List.of(sku),List.of(issue));
+        when(fields.canView("sampleReview","reviewImageId")).thenReturn(false);
+        when(fields.canView("sampleReview","reviewImage2Id")).thenReturn(false);
+        when(fields.canView("sampleReview","reviewImage3Id")).thenReturn(false);
+        when(fields.canView("sampleReview","reviewImage4Id")).thenReturn(false);
+        var data=service.exportEvidence(review,10L,0);
+        try (var book=new XSSFWorkbook(new ByteArrayInputStream(data))) {
+            assertEquals("YP-1-1",book.getSheetAt(0).getRow(1).getCell(0).getStringCellValue());
+            assertTrue(book.getAllPictures().isEmpty());
+            assertFalse(book.getSheetAt(1).getRow(0).toString().contains("评审图片"));
+            assertFalse(book.getSheetAt(1).getRow(1).toString().contains("越权文字"));
+        }
+        verifyNoInteractions(files);
+    }
+
+    /** 补充照片不能替代主图承载坐标或文字。 */
+    @Test void supplementalPicturesCannotReceivePrimaryAnnotation() {
+        var line=new SampleLine();
+        line.reviewImage4Id=8L;
+        SampleService.validateAnnotation(line);
+        line.annotation="副图没有主图点位";
+        assertThrows(BusinessException.class,() -> SampleService.validateAnnotation(line));
+    }
+
+    /** 模拟外层事务仅在提交后发布一次，提交前修改实体不会污染日志。 */
+    @Test void auditFreezesFieldsAndWaitsForCommit() {
+        var service=service();
+        var publisher=mock(AuditEventPublisher.class);
+        ReflectionTestUtils.setField(service,"publisher",publisher);
+        var doc=new SampleDocument();
+        doc.id=91L;
+        doc.kind="review";
+        doc.status="DRAFT";
+        doc.version=4;
+        doc.remark="不应出现在审计内容";
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            service.audit(doc,"revoke","APPROVED");
+            doc.status="VOID";
+            verifyNoInteractions(publisher);
+            var callbacks=TransactionSynchronizationManager.getSynchronizations();
+            assertEquals(1,callbacks.size());
+            callbacks.getFirst().afterCommit();
+            var captured=org.mockito.ArgumentCaptor.forClass(DataChangeAuditEventCommand.class);
+            verify(publisher).publish(captured.capture());
+            var event=captured.getValue();
+            assertEquals(DataChangeLogBusinessTypeEnum.SAMPLE_VALUE,event.businessType());
+            assertEquals("撤审样衣评审",event.operation());
+            assertEquals(2,event.fields().size());
+            assertFalse(event.toString().contains(doc.remark));
+            assertTrue(event.toString().contains("DRAFT"));
+        } finally {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+    }
+
+    /** 已发生的归还、占用和派工均不允许被撤审抹掉。 */
+    @Test void referencedSourcesCannotReturnToDraft() {
+        var service=service();
+        ReflectionTestUtils.setField(service,"projects",mock(com.diluxue.diplus.boot.module.business.project.dao.ProjectDao.class));
+        ReflectionTestUtils.setField(service,"stock",mock(SampleStockService.class));
+        var doc=new SampleDocument();
+        doc.id=99L;
+        doc.version=3;
+        doc.status="APPROVED";
+        when(documents.lock(99L)).thenReturn(99L);
+        when(documents.selectOne(any())).thenReturn(doc);
+        when(documents.repairOwner(99L)).thenReturn(91L);
+        when(documents.referenced(99L)).thenReturn(true);
+        when(lines.usedInWage(99L)).thenReturn(true);
+        when(lines.returned(99L)).thenReturn(List.of(new SampleLine()));
+        var input=new SampleUpdateDTO.Transition(99L,3);
+        for (var kind:List.of(order,review,progress,capacity,loan)) {
+            assertTrue(kind.transitions().contains("revoke"));
+            assertThrows(BusinessException.class,() -> service.transition(kind,"revoke",input));
+            assertEquals("APPROVED",doc.status);
+        }
+        verify(documents).repairOwner(99L);
+        verify(documents).referenced(99L);
+        verify(lines,times(2)).usedInWage(99L);
+        verify(lines).returned(99L);
+        verify(lines,never()).releaseWork(anyLong());
     }
 
     /** 历史无图、单图和图文位置的边界。 */

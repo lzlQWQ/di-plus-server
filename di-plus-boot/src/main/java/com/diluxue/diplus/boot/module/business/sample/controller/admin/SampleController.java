@@ -75,7 +75,26 @@ public class SampleController {
         return ResponseDTO.ok(service.save(kind,input,false));
     }
 
-    /** 审核、作废和归还按独立操作授权。 */
+    /** 仅返回当前有权查看的单据近期动作。 */
+    @GetMapping("/{id}/history")
+    @Operation(summary="查询样衣业务单据变更记录")
+    public ResponseDTO<List<SampleVO.History>> queryHistory(@PathVariable SampleKind kind,@PathVariable Long id) {
+        return ResponseDTO.ok(service.history(kind,id));
+    }
+
+    /** 只对评审返回已授权的条码、意见及实际图片，先生成完整工作簿再开始响应。 */
+    @GetMapping("/{id}/evidence-export")
+    @Operation(summary="导出带图样衣评审")
+    public void exportEvidence(@PathVariable SampleKind kind, @PathVariable Long id,
+                               @RequestParam Integer version, HttpServletResponse response) throws IOException {
+        var bytes=service.exportEvidence(kind,id,version);
+        response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        response.setHeader("Content-Disposition","attachment; filename=\"sample-review-"+id+".xlsx\"");
+        response.setHeader("Cache-Control","no-store");
+        response.getOutputStream().write(bytes);
+    }
+
+    /** 审核、撤审、作废和归还按独立操作授权。 */
     @PostMapping("/transitions/{transition}")
     @RepeatSubmit
     @Operation(summary="流转样衣业务单据")

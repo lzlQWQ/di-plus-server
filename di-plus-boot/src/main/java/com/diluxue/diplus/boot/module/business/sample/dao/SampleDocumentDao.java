@@ -53,6 +53,7 @@ public interface SampleDocumentDao extends BaseMapper<SampleDocument> {
 
     /** 仅判断占用是否存在，不返回其他部门的业务号。 */
     @Select("SELECT EXISTS (SELECT 1 FROM sample_document h LEFT JOIN sample_line l ON l.document_id=h.id AND l.deleted=0 "
-            + "WHERE h.deleted=0 AND h.status IN ('DRAFT','APPROVED') AND (h.source_id=#{id} OR l.source_id=#{id}))")
+            + "WHERE h.deleted=0 AND h.status IN ('DRAFT','APPROVED','RETURNED') AND (h.source_id=#{id} OR l.source_id=#{id})) "
+            + "OR EXISTS (SELECT 1 FROM finished_inspection WHERE mps_id IS NULL AND sample_id=#{id} AND deleted=0 AND status IN ('DRAFT','APPROVED'))")
     boolean referenced(Long id);
 }

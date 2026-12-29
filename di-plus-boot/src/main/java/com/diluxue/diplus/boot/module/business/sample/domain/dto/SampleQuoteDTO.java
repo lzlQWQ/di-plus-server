@@ -11,6 +11,10 @@ import java.util.List;
 public final class SampleQuoteDTO {
     private SampleQuoteDTO() {}
 
+    /** 仅复制已审样单工序，双方版本均须与用户所选一致。 */
+    public record CraftCopy(@NotNull @Positive @SerializeAsString Long id, @NotNull @PositiveOrZero Integer version,
+                            @NotNull @Positive @SerializeAsString Long sourceId, @NotNull @PositiveOrZero Integer sourceVersion) {}
+
     /** 本批次只要一款失败就回滚，不把客户或任一报价明细写入操作日志。 */
     public record Batch(@AuditField(policy=AuditFieldPolicy.IGNORE)
                         @NotEmpty @Size(max=20) List<@NotNull @Valid Draft> entries) {}

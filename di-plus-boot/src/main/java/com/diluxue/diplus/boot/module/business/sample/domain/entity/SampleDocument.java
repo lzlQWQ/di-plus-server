@@ -92,6 +92,57 @@ public class SampleDocument extends BaseEntity implements PageDesignService.Row 
     @TableField(exist = false)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private List<SampleLine> lines;
+    /** 样单用料，工作簿按组加载。 */
+    @TableField(exist=false)
+    @AuditField(policy=AuditFieldPolicy.IGNORE)
+    private List<SampleDetail> materials;
+    /** 工序，工作簿按组加载。 */
+    @TableField(exist=false)
+    @AuditField(policy=AuditFieldPolicy.IGNORE)
+    private List<SampleDetail> crafts;
+    /** 客户尺寸，工作簿按组加载。 */
+    @TableField(exist=false)
+    @AuditField(policy=AuditFieldPolicy.IGNORE)
+    private List<SampleDetail> measurements;
+    /** 包装，工作簿按组加载。 */
+    @TableField(exist=false)
+    @AuditField(policy=AuditFieldPolicy.IGNORE)
+    private List<SampleDetail> packaging;
+    /** 样衣图档，工作簿按组加载。 */
+    @TableField(exist=false)
+    @AuditField(policy=AuditFieldPolicy.IGNORE)
+    private List<SampleDetail> pictures;
+    /** 样衣实验，工作簿按组加载。 */
+    @TableField(exist=false)
+    @AuditField(policy=AuditFieldPolicy.IGNORE)
+    private List<SampleDetail> experiments;
+    /** 样单财审与撤销财审由独立动作填写。 */
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public java.time.LocalDateTime financeTime;
+    /** 财审后的本人签名，由当前登录信息写入。 */
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public String signedName;
+    /** 签名时间。 */
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public java.time.LocalDateTime signedAt;
+    /** 报价利润，历史单未重算时为空。 */
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public BigDecimal profitAmount;
+    /** 报价方案按明细工作簿装载。 */
+    @TableField(exist=false)
+    @AuditField(policy=AuditFieldPolicy.IGNORE)
+    private List<SampleDetail> schemes;
+    /** 审核后发起复议计数。 */
+    public Integer revisionCount;
+    /** 样板进度关闭时间。 */
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public java.time.LocalDateTime closedTime;
+    /** 样品订单加工厂。 */
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public Long factoryId;
+    /** 仅登记送厂动作，不发送外部消息。 */
+    @TableField(updateStrategy=FieldStrategy.ALWAYS)
+    public java.time.LocalDateTime sentTime;
     /** 仅传递经页面设计模块校验的扩展值。 */
     @TableField(exist = false)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

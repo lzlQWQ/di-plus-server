@@ -14,7 +14,7 @@ import java.util.*;
 @Getter
 @Setter
 public class SampleUpdateDTO {
-    /** 仅用于生产订单转报价的来源身份复核。 */
+    /** 仅用于生产订单转报价或样品订单的来源身份复核。 */
     @Positive
     @SerializeAsString
     @AuditField(policy=AuditFieldPolicy.IGNORE)
@@ -32,6 +32,27 @@ public class SampleUpdateDTO {
     /** 缺省保留原明细，提交时要求完整的可见行键。 */
     @Size(min=1,max=500)
     private List<@NotNull @Valid Item> lines;
+    /** 样单用料。缺省保持不变，空数组表示移除。 */
+    @Size(max=500)
+    private List<@NotNull @Valid Item> materials;
+    /** 工序。缺省保持不变，空数组表示移除。 */
+    @Size(max=500)
+    private List<@NotNull @Valid Item> crafts;
+    /** 客户尺寸。缺省保持不变，空数组表示移除。 */
+    @Size(max=500)
+    private List<@NotNull @Valid Item> measurements;
+    /** 包装。缺省保持不变，空数组表示移除。 */
+    @Size(max=500)
+    private List<@NotNull @Valid Item> packaging;
+    /** 样衣图档。缺省保持不变，空数组表示移除。 */
+    @Size(max=500)
+    private List<@NotNull @Valid Item> pictures;
+    /** 样衣实验。缺省保持不变，空数组表示移除。 */
+    @Size(max=500)
+    private List<@NotNull @Valid Item> experiments;
+    /** 报价方案。缺省保持不变，空数组表示移除。 */
+    @Size(max=500)
+    private List<@NotNull @Valid Item> schemes;
     /** 单头动态值走设计模块存储。 */
     @AuditField(policy=AuditFieldPolicy.IGNORE)
     private Map<String,List<String>> extensions;

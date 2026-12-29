@@ -6,6 +6,8 @@ import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleQuoteDTO;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleQuoteService;
+import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
+import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleUpdateDTO;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -21,6 +23,25 @@ import java.util.List;
 @OperateLog(recordResponseData=false)
 public class SampleQuoteController {
     private final SampleQuoteService service;
+    private final SampleService samples;
+
+    /** 依据已启用面辅料档案重算草稿单价。 */
+    @PostMapping("/material-repricing")
+    @SaCheckPermission(value={"sample:quote:query","sample:quote:update","sample:quote:reprice"},type="admin")
+    @RepeatSubmit
+    @Operation(summary="重算报价单料价")
+    public ResponseDTO<String> updatePricesFromSource(@Valid @RequestBody SampleUpdateDTO.Transition input) {
+        return ResponseDTO.ok(samples.reprice(input));
+    }
+
+    /** 已审来源仅提供工序快照，绝不改写样单。 */
+    @PostMapping("/craft-copies")
+    @SaCheckPermission(value={"sample:quote:query","sample:quote:update","sample:quote:copyCrafts","sample:order:query"},type="admin")
+    @RepeatSubmit
+    @Operation(summary="从同款已审样品订单复制工序")
+    public ResponseDTO<String> createCraftCopies(@Valid @RequestBody SampleQuoteDTO.CraftCopy input) {
+        return ResponseDTO.ok(samples.copyCrafts(input));
+    }
 
     /** 按用户选择的款号、客户及可选款色码生成报价草稿，按提交顺序返回主键。 */
     @PostMapping("/batches")
