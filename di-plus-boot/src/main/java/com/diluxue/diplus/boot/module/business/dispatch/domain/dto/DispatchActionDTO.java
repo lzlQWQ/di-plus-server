@@ -1,0 +1,69 @@
+package com.diluxue.diplus.boot.module.business.dispatch.domain.dto;
+
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.diluxue.diplus.base.common.permission.FieldResource;
+import com.diluxue.diplus.base.common.permission.FieldProperty;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import lombok.Data;
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
+import jakarta.validation.constraints.*;
+
+/**
+ * 状态流转专用输入。
+ * @author DiPlus
+ * @since 2026/12/29
+ */
+@Data
+@FieldResource(value = "dispatchJob", purpose = FieldResource.Purpose.UPDATE)
+public class DispatchActionDTO {
+    /** 派工主键。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @SerializeAsString
+    @NotNull
+    @Positive
+    private Long id;
+    /** 并发版本。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @NotNull
+    @PositiveOrZero
+    private Integer version;
+    /** 实际件数。 */
+    @FieldProperty
+    @Positive
+    @Digits(integer = 12, fraction = 6)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private BigDecimal quantity;
+    /** 上线时间。 */
+    @FieldProperty
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private LocalDateTime onlineAt;
+    /** 下线时间。 */
+    @FieldProperty
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private LocalDateTime offlineAt;
+    /** 接收员工。 */
+    @FieldProperty
+    @SerializeAsString
+    @Positive
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Long receiverId;
+    /** 本次返工件数。 */
+    @FieldProperty
+    @Positive
+    @Digits(integer = 12, fraction = 6)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private BigDecimal reworkQuantity;
+    /** 最近操作原因。 */
+    @FieldProperty
+    @Size(max = 255)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String reason;
+    /** 扫描码。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @Size(max = 100)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String scanCode;
+}

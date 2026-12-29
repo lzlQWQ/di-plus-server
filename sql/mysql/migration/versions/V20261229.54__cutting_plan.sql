@@ -1,0 +1,61 @@
+-- P06 裁剪计划与工票。建表前核对同名对象，未自动授权。断点按实际表结构逐项比对，禁止覆盖现存数据。
+
+CREATE TABLE cutting_plan (
+    id bigint(20) unsigned NOT NULL COMMENT '主键',
+    number varchar(18) NOT NULL COMMENT '裁剪计划号',
+    department_id bigint(20) unsigned NOT NULL COMMENT '建单部门',
+    mps_id bigint(20) unsigned NOT NULL COMMENT '生产制单',
+    mps_line_id bigint(20) unsigned NOT NULL COMMENT '制单配码行',
+    schedule_id bigint(20) unsigned NULL COMMENT '来源排产',
+    mps_number varchar(384) NOT NULL COMMENT '制单号',
+    schedule_number varchar(100) NULL COMMENT '排产单号',
+    item_code varchar(255) NULL COMMENT '款号',
+    color varchar(255) NULL COMMENT '颜色',
+    size_name varchar(255) NULL COMMENT '尺码',
+    cut_date date NOT NULL COMMENT '计划裁剪日',
+    quantity int unsigned NOT NULL COMMENT '计划件数',
+    actual_qty int unsigned NULL COMMENT '实裁件数',
+    excess_qty int unsigned NULL COMMENT '本次确认超裁件数',
+    approval_seq int unsigned NULL COMMENT '同配码行有效审核顺序',
+    marker varchar(64) NULL COMMENT '唛架号',
+    marker_length decimal(12,3) unsigned NULL COMMENT '唛架长度（米）',
+    layers int unsigned NULL COMMENT '拉布层数',
+    ratio int unsigned NULL COMMENT '每层件数',
+    bundle_size int unsigned NULL COMMENT '每扎件数',
+    remark varchar(500) NULL COMMENT '备注',
+    status varchar(16) NOT NULL COMMENT '计划状态',
+    version int unsigned NOT NULL DEFAULT 0 COMMENT '并发版本',
+    create_by bigint(20) NOT NULL DEFAULT 0 COMMENT '创建人',
+    create_time datetime NOT NULL COMMENT '创建时间',
+    update_by bigint(20) NOT NULL DEFAULT 0 COMMENT '更新人',
+    update_time datetime DEFAULT NULL COMMENT '更新时间',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_cutting_number (number),
+    KEY idx_cutting_mps (mps_id, status),
+    KEY idx_cutting_line (mps_line_id, status),
+    KEY idx_cutting_schedule (schedule_id, status),
+    KEY idx_cutting_created (create_time, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='生产执行模块·裁剪计划';
+-- status 为 DRAFT 草稿、APPROVED 已审核、VOID 已作废。
+
+CREATE TABLE cutting_ticket (
+    id bigint(20) unsigned NOT NULL COMMENT '主键',
+    plan_id bigint(20) unsigned NOT NULL COMMENT '裁剪计划',
+    ticket_no varchar(18) NOT NULL COMMENT '工票号',
+    seq int unsigned NOT NULL COMMENT '扎序',
+    ticket_qty int unsigned NOT NULL COMMENT '本扎件数',
+    ticket_status varchar(16) NOT NULL COMMENT '工票状态',
+    parent_no varchar(18) NULL COMMENT '原扎工票号',
+    reason varchar(300) NULL COMMENT '异常原因',
+    scan_time datetime NULL COMMENT '扫码时间',
+    version int unsigned NOT NULL DEFAULT 0 COMMENT '并发版本',
+    create_by bigint(20) NOT NULL DEFAULT 0 COMMENT '创建人',
+    create_time datetime NOT NULL COMMENT '创建时间',
+    update_by bigint(20) NOT NULL DEFAULT 0 COMMENT '更新人',
+    update_time datetime DEFAULT NULL COMMENT '更新时间',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_cutting_ticket_no (ticket_no),
+    UNIQUE KEY uk_cutting_ticket_seq (plan_id, seq),
+    KEY idx_cutting_ticket_status (ticket_status, create_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='生产执行模块·裁剪工票';
+-- ticket_status 为 READY 待扫码、SCANNED 已扫码、EXCEPTION 异常、VOID 作废。

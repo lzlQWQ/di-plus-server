@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.dispatch.dao.DispatchDao">
+    <!-- 先锁派工，再核对现场状态。范围失效时不能锁定或读取。 -->
+    <select id="lockJob" resultType="com.diluxue.diplus.boot.module.business.dispatch.domain.entity.DispatchEntity">
+        SELECT id, number, status, department_id, ticket_id, ticket_number, process_id, process_name,
+               employee_id, employee_name, plan_date, plan_quantity, quantity, online_at, offline_at,
+               receiver_id, receiver_name, sent_at, received_at, rework_quantity, quality_id, reason,
+               remark, version, create_by, create_time, update_by, update_time
+        FROM dispatch_job WHERE id = #{id}
+        <choose>
+            <when test="scope != null and scope.kind.name() == 'ALL'"/>
+            <when test="scope != null and scope.kind.name() == 'SELF'">
+                AND create_by = #{scope.userId}
+            </when>
+            <when test="scope != null and (scope.kind.name() == 'DEPARTMENTS' or scope.kind.name() == 'SELF_OR_DEPARTMENTS')
+                    and scope.departmentIds != null and !scope.departmentIds.isEmpty()">
+                AND (department_id IN
+                <foreach collection="scope.departmentIds" item="dept" open="(" separator="," close=")">#{dept}</foreach>
+                <if test="scope.kind.name() == 'SELF_OR_DEPARTMENTS'"> OR create_by = #{scope.userId}</if>)
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        FOR UPDATE
+    </select>
+</mapper>

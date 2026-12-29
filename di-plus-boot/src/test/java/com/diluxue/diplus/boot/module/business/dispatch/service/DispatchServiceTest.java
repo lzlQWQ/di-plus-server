@@ -1,0 +1,204 @@
+package com.diluxue.diplus.boot.module.business.dispatch.service;
+
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.boot.module.business.dispatch.dao.DispatchDao;
+import com.diluxue.diplus.boot.module.business.quality.workshop.service.WorkshopService;
+import com.diluxue.diplus.boot.module.business.stock.service.StockService;
+import com.diluxue.diplus.boot.module.business.workpay.service.WorkpayService;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.session.Configuration;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.module.business.dispatch.domain.dto.DispatchAddDTO;
+import com.diluxue.diplus.boot.module.business.dispatch.domain.dto.DispatchUpdateDTO;
+import com.diluxue.diplus.boot.module.business.dispatch.domain.vo.DispatchVO;
+import com.diluxue.diplus.base.common.util.DateUtil;
+import com.diluxue.diplus.boot.module.business.dispatch.constant.DispatchAction;
+import com.diluxue.diplus.boot.module.business.dispatch.domain.dto.DispatchActionDTO;
+import com.diluxue.diplus.boot.module.business.dispatch.domain.entity.DispatchEntity;
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+import static com.diluxue.diplus.boot.module.business.dispatch.constant.DispatchAction.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/**
+ * 现场派工校验与状态转换，不连接外部服务。
+ * @author DiPlus
+ * @since 2026/12/29
+ */
+class DispatchServiceTest {
+    /** 已签收派工被质检计薪占用 -> 拦截反签收 -> 解除后仍须通过派工工资及入库检查。 */
+    @Test
+    void qualityWageBlocksReversalUntilReleased() {
+        // 用同一原派工验证两条独立计薪链，不依赖实际数据库。
+        var row = ready();
+        row.setId(71L);
+        for (var step : List.of(ONLINE, OFFLINE, HANDOVER, RECEIVE)) run(row, step);
+        var signedAt = row.getReceivedAt();
+        var workshop = mock(WorkshopService.class);
+        var wages = mock(WorkpayService.class);
+        var stock = mock(StockService.class);
+        var providers = new StaticListableBeanFactory();
+        providers.addBean("workshop", workshop);
+        providers.addBean("wages", wages);
+        providers.addBean("stock", stock);
+        var service = new DispatchService(null, null, null, null, null, null, null, null,
+                providers.getBeanProvider(WorkshopService.class), providers.getBeanProvider(WorkpayService.class),
+                providers.getBeanProvider(StockService.class), null, null);
+        // 质检工资未作废时不能触发后续冲销。
+        doThrow(new BusinessException("质检工资占用")).doNothing().when(workshop).requirePayFree(71L);
+        assertThrows(BusinessException.class, () -> service.verifyReversal(row));
+        assertEquals("RECEIVED", row.getStatus());
+        assertEquals(signedAt, row.getReceivedAt());
+        verifyNoInteractions(wages, stock);
+        // 质检工资释放后，按原单号核实另两种占用，全部通过后才退回待收。
+        service.verifyReversal(row);
+        verify(workshop, times(2)).requirePayFree(71L);
+        verify(wages).requireFree("DISPATCH", 71L);
+        verify(stock).requireDispatchFree(71L);
+        run(row, REVERSE);
+        assertEquals("PENDING", row.getStatus());
+        assertNull(row.getReceivedAt());
+    }
+
+    /** 实际解析锁定查询 -> 验证本人、部门交集括号、拒绝和空范围分支。 */
+    @Test
+    void scopedLock() throws Exception {
+        var config = new Configuration();
+        String xml = "mapper/business/dispatch/DispatchDao.xml";
+        try (var stream = getClass().getClassLoader().getResourceAsStream(xml)) {
+            assertNotNull(stream);
+            new XMLMapperBuilder(stream, config, xml, config.getSqlFragments()).parse();
+        }
+        var select = config.getMappedStatement(DispatchDao.class.getName() + ".lockJob");
+        var combined = new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 7L, List.of(12L));
+        String sql = select.getBoundSql(Map.of("id", 1L, "scope", combined)).getSql().replaceAll("\\s+", " ");
+        assertTrue(sql.contains("AND (department_id IN") && sql.contains("OR create_by = ?") && sql.endsWith("FOR UPDATE"));
+        var self = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 7L, List.of());
+        assertTrue(select.getBoundSql(Map.of("id", 1L, "scope", self)).getSql().contains("AND create_by = ?"));
+        assertTrue(select.getBoundSql(Map.of("id", 1L)).getSql().contains("AND 1 = 0"));
+    }
+
+    /** 验证字段目录 -> 确认初次选工票与后续工票只读分离。 */
+    @Test
+    void fieldContracts() {
+        var fields = new FieldAccess(DispatchVO.class, DispatchVO.Create.class, DispatchAddDTO.class,
+                DispatchUpdateDTO.class, DispatchActionDTO.class);
+        assertTrue(fields.definition("dispatchJobCreate", "ticketId").editable());
+        assertFalse(fields.definition("dispatchJob", "ticketId").editable());
+        assertTrue(fields.definition("dispatchJob", "quantity").editable());
+        assertFalse(fields.definition("dispatchJob", "status").editable());
+        assertFalse(fields.definition("dispatchJob", "number").editable());
+        assertFalse(fields.canView("dispatchJob", "employeeId"));
+    }
+
+    /** 创建待审核计划 -> 走两级审核。 */
+    private DispatchEntity ready() {
+        var row = new DispatchEntity();
+        row.setStatus("DRAFT");
+        row.setPlanQuantity(BigDecimal.TEN);
+        row.setEmployeeId(7L);
+        row.setNumber("DP001");
+        row.setTicketNumber("00023");
+        run(row, APPROVE);
+        run(row, CONFIRM);
+        return row;
+    }
+
+    /** 使用同一票号和数量 -> 便于重复扫码、交接与返工的反向核验。 */
+    private DispatchActionDTO input() {
+        var request = new DispatchActionDTO();
+        request.setScanCode("00023");
+        request.setQuantity(BigDecimal.TEN);
+        request.setReason("交接复核");
+        request.setReceiverId(12L);
+        request.setReworkQuantity(BigDecimal.ONE);
+        return request;
+    }
+
+    /** 默认受控输入 -> 对指定状态推进一次。 */
+    private void run(DispatchEntity row, DispatchAction action) {
+        DispatchService.apply(row, input(), action);
+    }
+
+    /** 同票工序分配 -> 同员工和超量均被拒绝 -> 允许正好用满。 */
+    @Test
+    void sharedTicket() {
+        var first = ready();
+        var second = ready();
+        assertThrows(BusinessException.class, () -> DispatchService.verifyAllocation(first, BigDecimal.valueOf(20), List.of(second)));
+        second.setEmployeeId(8L);
+        assertThrows(BusinessException.class, () -> DispatchService.verifyAllocation(first, BigDecimal.TEN, List.of(second)));
+        DispatchService.verifyAllocation(first, BigDecimal.valueOf(20), List.of(second));
+    }
+
+    /** 前导零敏感 -> 重复上下线和交接被拒 -> 逐级冲销恢复。 */
+    @Test
+    void noDuplicateScansOrReceipts() {
+        var row = ready();
+        var wrong = input();
+        wrong.setScanCode("23");
+        assertThrows(BusinessException.class, () -> DispatchService.apply(row, wrong, ONLINE));
+        for (var action : List.of(ONLINE, OFFLINE, HANDOVER, RECEIVE)) {
+            run(row, action);
+            assertThrows(BusinessException.class, () -> run(row, action));
+        }
+        assertEquals("RECEIVED", row.getStatus());
+        run(row, REVERSE);
+        assertNull(row.getReceivedAt());
+        run(row, REVERSE);
+        assertNull(row.getReceiverId());
+        run(row, REVERSE);
+        assertNull(row.getQuantity());
+        run(row, REVERSE);
+        assertNull(row.getOnlineAt());
+        run(row, UNCONFIRM);
+        run(row, REVOKE);
+        run(row, CANCEL);
+        assertThrows(BusinessException.class, () -> run(row, APPROVE));
+    }
+
+    /** 数量调整不可超额 -> 返工完成不重复计算产量 -> 质检返工必须从原单冲销。 */
+    @Test
+    void reworkPreservesOriginalQuantity() {
+        var row = ready();
+        run(row, ONLINE);
+        run(row, OFFLINE);
+        var change = input();
+        change.setQuantity(BigDecimal.valueOf(11));
+        assertThrows(BusinessException.class, () -> DispatchService.apply(row, change, ADJUST));
+        change.setQuantity(BigDecimal.valueOf(8));
+        DispatchService.apply(row, change, ADJUST);
+        run(row, REWORK);
+        assertThrows(BusinessException.class, () -> run(row, HANDOVER));
+        run(row, REPAIR);
+        assertEquals(BigDecimal.valueOf(8), row.getQuantity());
+        run(row, REWORK);
+        run(row, REVERSE);
+        assertNull(row.getReworkQuantity());
+        run(row, REWORK);
+        row.setQualityId(99L);
+        assertThrows(BusinessException.class, () -> run(row, REVERSE));
+    }
+
+    /** 补录时间和件数非法则拒绝 -> 合法补录不允许再次提交。 */
+    @Test
+    void supplementChecksTimeAndWholePieces() {
+        var row = ready();
+        var patch = input();
+        patch.setOnlineAt(DateUtil.now().minusHours(3));
+        patch.setOfflineAt(DateUtil.now().minusHours(4));
+        assertThrows(BusinessException.class, () -> DispatchService.apply(row, patch, SUPPLEMENT));
+        patch.setOfflineAt(DateUtil.now().minusHours(1));
+        patch.setQuantity(new BigDecimal("1.5"));
+        assertThrows(BusinessException.class, () -> DispatchService.apply(row, patch, SUPPLEMENT));
+        patch.setQuantity(BigDecimal.ONE);
+        DispatchService.apply(row, patch, SUPPLEMENT);
+        assertEquals("OFFLINE", row.getStatus());
+        assertThrows(BusinessException.class, () -> DispatchService.apply(row, patch, SUPPLEMENT));
+    }
+}

@@ -1,0 +1,772 @@
+package com.diluxue.diplus.boot.module.business.dispatch.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.domain.SelectOptionVO;
+import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.BizNoUtil;
+import com.diluxue.diplus.base.common.util.DateUtil;
+import com.diluxue.diplus.base.common.util.PageUtil;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.module.support.audit.async.AuditEventPublisher;
+import com.diluxue.diplus.base.module.support.audit.context.AuditContext;
+import com.diluxue.diplus.base.module.support.audit.context.AuditContextHolder;
+import com.diluxue.diplus.base.module.support.audit.event.AuditChangeSourceTypeEnum;
+import com.diluxue.diplus.base.module.support.audit.event.AuditFieldChange;
+import com.diluxue.diplus.base.module.support.audit.event.DataChangeAuditEventCommand;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogActionEnum;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
+import com.diluxue.diplus.boot.module.business.cutting.service.CuttingService;
+import com.diluxue.diplus.boot.module.business.dispatch.constant.DispatchAction;
+import com.diluxue.diplus.boot.module.business.dispatch.constant.DispatchStatus;
+import com.diluxue.diplus.boot.module.business.dispatch.dao.DispatchDao;
+import com.diluxue.diplus.boot.module.business.dispatch.domain.dto.*;
+import com.diluxue.diplus.boot.module.business.dispatch.domain.entity.DispatchEntity;
+import com.diluxue.diplus.boot.module.business.dispatch.domain.vo.DispatchVO;
+import com.diluxue.diplus.boot.module.business.personnel.service.PersonnelService;
+import com.diluxue.diplus.boot.module.business.process.constant.ProcessEnums;
+import com.diluxue.diplus.boot.module.business.process.operation.dao.ProcessOperationDao;
+import com.diluxue.diplus.boot.module.business.process.operation.domain.entity.ProcessOperationEntity;
+import com.diluxue.diplus.boot.module.business.quality.workshop.service.WorkshopService;
+import com.diluxue.diplus.boot.module.business.stock.service.StockService;
+import com.diluxue.diplus.boot.module.business.track.service.OrderTrackService;
+import com.diluxue.diplus.boot.module.business.workpay.service.WorkpayService;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import java.math.BigDecimal;
+import java.util.*;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import static com.diluxue.diplus.boot.module.business.dispatch.constant.DispatchStatus.*;
+import static com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum.DISPATCH_JOB;
+
+/**
+ * 工票日派工和交接，分派按工票锁串行，执行和反向操作与质检、入库、计件共用派工行锁。
+ * @author DiPlus
+ * @since 2026/12/29
+ */
+@Service
+@Slf4j
+@RequiredArgsConstructor
+public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
+    /** 单据字段与动态设计共用资源。 */
+    private static final String RESOURCE = "dispatchJob";
+    /** 业务操作权限前缀。 */
+    private static final String PREFIX = "dispatch:job:";
+    /** 并发失败时要求重新打开原单。 */
+    private static final String CONFLICT = "派工记录已变更，请刷新核对";
+    /** 远程搜索的单次返回上限。 */
+    private static final int OPTION_LIMIT = 100;
+    private final FieldAccess fields;
+    private final DataScopeOperations scopes;
+    private final DataScopeResolver resolver;
+    private final PageDesignService design;
+    private final BizNoUtil numbers;
+    private final CuttingService cutting;
+    private final ProcessOperationDao processes;
+    private final PersonnelService employees;
+    private final ObjectProvider<WorkshopService> quality;
+    private final ObjectProvider<WorkpayService> wages;
+    private final ObjectProvider<StockService> stock;
+    private final ObjectProvider<OrderTrackService> progress;
+    private final AuditEventPublisher publisher;
+
+    /** 校验业务条件 -> 拒绝时仅记录不含输入原文的原因。 */
+    private static void check(boolean accepted, String reason) {
+        if (!accepted) {
+            // 不在日志中输出单号、人员或实际数量。
+            log.error("工序派工 - 业务校验失败, 原因: {}", reason);
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, reason);
+        }
+    }
+
+    /** 检查授权边界 -> 范围外、不可见或不存在使用相同提示。 */
+    private static void permit(boolean allowed) {
+        if (!allowed) {
+            // 不暴露来源存在性。
+            log.error("工序派工 - 拒绝访问, 操作人: {}", RequestUtil.getRequestUserId());
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "请核对派工、工票、工序、员工的操作与字段权限及记录范围");
+        }
+    }
+
+    /** 加载当前有效身份及合并权限 -> 复核内部调用和开放平台代办权限。 */
+    private static boolean allowed(String permission) {
+        // 不在不同调用人之间复用授权。
+        var user = RequestUtil.getRequestUser();
+        var grant = RequestUtil.getUserPermission();
+        return user != null && (Boolean.TRUE.equals(user.getAdministratorFlag())
+                || grant != null && grant.getPermissionList() != null && grant.getPermissionList().contains(permission));
+    }
+
+    /** 复核所有来源模块及标签 -> 不得从库存投影反查未获授权的派工信息。 */
+    private boolean mayReadSources() {
+        // 姓名和工票号取建档业务值，审批和查询均须核对当前来源。
+        return allowed(PREFIX + "query") && allowed("cutting:plan:query")
+                && allowed("personnel:employee:query") && allowed(ProcessEnums.PERM_OPERATION_QUERY)
+                && fields.canView("personnelEmployee", "name") && fields.canView("cuttingPlan", "ticketNo")
+                && fields.canView(ProcessEnums.RESOURCE_PROCESS_OPERATION, "name");
+    }
+
+    /** 复核来源模块及投影列 -> 对应用补查来源接口授权。 */
+    private void sources() {
+        permit(mayReadSources());
+        // 内外接口共同核验实际来源，避免仅授权派工时跨域取数。
+        RequestUtil.requireOpenRoute("GET /openapi/cutting/plan/tickets");
+        RequestUtil.requireOpenRoute("GET /openapi/process/operation/options");
+        RequestUtil.requireOpenRoute("GET /openapi/business/personnel/employees/options");
+    }
+
+    /** 逐一校验可见字段 -> 任一不可见时拒绝派生、过滤和下游引用。 */
+    private void view(String... keys) {
+        for (String key : keys) {
+            // 服务间取数不经过 MVC 输出过滤，必须显式校验。
+            permit(fields.canView(RESOURCE, key));
+        }
+    }
+
+    /** 校验动作所需的实际填写列 -> 任一缺权时整单拒绝。 */
+    private void edit(String... keys) {
+        // 同时要求可见，包含外部代办。
+        view(keys);
+        for (String key : keys) {
+            fields.requireEdit(RESOURCE, key);
+        }
+    }
+
+    /** 先复核来源字段 -> 从各属域取可见范围 -> 在分页前限定原工票、工序和人员。 */
+    private LambdaQueryWrapper<DispatchEntity> visible() {
+        // 查询本域单据不得通过姓名排序或工票搜索绕开上游授权。
+        sources();
+        List<Long> tickets = cutting.ticketIds(null);
+        List<Long> people = employees.visibleEmployeeIds();
+        List<Long> operations = processes.selectList(Wrappers.lambdaQuery(ProcessOperationEntity.class)
+                .select(ProcessOperationEntity::getId)).stream().map(ProcessOperationEntity::getId).toList();
+        // 任一来源范围为空，禁止 MP 忽略空集合后意外扩大结果。
+        var query = Wrappers.lambdaQuery(DispatchEntity.class);
+        if (tickets.isEmpty() || people.isEmpty() || operations.isEmpty()) {
+            return query.eq(DispatchEntity::getId, 0L);
+        }
+        return query.in(DispatchEntity::getTicketId, tickets).in(DispatchEntity::getEmployeeId, people)
+                .in(DispatchEntity::getProcessId, operations)
+                .and(w -> w.isNull(DispatchEntity::getReceiverId).or().in(DispatchEntity::getReceiverId, people));
+    }
+
+    /** 扫码或输入关键词 -> 对可见派工单号、工票号取并集。 */
+    private void keyword(LambdaQueryWrapper<DispatchEntity> query, String text) {
+        if (text == null || text.isBlank()) return;
+        // 只允许搜索已授权的派工字段，保留前导零。
+        view("number", "ticketId");
+        String value = text.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+        query.and(w -> w.like(DispatchEntity::getNumber, value).or().like(DispatchEntity::getTicketNumber, value));
+    }
+
+    /** 应用来源、状态、日期和动态条件 -> 校验表头 -> 按授权范围分页并批量加载扩展。 */
+    public PageResult<DispatchVO> queryPage(DispatchQueryDTO input) {
+        // 单据范围及权限在总数计算之前生效。
+        var query = visible();
+        keyword(query, input.getKeyword());
+        if (input.getProductionId() != null) {
+            // 从生产订单进度进入时只能缩小范围，空关联不能放宽到所有工票。
+            view("ticketId");
+            var ids = progress.getObject().ticketIds(input.getProductionId());
+            if (ids.isEmpty()) query.eq(DispatchEntity::getId, 0L);
+            else query.in(DispatchEntity::getTicketId, ids);
+        }
+        if (input.getStatus() != null) {
+            view("status");
+            query.eq(DispatchEntity::getStatus, input.getStatus().name());
+        }
+        if (input.getPlanDate() != null) {
+            view("planDate");
+            query.eq(DispatchEntity::getPlanDate, input.getPlanDate());
+        }
+        if (input.getExtensionFilter() != null && !input.getExtensionFilter().isBlank()) {
+            design.restrict(query, RESOURCE, input.getExtensionFilter());
+        }
+        // 表头组件输入只映射预先登记的列。
+        input.applyHeaders(query);
+        input.setSortItemList(null);
+        var page = super.page(PageUtil.convert2PageQuery(input), scopes.query(query, DISPATCH_JOB, DispatchEntity::getDepartmentId));
+        var rows = page.getRecords().stream().map(this::project).toList();
+        design.fill(RESOURCE, rows);
+        return PageUtil.convert2PageResult(page, rows);
+    }
+
+    /** 复制单据白名单字段 -> 字段输出由 MVC 注册的 VO 裁剪。 */
+    private DispatchVO project(DispatchEntity row) {
+        // 不复制原始质检任务及审计人员主键。
+        var vo = new DispatchVO();
+        BeanUtils.copyProperties(row, vo);
+        return vo;
+    }
+
+    /** 按主键限定派工和来源范围 -> 读取公司字段。 */
+    public DispatchVO queryDetail(Long id) {
+        // 历史记录仍按原工票及人员授权判断。
+        var row = project(read(id, false));
+        design.fill(RESOURCE, List.of(row));
+        return row;
+    }
+
+    /** 按目标业务选择状态 -> 在有效来源范围内执行扫码搜索。 */
+    public List<SelectOptionVO> options(String term, boolean inspection) {
+        // 工序及员工标签用于同工票的多个派工记录消歧。
+        view("number", "status", "processId", "employeeId");
+        var query = visible().select(DispatchEntity::getId, DispatchEntity::getNumber,
+                        DispatchEntity::getProcessName, DispatchEntity::getEmployeeName)
+                .eq(DispatchEntity::getStatus, (inspection ? OFFLINE : RECEIVED).name());
+        keyword(query, term);
+        query.orderByDesc(DispatchEntity::getCreateTime, DispatchEntity::getId);
+        return super.page(new Page<>(1, OPTION_LIMIT, false), scopes.query(query, DISPATCH_JOB, DispatchEntity::getDepartmentId))
+                .getRecords().stream().map(r -> new SelectOptionVO(r.getId(),
+                        r.getNumber() + " · " + r.getProcessName() + " · " + r.getEmployeeName())).toList();
+    }
+
+    /** 按当前可见单据筛选 -> 供动态列与开放平台复核，空子集不扩大到全部。 */
+    public List<Long> visibleIds(List<Long> subset) {
+        if (subset != null && subset.isEmpty()) return List.of();
+        // 仅返回标识给调用服务继续限制范围。
+        var query = visible().select(DispatchEntity::getId).in(subset != null, DispatchEntity::getId, subset);
+        return super.list(scopes.query(query, DISPATCH_JOB, DispatchEntity::getDepartmentId))
+                .stream().map(DispatchEntity::getId).toList();
+    }
+
+    /** 校验派工引用字段 -> 在质检分页计数前限制可见派工范围。 */
+    public List<Long> visibleQualityIds() {
+        // 外部调用按源单详情授权。
+        RequestUtil.requireOpenRoute("GET /openapi/dispatch/jobs/{id}");
+        referenceFields();
+        return visibleIds(null);
+    }
+
+    /** 校验查看权及主单范围 -> 必要时锁定最新状态 -> 再复核来源。 */
+    private DispatchEntity read(Long id, boolean lock) {
+        // 锁行前不读取或泄露受限明细。
+        permit(allowed(PREFIX + "query") && id != null);
+        sources();
+        // 直接使用锁定读返回的最新派工，避免下游事务已持有旧的一致性读视图。
+        DispatchEntity row;
+        if (lock) {
+            permit(TransactionSynchronizationManager.isActualTransactionActive());
+            row = super.baseMapper.lockJob(id, resolver.resolve(DISPATCH_JOB));
+        } else {
+            var query = Wrappers.lambdaQuery(DispatchEntity.class).eq(DispatchEntity::getId, id);
+            row = super.getOne(scopes.query(query, DISPATCH_JOB, DispatchEntity::getDepartmentId));
+        }
+        permit(row != null && visibleSource(row));
+        return row;
+    }
+
+    /** 根据当前记录真实存储的工票、员工与接收人 -> 在来源业务内复核历史可见性。 */
+    private boolean visibleSource(DispatchEntity row) {
+        // 历史员工可追溯，正向操作另锁定在职状态。
+        var ids = new LinkedHashSet<Long>();
+        ids.add(row.getEmployeeId());
+        if (row.getReceiverId() != null) ids.add(row.getReceiverId());
+        return cutting.ticketNumbers(List.of(row.getTicketId())).containsKey(row.getTicketId())
+                && employees.employeeNames(ids, false).keySet().containsAll(ids)
+                && processes.exists(Wrappers.lambdaQuery(ProcessOperationEntity.class)
+                        .eq(ProcessOperationEntity::getId, row.getProcessId()));
+    }
+
+    /** 校验关联字段 -> 仅向下游提供复核过的业务列。 */
+    private void referenceFields() {
+        view("number", "quantity", "employeeId", "processId", "ticketId", "status");
+        permit(fields.canView("cuttingPlan", "ticketQty") && fields.canView("cuttingPlan", "mpsLineId"));
+    }
+
+    /** 读取任意状态的有效派工 -> 复核工票与制单配码行 -> 按下游契约投影。 */
+    public DispatchVO trace(Long id, boolean lock) {
+        // 暴露给其他领域的 VO 不包含原因、接收人或动态列。
+        RequestUtil.requireOpenRoute("GET /openapi/dispatch/jobs/{id}");
+        referenceFields();
+        var row = read(id, lock);
+        var ticket = cutting.ticket(row.getTicketId(), lock);
+        check(ticket.mpsId() != null && ticket.mpsLineId() != null, "工票缺少明确的制单配码行");
+        // 来源部门及人员权限由 read 与工票服务双重校验。
+        var result = new DispatchVO();
+        BeanUtils.copyProperties(row, result, "reason", "receiverId", "receiverName", "remark", "sentAt", "receivedAt",
+                "onlineAt", "offlineAt", "reworkQuantity", "planDate", "planQuantity", "createTime", "updateTime");
+        result.setMpsId(ticket.mpsId());
+        result.setMpsLineId(ticket.mpsLineId());
+        return result;
+    }
+
+    /** 从派工定位制单行 -> 只允许已下线派工进入新质检。 */
+    public DispatchVO qualitySource(Long id, boolean lock) {
+        var source = trace(id, lock);
+        check(OFFLINE.name().equals(source.getStatus()), "派工尚未下线或已进入后续交接");
+        return source;
+    }
+
+    /** 复核实际完工数量 -> 已签收记录方可计件和入库。 */
+    public DispatchVO paySource(Long id, boolean lock) {
+        var source = trace(id, lock);
+        check(RECEIVED.name().equals(source.getStatus()), "只有签收完成的派工可以计件或入库");
+        return source;
+    }
+
+    /** 工票服务已持有票锁 -> 检查所有未撤销派工，禁止越过其他部门的占量。 */
+    public void requireTicketFree(Long ticketId) {
+        // 内部完整性校验不返回其他部门的派工信息。
+        check(super.lambdaQuery().eq(DispatchEntity::getTicketId, ticketId)
+                .ne(DispatchEntity::getStatus, CANCELLED.name()).count() == 0, "工票存在有效派工，请先撤销派工");
+    }
+
+    /** 动态值单独保存 -> 原单仍须可编辑并通过来源复核。 */
+    public void verifyExtensionUpdate(Long id) {
+        var row = read(id, true);
+        permit(allowed(PREFIX + "update"));
+        check(DRAFT.name().equals(row.getStatus()), "只允许维护计划中的派工");
+        validatePlan(row);
+    }
+
+    /** 查在职且授权的员工 -> 锁定至本次事务结束并保存业务姓名。 */
+    private String employee(Long id) {
+        permit(id != null);
+        var names = employees.employeeNames(List.of(id), true);
+        permit(names.containsKey(id));
+        return names.get(id);
+    }
+
+    /** 锁工票、工序和员工 -> 按同票同工序合并各部门派工 -> 严禁超量及重复扫码建单。 */
+    private void validatePlan(DispatchEntity row) {
+        // 票锁保证并发不同员工建单不能同时使用同一剩余量。
+        sources();
+        permit(fields.canView("cuttingPlan", "ticketQty") && fields.canView("cuttingPlan", "ticketStatus"));
+        var ticket = cutting.ticket(row.getTicketId(), true);
+        var operation = processes.selectForUpdate(row.getProcessId());
+        check(operation != null && Objects.equals(operation.getStatus(), ProcessEnums.EnableStatus.ENABLED.getValue())
+                && Objects.equals(operation.getCheckState(), ProcessEnums.CheckState.CHECKED.getValue()), "请选择已启用、已审核的工序");
+        // 关联名称仅在建单或更换员工时确定。
+        String name = employee(row.getEmployeeId());
+        if (row.getId() == null) {
+            row.setTicketNumber(ticket.number());
+            row.setProcessName(operation.getName());
+        }
+        if (row.getEmployeeName() == null) row.setEmployeeName(name);
+        // 全部其他分派均占用，不能依赖操作者可见范围。
+        var assigned = super.lambdaQuery().select(DispatchEntity::getEmployeeId, DispatchEntity::getPlanQuantity)
+                .eq(DispatchEntity::getTicketId, row.getTicketId()).eq(DispatchEntity::getProcessId, row.getProcessId())
+                .ne(DispatchEntity::getStatus, CANCELLED.name())
+                .ne(row.getId() != null, DispatchEntity::getId, row.getId()).list();
+        verifyAllocation(row, ticket.quantity(), assigned);
+    }
+
+    /** 遍历同票同工序的其他有效派工 -> 禁重复员工及超量。 */
+    static void verifyAllocation(DispatchEntity row, BigDecimal available, List<DispatchEntity> assigned) {
+        // 计划允许多名员工分配，数量按整件核对。
+        check(row.getPlanQuantity().stripTrailingZeros().scale() <= 0, "计划必须按整件派工");
+        BigDecimal total = row.getPlanQuantity();
+        for (DispatchEntity other : assigned) {
+            check(!Objects.equals(row.getEmployeeId(), other.getEmployeeId()), "同一工票工序已派给该员工，请勿重复派工");
+            total = total.add(other.getPlanQuantity());
+        }
+        check(total.compareTo(available) <= 0, "同工序累计派工超出工票件数");
+    }
+
+    /** 核对新增权限与部门 -> 锁工票并分配 -> 保存业务、动态值及审计。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public Long create(DispatchAddDTO input) {
+        permit(allowed(PREFIX + "add"));
+        // 初次填写使用独立资源，不能用修改权限代替。
+        for (String key : List.of("ticketId", "employeeId", "processId", "planDate", "planQuantity", "remark")) {
+            if (!key.equals("remark") || input.getRemark() != null) {
+                view(key);
+                fields.requireEdit(RESOURCE + "Create", key);
+            }
+        }
+        // 主键、所属部门及业务状态不能由客户端指定。
+        var row = new DispatchEntity();
+        BeanUtils.copyProperties(input, row);
+        row.setDepartmentId(RequestUtil.getRequestUser().getDepartmentId());
+        var scope = resolver.resolve(DISPATCH_JOB);
+        permit(row.getDepartmentId() != null && (scope.kind() == ResolvedDataScope.Kind.ALL
+                || scope.kind() == ResolvedDataScope.Kind.SELF || scope.kind() == ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS
+                || scope.kind() == ResolvedDataScope.Kind.DEPARTMENTS && scope.departmentIds().contains(row.getDepartmentId())));
+        row.setStatus(DRAFT.name());
+        row.setVersion(0);
+        // 先占用工票并确认必填，再发号。
+        validatePlan(row);
+        design.validateRequired(RESOURCE, row, null);
+        RequestUtil.verifyCurrentSession();
+        row.setNumber(numbers.generateOrderNo(BizOrderTypeEnum.DISPATCH_JOB));
+        check(super.save(row), "派工未保存");
+        design.save(RESOURCE, row.getId(), input.getExtensions(), true);
+        audit(row, null, "新建派工日计划");
+        return row.getId();
+    }
+
+    /** 锁定原计划并验证版本 -> 合并已授权字段 -> 与动态值同事务保存。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public void update(DispatchUpdateDTO input) {
+        permit(allowed(PREFIX + "update"));
+        var row = read(input.getId(), true);
+        check(DRAFT.name().equals(row.getStatus()) && row.getVersion().equals(input.getVersion()), CONFLICT);
+        // 使用锁后值合并，不因无权字段或省略字段覆盖原值。
+        var original = new DispatchUpdateDTO();
+        BeanUtils.copyProperties(row, original);
+        var merged = fields.merge(original, input);
+        var previous = copy(row);
+        if (!Objects.equals(merged.getEmployeeId(), row.getEmployeeId())) row.setEmployeeName(null);
+        BeanUtils.copyProperties(merged, row, "id", "version");
+        validatePlan(row);
+        design.validateRequired(RESOURCE, row, previous);
+        // 动态字段单独发生变化也推进版本。
+        RequestUtil.verifyCurrentSession();
+        boolean extra = design.save(RESOURCE, row.getId(), input.getExtensions(), false);
+        if (!extra && row.equals(previous)) return;
+        persist(row, previous, "修改派工日计划");
+    }
+
+    /** 保留锁后业务原值 -> 用作乐观条件、关联差异和审计依据。 */
+    private DispatchEntity copy(DispatchEntity row) {
+        var before = new DispatchEntity();
+        BeanUtils.copyProperties(row, before);
+        return before;
+    }
+
+    /** 核对真实填写权限 -> 校验动作所需数据及现场状态 -> 同事务更新交接与下游。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public void transition(DispatchActionDTO input, DispatchAction action) {
+        permit(allowed(PREFIX + action.getValue()));
+        view("status");
+        var row = read(input.getId(), true);
+        check(row.getVersion().equals(input.getVersion()), CONFLICT);
+        var previous = copy(row);
+        // 退回及取消允许清理已停用来源的占用，正向动作必须仍能执行。
+        switch (action) {
+            case REVERSE, CANCEL, REVOKE, UNCONFIRM -> { }
+            default -> validatePlan(row);
+        }
+        // 依动作独立复核写入字段。系统回填时间和状态不提供任意编辑入口。
+        switch (action) {
+            case ONLINE -> view("ticketId", "number");
+            case OFFLINE -> {
+                view("ticketId", "number", "planQuantity");
+                edit("quantity");
+            }
+            case SUPPLEMENT -> {
+                view("planQuantity");
+                edit("onlineAt", "offlineAt", "quantity", "reason");
+            }
+            case ADJUST -> {
+                view("planQuantity");
+                edit("quantity", "reason");
+                quality.getObject().requireFree(row.getId());
+            }
+            case HANDOVER -> {
+                view("quantity");
+                edit("receiverId");
+                check(input.getReceiverId() != null, "请选择接收员工");
+                row.setReceiverName(employee(input.getReceiverId()));
+                quality.getObject().requireTransferable(row.getId());
+            }
+            case RECEIVE -> {
+                view("receiverId", "quantity");
+                check(row.getReceiverId() != null, "当前派工尚未交接");
+                employee(row.getReceiverId());
+                quality.getObject().requireTransferable(row.getId());
+            }
+            case REWORK -> {
+                view("quantity");
+                edit("reworkQuantity", "reason");
+                quality.getObject().requireFree(row.getId());
+            }
+            case REPAIR -> {
+                view("reworkQuantity");
+                if (row.getQualityId() != null) quality.getObject().repaired(row.getId(), row.getQualityId());
+            }
+            case REVERSE -> {
+                edit("reason");
+                verifyReversal(row);
+            }
+            default -> { }
+        }
+        // 统一状态表拒绝任意跳级、重复扫码及质检返工的人工撤销。
+        apply(row, input, action);
+        persist(row, previous, action.getDesc());
+    }
+
+    /** 根据冲销层级 -> 复核工资、成品入库和质检的所有部门占用。 */
+    void verifyReversal(DispatchEntity row) {
+        switch (DispatchStatus.valueOf(row.getStatus())) {
+            case RECEIVED -> {
+                // 先锁定有效质检并检查其计件工资，再核对按派工直接计件及自制入库。
+                // 任一来源已占用时保持已签收，不能因单据来自其他部门而漏检。
+                quality.getObject().requirePayFree(row.getId());
+                wages.getObject().requireFree("DISPATCH", row.getId());
+                stock.getObject().requireDispatchFree(row.getId());
+            }
+            case OFFLINE, REWORK -> quality.getObject().requireFree(row.getId());
+            default -> { }
+        }
+    }
+
+    /** 锁原派工 -> 按质检任务与不良数正反向处理 -> 质检保存失败时一并回滚。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void qualityRework(Long id, Long qualityId, BigDecimal quantity, boolean reverse) {
+        var action = reverse ? DispatchAction.REVERSE : DispatchAction.REWORK;
+        permit(qualityId != null && allowed(PREFIX + action.getValue()));
+        RequestUtil.requireOpenRoute("PUT /openapi/dispatch/jobs/" + action.getPath());
+        view("quantity", "status");
+        edit("reworkQuantity");
+        var row = read(id, true);
+        var previous = copy(row);
+        if (reverse) {
+            // 只接受原质检单原数量退回，不允许替换或冲销已完成返工。
+            check(REWORK.name().equals(row.getStatus()) && Objects.equals(row.getQualityId(), qualityId)
+                    && row.getReworkQuantity().compareTo(quantity) == 0, "原质检返工已变化，请先核对返修结果");
+            clearRework(row);
+        } else {
+            validatePlan(row);
+            check(OFFLINE.name().equals(row.getStatus()), CONFLICT);
+            rework(row, quantity);
+            row.setQualityId(qualityId);
+        }
+        persist(row, previous, reverse ? "质检撤销返工" : "质检发起返工");
+    }
+
+    /** 按实际完工数校验 -> 仅登记待修量，不重复增加实际产量。 */
+    private static void rework(DispatchEntity row, BigDecimal amount) {
+        check(amount != null && amount.signum() > 0 && amount.stripTrailingZeros().scale() <= 0
+                && amount.compareTo(row.getQuantity()) <= 0, "返工件数须为正整数，且不得超过下线件数");
+        row.setReworkQuantity(amount);
+        row.setStatus(REWORK.name());
+    }
+
+    /** 完成或冲销返工 -> 清零在修量并恢复原下线量。 */
+    private static void clearRework(DispatchEntity row) {
+        row.setReworkQuantity(null);
+        row.setQualityId(null);
+        row.setStatus(OFFLINE.name());
+    }
+
+    /** 校验计划限额 -> 写入有效实际产量，保持原计划。 */
+    private static void completed(DispatchEntity row, BigDecimal quantity) {
+        check(quantity != null && quantity.signum() > 0 && quantity.stripTrailingZeros().scale() <= 0
+                && quantity.compareTo(row.getPlanQuantity()) <= 0, "下线件数须为正整数，且不得超过计划件数");
+        row.setQuantity(quantity);
+    }
+
+    /** 逐步回退交接或报工 -> 清除该步产生的值并保留之前的有效数据。 */
+    private static void reverse(DispatchEntity row, DispatchStatus state) {
+        switch (state) {
+            case RECEIVED -> {
+                row.setReceivedAt(null);
+                row.setStatus(PENDING.name());
+            }
+            case PENDING -> {
+                row.setReceiverId(null);
+                row.setReceiverName(null);
+                row.setSentAt(null);
+                row.setStatus(OFFLINE.name());
+            }
+            case REWORK -> {
+                check(row.getQualityId() == null, "质检返工请从原质检任务撤销");
+                clearRework(row);
+            }
+            case OFFLINE -> {
+                row.setQuantity(null);
+                row.setOfflineAt(null);
+                row.setStatus(ONLINE.name());
+            }
+            case ONLINE -> {
+                row.setOnlineAt(null);
+                row.setStatus(READY.name());
+            }
+            default -> check(false, "当前状态无需冲销");
+        }
+    }
+
+    /** 核对前置状态和扫码值 -> 写入本步骤产生的时间、数量和接收人。 */
+    static void apply(DispatchEntity row, DispatchActionDTO input, DispatchAction action) {
+        var state = DispatchStatus.valueOf(row.getStatus());
+        var now = DateUtil.now();
+        switch (action) {
+            case SUPPLEMENT, REWORK, ADJUST, REVERSE -> {
+                check(input.getReason() != null && !input.getReason().isBlank(), "请填写本次操作原因");
+                row.setReason(input.getReason().strip());
+            }
+            case ONLINE, OFFLINE -> {
+                // 扫描需与选中记录完全一致，工票同工序多人分配时仍按派工主键区分。
+                check(input.getScanCode() != null && (input.getScanCode().equals(row.getTicketNumber())
+                        || input.getScanCode().equals(row.getNumber())), "扫描结果与当前派工不符");
+            }
+            default -> { }
+        }
+        switch (action) {
+            case APPROVE -> {
+                check(state == DRAFT, CONFLICT);
+                row.setStatus(APPROVED.name());
+            }
+            case REVOKE -> {
+                check(state == APPROVED, CONFLICT);
+                row.setStatus(DRAFT.name());
+            }
+            case CONFIRM -> {
+                check(state == APPROVED, CONFLICT);
+                row.setStatus(READY.name());
+            }
+            case UNCONFIRM -> {
+                check(state == READY, CONFLICT);
+                row.setStatus(APPROVED.name());
+            }
+            case ONLINE -> {
+                check(state == READY, CONFLICT);
+                row.setOnlineAt(now);
+                row.setStatus(ONLINE.name());
+            }
+            case OFFLINE -> {
+                check(state == ONLINE, CONFLICT);
+                completed(row, input.getQuantity());
+                row.setOfflineAt(now);
+                row.setStatus(OFFLINE.name());
+            }
+            case SUPPLEMENT -> {
+                check(state == READY, CONFLICT);
+                check(input.getOnlineAt() != null && input.getOfflineAt() != null
+                        && !input.getOfflineAt().isBefore(input.getOnlineAt()) && !input.getOfflineAt().isAfter(now),
+                        "请填写有效的上下线时间，不得倒置或晚于当前时间");
+                completed(row, input.getQuantity());
+                row.setOnlineAt(input.getOnlineAt());
+                row.setOfflineAt(input.getOfflineAt());
+                row.setStatus(OFFLINE.name());
+            }
+            case ADJUST -> {
+                check(state == OFFLINE, CONFLICT);
+                check(input.getQuantity() != null && input.getQuantity().compareTo(row.getQuantity()) != 0, "调整件数没有变化");
+                completed(row, input.getQuantity());
+            }
+            case HANDOVER -> {
+                check(state == OFFLINE && input.getReceiverId() != null, CONFLICT);
+                row.setReceiverId(input.getReceiverId());
+                row.setSentAt(now);
+                row.setStatus(PENDING.name());
+            }
+            case RECEIVE -> {
+                check(state == PENDING, CONFLICT);
+                row.setReceivedAt(now);
+                row.setStatus(RECEIVED.name());
+            }
+            case REWORK -> {
+                check(state == OFFLINE, CONFLICT);
+                rework(row, input.getReworkQuantity());
+            }
+            case REPAIR -> {
+                check(state == REWORK, CONFLICT);
+                clearRework(row);
+            }
+            case REVERSE -> reverse(row, state);
+            case CANCEL -> {
+                check(state == DRAFT, CONFLICT);
+                row.setStatus(CANCELLED.name());
+            }
+        }
+    }
+
+    /** 限定授权和签收状态 -> 向成品入库返回可见原单号。 */
+    public String receiptLabel(Long id) {
+        if (id == null || !mayReadSources() || !fields.canView(RESOURCE, "number")
+                || !fields.canView(RESOURCE, "status")) return null;
+        RequestUtil.requireOpenRoute("GET /openapi/dispatch/jobs/{id}");
+        sources();
+        var query = Wrappers.lambdaQuery(DispatchEntity.class).select(DispatchEntity::getNumber, DispatchEntity::getTicketId,
+                        DispatchEntity::getProcessId, DispatchEntity::getEmployeeId, DispatchEntity::getReceiverId)
+                .eq(DispatchEntity::getId, id)
+                .eq(DispatchEntity::getStatus, RECEIVED.name());
+        var row = super.getOne(scopes.query(query, DISPATCH_JOB, DispatchEntity::getDepartmentId));
+        return row == null || !visibleSource(row) ? null : row.getNumber();
+    }
+
+    /** 复核会话 -> 按原状态、范围和版本更新派工 -> 登记提交后审计。 */
+    private void persist(DispatchEntity row, DispatchEntity old, String operation) {
+        RequestUtil.verifyCurrentSession();
+        // 乐观锁插件从实体取旧版本，不能手工自增。
+        var query = Wrappers.lambdaUpdate(DispatchEntity.class).eq(DispatchEntity::getId, old.getId())
+                .eq(DispatchEntity::getStatus, old.getStatus());
+        row.setId(null);
+        check(super.update(row, scopes.update(query, DISPATCH_JOB, DispatchEntity::getDepartmentId)), CONFLICT);
+        row.setId(old.getId());
+        audit(row, old, operation);
+    }
+
+    /** 生成非敏感字段差异 -> 区分应用与人员 -> 事务提交后发布，失败不留成功记录。 */
+    private void audit(DispatchEntity row, DispatchEntity old, String operation) {
+        // 保留状态、版本与发生变化的字段名，姓名、数量及原因原文不进入审计。
+        var changes = new ArrayList<AuditFieldChange>();
+        changes.add(AuditFieldChange.builder().field("version").label("版本")
+                .before(old == null ? null : old.getVersion().toString()).after(row.getVersion().toString()).build());
+        if (old == null || !row.getStatus().equals(old.getStatus())) {
+            changes.add(AuditFieldChange.builder().field("status").label("状态")
+                    .before(old == null ? null : old.getStatus()).after(row.getStatus()).build());
+        }
+        if (old != null) {
+            if (!Objects.equals(old.getEmployeeId(), row.getEmployeeId())) {
+                changes.add(AuditFieldChange.builder().field("employeeId").label("派工员工").after("已变更").build());
+            }
+            if (!Objects.equals(old.getPlanDate(), row.getPlanDate())) {
+                changes.add(AuditFieldChange.builder().field("planDate").label("计划日期").after("已变更").build());
+            }
+            if (!Objects.equals(old.getPlanQuantity(), row.getPlanQuantity())) {
+                changes.add(AuditFieldChange.builder().field("planQuantity").label("日计划件数").after("已变更").build());
+            }
+            if (!Objects.equals(old.getQuantity(), row.getQuantity())) {
+                changes.add(AuditFieldChange.builder().field("quantity").label("实际件数").after("已变更").build());
+            }
+            if (!Objects.equals(old.getOnlineAt(), row.getOnlineAt())) {
+                changes.add(AuditFieldChange.builder().field("onlineAt").label("上线时间").after("已变更").build());
+            }
+            if (!Objects.equals(old.getOfflineAt(), row.getOfflineAt())) {
+                changes.add(AuditFieldChange.builder().field("offlineAt").label("下线时间").after("已变更").build());
+            }
+            if (!Objects.equals(old.getReceiverId(), row.getReceiverId())) {
+                changes.add(AuditFieldChange.builder().field("receiverId").label("接收员工").after("已变更").build());
+            }
+            if (!Objects.equals(old.getReworkQuantity(), row.getReworkQuantity())) {
+                changes.add(AuditFieldChange.builder().field("reworkQuantity").label("本次返工件数").after("已变更").build());
+            }
+            if (!Objects.equals(old.getReason(), row.getReason())) {
+                changes.add(AuditFieldChange.builder().field("reason").label("最近操作原因").after("已变更").build());
+            }
+            if (!Objects.equals(old.getRemark(), row.getRemark())) {
+                changes.add(AuditFieldChange.builder().field("remark").label("计划备注").after("已变更").build());
+            }
+        }
+        // 采用请求中的可信操作人，内部联动沿用原事务。
+        var context = AuditContextHolder.get();
+        if (context == null) {
+            var user = RequestUtil.getRequestUser();
+            context = AuditContext.builder().requestId(UUID.randomUUID().toString()).occurTime(DateUtil.now())
+                    .userId(user.getUserId()).userName(user.getUserName())
+                    .userType(user.getUserType() == null ? null : user.getUserType().getValue()).build();
+        }
+        var source = RequestUtil.getOpenAccount() == null ? AuditChangeSourceTypeEnum.HUMAN : AuditChangeSourceTypeEnum.THIRD_PARTY;
+        var action = old == null ? DataChangeLogActionEnum.INSERT : DataChangeLogActionEnum.UPDATE;
+        var event = new DataChangeAuditEventCommand(context, row.getId(), DataChangeLogBusinessTypeEnum.DISPATCH_JOB_VALUE,
+                action.getValue(), source.getValue(), null, operation, null, null, null, null, operation, changes);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            /** 业务提交成功 -> 发布脱敏动作与差异。 */
+            @Override
+            public void afterCommit() {
+                publisher.publish(event);
+                log.info("工序派工 - 已提交, 动作: {}", operation);
+            }
+        });
+    }
+}
