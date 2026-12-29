@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.project.dao.ProjectDao">
+    <select id="lock" resultType="long" useCache="false" flushCache="true">
+        SELECT id FROM order_project WHERE id=#{id} AND deleted=0 FOR UPDATE
+    </select>
+    <select id="lockStyles" resultType="long" useCache="false" flushCache="true">
+        SELECT id FROM product_item WHERE deleted=0 AND disabled_flag=0 AND id IN
+        <foreach collection="ids" item="value" open="(" separator="," close=")">#{value}</foreach>
+        ORDER BY id FOR SHARE
+    </select>
+    <select id="conflicts" resultType="int" useCache="false" flushCache="true">
+        SELECT COUNT(*) FROM order_project_line l JOIN order_project p ON p.id=l.document_id
+        WHERE l.target_id=#{id} AND l.deleted=0 AND p.deleted=0 AND
+              (#{action}='void' OR NOT (l.style_id &lt;=> #{style}) OR NOT (p.customer_id &lt;=> #{customer})
+               OR (#{action} IN ('revoke','unfinance') AND p.status != 'TRANSFERRED'))
+    </select>
+</mapper>
