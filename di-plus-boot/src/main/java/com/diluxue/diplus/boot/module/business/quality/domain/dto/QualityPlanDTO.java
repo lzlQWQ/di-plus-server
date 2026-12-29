@@ -9,6 +9,7 @@ import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -104,6 +105,123 @@ public class QualityPlanDTO {
     public void setCustomerId(Long value) {
         supplied.add("customerId");
         customerId = value;
+    }
+
+    /** 适用品牌。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Getter @Positive
+    @SerializeAsString
+    private Long brandId;
+
+    /** 记录适用品牌已提交。 */
+    public void setBrandId(Long value) {
+        supplied.add("brandId");
+        brandId = value;
+    }
+
+    /** 款号分类。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Getter @Positive
+    @SerializeAsString
+    private Long categoryId;
+
+    /** 记录款号分类已提交。 */
+    public void setCategoryId(Long value) {
+        supplied.add("categoryId");
+        categoryId = value;
+    }
+
+    /** 物料分类。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Getter @Positive
+    @SerializeAsString
+    private Long materialCategoryId;
+
+    /** 记录物料分类已提交。 */
+    public void setMaterialCategoryId(Long value) {
+        supplied.add("materialCategoryId");
+        materialCategoryId = value;
+    }
+
+    /** 起始数量。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Getter @PositiveOrZero @Digits(integer = 10, fraction = 6)
+    @SerializeAsString
+    private BigDecimal minQty;
+
+    /** 记录起始数量已提交。 */
+    public void setMinQty(BigDecimal value) {
+        supplied.add("minQty");
+        minQty = value;
+    }
+
+    /** 截止数量。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Getter @Positive @Digits(integer = 10, fraction = 6)
+    @SerializeAsString
+    private BigDecimal maxQty;
+
+    /** 记录截止数量已提交。 */
+    public void setMaxQty(BigDecimal value) {
+        supplied.add("maxQty");
+        maxQty = value;
+    }
+
+    /** 建议检验方式。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Getter @Pattern(regexp = "FULL|RATE|FIXED|AQL")
+    private String inspectionMethod;
+
+    /** 记录建议检验方式已提交。 */
+    public void setInspectionMethod(String value) {
+        supplied.add("inspectionMethod");
+        inspectionMethod = value;
+    }
+
+    /** 抽检率（%）。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Getter @Positive @DecimalMax("100") @Digits(integer = 3, fraction = 4)
+    @SerializeAsString
+    private BigDecimal inspectionRate;
+
+    /** 记录抽检率（%）已提交。 */
+    public void setInspectionRate(BigDecimal value) {
+        supplied.add("inspectionRate");
+        inspectionRate = value;
+    }
+
+    /** 定额抽检数。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Getter @Positive @Digits(integer = 10, fraction = 6)
+    @SerializeAsString
+    private BigDecimal fixedQty;
+
+    /** 记录定额抽检数已提交。 */
+    public void setFixedQty(BigDecimal value) {
+        supplied.add("fixedQty");
+        fixedQty = value;
+    }
+
+    /** 疵点标准。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Getter @Size(max = 100)
+    private String flawStandard;
+
+    /** 记录疵点标准已提交。 */
+    public void setFlawStandard(String value) {
+        supplied.add("flawStandard");
+        flawStandard = value;
+    }
+
+    /** 排序号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Getter @Positive @Max(99999999)
+    private Integer sortOrder;
+
+    /** 记录排序号已提交。 */
+    public void setSortOrder(Integer value) {
+        supplied.add("sortOrder");
+        sortOrder = value;
     }
 
     /** 检验要求。 */
@@ -213,12 +331,24 @@ public class QualityPlanDTO {
     /** 单独发布动作不能夹带可编辑字段。 */
     public record Publish(@NotNull @Positive @SerializeAsString Long id, @NotNull @PositiveOrZero Integer version) {}
 
+    /** 按选定已发布版本批量复制，目标客户、生效日期由操作人指定。 */
+    public record Copies(@AuditField(policy = AuditFieldPolicy.IGNORE) @NotEmpty @Size(max = 50)
+                         List<@Valid @NotNull Publish> rows,
+                         @AuditField(policy = AuditFieldPolicy.IGNORE) @Positive @NotNull @SerializeAsString Long customerId,
+                         @AuditField(policy = AuditFieldPolicy.IGNORE) @NotNull LocalDate effectiveDate) {}
+
     /** 匹配日为单据送检日。 */
     public record Match(@AuditField(policy = AuditFieldPolicy.IGNORE)
                         @NotBlank @Pattern(regexp = "FABRIC|ACCESSORY|FINISHED") String kind,
                         @AuditField(policy = AuditFieldPolicy.IGNORE) @Positive @SerializeAsString Long customerId,
+                        @AuditField(policy = AuditFieldPolicy.IGNORE) @Positive @SerializeAsString Long brandId,
+                        @AuditField(policy = AuditFieldPolicy.IGNORE) @Positive @SerializeAsString Long categoryId,
                         @AuditField(policy = AuditFieldPolicy.IGNORE)
-                        @NotNull @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate inspectionDate) {}
+                        @NotNull @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate inspectionDate,
+                        @AuditField(policy = AuditFieldPolicy.IGNORE) @Positive @SerializeAsString Long materialId,
+                        @AuditField(policy = AuditFieldPolicy.IGNORE) @Positive @SerializeAsString Long materialCategoryId,
+                        @AuditField(policy = AuditFieldPolicy.IGNORE) @Positive @Digits(integer = 26, fraction = 10)
+                        @SerializeAsString BigDecimal quantity) {}
 
     /** 读取基础字码档位以供对照。 */
     public record Baseline(@AuditField(policy = AuditFieldPolicy.IGNORE)

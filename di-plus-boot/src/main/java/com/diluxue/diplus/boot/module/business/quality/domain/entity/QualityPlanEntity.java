@@ -36,6 +36,53 @@ public class QualityPlanEntity extends BaseEntity {
     @SerializeAsString
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long customerId;
+    /** 适用品牌。 */
+    @DataChangeLogFieldLabel("适用品牌")
+    @SerializeAsString
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long brandId;
+    /** 款号分类。 */
+    @DataChangeLogFieldLabel("款号分类")
+    @SerializeAsString
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long categoryId;
+    /** 物料分类。 */
+    @DataChangeLogFieldLabel("物料分类")
+    @SerializeAsString
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long materialCategoryId;
+    /** 起始数量。 */
+    @DataChangeLogFieldLabel("起始数量")
+    @SerializeAsString
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal minQty;
+    /** 截止数量。 */
+    @DataChangeLogFieldLabel("截止数量")
+    @SerializeAsString
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal maxQty;
+    /** 建议检验方式。 */
+    @DataChangeLogFieldLabel("建议检验方式")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String inspectionMethod;
+    /** 抽检率（%）。 */
+    @DataChangeLogFieldLabel("抽检率（%）")
+    @SerializeAsString
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal inspectionRate;
+    /** 定额抽检数。 */
+    @DataChangeLogFieldLabel("定额抽检数")
+    @SerializeAsString
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal fixedQty;
+    /** 疵点标准。 */
+    @DataChangeLogFieldLabel("疵点标准")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String flawStandard;
+    /** 排序号。 */
+    @DataChangeLogFieldLabel("排序号")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Integer sortOrder;
     /** 检验要求。 */
     @DataChangeLogFieldLabel("检验要求")
     @TableField(updateStrategy = FieldStrategy.ALWAYS)

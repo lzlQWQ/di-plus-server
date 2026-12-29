@@ -66,7 +66,7 @@ public class QualityPlanController {
     @SaCheckPermission(value = "quality:plan:query", type = "admin")
     @Operation(summary = "预览送检日适用的检验方案")
     public ResponseDTO<QualityPlanVO> queryMatches(@Valid @ModelAttribute QualityPlanDTO.Match query) {
-        return ResponseDTO.ok(service.match(query.kind(), query.customerId(), query.inspectionDate()));
+        return ResponseDTO.ok(service.preview(query));
     }
 
     /** 按字码查询初始档位。 */
@@ -84,6 +84,15 @@ public class QualityPlanController {
     @Operation(summary = "新增检验方案草稿")
     public ResponseDTO<Long> create(@Valid @RequestBody QualityPlanDTO input) {
         return ResponseDTO.ok(service.create(input));
+    }
+
+    /** 在一个事务中复制已发布的客户要求，逐个创建草稿。 */
+    @PostMapping("/copies")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"quality:plan:query", "quality:plan:add"}, type = "admin")
+    @Operation(summary = "批量复制客户检验要求")
+    public ResponseDTO<List<String>> createCopies(@Valid @RequestBody QualityPlanDTO.Copies input) {
+        return ResponseDTO.ok(service.copies(input));
     }
 
     /** 仅更新选中草稿的显式提交列。 */

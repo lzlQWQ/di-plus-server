@@ -34,6 +34,46 @@ public class QualityPlanExcelVO {
     @ExcelProperty("适用客户")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "customerId")
     private String customerName;
+    /** 适用品牌。 */
+    @ExcelProperty("适用品牌")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "brandId")
+    private String brandName;
+    /** 款号分类。 */
+    @ExcelProperty("款号分类")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "categoryId")
+    private String categoryName;
+    /** 物料分类。 */
+    @ExcelProperty("物料分类")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "materialCategoryId")
+    private String materialCategoryName;
+    /** 起始数量。 */
+    @ExcelProperty("起始数量")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "minQty")
+    private BigDecimal minQty;
+    /** 截止数量。 */
+    @ExcelProperty("截止数量")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "maxQty")
+    private BigDecimal maxQty;
+    /** 建议检验方式。 */
+    @ExcelProperty("建议检验方式")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "inspectionMethod")
+    private String inspectionMethod;
+    /** 抽检率（%）。 */
+    @ExcelProperty("抽检率（%）")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "inspectionRate")
+    private BigDecimal inspectionRate;
+    /** 定额抽检数。 */
+    @ExcelProperty("定额抽检数")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "fixedQty")
+    private BigDecimal fixedQty;
+    /** 疵点标准。 */
+    @ExcelProperty("疵点标准")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "flawStandard")
+    private String flawStandard;
+    /** 排序号。 */
+    @ExcelProperty("排序号")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "sortOrder")
+    private Integer sortOrder;
     /** 检验要求。 */
     @ExcelProperty("检验要求")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "requirement")

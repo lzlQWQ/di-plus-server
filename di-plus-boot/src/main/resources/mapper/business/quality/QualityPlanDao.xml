@@ -19,4 +19,14 @@
     <sql id="referencesCustomer">
         EXISTS(SELECT 1 FROM quality_plan WHERE customer_id = #{customerId} AND deleted = 0)
     </sql>
+    <!-- 反向保护覆盖草稿与已发布版本，只返回占用事实，来源档案删除时使用当前读。 -->
+    <sql id="referencesBrand">
+        EXISTS(SELECT 1 FROM quality_plan WHERE brand_id = #{id} AND deleted = 0 FOR SHARE)
+    </sql>
+    <sql id="referencesCategory">
+        EXISTS(SELECT 1 FROM quality_plan WHERE category_id = #{id} AND deleted = 0 FOR SHARE)
+    </sql>
+    <sql id="referencesMaterialCategory">
+        EXISTS(SELECT 1 FROM quality_plan WHERE material_category_id = #{id} AND deleted = 0 FOR SHARE)
+    </sql>
 </mapper>

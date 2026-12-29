@@ -37,4 +37,19 @@ public class QualityPlanQueryDTO extends ExtensionQuery {
     @Positive(groups = {Default.class, PageParam.Filter.class})
     @SerializeAsString
     private Long customerId;
+    /** 适用品牌。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Positive(groups = {Default.class, PageParam.Filter.class})
+    @SerializeAsString
+    private Long brandId;
+    /** 款号分类。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Positive(groups = {Default.class, PageParam.Filter.class})
+    @SerializeAsString
+    private Long categoryId;
+    /** 适用物料分类。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Positive(groups = {Default.class, PageParam.Filter.class})
+    @SerializeAsString
+    private Long materialCategoryId;
 }

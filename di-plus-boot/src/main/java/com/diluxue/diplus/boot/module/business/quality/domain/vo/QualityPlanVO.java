@@ -58,6 +58,65 @@ public class QualityPlanVO implements UserService.AuditRow, PageDesignService.Ro
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "customerId")
     private String customerName;
+    /** 适用品牌。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "适用品牌", editable = true, order = 19)
+    @SerializeAsString
+    private Long brandId;
+    /** 适用品牌名称。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "brandId")
+    private String brandName;
+    /** 款号分类。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款号分类", editable = true, order = 20)
+    @SerializeAsString
+    private Long categoryId;
+    /** 款号分类名称。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "categoryId")
+    private String categoryName;
+    /** 物料分类。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物料分类", editable = true, order = 21)
+    @SerializeAsString
+    private Long materialCategoryId;
+    /** 物料分类名称。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "materialCategoryId")
+    private String materialCategoryName;
+    /** 起始数量。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "起始数量", editable = true, order = 22)
+    @SerializeAsString
+    private BigDecimal minQty;
+    /** 截止数量。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "截止数量", editable = true, order = 23)
+    @SerializeAsString
+    private BigDecimal maxQty;
+    /** 建议检验方式。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "建议检验方式", editable = true, order = 24)
+    private String inspectionMethod;
+    /** 抽检率（%）。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "抽检率（%）", editable = true, order = 25)
+    @SerializeAsString
+    private BigDecimal inspectionRate;
+    /** 定额抽检数。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "定额抽检数", editable = true, order = 26)
+    @SerializeAsString
+    private BigDecimal fixedQty;
+    /** 疵点标准。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "疵点标准", editable = true, order = 27)
+    private String flawStandard;
+    /** 排序号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "排序号", editable = true, order = 28)
+    private Integer sortOrder;
     /** 检验要求。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验要求", editable = true, order = 5)
@@ -143,6 +202,36 @@ public class QualityPlanVO implements UserService.AuditRow, PageDesignService.Ro
         /** 适用客户。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "适用客户", editable = true, order = 4)
         private Boolean customerId;
+        /** 适用品牌。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "适用品牌", editable = true, order = 19)
+        private Boolean brandId;
+        /** 款号分类。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款号分类", editable = true, order = 20)
+        private Boolean categoryId;
+        /** 物料分类。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物料分类", editable = true, order = 21)
+        private Boolean materialCategoryId;
+        /** 起始数量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "起始数量", editable = true, order = 22)
+        private Boolean minQty;
+        /** 截止数量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "截止数量", editable = true, order = 23)
+        private Boolean maxQty;
+        /** 建议检验方式。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "建议检验方式", editable = true, order = 24)
+        private Boolean inspectionMethod;
+        /** 抽检率（%）。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "抽检率（%）", editable = true, order = 25)
+        private Boolean inspectionRate;
+        /** 定额抽检数。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "定额抽检数", editable = true, order = 26)
+        private Boolean fixedQty;
+        /** 疵点标准。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "疵点标准", editable = true, order = 27)
+        private Boolean flawStandard;
+        /** 排序号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "排序号", editable = true, order = 28)
+        private Boolean sortOrder;
         /** 检验要求。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "检验要求", editable = true, order = 5)
         private Boolean requirement;

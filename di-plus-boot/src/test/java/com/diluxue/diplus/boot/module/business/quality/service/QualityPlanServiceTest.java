@@ -2,8 +2,10 @@ package com.diluxue.diplus.boot.module.business.quality.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.conditions.query.LambdaQueryChainWrapper;
 import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -12,11 +14,18 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
 import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
+import com.diluxue.diplus.boot.module.business.product.brand.dao.ProductBrandDao;
+import com.diluxue.diplus.boot.module.business.product.brand.domain.entity.ProductBrandEntity;
+import com.diluxue.diplus.boot.module.business.product.brand.service.ProductBrandService;
+import com.diluxue.diplus.boot.module.business.product.category.domain.entity.ProductCategoryEntity;
 import com.diluxue.diplus.boot.module.business.quality.controller.admin.QualityPlanController;
 import com.diluxue.diplus.boot.module.business.quality.dao.QualityPlanDao;
 import com.diluxue.diplus.boot.module.business.quality.domain.dto.QualityPlanDTO;
 import com.diluxue.diplus.boot.module.business.quality.domain.dto.QualityPlanQueryDTO;
 import com.diluxue.diplus.boot.module.business.quality.domain.entity.QualityPlanEntity;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -43,8 +52,8 @@ class QualityPlanServiceTest {
     private final FieldAccess fields = mock(FieldAccess.class);
     private final PageDesignService design = mock(PageDesignService.class);
     private final CustomerArchiveService customers = mock(CustomerArchiveService.class);
-    private final QualityPlanService service = new QualityPlanService(dao, fields, design,
-            customers, mock(UserService.class), mock(DataChangeLogDao.class));
+    private final QualityPlanService service = spy(new QualityPlanService(dao, fields, design,
+            customers, mock(UserService.class), mock(DataChangeLogDao.class), null, null, null, null, null, null, null));
 
     /** 为隔离的条件查询初始化列元数据。 */
     @BeforeAll
@@ -52,6 +61,7 @@ class QualityPlanServiceTest {
         var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "quality");
         assistant.setCurrentNamespace(QualityPlanDao.class.getName());
         TableInfoHelper.initTableInfo(assistant, QualityPlanEntity.class);
+        TableInfoHelper.initTableInfo(assistant, ProductBrandEntity.class);
     }
 
     /** 授予菜单，字段按用例单独撤销。 */
@@ -61,6 +71,7 @@ class QualityPlanServiceTest {
         when(user.getAdministratorFlag()).thenReturn(true);
         RequestUtil.setRequestUser(user);
         when(fields.canView(anyString(), anyString())).thenReturn(true);
+        doNothing().when(service).restrictSources(any());
         when(fields.canEdit(anyString(), anyString())).thenReturn(true);
     }
 
@@ -97,6 +108,201 @@ class QualityPlanServiceTest {
         row.setAcceptLimit(1);
         row.setRejectLimit(2);
         return row;
+    }
+
+    @Test
+    void customerThenBrandThenNearestCategoryThenEffectiveDate() {
+        var fallback = plan();
+        var customer = plan();
+        customer.setCustomerId(19L);
+        var brand = plan();
+        brand.setBrandId(12L);
+        brand.setCategoryId(32L);
+        var ancestor = plan();
+        ancestor.setCustomerId(19L);
+        ancestor.setCategoryId(31L);
+        var matched = plan();
+        matched.setCustomerId(19L);
+        matched.setCategoryId(32L);
+        matched.setEffectiveDate(LocalDate.of(2026, 1, 1));
+        var versions = List.of(fallback, customer, ancestor, brand, matched);
+        assertSame(matched, QualityPlanService.best(versions, List.of(32L, 31L)));
+        assertSame(ancestor, QualityPlanService.best(versions, List.of(33L, 31L)));
+        assertSame(customer, QualityPlanService.best(versions, List.of()));
+        brand.setCustomerId(19L);
+        assertSame(brand, QualityPlanService.best(versions, List.of(32L, 31L)));
+        matched.setBrandId(12L);
+        assertSame(brand, QualityPlanService.best(versions, List.of(32L, 31L)));
+        assertNull(QualityPlanService.best(List.of(brand), List.of(31L)));
+    }
+
+    @Test
+    void finishedResolvesRealItemAndDeniesFallbackOnRestrictedScope() {
+        var row = plan();
+        row.setKind("FINISHED");
+        row.setBrandId(7L);
+        row.setCategoryId(91L);
+        row.setPublished(true);
+        when(dao.selectList(any())).thenReturn(List.of(row, plan()));
+        when(dao.selectById(3L)).thenReturn(row);
+        doReturn(92L).when(service).itemCategory(71L);
+        doReturn(List.of(92L, 91L)).when(service).lineage(92L);
+        doNothing().when(service).verifyBrand(7L, true);
+        doNothing().when(service).fillSources(any());
+        assertEquals(91L, service.matchFinished(null, 7L, 71L, row.getEffectiveDate()).getCategoryId());
+        verify(service).verifyBrand(7L, true);
+        when(fields.canView("productionOrder", "brandId")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.matchFinished(null, 7L, 71L, row.getEffectiveDate()));
+        when(fields.canView("qualityPlan", "categoryId")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.matchFinished(null, null, 71L, row.getEffectiveDate()));
+        verify(dao, times(1)).selectById(3L);
+    }
+
+    @Test
+    void explicitNullClearsSourceAndOtherKindsCannotSetIt() {
+        var row = plan();
+        row.setBrandId(7L);
+        row.setCategoryId(31L);
+        assertThrows(BusinessException.class, () -> QualityPlanService.validate(row));
+        row.setKind("FINISHED");
+        QualityPlanService.validate(row);
+        var patch = new QualityPlanDTO();
+        patch.setBrandId(null);
+        var changed = QualityPlanService.merged(patch, row);
+        assertNull(changed.getBrandId());
+        assertEquals(31L, changed.getCategoryId());
+        assertThrows(BusinessException.class, () -> service.preview(
+                new QualityPlanDTO.Match("ACCESSORY", null, null, 31L, row.getEffectiveDate(), null, null, null)));
+    }
+
+    @Test
+    void hiddenBrandAndCategoryConstrainBeforePageAndForbidExplicitNull() {
+        doCallRealMethod().when(service).restrictSources(any());
+        when(fields.canView("productBrand", "name")).thenReturn(false);
+        when(fields.canView("qualityPlan", "categoryId")).thenReturn(false);
+        var query = Wrappers.lambdaQuery(QualityPlanEntity.class);
+        service.restrictSources(query);
+        assertTrue(query.getSqlSegment().contains("brand_id IS NULL"));
+        assertTrue(query.getSqlSegment().contains("category_id IS NULL"));
+        var input = new QualityPlanDTO();
+        input.setBrandId(null);
+        assertThrows(BusinessException.class, () -> service.create(input));
+        verifyNoInteractions(dao);
+    }
+
+    @Test
+    void categoryPathChecksParentScopeAndRejectsCycles() {
+        var actual = service;
+        when(fields.canView("productCategory", "parentId")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> actual.lineage(3L));
+        var child = new ProductCategoryEntity();
+        child.setParentId(2L);
+        var parent = new ProductCategoryEntity();
+        doReturn(child).when(actual).verifyCategory(3L, true);
+        doReturn(parent).when(actual).verifyCategory(2L, true);
+        assertEquals(List.of(3L, 2L), actual.lineage(3L));
+        parent.setParentId(3L);
+        assertThrows(BusinessException.class, () -> actual.lineage(3L));
+    }
+
+    @Test
+    void sourceLocksApplyDepartmentFilterBeforeShareLock() {
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_BRAND))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.DEPARTMENTS, 8L, List.of(77L)));
+        var brands = mock(ProductBrandService.class);
+        var brandDao = mock(ProductBrandDao.class);
+        var brand = new ProductBrandEntity();
+        brand.setId(81L);
+        when(brandDao.selectOne(any())).thenReturn(brand);
+        when(brandDao.selectList(any())).thenReturn(List.of(brand));
+        when(brands.lambdaQuery()).thenAnswer(call -> new LambdaQueryChainWrapper<>(brandDao, ProductBrandEntity.class));
+        var actual = new QualityPlanService(dao, fields, design, customers, null, null,
+                new DataScopeOperations(resolver), brands, null, null, null, null, null);
+        actual.verifyBrand(81L, true);
+        verify(brandDao).selectOne(argThat(wrapper -> wrapper.getSqlSegment().contains("department_id")
+                && wrapper.getSqlSegment().endsWith("FOR SHARE")));
+        when(fields.canView("qualityPlan", "categoryId")).thenReturn(false);
+        var query = Wrappers.lambdaQuery(QualityPlanEntity.class);
+        actual.restrictSources(query);
+        assertTrue(query.getSqlSegment().contains("brand_id IN"));
+        assertTrue(query.getSqlSegment().contains("category_id IS NULL"));
+    }
+
+    @Test
+    void categoryDeleteGuardsIncludeAllUndeletedPlans() throws Exception {
+        var config = new MybatisConfiguration();
+        for (var mapper : List.of("quality/QualityPlanDao", "material/MaterialCategoryDao")) {
+            var file = "mapper/business/" + mapper + ".xml";
+            try (var stream = getClass().getClassLoader().getResourceAsStream(file)) {
+                assertNotNull(stream);
+                new org.apache.ibatis.builder.xml.XMLMapperBuilder(stream, config, file, config.getSqlFragments()).parse();
+            }
+        }
+        var name = "com.diluxue.diplus.boot.module.business.material.category.dao.MaterialCategoryDao.referenced";
+        var sql = config.getMappedStatement(name).getBoundSql(Map.of("id", 91L)).getSql();
+        assertTrue(sql.contains("quality_plan WHERE material_category_id = ? AND deleted = 0 FOR SHARE"));
+    }
+
+    @Test
+    void materialRateIntervalsUseSpecificCategoryAndGreatestApplicableRate() {
+        var fallback = plan();
+        var specific = plan();
+        specific.setMaterialCategoryId(5L);
+        specific.setInspectionMethod("RATE");
+        specific.setMinQty(BigDecimal.ZERO);
+        specific.setInspectionRate(BigDecimal.TEN);
+        QualityPlanService.validate(specific);
+        var other = plan();
+        other.setMaterialCategoryId(5L);
+        other.setInspectionMethod("RATE");
+        other.setInspectionRate(BigDecimal.ONE);
+        other.setMinQty(BigDecimal.TWO);
+        assertSame(specific, QualityPlanService.bestMaterial(List.of(fallback, specific, other), 5L));
+        assertSame(fallback, QualityPlanService.bestMaterial(List.of(fallback, specific, other), 4L));
+        specific.setInspectionRate(BigDecimal.valueOf(101));
+        assertThrows(BusinessException.class, () -> QualityPlanService.validate(specific));
+        specific.setInspectionMethod("FIXED");
+        specific.setFixedQty(BigDecimal.ONE);
+        assertThrows(BusinessException.class, () -> QualityPlanService.validate(specific));
+        specific.setInspectionRate(null);
+        QualityPlanService.validate(specific);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void batchCopyRequiresOriginalVersionAndAllSourceWriteRights() {
+        var self = mock(org.springframework.beans.factory.ObjectProvider.class);
+        var proxy = mock(QualityPlanService.class);
+        when(self.getObject()).thenReturn(proxy);
+        when(proxy.create(any())).thenReturn(123L);
+        var actual = spy(new QualityPlanService(dao, fields, design, customers, null, null,
+                null, null, null, null, null, null, self));
+        doNothing().when(actual).restrictSources(any());
+        var row = plan();
+        row.setPublished(true);
+        row.setInspectionMethod("RATE");
+        row.setInspectionRate(BigDecimal.TEN);
+        when(dao.selectList(any())).thenReturn(List.of(row));
+        LambdaQueryChainWrapper<CustomerArchiveEntity> chain = mock(LambdaQueryChainWrapper.class, RETURNS_SELF);
+        when(customers.lambdaQuery()).thenReturn(chain);
+        when(chain.eq(any(), any())).thenReturn(chain);
+        when(chain.eq(anyBoolean(), any(), any())).thenReturn(chain);
+        when(chain.last(anyString())).thenReturn(chain);
+        when(chain.one()).thenReturn(new CustomerArchiveEntity());
+        var date = LocalDate.of(2027, 1, 1);
+        var request = new QualityPlanDTO.Copies(List.of(new QualityPlanDTO.Publish(3L, 1)), 33L, date);
+        when(fields.canEdit("qualityPlanCreate", "inspectionRate")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> actual.copies(request));
+        when(fields.canEdit("qualityPlanCreate", "inspectionRate")).thenReturn(true);
+        row.setVersion(2);
+        assertThrows(BusinessException.class, () -> actual.copies(request));
+        verifyNoInteractions(proxy);
+        row.setVersion(1);
+        assertEquals(List.of("123"), actual.copies(request));
+        verify(proxy).create(argThat(copy -> copy.getId() == null && copy.getVersion() == null
+                && copy.getCustomerId().equals(33L) && copy.getEffectiveDate().equals(date)
+                && copy.getInspectionRate().equals(BigDecimal.TEN) && copy.supplied().contains("inspectionRate")));
     }
 
     @Test
@@ -275,7 +481,11 @@ class QualityPlanServiceTest {
         var mvc = MockMvcBuilders.standaloneSetup(new QualityPlanController(mockService)).build();
         mvc.perform(get("/admin/quality/plan/matches").param("kind", "FABRIC")
                 .param("inspectionDate", "2026-12-28")).andExpect(status().isOk());
-        verify(mockService).match("FABRIC", null, LocalDate.of(2026, 12, 28));
+        verify(mockService).preview(new QualityPlanDTO.Match("FABRIC", null, null, null, LocalDate.of(2026, 12, 28), null, null, null));
+        mvc.perform(get("/admin/quality/plan/matches").param("kind", "FINISHED")
+                .param("brandId", "17").param("categoryId", "22").param("inspectionDate", "2026-12-28"))
+                .andExpect(status().isOk());
+        verify(mockService).preview(new QualityPlanDTO.Match("FINISHED", null, 17L, 22L, LocalDate.of(2026, 12, 28), null, null, null));
         mvc.perform(get("/admin/quality/plan/baselines").param("samplingLevel", "III")
                 .param("qualityLevel", "1.0")).andExpect(status().isOk());
         verify(mockService).baselines(new QualityPlanDTO.Baseline("III", "1.0"));
