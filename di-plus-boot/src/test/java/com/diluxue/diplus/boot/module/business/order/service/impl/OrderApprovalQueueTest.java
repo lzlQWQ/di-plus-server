@@ -64,7 +64,8 @@ class OrderApprovalQueueTest {
         when(query.getPageNum()).thenReturn(1L);
         when(query.getPageSize()).thenReturn(20L);
         when(query.getApprovalOnly()).thenReturn(true);
-        when(query.toWrapper(anyList(), isNull())).thenReturn(wrapper);
+        // 本组只授予订单查询与审批，不开放排产周期的名称或数据范围。
+        when(query.toWrapper(anyList(), isNull(), isNull(), eq(false))).thenReturn(wrapper);
         when(orders.selectPage(any(), any())).thenReturn(new Page<TradeOrderEntity>());
         var permission = new UserPermission();
         String prefix = "order:" + kind.resource.toLowerCase(Locale.ROOT) + ":";
