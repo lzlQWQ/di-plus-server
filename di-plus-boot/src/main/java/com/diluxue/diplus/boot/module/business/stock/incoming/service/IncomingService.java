@@ -43,6 +43,7 @@ import java.util.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -330,10 +331,29 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> {
         // 原单和转单都要校验公司字段规则。
         design.validateRequired(RESOURCE, doc, null);
         RequestUtil.verifyCurrentSession();
-        check(super.save(doc), "保存来料单据失败");
+        try {
+            // 直收和按板收货都以有效条码唯一索引作最终并发保护。
+            check(super.save(doc), "保存来料单据失败");
+        } catch (DuplicateKeyException failure) {
+            // 继续向事务边界抛出，按板收货时同时回滚来源占用和版本。
+            throw writeConflict(doc.getKind(), failure);
+        }
         design.save(RESOURCE, doc.getId(), extensions, true);
         audit(doc, null, "新增");
         return doc.getId().toString();
+    }
+
+    /** 只翻译收货条码唯一索引冲突。单号、主键等冲突保留原异常，不向用户回显条码和库表信息。 */
+    static RuntimeException writeConflict(IncomingKind kind, DuplicateKeyException failure) {
+        // 匹配驱动错误末尾的完整索引名，避免条码内容恰好含有索引名而误判。
+        String reason = failure.getMostSpecificCause().getMessage();
+        if (kind == RECEIPT && reason != null && (reason.endsWith("for key 'stock_incoming.uk_incoming_receipt'")
+                || reason.endsWith("for key 'uk_incoming_receipt'"))) {
+            // 与主动校验失败一样抛出业务异常，由事务统一回滚。
+            log.error("客供来料加工 - 收货条码重复");
+            return new BusinessException(UserErrorCode.ALREADY_EXIST, "收货条码已被占用，请核对已有收货单或更换条码");
+        }
+        return failure;
     }
 
     /** 计算金额和剩余可转量 -> 负数退货入账 -> 同一批的退货和结算各有上限。 */
@@ -472,8 +492,14 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> {
         // 仅传递版本，审计字段和新版本由 MP 填充，防止误写创建人。
         var patch = new IncomingEntity();
         patch.setVersion(before.getVersion());
-        check(super.update(patch, scopes.update(query, DataScopeTypeEnum.STOCK_INCOMING, IncomingEntity::getDepartmentId,
-                IncomingEntity::getOwnerId)), "单据或占用已变更，请刷新核对");
+        try {
+            // 先由数据库校验版本、范围和有效条码唯一性，成功后才能记录该次变更。
+            check(super.update(patch, scopes.update(query, DataScopeTypeEnum.STOCK_INCOMING, IncomingEntity::getDepartmentId,
+                    IncomingEntity::getOwnerId)), "单据或占用已变更，请刷新核对");
+        } catch (DuplicateKeyException failure) {
+            // 草稿改码冲突也须回滚本次调量和扩展字段。
+            throw writeConflict(row.getKind(), failure);
+        }
         row.setVersion(patch.getVersion());
         audit(row, before.getStatus(), action);
     }

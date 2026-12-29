@@ -1,6 +1,9 @@
 package com.diluxue.diplus.boot.module.business.stock.incoming.service;
 
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import java.sql.SQLIntegrityConstraintViolationException;
+import org.springframework.dao.DuplicateKeyException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.stock.incoming.constant.*;
 import com.diluxue.diplus.boot.module.business.stock.incoming.domain.entity.IncomingEntity;
@@ -48,6 +51,28 @@ class IncomingServiceTest {
         row.setReturnReserved(BigDecimal.ZERO);
         IncomingService.calculate(row);
         return row;
+    }
+
+    /** 复现 MySQL 重复条码异常，直收、按板收货和改码共用同一提示，其他冲突必须原样抛出。 */
+    @Test
+    void duplicateReceiptOnlyTranslatesTheActiveBarcodeIndex() {
+        // 驱动可能返回带表名或不带表名的索引名。
+        for (String index : List.of("stock_incoming.uk_incoming_receipt", "uk_incoming_receipt")) {
+            var duplicate = new DuplicateKeyException("insert or update", new SQLIntegrityConstraintViolationException(
+                    "Duplicate entry 'TEST-000018' for key '" + index + "'", "23000", 1062));
+            var failure = assertInstanceOf(BusinessException.class, IncomingService.writeConflict(RECEIPT, duplicate));
+            assertEquals(UserErrorCode.ALREADY_EXIST, failure.getErrorCode());
+            assertTrue(failure.getMessage().contains("收货条码已被占用"));
+            assertFalse(failure.getMessage().contains("TEST-000018"));
+            assertSame(duplicate, IncomingService.writeConflict(BOARD, duplicate));
+        }
+        // 即便重复值含同名文字，也不能将其他约束误判为条码冲突。
+        for (String index : List.of("PRIMARY", "stock_incoming.uk_incoming_number", "other.uk_incoming_receipt")) {
+            var unrelated = new DuplicateKeyException("Duplicate entry 'uk_incoming_receipt' for key '" + index + "'");
+            assertSame(unrelated, IncomingService.writeConflict(RECEIPT, unrelated));
+        }
+        var unknown = new DuplicateKeyException(null);
+        assertSame(unknown, IncomingService.writeConflict(RECEIPT, unknown));
     }
 
     /** 先占再实发 -> 退货放量 -> 再次占用阻止退货冲销。 */
