@@ -83,6 +83,11 @@ public class ProductApplicationVO implements UserService.AuditRow, PageDesignSer
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生成款号", editable = false, order = 10)
     private Long itemId;
 
+    /** 已通过报价可见范围核对的单号，不返回内部关联键。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "送审报价单号", editable = false, order = 11)
+    private String quoteNumber;
+
     /** 创建人。 */
     @Schema(description = "创建人")
     @SerializeAsString

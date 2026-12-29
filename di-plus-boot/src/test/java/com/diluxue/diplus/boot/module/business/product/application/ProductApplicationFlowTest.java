@@ -18,6 +18,13 @@ import jakarta.validation.Validation;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.test.util.ReflectionTestUtils;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductMaterialVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemMaterialEntity;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductMaterialService;
+import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleUpdateDTO;
+import java.math.BigDecimal;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -43,7 +50,7 @@ class ProductApplicationFlowTest {
             // 目标沿用原有字段资源。
             assertTrue(fields.definition("productItem",key).editable());
         }
-        for (String key: List.of("number","generatedFlag","withdrawnFlag","itemId")) {
+        for (String key: List.of("number","generatedFlag","withdrawnFlag","itemId","quoteNumber")) {
             // 受控动作与系统结果不能由表单赋值。
             assertFalse(fields.definition("productApplication",key).editable());
             assertNull(fields.definition("productApplicationCreate",key));
@@ -79,6 +86,51 @@ class ProductApplicationFlowTest {
         assertArrayEquals(new Class<?>[]{Exception.class},batch.getAnnotation(Transactional.class).rollbackFor());
         var single=ProductApplicationServiceImpl.class.getMethod("generateOne", ProductBatchDTO.Row.class,Long.class);
         assertEquals(1079,single.getAnnotation(DataChangeAudit.class).businessType());
+        // 申请关联只能在款号送审事务内变更，禁止独立提交。
+        var quote=ProductApplicationServiceImpl.class.getMethod("linkQuotation", Long.class,Long.class,Long.class,boolean.class);
+        assertEquals(1079,quote.getAnnotation(DataChangeAudit.class).businessType());
+        assertEquals(Propagation.MANDATORY,
+                quote.getAnnotation(Transactional.class).propagation());
+    }
+
+    /** 执行流程：原价、单耗与损耗无损复制 -> 变更来源类型、单位或单价应分别阻断错误报价。 */
+    @Test
+    void quotationDoesNotGuessPriceUnitsOrBorrowFabricPermissions() {
+        // 只开放面料字段，辅料使用另一资源。
+        var fields=Mockito.mock(FieldAccess.class);
+        Mockito.when(fields.canView(Mockito.eq("materialItem"),Mockito.anyString())).thenReturn(true);
+        var materials=Mockito.mock(ProductMaterialService.class,Mockito.CALLS_REAL_METHODS);
+        ReflectionTestUtils.setField(materials,"fields",fields);
+        // 来源含高精度数值，目标不允许把预计件数当作单耗。
+        var snapshot=new ProductMaterialVO.Snapshot();
+        snapshot.setAccessory(false);
+        snapshot.setPurchaseUnit("米");
+        snapshot.setProcessUnit("米");
+        snapshot.setPurchasePrice("10.0031");
+        var row=new ProductItemMaterialEntity();
+        row.setMaterialId(9007199254740995L);
+        row.setSnapshot(snapshot);
+        row.setQuantity(new BigDecimal("1.00000001"));
+        row.setSpecName("宽幅");
+        row.setLossRate(new BigDecimal("1.06"));
+        // 草稿不携带来源行主键，价格和数量由统一报价计价逻辑处理。
+        SampleUpdateDTO.Item line=ReflectionTestUtils.invokeMethod(materials,"quoteLine",row);
+        assertNotNull(line);
+        assertNull(line.getId());
+        assertEquals("9007199254740995",line.getValues().get("materialId"));
+        assertEquals("10.0031",line.getValues().get("price"));
+        assertEquals("1.00000001",line.getValues().get("quantity"));
+        assertEquals("1.06",line.getValues().get("lossRate"));
+        assertEquals("宽幅",line.getValues().get("spec"));
+        // 撤去一项前置条件都不能只跳过该行或默认零价。
+        snapshot.setAccessory(true);
+        assertThrows(BusinessException.class,() -> ReflectionTestUtils.invokeMethod(materials,"quoteLine",row));
+        snapshot.setAccessory(false);
+        snapshot.setProcessUnit("码");
+        assertThrows(BusinessException.class,() -> ReflectionTestUtils.invokeMethod(materials,"quoteLine",row));
+        snapshot.setProcessUnit("米");
+        snapshot.setPurchasePrice(null);
+        assertThrows(BusinessException.class,() -> ReflectionTestUtils.invokeMethod(materials,"quoteLine",row));
     }
 
     /** 执行流程：以相同申请构造两次转款 -> 断言未发号即被业务校验拒绝。 */

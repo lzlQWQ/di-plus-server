@@ -42,9 +42,12 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductIt
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBatchDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductMaterialService;
+import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import java.util.Comparator;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -72,6 +75,8 @@ public class ProductApplicationServiceImpl extends ServiceImpl<ProductApplicatio
     private final UserService users;
     private final PageDesignService design;
     private final ObjectProvider<ProductApplicationService> audited;
+    private final ProductMaterialService materials;
+    private final SampleService samples;
 
     /** 执行流程：检查业务约束 -> 失败只记录固定原因并回滚。 */
     private static void check(boolean ok, String reason) {
@@ -137,6 +142,23 @@ public class ProductApplicationServiceImpl extends ServiceImpl<ProductApplicatio
             // 办理状态无需暴露目标款号标识。
             row.setGeneratedFlag(row.getItemId()!=null);
             if (row.getItemId()!=null && !visible.contains(row.getItemId())) row.setItemId(null);
+        }
+        // 申请和款号均可见后，仍须按报价自己的范围批量裁剪单号。
+        if (fields.canView(KEY,"quoteNumber")) {
+            // 仅为可跳转的款号收集关联，禁止从不可见款号定位报价。
+            var links=rows.stream().filter(row -> row.getQuoteId()!=null && row.getItemId()!=null)
+                    .collect(Collectors.toMap(ProductApplicationEntity::getItemId, ProductApplicationEntity::getQuoteId));
+            // 取交集后一次读取，防止按行查询其他模块。
+            links.keySet().retainAll(visible);
+            if (!links.isEmpty()) {
+                // 报价未授权时不返回单号或内部主键。
+                var quoteNumbers=samples.applicationQuoteNumbers(Set.copyOf(links.values()));
+                for (var row:result) {
+                    // 无授权或已解除的关联均保持为空。
+                    Long quoteId=links.get(row.getItemId());
+                    if (quoteId!=null) row.setQuoteNumber(quoteNumbers.get(quoteId));
+                }
+            }
         }
         // 原单是动态字段唯一可读入口，使用已通过范围核验的主键一次回填。
         design.fill(KEY,result);
@@ -300,5 +322,46 @@ public class ProductApplicationServiceImpl extends ServiceImpl<ProductApplicatio
         patch.setItemId(Long.valueOf(id));
         persist(row,patch,false);
         return id;
+    }
+
+    /** 执行流程：核实申请与款号归属 -> 送审按用料创建报价或撤回核对作废 -> 按原版本和关联状态回写，失败整批回滚。 */
+    @Override
+    @Transactional(rollbackFor=Exception.class, propagation=Propagation.MANDATORY)
+    @DataChangeAudit(businessType=DataChangeLogBusinessTypeEnum.PRODUCT_APPLICATION_VALUE,
+            action=DataChangeLogActionEnum.UPDATE,targetDataId="#args[0]",operation="维护申请款送审报价关联")
+    public void linkQuotation(Long id, Long itemId, Long customerId, boolean submit) {
+        // 从款号进入也要具备申请操作权和完整来源链的应用授权。
+        StpAdminUtil.checkPermission("product:application:query");
+        StpAdminUtil.checkPermission("product:application:quote");
+        RequestUtil.requireOpenRoute("GET /openapi/product/application/{id}");
+        RequestUtil.requireOpenRoute("GET /openapi/product/item/{id}");
+        // 不能借用本人关联的只读范围变更申请。
+        readable("itemId", "generatedFlag", "withdrawnFlag", "quoteNumber");
+        var current=scopes.query(super.lambdaQuery().eq(ProductApplicationEntity::getId,id)
+                .eq(ProductApplicationEntity::getItemId,itemId).eq(ProductApplicationEntity::getWithdrawnFlag,false),
+                RANGE,ProductApplicationEntity::getDepartmentId).one();
+        // 引用校验不对外区分越权与申请已失效。
+        check(current!=null && (current.getQuoteId()==null)==submit,"请核对款号申请范围和当前报价关联");
+        // 只有本次关联、版本、款号及办理状态都未变时才允许写入。
+        var condition=Wrappers.lambdaUpdate(ProductApplicationEntity.class).eq(ProductApplicationEntity::getId,id)
+                .eq(ProductApplicationEntity::getItemId,itemId).eq(ProductApplicationEntity::getWithdrawnFlag,false);
+        // 版本由插件推进，避免新报价与旧关联同时生效。
+        var patch=new ProductApplicationEntity();
+        patch.setVersion(current.getVersion());
+        if (submit) {
+            // 原报价服务完成目标权限、公司必填、金额及业务审计检查。
+            RequestUtil.requireOpenRoute("POST /openapi/sample/quote");
+            condition.isNull(ProductApplicationEntity::getQuoteId);
+            patch.setQuoteId(materials.createApplicationQuote(itemId,customerId));
+        } else {
+            // 不隐式作废报价，持锁确认历史报价已作废后才解除。
+            RequestUtil.requireOpenRoute("GET /openapi/sample/quote/{id}");
+            samples.requireVoidedApplicationQuote(current.getQuoteId(),itemId,customerId);
+            condition.eq(ProductApplicationEntity::getQuoteId,current.getQuoteId()).set(ProductApplicationEntity::getQuoteId,null);
+        }
+        // 会话或记录在制单期间发生变化，回滚报价及原款号状态。
+        RequestUtil.verifyCurrentSession();
+        check(super.update(patch,scopes.update(condition,RANGE,ProductApplicationEntity::getDepartmentId)),
+                "申请或关联报价已变化，请刷新");
     }
 }

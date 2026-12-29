@@ -53,6 +53,10 @@ public class ProductApplicationEntity extends BaseEntity {
     @SerializeAsString
     private Long itemId;
 
+    /** 送审时生成的报价，仅在报价作废且撤回送审时解除。 */
+    @SerializeAsString
+    private Long quoteId;
+
     /** 乐观锁版本号。 */
     @Version
     private Integer version;

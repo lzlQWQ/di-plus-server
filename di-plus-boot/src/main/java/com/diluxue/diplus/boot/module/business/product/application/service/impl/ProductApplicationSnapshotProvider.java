@@ -35,10 +35,10 @@ public class ProductApplicationSnapshotProvider implements DataChangeLogSnapshot
         // 从数据库重读，不采信客户端提交的目标状态。
         var query = Wrappers.lambdaQuery(ProductApplicationEntity.class).eq(ProductApplicationEntity::getId,id)
                 .select(ProductApplicationEntity::getVersion, ProductApplicationEntity::getItemId,
-                        ProductApplicationEntity::getWithdrawnFlag);
+                        ProductApplicationEntity::getQuoteId, ProductApplicationEntity::getWithdrawnFlag);
         // 应用独立申请范围。
         var row = dao.selectOne(scopes.query(query,DataScopeTypeEnum.PRODUCT_APPLICATION,ProductApplicationEntity::getDepartmentId));
         return row == null ? null : Map.of("revision", row.getVersion(), "withdrawnFlag", row.getWithdrawnFlag(),
-                "generatedFlag", row.getItemId() != null);
+                "generatedFlag", row.getItemId() != null, "linkedQuote", row.getQuoteId() != null);
     }
 }

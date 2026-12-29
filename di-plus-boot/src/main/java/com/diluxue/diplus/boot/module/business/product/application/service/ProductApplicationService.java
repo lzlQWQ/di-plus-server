@@ -68,4 +68,13 @@ public interface ProductApplicationService {
      * @return 事务内转款结果
      */
     String generateOne(ProductBatchDTO.Row input,Long categoryId);
+
+    /**
+     * 在款号送审或撤回事务内维护唯一报价关联，缺权、状态冲突或计价失败时抛业务异常。
+     * @param id 原申请主键
+     * @param itemId 已锁定并完成状态更新的款号
+     * @param customerId 本次核对通过的关联客户
+     * @param submit 送审时新建草稿，撤回时仅解除已作废报价
+     */
+    void linkQuotation(Long id, Long itemId, Long customerId, boolean submit);
 }
