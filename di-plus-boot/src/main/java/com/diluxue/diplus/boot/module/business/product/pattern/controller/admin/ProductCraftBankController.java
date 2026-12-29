@@ -142,4 +142,24 @@ public class ProductCraftBankController {
     public ResponseDTO<String> executeUnapprove(@Valid @RequestBody ProductPatternDTO.Action input) {
         return ResponseDTO.ok(service.unapproveCraftBank(input).toString());
     }
+
+    /** 校验动作行及原版号 -> 审核该节点全部动作 -> 返回原单主键。 */
+    @PutMapping("/approveNode")
+    @RepeatSubmit
+    @Operation(summary = "审核工艺库节点组")
+    @SaCheckPermission(value = {"product:craftBank:query", "product:craftBank:approveNode"}, type = "admin")
+    public ResponseDTO<String> executeApproveNode(@Valid @RequestBody ProductPatternDTO.NodeAction input) {
+        // 节点组由服务端按原单行定位，不接受客户端替换组内明细。
+        return ResponseDTO.ok(service.approveCraftBankNode(input).toString());
+    }
+
+    /** 校验动作行及原版号 -> 撤审该节点全部动作 -> 返回原单主键。 */
+    @PutMapping("/unapproveNode")
+    @RepeatSubmit
+    @Operation(summary = "撤审工艺库节点组")
+    @SaCheckPermission(value = {"product:craftBank:query", "product:craftBank:unapproveNode"}, type = "admin")
+    public ResponseDTO<String> executeUnapproveNode(@Valid @RequestBody ProductPatternDTO.NodeAction input) {
+        // 节点组由服务端按原单行定位，不接受客户端替换组内明细。
+        return ResponseDTO.ok(service.unapproveCraftBankNode(input).toString());
+    }
 }

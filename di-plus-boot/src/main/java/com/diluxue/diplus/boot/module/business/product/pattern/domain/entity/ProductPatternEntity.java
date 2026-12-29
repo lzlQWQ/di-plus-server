@@ -109,6 +109,8 @@ public class ProductPatternEntity extends BaseEntity {
         private String sequence;
         /** 工艺节点。 */
         private String node;
+        /** 同单同名工艺节点一起审核。历史未记录审核标记时为未审。 */
+        private Boolean nodeApproved;
         /** 工序说明。 */
         private String operation;
         /** 动作。 */

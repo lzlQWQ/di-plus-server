@@ -65,6 +65,10 @@ public class ProductItemTechLineEntity extends BaseEntity {
     /** 标准包装配发件数，空值表示尚未指定，零表示不配发。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private BigDecimal issueQty;
+    /** 标准包装子行对应的本套装组成主键，主包装为空。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    @SerializeAsString
+    private Long packPartId;
     /** 洗涤图示名称。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String washSymbol;

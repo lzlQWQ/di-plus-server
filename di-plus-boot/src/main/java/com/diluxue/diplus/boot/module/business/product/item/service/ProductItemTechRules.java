@@ -20,7 +20,7 @@ final class ProductItemTechRules {
         CONSUMPTION("Consumption", "schemeName", "materialLineId", "styleColor", "styleSize", "colorNumber", "specName", "quantity", "lossRate", "price", "remark"),
         PACK("Pack", "name", "picture", "remark"),
         /** 本款按包装分类与款色配置配发数量。 */
-        STANDARD("Standard", "schemeName", "name", "styleColor", "issueQty", "price", "remark"),
+        STANDARD("Standard", "schemeName", "name", "styleColor", "packPartId", "issueQty", "price", "remark"),
         /** 报关品名及税号按目的地和款色维护。 */
         CUSTOMS("Customs", "country", "code", "name", "englishName", "customsUnit", "styleColor", "tagRate", "formula", "remark"),
         /** 纸样按款独立审核，附原始文件和预览图。 */
@@ -112,6 +112,8 @@ final class ProductItemTechRules {
         // 同款中的新增分组使用同一行补丁模型，合并旧值后才检查必填与单位。
         if (group == Group.STANDARD) {
             check(entity.getSchemeName() != null && entity.getStyleColor() != null, "请选择标准包装分类和本款颜色");
+            // 跨组成重挂会转移已记录的配发数、价格和动态列，须移除后重新建立。
+            check(old == null || Objects.equals(old.getPackPartId(), entity.getPackPartId()), "已保存的包装不能更换子款，请移除后重新添加");
         } else if (group == Group.CUSTOMS) {
             check(entity.getCountry() != null && entity.getCode() != null && entity.getCustomsUnit() != null,
                     "请填写报关国家地区、税号和报关单位");
@@ -200,17 +202,25 @@ final class ProductItemTechRules {
     static void checkTechnicalKeys(Group group, List<ProductItemTechLineEntity> rows) {
         // 洗涤图示有顺序且允许同唛多行，只对具有唯一业务身份的分组去重。
         if (group != Group.STANDARD && group != Group.CUSTOMS && group != Group.PAPER && group != Group.PATTERN) return;
-        // 包装分类与颜色唯一，报关按国别、税号及颜色唯一，纸样和图样各自按编号唯一。
-        var seen = new HashSet<List<String>>();
+        // 主包装按分类和款色唯一，每个主包装下同一子款最多出现一次。
+        var seen = new HashSet<List<?>>();
         for (var row : rows) {
             // 不拼接字符串，避免名称里含分隔符时误判冲突。
             var key = switch (group) {
-                case STANDARD -> List.of(row.getSchemeName(), row.getStyleColor());
+                case STANDARD -> Arrays.asList(row.getSchemeName(), row.getStyleColor(), row.getPackPartId());
                 case CUSTOMS -> Arrays.asList(row.getCountry(), row.getCode(), row.getStyleColor());
                 default -> List.of(row.getCode());
             };
             // 不在错误中回显隐藏字段。
             check(seen.add(key), "本组存在重复的分类款色、报关组合或图档编号");
+        }
+        // 在全组建立索引后复核子行，允许先录子行再补主行，但不允许删主留子。
+        if (group == Group.STANDARD) {
+            for (var row : rows) {
+                // 空组成键只能对应主行，子行不能重复嵌套。
+                check(row.getPackPartId() == null || seen.contains(Arrays.asList(row.getSchemeName(), row.getStyleColor(), null)),
+                        "子包装须保留相同包装分类和款色的主包装");
+            }
         }
     }
 

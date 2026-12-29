@@ -18,6 +18,9 @@ import org.springframework.stereotype.Component;
 public final class ProductItemPolicies implements AutomationService.Policies {
     private static final String STYLE = "款号档案";
     private static final String BOM = "款号用料";
+    /** 仅对独立款号申请生成的款号生效，历史送审不补单。 */
+    public static final Key<Boolean> QUOTATION = Key.flag("applicationQuoteOnSubmit", STYLE, "申请款送审自动生成报价草稿",
+            "按送审客户、款号单耗和采购价快照生成草稿。多组款色尺码、单位不一致或缺价时整批退回。撤回送审前须先作废关联报价");
     static final Key<Boolean> LEAF = Key.flag("baItemCategoryControl", STYLE, "限选末级分类", "新建、恢复或变更分类时须选择无下级的分类");
     static final Key<Boolean> CUSTOMER = Key.flag("customerItemRepetition", STYLE, "客户款号不可重复", "同一公司内所有在用客户关系的非空客户款号不得重复");
     static final Key<Boolean> DESIGN = Key.flag("designNoNotRepetition", STYLE, "设计款号不可重复", "同一公司内去除空白后校验非空设计款号");
@@ -52,6 +55,6 @@ public final class ProductItemPolicies implements AutomationService.Policies {
     @Override
     public List<Key<?>> keys() {
         return List.of(LEAF, CUSTOMER, DESIGN, NAME, PARTS.get(0), WIDTHS.get(0), PARTS.get(1), WIDTHS.get(1),
-                PARTS.get(2), WIDTHS.get(2), SERIAL, FROZEN, FABRIC, ACCESSORY, SIZES, CONFIRM);
+                PARTS.get(2), WIDTHS.get(2), SERIAL, FROZEN, FABRIC, ACCESSORY, SIZES, CONFIRM, QUOTATION);
     }
 }

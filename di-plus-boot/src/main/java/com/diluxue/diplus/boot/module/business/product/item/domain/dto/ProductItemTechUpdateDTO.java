@@ -104,6 +104,9 @@ public class ProductItemTechUpdateDTO {
         @JsonSerialize(using = DecimalText.class)
         @PositiveOrZero @Digits(integer = 10, fraction = 0) @DecimalMax("4294967295")
         private BigDecimal issueQty;
+        /** 所属套装组成行主键，标准包装主行不传。 */
+        @Positive @SerializeAsString
+        private Long packPartId;
         /** 洗涤图示名称。 */
         @Size(max = 120)
         private String washSymbol;

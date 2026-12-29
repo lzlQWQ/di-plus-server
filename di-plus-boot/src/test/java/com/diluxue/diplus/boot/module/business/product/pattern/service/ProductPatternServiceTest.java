@@ -112,6 +112,68 @@ class ProductPatternServiceTest {
         return line;
     }
 
+    /** 同名非连续动作一起审核 -> 保留独立节点 -> 拦截漏审、重复、跨单行和已审修改。 */
+    @Test
+    void nodeReviewUsesOnlyStoredMembers() {
+        // 两个裁剪动作中间穿插一个车缝动作。
+        var doc = new ProductPatternEntity();
+        doc.setApproved(false);
+        doc.setIeApproved(false);
+        doc.setActions(List.of(step("SECOND"), step("MINUTE"), step("HOUR")));
+        doc.getActions().get(0).setId(1L);
+        doc.getActions().get(1).setId(2L);
+        doc.getActions().get(1).setNode("车缝");
+        doc.getActions().get(2).setId(3L);
+        // 历史未审数据兼容原流程，强制审组策略下不能越过审批。
+        ProductPatternService.verifyNodeCompletion(doc.getActions(), false);
+        assertThrows(BusinessException.class, () -> ProductPatternService.verifyNodeCompletion(doc.getActions(), true));
+        assertThrows(BusinessException.class, () -> ProductPatternService.changeNode(doc, 9L, true));
+        // 审核裁剪组，原单保持不变。
+        var changed = ProductPatternService.changeNode(doc, 1L, true);
+        assertNull(doc.getActions().getFirst().getNodeApproved());
+        assertTrue(changed.getFirst().getNodeApproved());
+        assertTrue(changed.getLast().getNodeApproved());
+        assertNull(changed.get(1).getNodeApproved());
+        doc.setActions(changed);
+        // 部分审核后即使没有强制策略也不可越级整审，未审组可改，已审组禁止删行或追加。
+        assertThrows(BusinessException.class, () -> ProductPatternService.verifyNodeCompletion(changed, false));
+        assertThrows(BusinessException.class, () -> ProductPatternService.changeNode(doc, 3L, true));
+        ProductPatternService.verifyFrozenNodes(changed, List.of(changed.getFirst(), changed.getLast()));
+        assertThrows(BusinessException.class, () -> ProductPatternService.verifyFrozenNodes(changed, changed.subList(0, 2)));
+        assertThrows(BusinessException.class, () -> ProductPatternService.verifyFrozenNodes(changed,
+                List.of(changed.getFirst(), changed.getLast(), step("HOUR"))));
+        // 审完第二组后可整审；工时一旦审核，不允许直接撤销节点。
+        doc.setActions(ProductPatternService.changeNode(doc, 2L, true));
+        ProductPatternService.verifyNodeCompletion(doc.getActions(), true);
+        doc.setIeApproved(true);
+        assertThrows(BusinessException.class, () -> ProductPatternService.changeNode(doc, 1L, false));
+        doc.setIeApproved(false);
+        assertFalse(ProductPatternService.changeNode(doc, 3L, false).getFirst().getNodeApproved());
+    }
+
+    /** 先锁定已审组 -> 修改公司工时精度 -> 按同款双审版单的既有节点价格取价。 */
+    @Test
+    void wageUsesReviewedPriceOnly() {
+        // 两行动作共享同一个计件节点。
+        var doc = new ProductPatternEntity();
+        doc.setItemId(9L);
+        doc.setApproved(false);
+        doc.setIeApproved(false);
+        doc.setActions(List.of(step("SECOND"), step("MINUTE")));
+        doc.getActions().getFirst().setId(1L);
+        doc.getActions().getLast().setId(2L);
+        ProductPatternService.calculate(doc, 2, false);
+        // 已审动作不能按新精度回刷。
+        doc.setActions(ProductPatternService.changeNode(doc, 1L, true));
+        ProductPatternService.calculate(doc, 0, false);
+        assertEquals(new BigDecimal("15.04"), doc.getTotalSeconds());
+        doc.setApproved(true);
+        assertThrows(BusinessException.class, () -> ProductPatternService.nodePrices(doc, 9L));
+        doc.setIeApproved(true);
+        assertThrows(BusinessException.class, () -> ProductPatternService.nodePrices(doc, 8L));
+        assertEquals(doc.getTotalPrice(), ProductPatternService.nodePrices(doc, 9L).get("裁剪"));
+    }
+
     /** 动作先舍入 -> 分别按秒、分钟、小时计算并相加。 */
     @Test
     void totals() {

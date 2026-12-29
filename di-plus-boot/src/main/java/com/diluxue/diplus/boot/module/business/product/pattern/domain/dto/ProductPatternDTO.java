@@ -280,6 +280,10 @@ public class ProductPatternDTO {
     /** 独立操作不能夹带业务字段。 */
     public record Action(@NotNull @Positive @SerializeAsString Long id, @NotNull @PositiveOrZero Integer version) {}
 
+    /** 由锁定单据内的稳定动作行定位整组，调用方不传审核状态、节点名或工价。 */
+    public record NodeAction(@NotNull @Positive @SerializeAsString Long id, @NotNull @PositiveOrZero Integer version,
+                             @NotNull @Positive @SerializeAsString Long lineId) {}
+
     /** 引用已审工艺时同时检查两个版本。 */
     public record Apply(@NotNull @Positive @SerializeAsString Long id, @NotNull @PositiveOrZero Integer version,
                         @NotNull @Positive @SerializeAsString Long bankId, @NotNull @PositiveOrZero Integer bankVersion) {}

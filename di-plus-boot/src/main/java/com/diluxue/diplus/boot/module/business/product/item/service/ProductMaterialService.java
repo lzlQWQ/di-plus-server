@@ -19,6 +19,8 @@ import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemMaterialDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechLineDao;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
+import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
+import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductMaterialDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductSampleMaterialDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemMaterialEntity;
@@ -33,6 +35,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 
 /** 款号与面辅料之间的复制边界。来源版本只用于识别差异，打开款号不查实时面料。 */
 @Service
@@ -79,6 +82,84 @@ public class ProductMaterialService {
             visible.addAll(styles.materialSources(ids, archive.accessory(), scope, lock, active));
         }
         return visible;
+    }
+
+    /**
+     * 执行流程：送审持有款号和客户锁 -> 按当前权限锁定有效面辅料 -> 使用原款用料快照生成独立报价草稿。
+     * @param itemId 申请已生成且通过送审校验的款号
+     * @param customerId 已核对关联与启用状态的送审客户
+     * @return 新建报价主键；多个款色或尺码、价格或单位不明确时中止本批送审
+     */
+    @Transactional(rollbackFor=Exception.class, propagation=Propagation.MANDATORY)
+    public Long createApplicationQuote(Long itemId, Long customerId) {
+        // 禁止把没有报价新增资格的送审操作提升为制单操作。
+        require(allowed("sample:quote:query") && allowed("sample:quote:add") && fields.canView("sampleQuote","number")
+                && fields.canView("productItem","materials"),"请核对报价查询、新增、单号和款号用料权限");
+        // 目标报价一次最多接收 500 条用料，禁止对部分可见的用料生成不完整的成本。
+        var usage=rows(itemId);
+        require(!usage.isEmpty() && usage.size()<=500,"自动报价需要 1 至 500 行款号用料");
+        // 先锁定当前仍有效且可操作的物料，不改变款号留存的历史价格。
+        var permitted=sourcesInScope(usage,true,true);
+        require(usage.stream().allMatch(row -> permitted.contains(row.getMaterialId())),"请核对全部用料的有效状态与可操作范围");
+        // 只带入本次送审确认的客户和款号，不修改原用料或自动审核。
+        var draft=new SampleUpdateDTO();
+        draft.put("styleId",itemId.toString());
+        draft.put("customerId",customerId.toString());
+        draft.put("date",DateUtil.today().toString());
+        // 通用行与唯一指定的色码可以合并，多组专用用料不能累加成一件的成本。
+        var colors=usage.stream().map(ProductItemMaterialEntity::getStyleColor).filter(Objects::nonNull).distinct().toList();
+        var sizes=usage.stream().map(ProductItemMaterialEntity::getStyleSize).filter(Objects::nonNull).distinct().toList();
+        require(colors.size()<=1 && sizes.size()<=1,"多款色或多尺码用料请在报价单中按色码分别报价");
+        // 报价使用名称，款号用料使用编码，需按已锁定的本款映射。
+        var scope=resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
+        if (!colors.isEmpty()) {
+            // 先验证款色可见，再核实编码指向当前启用的款色。
+            require(fields.canView("productItem","colors"),"缺少款色查看权限");
+            var color=styles.readColors(itemId,false,scope).stream()
+                    .filter(row -> colors.contains(row.getCode()) && Boolean.FALSE.equals(row.getDisabledFlag()))
+                    .findFirst().orElse(null);
+            require(color!=null,"请核对用料对应的款色");
+            draft.put("color",color.getName());
+        }
+        if (!sizes.isEmpty()) {
+            // 尺码同样受款号明细的查看范围限制。
+            require(fields.canView("productItem","sizes"),"缺少款码查看权限");
+            var size=styles.readSizes(itemId,false,scope).stream()
+                    .filter(row -> sizes.contains(row.getCode()) && Boolean.FALSE.equals(row.getDisabledFlag()))
+                    .findFirst().orElse(null);
+            require(size!=null,"请核对用料对应的尺码");
+            draft.put("size",size.getName());
+        }
+        // 来源档案接口按面料和辅料分别复核，每种仅需一次应用授权检查。
+        usage.stream().map(row -> MaterialArchive.of(row.getSnapshot().getAccessory())).distinct()
+                .forEach(type -> RequestUtil.requireOpenRoute(type.accessory()
+                        ? "GET /openapi/material/accessory/{id}" : "GET /openapi/material/item/{id}"));
+        // 逐行复制相同的计价口径，新增明细及动态必填由报价保存事务重新校验。
+        draft.setLines(usage.stream().map(this::quoteLine).toList());
+        return Long.valueOf(samples.save(SampleKind.quote,draft,true));
+    }
+
+    /** 执行流程：按来源类别核实价格与单位查看权 -> 拒绝推测换算 -> 将原始单耗、损耗和价格交由报价统一计价。 */
+    private SampleUpdateDTO.Item quoteLine(ProductItemMaterialEntity row) {
+        // 快照的档案类别决定字段授权，不能跨面辅料读取原价。
+        var snapshot=row.getSnapshot();
+        var resource=MaterialArchive.of(snapshot.getAccessory()).resource;
+        require(fields.canView(resource,"purchasePrice") && fields.canView(resource,"purchaseUnitId")
+                && fields.canView(resource,"processUnitId") && (row.getSpecName()==null || fields.canView(resource,"specifications")),
+                "请核对用料采购价、单位与规格查看权限");
+        // 快照只保存单位文本，无可靠换算关系时不能把不同单位的数量和价格相乘。
+        require(snapshot.getPurchaseUnit()!=null && !snapshot.getPurchaseUnit().isBlank()
+                && snapshot.getPurchaseUnit().equals(snapshot.getProcessUnit()),"采购与工艺单位不一致或缺失，请在报价单中核实换算后报价");
+        require(row.getQuantity()!=null && snapshot.getPurchasePrice()!=null && !snapshot.getPurchasePrice().isBlank(),
+                "请补齐用料单耗和采购价快照后再送审");
+        // 仅写入报价本身可编辑的列，不复制业务行主键、审批人或公司自定义字段。
+        var line=new SampleUpdateDTO.Item();
+        line.put("materialId",row.getMaterialId().toString());
+        line.put("quantity",row.getQuantity().toPlainString());
+        line.put("price",snapshot.getPurchasePrice());
+        if (row.getSpecName()!=null) line.put("spec",row.getSpecName());
+        if (row.getLossRate()!=null) line.put("lossRate",row.getLossRate().toPlainString());
+        return line;
     }
 
     /** 已验证款号归属，快照只按原始字段授权裁剪。 */
@@ -351,9 +432,38 @@ public class ProductMaterialService {
 
     /** 整组保存只替换款号自有列。新增用料收集主键，待本次款色、款码保存后再分码。 */
     public boolean save(Long itemId, List<ProductMaterialDTO> input, List<ProductItemMaterialEntity> defaults) {
+        // 独立档案和套装主档维持原本的自动分码规则。
+        return saveRows(itemId, input, defaults, false);
+    }
+
+    /**
+     * 内建子款单独保存每件用量，款色与款码取本子款。
+     * 执行流程：复用整组保存 -> 仅手工限定色码，不创建独立技术页的自动分码行。
+     *
+     * @param itemId 已核验所属套装的内建子款
+     * @param input 子款自有用料
+     * @return 用料或其动态列是否实际变化
+     */
+    public boolean saveChild(Long itemId, List<ProductMaterialDTO> input) {
+        // 不从整套报价推算每件单耗，也不创建无法在子款维护的整套分码资料。
+        return saveRows(itemId, input, List.of(), true);
+    }
+
+    /**
+     * 执行流程：校验权限和开关 -> 对照原行和物料快照 -> 按差异保存 -> 核对动态值及生产占用。
+     * @param itemId 归属款号
+     * @param input 当前完整用料行
+     * @param defaults 需生成分码的新增行
+     * @param child 内建子款不引用独立报价与技术单
+     * @return 是否有实际变更
+     */
+    private boolean saveRows(Long itemId, List<ProductMaterialDTO> input, List<ProductItemMaterialEntity> defaults, boolean child) {
+        // 独立入口和套装入口同样要求用料修改权。
         fields.requireEdit("productItem", "materials");
+        // 新增行可参与自动确认，现存行只保留原确认状态。
         boolean adding = input.stream().anyMatch(v -> v.getId() == null);
-        boolean generate = adding && policy.defaultSizes();
+        // 用量为子款每件实际单耗，自动分码仍由独立档案维护。
+        boolean generate = adding && !child && policy.defaultSizes();
         boolean autoConfirm = adding && policy.confirmNewMaterials();
         if (autoConfirm) requireConfirmation(true);
         var missing = new HashSet<Long>();

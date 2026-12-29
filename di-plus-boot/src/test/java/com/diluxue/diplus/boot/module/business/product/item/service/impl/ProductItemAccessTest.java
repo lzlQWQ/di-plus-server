@@ -23,6 +23,7 @@ import com.diluxue.diplus.boot.module.business.product.application.dao.ProductAp
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemCustomerDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductMaterialActionDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemActionDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemCustomerUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemQueryDTO;
@@ -58,6 +59,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -127,6 +129,81 @@ class ProductItemAccessTest {
     @AfterEach
     void clearContext() {
         RequestUtil.remove();
+    }
+
+    /** 执行流程：指定两列 -> 核对最小补丁 -> 再次复制不改版本，历史请求只传设计说明。 */
+    @Test
+    void peerCopyOnlyTouchesTheSelectedTextAndNeverCopiesPrices() {
+        // 授予两个可选文字列及历史默认列。
+        when(fields.canView(eq("productItem"), any())).thenReturn(true);
+        // 来源还带有敏感价格，不能随文字复制。
+        var source = new ProductItemEntity();
+        source.setDesignDescription("直筒");
+        source.setWashing("手洗");
+        source.setNameEn("Trousers");
+        source.setCostPrice(BigDecimal.TEN);
+        // 只选择英文名与洗涤说明，目标的设计说明不提交。
+        var patch = new ProductItemEntity();
+        var selected = List.of("nameEn", "washing");
+        assertEquals(Boolean.TRUE, ReflectionTestUtils.invokeMethod(service, "copyPeerFields", source, item, selected, patch));
+        assertEquals("Trousers", patch.getNameEn());
+        assertEquals("手洗", patch.getWashing());
+        assertNull(patch.getDesignDescription());
+        assertNull(patch.getCostPrice());
+        // 写权检查必须逐列执行。
+        verify(fields).requireEdit("productItem", "nameEn");
+        verify(fields).requireEdit("productItem", "washing");
+        // 相同值不触发写入，缺少字段列表时仍只同步设计说明。
+        var next = new ProductItemEntity();
+        assertEquals(Boolean.FALSE, ReflectionTestUtils.invokeMethod(service, "copyPeerFields", source, patch, selected, next));
+        assertEquals(Boolean.TRUE, ReflectionTestUtils.invokeMethod(service, "copyPeerFields", source, item, null, next));
+        assertEquals("直筒", next.getDesignDescription());
+        assertNull(next.getWashing());
+    }
+
+    /** 执行流程：逐项传入不受支持、重复、隐藏或来源未填的列 -> 不触发任何数据库操作。 */
+    @Test
+    void peerCopyRejectsHiddenUnknownEmptyAndRepeatedFields() {
+        // 即使有定价查看权，批量同步也没有定价语义。
+        when(fields.canView("productItem", "costPrice")).thenReturn(true);
+        when(fields.canView("productItem", "theme")).thenReturn(true);
+        // 只有洗涤说明有值，但没有查看权限。
+        var source = new ProductItemEntity();
+        source.setWashing("不可见");
+        for (var selection : List.of(List.of("costPrice"), List.of("theme", "theme"), List.of("washing"), List.of("theme"))) {
+            // 逐项断言不能绕过白名单和可见字段限制。
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(
+                    service, "copyPeerFields", source, item, selection, new ProductItemEntity()));
+        }
+        verifyNoInteractions(dao);
+    }
+
+    /** 执行流程：越过父档后拒绝 -> 有效归属允许进入 -> 父档已审时禁止操作。 */
+    @Test
+    void childMaterialRequiresItsVisibleUnlockedOwner() {
+        // 准备有效子款与启用的套装主档。
+        var child = new ProductItemEntity();
+        child.setId(12L);
+        child.setVersion(3);
+        child.setOwnerSetId(item.getId());
+        child.setSetFlag(false);
+        child.setDisabledFlag(false);
+        item.setDisabledFlag(false);
+        when(fields.canView("productItem", "parts")).thenReturn(true);
+        when(dao.lockItems(Set.of(12L), scope)).thenReturn(List.of(child));
+        when(dao.lockItems(Set.of(7L, 12L), scope)).thenReturn(List.of(item, child));
+        when(dao.readParts(7L, false, scope)).thenReturn(List.of(part));
+        // 仅传子款和版本不能取得用料修改目标。
+        var request = new ProductMaterialActionDTO();
+        request.setId(12L);
+        request.setVersion(3);
+        assertThrows(BusinessException.class, () -> service.confirmMaterial(request));
+        // 有效父子关系必须使用子款自己的版本。
+        request.setOwnerSetId(7L);
+        assertEquals(child, ReflectionTestUtils.invokeMethod(service, "lockMaterialTarget", request));
+        // 锁定主档后禁止借用料行独立动作覆盖资料。
+        item.setApprovedFlag(true);
+        assertThrows(BusinessException.class, () -> service.reviewMaterial(request, true));
     }
 
     @Test

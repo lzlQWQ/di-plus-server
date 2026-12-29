@@ -28,10 +28,12 @@ import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechV
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemTechUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemTechLineEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSetPartEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemTechVersionEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemTechFields;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductMaterialVO;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import java.math.BigDecimal;
 import java.util.List;
@@ -45,8 +47,9 @@ class ProductItemTechServiceTest {
     private final ProductItemDao items = mock(ProductItemDao.class);
     private final ProductItemTechLineDao lines = mock(ProductItemTechLineDao.class);
     private final ProductItemTechVersionDao versions = mock(ProductItemTechVersionDao.class);
+    private final DataScopeOperations scopes = mock(DataScopeOperations.class);
     private final ProductItemTechService service = new ProductItemTechService(items, lines, versions, null, null,
-            mock(DataScopeResolver.class), null, fields, null, mock(PageDesignService.class));
+            mock(DataScopeResolver.class), scopes, fields, null, mock(PageDesignService.class));
 
     @AfterEach
     void clear() {
@@ -370,6 +373,69 @@ class ProductItemTechServiceTest {
         customs.setComposition("全棉");
         assertThrows(BusinessException.class, () -> merge(Group.WASH, customs, null, key -> !"composition".equals(key)));
         assertEquals("阴干", merge(Group.WASH, customs, null, key -> true).getWashSymbol());
+    }
+
+    /** 建立主包装及子包装 -> 检查同款色唯一性、孤行及跨组成重挂。 */
+    @Test
+    void standardPackPartsRequireMatchingParentAndStableIdentity() {
+        // 同分类、同款色下主行和各个子行各自占据一个位置。
+        var input = new ProductItemTechUpdateDTO.Row();
+        input.setName("套装");
+        input.setSchemeName("春季");
+        input.setStyleColor("01");
+        var parent = merge(Group.STANDARD, input, null, key -> true);
+        // 新增子行须有独立写权，且不能以单独的子行代替整个主包装。
+        input.setPackPartId(101L);
+        assertThrows(BusinessException.class, () -> merge(Group.STANDARD, input, null, key -> !"packPartId".equals(key)));
+        var child = merge(Group.STANDARD, input, null, key -> true);
+        assertThrows(BusinessException.class, () -> checkTechnicalKeys(Group.STANDARD, List.of(child)));
+        assertThrows(BusinessException.class, () -> checkTechnicalKeys(Group.STANDARD, List.of(parent, child, child)));
+        // 同一主行允许多个子款且不受排列顺序影响。
+        input.setPackPartId(102L);
+        var another = merge(Group.STANDARD, input, null, key -> true);
+        assertDoesNotThrow(() -> checkTechnicalKeys(Group.STANDARD, List.of(child, parent, another)));
+        // 既有行必须移除后重建，不能直接更换组成或转换为主行。
+        input.setId(20L);
+        child.setId(20L);
+        assertThrows(BusinessException.class, () -> merge(Group.STANDARD, input, child, key -> true));
+        input.setPackPartId(null);
+        input.setClearFields(List.of("packPartId"));
+        assertThrows(BusinessException.class, () -> merge(Group.STANDARD, input, child, key -> true));
+    }
+
+    /** 子款查看须同时满足来源字段、当前套装所属和子款记录范围，已用组成不得移除。 */
+    @Test
+    void splitPackChecksPartAndChildScopeBeforeProjection() {
+        // 单独运行时初始化子款查询的 Lambda 列映射。
+        if (TableInfoHelper.getTableInfo(ProductItemEntity.class) == null) {
+            TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "pack-child"), ProductItemEntity.class);
+        }
+        // 先模拟仅有包装权限的人员，不能泄露关联行的价格与配发数。
+        allowTech();
+        when(fields.canView(eq("productItemTechStandard"), anyString())).thenReturn(true);
+        var row = new ProductItemTechLineEntity();
+        row.setPackPartId(101L);
+        when(lines.rows(15L, "standard")).thenReturn(List.of(row));
+        assertThrows(BusinessException.class, () -> service.queryDetail(15L, "standard"));
+        // 已授权套装组成和编码，但主档尚无该组成。
+        when(fields.canView("productItem", "parts")).thenReturn(true);
+        when(fields.canView("productItem", "code")).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.queryDetail(15L, "standard"));
+        // 有效组成仍须验证子款本身可见。
+        var part = new ProductSetPartEntity();
+        part.setId(101L);
+        part.setChildItemId(16L);
+        when(items.readParts(eq(15L), eq(false), any())).thenReturn(List.of(part));
+        assertThrows(BusinessException.class, () -> service.queryDetail(15L, "standard"));
+        // 历史子款停用后可查原关联，存在引用时禁止删除组成。
+        var child = new ProductItemEntity();
+        child.setId(16L);
+        child.setDisabledFlag(true);
+        when(items.selectList(any())).thenReturn(List.of(child));
+        assertEquals(101L, service.queryDetail(15L, "standard").getRows().getFirst().getPackPartId());
+        when(lines.exists(any())).thenReturn(true, false);
+        assertThrows(BusinessException.class, () -> service.verifyPackParts(15L, Set.of(101L)));
+        assertDoesNotThrow(() -> service.verifyPackParts(15L, Set.of(101L)));
     }
 
     /** 技术原件独立授权。只授权图片 -> 原件下载拒绝 -> 撤回字段后无当前授权来源仍拒绝。 */

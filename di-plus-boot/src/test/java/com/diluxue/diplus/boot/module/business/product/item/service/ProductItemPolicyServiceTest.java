@@ -63,7 +63,8 @@ class ProductItemPolicyServiceTest {
         assertThrows(BusinessException.class, () -> policy.validate(null, item));
         verifyNoInteractions(items, sequences);
         var keys = new ProductItemPolicies().keys();
-        assertEquals(16, keys.stream().map(AutomationService.Key::code).distinct().count());
+        assertTrue(keys.contains(QUOTATION));
+        assertEquals(17, keys.stream().map(AutomationService.Key::code).distinct().count());
         assertFalse(policy.confirmNewMaterials());
         for (var key : keys) {
             if (key.type() == AutomationService.Type.BOOLEAN) assertEquals("false", key.defaultValue());

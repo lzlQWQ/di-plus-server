@@ -53,7 +53,7 @@ public class ProductItemTechController {
     @PutMapping("/{itemId}/tech/{group}")
     @SaCheckPermission(value = {"product:item:query", "product:item:techQuery", "product:item:update", "product:item:techSave"}, type = "admin")
     @Operation(summary = "保存款号分组技术资料",
-            description = "按 consumption、pack、standard、customs、paper、pattern、customer、wash、fee、grade、fitting、fill、box 独立整组保存。提交 version 和 rows。已有行须携带原 id，缺行视作删除，缺字段保留，clearFields 显式清空。")
+            description = "按 consumption、pack、standard、customs、paper、pattern、customer、wash、fee、grade、fitting、fill、box 独立整组保存。提交 version 和 rows。已有行须携带原 id，缺行视作删除，缺字段保留，clearFields 显式清空。standard 子包装另传本套装组成行 packPartId，同分类和款色须有主行，已保存行不能改挂。")
     @RepeatSubmit
     @OperateLog(recordResponseData = false)
     public ResponseDTO<ProductItemTechVO> update(@PathVariable @Positive Long itemId, @PathVariable String group,

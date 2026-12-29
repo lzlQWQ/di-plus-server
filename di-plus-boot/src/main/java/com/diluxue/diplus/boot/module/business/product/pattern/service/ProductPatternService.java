@@ -106,6 +106,12 @@ public class ProductPatternService {
     private static final Key<Boolean> UNIQUE = Key.flag("patternUniqueSequence", "版单与版型", "工时序号唯一", "同一单据的工艺动作序号不可重复。");
     /** 审核顺序仅在正向审核时校验。 */
     private static final Key<Boolean> IE = Key.flag("patternRequireIe", "版单与版型", "先审工时", "版单审核前必须先完成工时审核。");
+    /** 默认沿用整单审批。发起组审后不能跳过部分节点直接整审。 */
+    private static final Key<Boolean> NODES = Key.flag("patternRequireNodeApproval", "版单与版型", "先审工艺节点组",
+            "版单、工时和工艺库审核前，所有已录入的工艺节点组须已审核。");
+    /** 工资取价只适用于已审核的样板进度，独立于生产工票工资。 */
+    private static final Key<Boolean> WAGES = Key.flag("patternWagePricing", "版单与版型", "样衣工资按版单取价",
+            "批量转工资时可选择同款已审版次，按生产进度节点汇总动作工价生成草稿，不自动发薪。");
     /** 改变精度只在新录入或调整工时后生效。 */
     private static final Key<BigDecimal> DIGITS = Key.decimal("patternTimeDigits", "版单与版型", "标准工时小数位",
             "逐行四舍五入后合计，原已审版本不变。", BigDecimal.valueOf(2)).range("0", "5", "0");
@@ -127,7 +133,7 @@ public class ProductPatternService {
     public static final class Registration implements AutomationService.Policies {
         @Override
         public List<Key<?>> keys() {
-            return List.of(AUTO, UNIQUE, IE, DIGITS);
+            return List.of(AUTO, UNIQUE, IE, DIGITS, NODES, WAGES);
         }
     }
 
@@ -344,12 +350,16 @@ public class ProductPatternService {
         var rows = "actions".equals(group) ? row.getActions() : row.getSizes();
         var keys = "actions".equals(group) ? MOTIONS : SIZES;
         var visibleKeys = keys.stream().filter(k -> fields.canView(resource, k)).toList();
+        // 节点不可见时不能通过审核结果判断哪些动作同组。
+        boolean showApproval = visibleKeys.contains("node") && fields.canView(resource, "nodeApproved");
         var result = rows.stream().map(source -> {
             var value = new Line();
             value.setId(source.getId());
             var input = PropertyAccessorFactory.forBeanPropertyAccess(source);
             var output = PropertyAccessorFactory.forBeanPropertyAccess(value);
             for (String key : visibleKeys) output.setPropertyValue(key, input.getPropertyValue(key));
+            // 历史数据没有状态，按未审投影。
+            if (showApproval) value.setNodeApproved(Boolean.TRUE.equals(source.getNodeApproved()));
             if (canCalculate(resource, false) && fields.canView(resource, "standardSeconds")) value.setStandardSeconds(source.getStandardSeconds());
             if (canCalculate(resource, true) && fields.canView(resource, "price")) value.setPrice(source.getPrice());
             return value;
@@ -435,7 +445,20 @@ public class ProductPatternService {
             rows.add(row);
         }
         if (!previous.isEmpty()) keys.forEach(k -> writable(resource, k, false));
+        // 核对合并后的真实成员，防止换名、增删和动态列导入绕过已审节点锁定。
+        if ("actions".equals(group)) verifyFrozenNodes(old, rows);
         return rows;
+    }
+
+    /** 从旧单取已审组 -> 按节点筛选新成员 -> 对比稳定键、行序、输入和扩展补丁，差异拒绝保存。 */
+    static void verifyFrozenNodes(List<Line> before, List<Line> after) {
+        // 保存统一以数据库原行为准，不能信任界面是否传回状态。
+        var locked = before.stream().filter(line -> Boolean.TRUE.equals(line.getNodeApproved()))
+                .map(Line::getNode).collect(Collectors.toSet());
+        if (locked.isEmpty()) return;
+        // 未审组可以调整。拒绝改动已审组内容、移出或转入其他行。
+        check(before.stream().filter(line -> locked.contains(line.getNode())).toList()
+                .equals(after.stream().filter(line -> locked.contains(line.getNode())).toList()), "已审节点组不能修改，请先撤审该组");
     }
 
     /** 单据级尺寸唯一性 -> 数值范围 -> 同一尺码各部位比例一致。 */
@@ -460,6 +483,13 @@ public class ProductPatternService {
             check(StringUtils.isNoneBlank(part.getSequence(), part.getNode(), part.getOperation(), part.getMotion()),
                     "请填写序号、工艺节点、工序和动作");
             check(!unique || seen.add(part.getSequence()), "工时序号重复");
+            // 已审组冻结当时的舍入结果，编辑其他组时不能按新精度回刷。
+            if (Boolean.TRUE.equals(part.getNodeApproved())) {
+                // 只累加锁定的原值，不接受客户端提交计算量。
+                seconds = seconds.add(part.getStandardSeconds());
+                price = price.add(part.getPrice());
+                continue;
+            }
             check(part.getSeconds() != null && part.getSeconds().signum() > 0 && part.getFrequency() != null
                     && part.getFrequency().signum() > 0 && part.getRate() != null && part.getRate().signum() >= 0,
                     "频次、秒数必须为正，费率不能为负");
@@ -556,6 +586,12 @@ public class ProductPatternService {
             }
         }
         check(StringUtils.isNotBlank(row.getName()), "请填写名称");
+        // 防止通过替换版次或关联款号把原审批搬到另一份资料。
+        if (old != null && old.getActions().stream().anyMatch(line -> Boolean.TRUE.equals(line.getNodeApproved()))) {
+            // 锁定组审所针对的来源和版本；普通描述、未审动作仍可维护。
+            check(Objects.equals(old.getItemId(), row.getItemId()) && Objects.equals(old.getPatternCode(), row.getPatternCode())
+                    && Objects.equals(old.getRevision(), row.getRevision()), "更换款号、版号或版次前请先撤审节点组");
+        }
         if (PATTERN.equals(resource)) {
             if (create && row.getPatternCode() == null && policy.get(AUTO)) row.setPatternCode(row.getNumber());
             check(row.getItemId() != null && StringUtils.isNoneBlank(row.getPatternCode(), row.getRevision()), "请填写款号、版号和版次");
@@ -588,6 +624,8 @@ public class ProductPatternService {
         check((ie ? old.getIeApproved() : old.getApproved()) != approve, "已执行，请刷新");
         if (approve) {
             validateSources(resource, row);
+            // 组审一旦开始，必须全部完成或全部撤销才能按公司策略继续。
+            verifyNodeCompletion(row.getActions(), automation.getObject().get(NODES));
             if (row.getPaperId() != null) paper(row.getPaperId(), false);
             if (ie || BANK.equals(resource)) check(!row.getActions().isEmpty(), "请先维护工艺动作");
             if (!ie && PATTERN.equals(resource) && automation.getObject().get(IE)) check(row.getIeApproved(), "请先审核工时");
@@ -602,6 +640,90 @@ public class ProductPatternService {
         } else row.setApproved(approve);
         write(resource, row, old);
         return row.getId();
+    }
+
+    /** 判断公司策略及已有审核 -> 只要有待审节点且已启用组审就拒绝推进。 */
+    static void verifyNodeCompletion(List<Line> actions, boolean mandatory) {
+        // 空白版单能否整审仍由原有工时策略决定。
+        long reviewed = actions.stream().filter(line -> Boolean.TRUE.equals(line.getNodeApproved())).count();
+        // 可选模式下从未组审的历史资料可以继续沿用原流程。
+        check(reviewed == actions.size() || !mandatory && reviewed == 0, "请先完成全部工艺节点组审核");
+    }
+
+    /** 校验单据锁定状态 -> 按稳定行号反查节点 -> 复制同组所有动作并统一变更状态。 */
+    static List<Line> changeNode(ProductPatternEntity original, Long lineId, boolean approve) {
+        // 工时审和整单审均冻结组审。
+        check(!original.getApproved() && !original.getIeApproved(), "请先撤销整单和工时审核");
+        // 防止客户端传入其他版次或已移除的行号。
+        var node = original.getActions().stream().filter(line -> lineId.equals(line.getId())).map(Line::getNode)
+                .filter(StringUtils::isNotBlank).findFirst();
+        check(node.isPresent(), "请选择本单已保存的工艺节点");
+        // 不原地修改原行，保留审计前值。异常时整个节点组保持原状。
+        return original.getActions().stream().map(line -> {
+            if (!node.get().equals(line.getNode())) return line;
+            // 重复审批或历史状态不一致时整组拒绝。
+            check(Boolean.TRUE.equals(line.getNodeApproved()) != approve, "节点组审核状态已变化，请刷新后重试");
+            // 复用原主键及工价，动态列沿用原行关联。
+            var updated = new Line();
+            BeanUtils.copyProperties(line, updated);
+            updated.setNodeApproved(approve);
+            return updated;
+        }).toList();
+    }
+
+    /** 核对动作、字段和来源 -> 锁定原单并核对版本 -> 切换一个工艺节点组 -> 按状态和版本条件写入。 */
+    private Long transitionNode(String resource, ProductPatternDTO.NodeAction input, boolean approve) {
+        // 审核人与经办人独立授权，不要求普通编辑权。
+        allow(resource, approve ? "approveNode" : "unapproveNode");
+        // 审核人须能核实全部动作、工时和费率，不能盲审。
+        require(List.of("actions", "approved", "nodeApproved", "standardSeconds", "price").stream().allMatch(k -> fields.canView(resource, k))
+                && MOTIONS.stream().allMatch(k -> fields.canView(resource, k)) && (BANK.equals(resource) || fields.canView(resource, "ieApproved")));
+        // 读操作带原单和关联资料的记录范围，校验时加锁至提交。
+        var old = load(resource, input.id(), input.version());
+        // 撤审允许解除已停用来源的锁定，仍受原范围限制。
+        if (PATTERN.equals(resource)) {
+            RequestUtil.requireOpenRoute("GET /openapi/product/item/{id}");
+            if (old.getBankId() != null) RequestUtil.requireOpenRoute("GET /openapi/product/craft-bank/{id}");
+        }
+        if (approve) validateSources(resource, old);
+        // 只变更原动作组标记，保留版本作为乐观锁原值。
+        var row = new ProductPatternEntity();
+        BeanUtils.copyProperties(old, row);
+        row.setActions(changeNode(old, input.lineId(), approve));
+        // 保存检查受影响行数，旧版本不得覆盖其他节点的新审批。
+        write(resource, row, old);
+        return row.getId();
+    }
+
+    /** 验证同款、版次与双审 -> 汇总每个工艺节点的单件价格，仅供当次计件草稿取价。 */
+    static Map<String, BigDecimal> nodePrices(ProductPatternEntity row, Long itemId) {
+        // 只用已审批价格，禁止用当前公司精度重新计算历史版次。
+        check(itemId != null && itemId.equals(row.getItemId()) && row.getApproved() && row.getIeApproved()
+                && !row.getActions().isEmpty(), "请选择同款、已审工时且已审核的版单");
+        // 同一工艺节点的所有动作合计一次，不按工序说明或近似名称匹配。
+        return row.getActions().stream().collect(Collectors.toMap(Line::getNode, Line::getPrice, BigDecimal::add));
+    }
+
+    /**
+     * 验证取价授权和公司开关 -> 锁定版单及来源 -> 返回同款已审节点的单件工价。
+     * @param id 版单主键
+     * @param version 操作者选择的已审版本
+     * @param itemId 已锁定样品订单的款号主键
+     * @return 本次工资草稿的节点单价，来源失效或权限不足时中止整批
+     */
+    public Map<String, BigDecimal> wagePrices(Long id, Integer version, Long itemId) {
+        // 复核调用应用和实际经办人的取价权限，不向工资草稿泄漏未授权价格。
+        RequestUtil.requireOpenRoute("GET /openapi/product/pattern/{id}");
+        RequestUtil.requireOpenRoute("GET /openapi/product/item/{id}");
+        require(granted("sample:wage:pattern") && canCalculate(PATTERN, true)
+                && List.of("approved", "ieApproved", "node", "price", "patternCode", "revision").stream().allMatch(k -> fields.canView(PATTERN, k)));
+        // 仅允许明确开启的公司使用，不能凭失效页面绕过最新策略。
+        check(automation.getObject().get(WAGES), "公司尚未开启样衣工资按版单取价");
+        // 复查工艺库、版单、款号的权限、在用状态和当前版本。
+        var row = load(PATTERN, id, version);
+        if (row.getBankId() != null) RequestUtil.requireOpenRoute("GET /openapi/product/craft-bank/{id}");
+        validateSources(PATTERN, row);
+        return nodePrices(row, itemId);
     }
 
     /** 只复制授权且可新增的业务列 -> 新行重新生成主键，来源扩展按可新增权限裁剪。 */
@@ -742,6 +864,24 @@ public class ProductPatternService {
         return transition(PATTERN, input, false, false);
     }
 
+    /** 校验版单原单 -> 审核整组工艺动作 -> 记录操作和原单变更。 */
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_PATTERN_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "审核版单节点组")
+    public Long approvePatternNode(ProductPatternDTO.NodeAction input) {
+        // 操作所属资源和目标状态由服务端固定。
+        return transitionNode(PATTERN, input, true);
+    }
+
+    /** 校验版单原单 -> 撤审整组工艺动作 -> 记录操作和原单变更。 */
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_PATTERN_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "撤审版单节点组")
+    public Long unapprovePatternNode(ProductPatternDTO.NodeAction input) {
+        // 操作所属资源和目标状态由服务端固定。
+        return transitionNode(PATTERN, input, false);
+    }
+
     /** 审核工时版单与版型 -> 复核权限、状态和来源 -> 同事务持久化并记录审计。 */
     @Transactional(rollbackFor = Exception.class)
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_PATTERN_VALUE,
@@ -861,5 +1001,23 @@ public class ProductPatternService {
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "撤审工艺库")
     public Long unapproveCraftBank(ProductPatternDTO.Action input) {
         return transition(BANK, input, false, false);
+    }
+
+    /** 校验工艺库原单 -> 审核整组工艺动作 -> 记录操作和原单变更。 */
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_CRAFT_BANK_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "审核工艺库节点组")
+    public Long approveCraftBankNode(ProductPatternDTO.NodeAction input) {
+        // 操作所属资源和目标状态由服务端固定。
+        return transitionNode(BANK, input, true);
+    }
+
+    /** 校验工艺库原单 -> 撤审整组工艺动作 -> 记录操作和原单变更。 */
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_CRAFT_BANK_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "撤审工艺库节点组")
+    public Long unapproveCraftBankNode(ProductPatternDTO.NodeAction input) {
+        // 操作所属资源和目标状态由服务端固定。
+        return transitionNode(BANK, input, false);
     }
 }

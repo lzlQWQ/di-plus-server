@@ -143,6 +143,26 @@ public class ProductPatternController {
         return ResponseDTO.ok(service.unapprovePattern(input).toString());
     }
 
+    /** 校验动作行及原版号 -> 审核该节点全部动作 -> 返回原单主键。 */
+    @PutMapping("/approveNode")
+    @RepeatSubmit
+    @Operation(summary = "审核版单节点组")
+    @SaCheckPermission(value = {"product:pattern:query", "product:pattern:approveNode"}, type = "admin")
+    public ResponseDTO<String> executeApproveNode(@Valid @RequestBody ProductPatternDTO.NodeAction input) {
+        // 节点组由服务端按原单行定位，不接受客户端替换组内明细。
+        return ResponseDTO.ok(service.approvePatternNode(input).toString());
+    }
+
+    /** 校验动作行及原版号 -> 撤审该节点全部动作 -> 返回原单主键。 */
+    @PutMapping("/unapproveNode")
+    @RepeatSubmit
+    @Operation(summary = "撤审版单节点组")
+    @SaCheckPermission(value = {"product:pattern:query", "product:pattern:unapproveNode"}, type = "admin")
+    public ResponseDTO<String> executeUnapproveNode(@Valid @RequestBody ProductPatternDTO.NodeAction input) {
+        // 节点组由服务端按原单行定位，不接受客户端替换组内明细。
+        return ResponseDTO.ok(service.unapprovePatternNode(input).toString());
+    }
+
     /** 校验审核工时参数 -> 事务成功后返回原单主键。 */
     @PutMapping("/approveIe")
     @RepeatSubmit

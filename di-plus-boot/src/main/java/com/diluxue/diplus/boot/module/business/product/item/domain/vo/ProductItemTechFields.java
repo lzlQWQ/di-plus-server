@@ -188,6 +188,9 @@ public final class ProductItemTechFields {
     /** 款号标准包装。 */
     @FieldResource(value = "productItemTechStandard", name = "款号标准包装", purpose = FieldResource.Purpose.OUTPUT)
     public static class Standard {
+        /** 按本套装组成拆分，原包装保持未拆分。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "包装子款", editable = true, order = 7)
+        private Boolean packPartId;
         /** 包装分类。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "包装分类", editable = true, order = 1)
         private Boolean schemeName;
@@ -211,6 +214,9 @@ public final class ProductItemTechFields {
     /** 款号标准包装·新增。 */
     @FieldResource(value = "productItemTechStandardCreate", name = "款号标准包装·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class StandardCreate {
+        /** 新增子包装时选择本套装组成行。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "包装子款", editable = true, order = 7)
+        private Boolean packPartId;
         /** 包装分类。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "包装分类", editable = true, order = 1)
         private Boolean schemeName;

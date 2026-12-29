@@ -17,6 +17,9 @@ public class ProductMaterialActionDTO {
     /** 款号主键。 */
     @SerializeAsString @NotNull @Positive
     private Long id;
+    /** 内建子款必须同时提交所属套装，范围和组成以数据库为准。 */
+    @SerializeAsString @Positive
+    private Long ownerSetId;
     /** 款号及明细共享的乐观锁。 */
     @NotNull @PositiveOrZero
     private Integer version;

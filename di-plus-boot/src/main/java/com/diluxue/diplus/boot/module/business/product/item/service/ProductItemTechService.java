@@ -4,6 +4,7 @@ import static com.diluxue.diplus.boot.module.business.product.item.service.Produ
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -130,9 +131,13 @@ public class ProductItemTechService {
 
     private ProductItemTechVO read(Long id, Group group, Set<String> paths) {
         authorize(group, false);
-        permit(styles.canCopyMaterial(id, resolver.read(DataScopeTypeEnum.PRODUCT_ITEM)));
+        // 只读查询可使用当前人员关联范围；不在写入路径复用。
+        var scope = resolver.read(DataScopeTypeEnum.PRODUCT_ITEM);
+        permit(styles.canCopyMaterial(id, scope));
         var version = version(id, group);
         var rows = lines.rows(id, group.code);
+        // 拆分后的价格和配发数只对能查看当前组成及相应子款的用户开放，工作簿与通知共用。
+        if (group == Group.STANDARD) checkPackParts(id, rows, List.of(), scope);
         var sources = sources(id, group, rows.stream().map(ProductItemTechLineEntity::getMaterialLineId).toList(), false);
         var output = project(id, group, rows, sources, version == null ? 0 : version.getVersion(), paths);
         if (canViewState(fields, group.code)) output.setApprovedFlag(version != null && Boolean.TRUE.equals(version.getApprovedFlag()));
@@ -176,6 +181,8 @@ public class ProductItemTechService {
         return switch (key) {
             case "styleColor" -> fields.canView(ITEM, "colors");
             case "styleSize" -> fields.canView(ITEM, "sizes");
+            // 子款选择器仅能使用授权的款号或款名，关联键本身不能充当名称。
+            case "packPartId" -> fields.canView(ITEM, "parts") && (fields.canView(ITEM, "code") || fields.canView(ITEM, "name"));
             // 关联值使用纸样编号、名称和审核状态，撤权后同时撤回选择键。
             case "paperId" -> fields.canView(Group.PAPER.resource, "name") && fields.canView(Group.PAPER.resource, "code")
                     && fields.canView(Group.PAPER.resource, "approvedFlag");
@@ -620,12 +627,16 @@ public class ProductItemTechService {
         // 旧行改序会同时移动另一侧的明细，需校验整个分组，而非只校验后移的那一行。
         for (var affected : reordered ? previous : original.values()) {
             var archive = archiveOf(sources.get(affected.getMaterialLineId()));
-            permit(group.keys.stream().allMatch(key -> writable(group, key, archive, false)));
+            // 历史主包装没有组成关联，原删除与调序权限不变。
+            permit(group.keys.stream().allMatch(key -> ("packPartId".equals(key) && affected.getPackPartId() == null)
+                    || writable(group, key, archive, false)));
         }
         if (group == Group.BOX) checkBoxes(result);
         // 按整组最终值校验，原有行与新增行不能重复占用一个部位。
         if (group == Group.CUSTOMER && !result.isEmpty()) checkCustomerSource(itemId, result);
         // 组内去重、关联有效性和原件检查均在落库前完成。
+        // 整组替换会删除省略的行。旧行及新目标必须共同复核，避免借全量覆盖绕过子款授权。
+        if (group == Group.STANDARD) checkPackParts(itemId, previous, result, scope);
         checkTechnicalKeys(group, result);
         if (group == Group.PATTERN && result.stream().anyMatch(r -> r.getPaperId() != null)) {
             // 原行省略关联时按数据库保留，修改关联则在 merge 中核对双方字段权限。
@@ -647,6 +658,63 @@ public class ProductItemTechService {
                 result.stream().map(ProductItemTechLineEntity::getId).toList(), false);
         check(extensionsChanged || !changedRows.isEmpty() || !original.isEmpty(), "技术资料没有变化，无需保存");
         return project(itemId, group, result, sources, version, Set.of());
+    }
+
+    /**
+     * 合并原行与目标引用 -> 按本套装读取组成 -> 按子款范围复核归属和新关联启用状态。
+     * 无拆分时不追加要求。无权查看任一来源时拒绝整组，避免部分回显导致误删。
+     * @param itemId 经授权的套装主款
+     * @param previous 已保存的标准包装行
+     * @param result 拟保存的整组，读取时为空
+     * @param scope 读或写的主档记录范围，写入不含额外关联查看范围
+     */
+    private void checkPackParts(Long itemId, List<ProductItemTechLineEntity> previous, List<ProductItemTechLineEntity> result,
+            ResolvedDataScope scope) {
+        // 已保存的子包装可以保留或清除，新建的子行必须指向启用中的子款。
+        var referenced = previous.stream().map(ProductItemTechLineEntity::getPackPartId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        // 行主键为空表示新增，旧行禁止更改组成键。
+        var additions = result.stream().filter(row -> row.getId() == null).map(ProductItemTechLineEntity::getPackPartId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        // 没有子行时沿用原标准包装权限。
+        referenced.addAll(additions);
+        if (referenced.isEmpty()) return;
+        // 复核当前授权，不能只凭已知关联主键查看子款价格及数量。
+        permit(visible(Group.STANDARD, "packPartId", null));
+        // 套装主档已在写入时加锁。只接受当前有效组成，不能把其他套装的行键挂入本款。
+        var parts = styles.readParts(itemId, false, scope).stream()
+                .filter(part -> referenced.contains(part.getId())).toList();
+        // 失效、越界和不存在用同一无权限错误处理。
+        permit(parts.size() == referenced.size());
+        // 与款号明细使用同一子款可见范围，内建子款还须核对所属套装。
+        var query = Wrappers.lambdaQuery(ProductItemEntity.class)
+                .select(ProductItemEntity::getId, ProductItemEntity::getDisabledFlag)
+                .in(ProductItemEntity::getId, parts.stream().map(part -> part.getChildItemId()).toList())
+                .eq(ProductItemEntity::getSetFlag, false)
+                .and(q -> q.isNull(ProductItemEntity::getOwnerSetId).or().eq(ProductItemEntity::getOwnerSetId, itemId));
+        // 仅查主键和启停状态，避免读取档案其他敏感资料。
+        var children = styles.selectList(scopes.query(query, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId))
+                .stream().collect(Collectors.toMap(ProductItemEntity::getId, child -> child));
+        for (var part : parts) {
+            // 来源不可见时整组拒绝；历史停用的子款不阻碍移除。
+            var child = children.get(part.getChildItemId());
+            permit(child != null);
+            // 只有新关联才需要来源仍处于启用状态。
+            check(!additions.contains(part.getId()) || Boolean.FALSE.equals(child.getDisabledFlag()), "新建子包装请选择启用的子款");
+        }
+    }
+
+    /**
+     * 移除套装组成前按已锁主档限定范围 -> 检查有效标准包装引用 -> 存在关联则拒绝。
+     * @param itemId 当前已授权且锁定的套装
+     * @param removed 待移除的非空组成行集合
+     */
+    public void verifyPackParts(Long itemId, Set<Long> removed) {
+        // 复用款号和分组索引，仅判断存在性，不暴露其他明细。
+        check(!lines.exists(Wrappers.lambdaQuery(ProductItemTechLineEntity.class)
+                .eq(ProductItemTechLineEntity::getItemId, itemId)
+                .eq(ProductItemTechLineEntity::getGroupCode, Group.STANDARD.code)
+                .in(ProductItemTechLineEntity::getPackPartId, removed)), "请先移除标准包装中关联的子款");
     }
 
     /**

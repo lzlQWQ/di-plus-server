@@ -91,6 +91,11 @@ public class ProductPatternVO implements UserService.AuditRow, PageDesignService
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @JsonIgnore
     private Boolean node;
+    /** 审核状态随已授权的动作行返回，不接受直接改写。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "节点组审核状态", editable = false, order = 35)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonIgnore
+    private Boolean nodeApproved;
     /** 工序说明。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工序说明", editable = true, order = 13)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

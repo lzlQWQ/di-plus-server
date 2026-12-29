@@ -248,7 +248,7 @@ public class ProductItemPolicyService {
     }
 
     /** 限制所有实际改动，包括删除、调整顺序、同步物料快照和明细扩展列。 */
-    void checkMutable(Long itemId) {
+    public void checkMutable(Long itemId) {
         if (automation.get(FROZEN)) check(!items.usedInProduction(itemId), "此款已有生产订单或制单，不能修改用料或配色分码");
     }
 
