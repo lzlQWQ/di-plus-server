@@ -281,7 +281,10 @@ public class SrmBidService {
         if (Boolean.TRUE.equals(input.getUrgent())) {
             // 使用同一业务时点确定六小时区间。
             var now = DateUtil.now();
-            require(rules.enabled(SrmSwitchEnum.BID_REMINDER.name()) && fields.canView(RESOURCE, "deadline"));
+            // 筛选计数同样能推断到期状态，不能仅检查截止日期。
+            require(fields.canView(RESOURCE, "urgent") && fields.canView(RESOURCE, "deadline"));
+            // 公司关闭提醒后，旧筛选应提示刷新，不能误报为用户权限不足。
+            check(rules.enabled(SrmSwitchEnum.BID_REMINDER.name()), "公司尚未开启询价提醒，请清除到期筛选后查询");
             query.apply(urgentCondition(), now, now.plusHours(HOURS), RequestUtil.getRequestUserId());
         }
         // 设计筛选与范围都在分页及计数之前处理。
@@ -307,7 +310,10 @@ public class SrmBidService {
                 .flatMap(row -> Stream.of(row.getDesignerId(), row.getCreateBy())).toList()) : Map.<Long,String>of();
         // 提醒仅在开关启用时匹配。
         var now = DateUtil.now();
-        var urgent = rules.enabled(SrmSwitchEnum.BID_REMINDER.name()) && fields.canView(RESOURCE, "deadline")
+        boolean canReadReminder = fields.canView(RESOURCE, "urgent") && fields.canView(RESOURCE, "deadline")
+                && rules.enabled(SrmSwitchEnum.BID_REMINDER.name());
+        // 仅在当前页、当前经办人、提醒与日期均可见时判断六小时到期。
+        var urgent = canReadReminder
                 ? bids.selectList(Wrappers.lambdaQuery(SrmBidEntity.class).select(SrmBidEntity::getId)
                 .in(SrmBidEntity::getId, rows.stream().map(SrmBidEntity::getId).toList())
                 .apply(urgentCondition(), now, now.plusHours(HOURS), RequestUtil.getRequestUserId()))
@@ -332,7 +338,8 @@ public class SrmBidService {
             if (view.getDesignerName() == null) view.setDesignerId(null);
             view.setCreateByName(names.get(row.getCreateBy()));
             if (view.getCreateByName() == null) view.setCreateBy(null);
-            view.setUrgent(urgent.contains(row.getId()));
+            // 未授权或未开通时不把无法判断的到期状态返回为正常。
+            view.setUrgent(canReadReminder ? urgent.contains(row.getId()) : null);
             view.setAutoDraft(automatic);
             result.add(view);
         }

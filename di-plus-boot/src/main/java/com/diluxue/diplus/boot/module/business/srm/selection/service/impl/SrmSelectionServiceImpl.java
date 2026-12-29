@@ -25,6 +25,10 @@ import com.diluxue.diplus.boot.module.business.srm.rules.service.SrmRuleService;
 import com.diluxue.diplus.boot.module.business.srm.selection.domain.dto.SrmCandidateQueryDTO;
 import com.diluxue.diplus.boot.module.business.srm.selection.domain.dto.SrmSelectionQueryDTO;
 import com.diluxue.diplus.boot.module.business.srm.selection.domain.entity.SrmSelectionEntity;
+import com.diluxue.diplus.boot.module.business.srm.selection.domain.entity.SrmSelectionEditionEntity;
+import com.diluxue.diplus.boot.module.business.srm.selection.domain.vo.SrmSelectionEditionVO;
+import com.diluxue.diplus.boot.module.business.srm.selection.dao.SrmSelectionEditionDao;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.diluxue.diplus.boot.module.business.srm.selection.domain.vo.SrmCandidateVO;
 import com.diluxue.diplus.boot.module.business.srm.selection.domain.vo.SrmCandidateVO.Candidate;
 import com.diluxue.diplus.boot.module.business.srm.selection.domain.vo.SrmCandidateVO.Line;
@@ -60,6 +64,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -87,6 +92,12 @@ public class SrmSelectionServiceImpl extends ServiceImpl<SrmSelectionDao, SrmSel
     private static final int REASON_LIMIT = 500;
     /** 单次导出保护，超限拒绝，不能截断。 */
     private static final int EXPORT_LIMIT = 50000;
+    /** 版本切换栏只加载近期元数据；历史主键仍可在权限内指定读取。 */
+    private static final int EDITION_CHOICES = 100;
+    /** 查看本人封存版本须另有对应报表操作。 */
+    private static final String EDITIONS = "srm:selection:editions";
+    /** 应用授权的基础报表读取入口。 */
+    private static final String REPORT_ROUTE = "GET /openapi/srm/selection/page";
 
     private final SrmRuleService rules;
     private final PartnerArchiveService archives;
@@ -94,6 +105,7 @@ public class SrmSelectionServiceImpl extends ServiceImpl<SrmSelectionDao, SrmSel
     private final DataScopeOperations scopes;
     private final DataScopeResolver resolver;
     private final FieldAccess fields;
+    private final SrmSelectionEditionDao editions;
 
     /** 首次选用和生效必须分别留存。 */
     @RequiredArgsConstructor
@@ -113,9 +125,16 @@ public class SrmSelectionServiceImpl extends ServiceImpl<SrmSelectionDao, SrmSel
         private final String action;
     }
 
-    /** 限定三个入口 -> 读取已发布公司开关。 */
+    /** 仅允许三种选商入口及有权的询价提醒 -> 读取已发布开关，拒绝枚举其他配置。 */
     @Override
     public boolean enabled(String scene) {
+        // 截止提醒属于询价页，未开通时返回 false，不让普通查询错误触发提醒专用筛选。
+        if (SrmSwitchEnum.BID_REMINDER.name().equals(scene)) {
+            // 查询操作及截止日期必须同时可见。
+            require(allowed("srm:bid:query") && fields.canView("srmBid", "deadline"));
+            // 只提供是否可用，不附带公司设置。
+            return rules.enabled(scene);
+        }
         // 状态接口只允许查询本模块涉及的入口开关。
         check(MATERIAL.name().equals(scene) || PURCHASE.name().equals(scene) || BID.name().equals(scene), "选商场景无效");
         return rules.enabled(scene);
@@ -753,9 +772,165 @@ public class SrmSelectionServiceImpl extends ServiceImpl<SrmSelectionDao, SrmSel
         }).toList();
     }
 
-    /** 报表权限与过滤字段校验 -> 来源范围按面辅料分支解析 -> 使用同一页内统计时间。 */
-    private List<SrmSelectionVO> report(SrmSelectionQueryDTO query, Page<SrmSelectionVO> page) {
+    /**
+     * 复核入口和原报表 -> 以全部筛选行固化统计依据 -> 再验会话后追加版本。
+     * @param query 仅限实时原报表，明细以外的历史下钻不允许单独封存
+     * @return 封存版本主键；空集、超限、同秒重复或无权时拒绝
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public Long seal(SrmSelectionQueryDTO query) {
+        // 禁止利用有权回看的旧版本生成新的同名实时版本。
+        require(allowed("srm:selection:seal"));
+        // 对调用应用、本人和固定报表类型做交叉检查。
+        Report report = editionAccess(query);
+        // 表头过滤也必须在授权范围之内。
+        PageUtil.validateHeaders(query);
+        // 与原报表复用日期、分类、操作及面辅料来源权限校验。
+        var ranges = reportRanges(query, report);
+        // 多取一条判定超限。RATIO 保存全部分母行，不保存汇总结果。
+        var basis = super.baseMapper.editionRows(new Page<>(1, EXPORT_LIMIT + 1L, false),
+                query, ranges, identities(report == Report.DISTRIBUTION));
+        // 空版本和截断后的版本均不能作为核对依据。
+        check(!basis.isEmpty(), "当前范围没有可封存的记录");
+        check(basis.size() <= EXPORT_LIMIT, "封存依据超过五万条，请缩小筛选范围");
+        // 只接受服务端的来源标识，不持久化原查询中的名称、表头文本或其他任意输入。
+        var edition = new SrmSelectionEditionEntity();
+        // 绑定应用入口和固定报表元数据。创建人由当前会话自动填充。
+        edition.setOpenAccount(openAccount());
+        edition.setReport(query.getReport());
+        edition.setScene(query.getScene());
+        edition.setGroupLevel(report == Report.RATIO ? query.getGroupBy() : null);
+        edition.setStartDate(query.getStartDate());
+        edition.setEndDate(query.getEndDate());
+        edition.setCreateTime(DateUtil.now().withNano(0));
+        edition.setBasis(basis);
+        // 长查询完成后复核代办人授权代次。
+        RequestUtil.verifyCurrentSession();
+        try {
+            // 单条原子插入；数据库约束拦截同一秒的并发提交。
+            check(editions.insert(edition) == 1, "封存未完成，请刷新版本列表");
+        } catch (DuplicateKeyException conflict) {
+            // 冲突日志不附带含业务数据的绑定参数。
+            log.error("选商 - 封存冲突, report: {}", report);
+            throw new BusinessException("同一秒内已有封存版本，请刷新版本列表");
+        }
+        // 只记录版本定位键，汇总与行内容不入日志。
+        log.info("选商 - 封存报表, editionId: {}", edition.getId());
+        return edition.getId();
+    }
+
+    /**
+     * 按原场景核对版本权限 -> 仅查本人和本入口的元数据 -> 按时间倒序列出选择项。
+     * @param query 原报表种类及场景
+     * @return 近期版本；无可用原档权限时拒绝
+     */
+    @Override
+    public List<SrmSelectionEditionVO> queryEditions(SrmSelectionQueryDTO query) {
+        // 版本列表不回显实际行数或原筛选内容。
+        Report report = editionAccess(query);
+        // 目录本身须能打开对应报表。比例按可见的基础层级校验，细分层级在查询中再裁剪。
+        if (report == Report.RATIO) query.setGroupBy("TOTAL");
+        reportRanges(query, report);
+        identities(report == Report.DISTRIBUTION);
+        // 除场景外，版本选择器不依赖实时筛选。
+        var wrapper = ownEditions().eq(SrmSelectionEditionEntity::getReport, report.name())
+                .eq(SrmSelectionEditionEntity::getScene, query.getScene())
+                .orderByDesc(SrmSelectionEditionEntity::getCreateTime);
+        // 不让撤销分类查看权的账号通过目录获知不可见的汇总层级。
+        if (report == Report.RATIO && !visible(RESOURCE, "mainName", "firstName")) {
+            wrapper.eq(SrmSelectionEditionEntity::getGroupLevel, "TOTAL");
+        } else if (report == Report.RATIO && !visible(RESOURCE, "categoryName", "categoryId")) {
+            wrapper.ne(SrmSelectionEditionEntity::getGroupLevel, "CATEGORY");
+        }
+        // 只投影元数据，避免拉取大批版本明细。
+        var rows = editions.selectList(new Page<>(1, EDITION_CHOICES, false), wrapper);
+        // 只输出本人版本时间与原报表入口，不附带审核人等内部信息。
+        return rows.stream().map(row -> {
+            // 明确将数据库层级转换为请求分组。
+            var view = BeanUtil.copy(row, SrmSelectionEditionVO.class);
+            view.setGroupBy(row.getGroupLevel());
+            if (report == Report.DISTRIBUTION) view.setScene(null);
+            return view;
+        }).toList();
+    }
+
+    /** 只允许原报表 -> 校验版本与来源授权 -> 固定报表的场景，防止错误归类。 */
+    private Report editionAccess(SrmSelectionQueryDTO query) {
+        // 应用须能读取对应原报表，授权版本操作不自动获得实时读取能力。
+        RequestUtil.requireOpenRoute(REPORT_ROUTE);
+        // 版本时间沿用选商事件的时间查看权。
+        require(allowed(EDITIONS) && visible(RESOURCE, "occurTime") && RequestUtil.getRequestUserId() != null);
+        // 下钻、异常及再封存均不作为独立统计版本。
         Report report = Report.valueOf(query.getReport());
+        check(query.getEditionId() == null && (report == Report.DETAIL || report == Report.RATIO
+                || report == Report.DISTRIBUTION), "只能选择实时明细、比例或等级分布报表");
+        if (report == Report.DISTRIBUTION) {
+            // 分布不属于采购或物料的某个事件场景。
+            query.setScene("");
+        } else {
+            // 采购比例只允许采购事实，明细必须明确场景。
+            if (report == Report.RATIO) query.setScene(PURCHASE.name());
+            check(query.getScene() != null, "请选择物料或采购场景");
+        }
+        return report;
+    }
+
+    /** 区分网页与开放平台调用 -> 服务账号和代办人共同限定版本范围。 */
+    private static long openAccount() {
+        // 网页请求没有专属账号，数据库使用零值区分。
+        return Objects.requireNonNullElse(RequestUtil.getOpenAccount(), 0L);
+    }
+
+    /** 绑定本人和入口 -> 在数据库投影中排除大字段及内部账号。 */
+    private static LambdaQueryWrapper<SrmSelectionEditionEntity> ownEditions() {
+        // 不接受请求指定经办人，管理员同样只可回看本人封存版本。
+        return Wrappers.lambdaQuery(SrmSelectionEditionEntity.class)
+                .select(SrmSelectionEditionEntity::getId, SrmSelectionEditionEntity::getReport,
+                        SrmSelectionEditionEntity::getScene, SrmSelectionEditionEntity::getGroupLevel,
+                        SrmSelectionEditionEntity::getStartDate, SrmSelectionEditionEntity::getEndDate,
+                        SrmSelectionEditionEntity::getCreateTime)
+                .eq(SrmSelectionEditionEntity::getCreateBy, RequestUtil.getRequestUserId())
+                .eq(SrmSelectionEditionEntity::getOpenAccount, openAccount());
+    }
+
+    /** 验证本人版本 -> 核准原报表与下钻关系 -> 校验原权限，拒绝借用其他场景。 */
+    private SrmSelectionEditionEntity readEdition(SrmSelectionQueryDTO query, Report report) {
+        // 应用查询与导出均要求原报表和版本读取操作。
+        RequestUtil.requireOpenRoute(REPORT_ROUTE);
+        RequestUtil.requireOpenRoute("GET /openapi/srm/selection/editions");
+        // 版本时间与版本操作分别授权。
+        require(allowed(EDITIONS) && visible(RESOURCE, "occurTime") && RequestUtil.getRequestUserId() != null);
+        // 与 SQL 报表读取之间版本不可修改。
+        var edition = editions.selectOne(ownEditions().eq(SrmSelectionEditionEntity::getId, query.getEditionId()));
+        require(edition != null);
+        // 即使从比例下钻到明细也不能绕过比例报表授权。
+        Report original = Report.valueOf(edition.getReport());
+        require(allowed("srm:selection:" + original.action));
+        // 允许的跨类型读取仅为有权的比例明细或分布名单，禁止历史事件与异常混用。
+        require(original == report || original == Report.RATIO && report == Report.DETAIL
+                || original == Report.DISTRIBUTION && report == Report.PARTNERS);
+        if (original != report) {
+            // 直调下钻接口时也要求当前账号可查看原版本的统计列和对应分类层级。
+            var parent = new SrmSelectionQueryDTO();
+            parent.setReport(original.name());
+            parent.setGroupBy(edition.getGroupLevel());
+            reportRanges(parent, original);
+        }
+        if (original != Report.DISTRIBUTION) {
+            // 物料和采购的身份及记录授权相互独立。
+            require(Objects.equals(edition.getScene(), query.getScene()));
+        }
+        if (report == Report.RATIO) {
+            // 比例版本只使用当时选定的汇总层级。
+            check(Objects.equals(query.getGroupBy(), edition.getGroupLevel()), "请选择封存时使用的汇总层级");
+        }
+        return edition;
+    }
+
+    /** 报表权限与过滤字段校验 -> 按面辅料解析来源与人员权限 -> 返回授权范围。 */
+    private List<ResolvedDataScope> reportRanges(SrmSelectionQueryDTO query, Report report) {
+        // 原报表和封存版使用相同的操作、来源与筛选字段校验。
         require(allowed("srm:selection:" + report.action));
         sourceAccess();
         // 当前分布使用有效组合，其他报表只读业务发生时的事实。
@@ -786,9 +961,24 @@ public class SrmSelectionServiceImpl extends ServiceImpl<SrmSelectionDao, SrmSel
         }
         ranges.add(distribution || !fields.canView(RESOURCE, "operatorName") ? null : resolver.employeeNameScope());
         if (!distribution) require(ranges.get(0) != null || ranges.get(1) != null);
+        return ranges;
+    }
+
+    /** 核准本次范围 -> 若指定版本则复核本人和应用 -> 按原统计时间返回已授权行。 */
+    private List<SrmSelectionVO> report(SrmSelectionQueryDTO query, Page<SrmSelectionVO> page) {
+        // 先核验本次请求操作，避免通过选择版本推测无权数据。
+        Report report = Report.valueOf(query.getReport());
+        // 沿用底层来源范围，原版本不能扩大现有授权。
+        var ranges = reportRanges(query, report);
+        // 历史版本只能由本人从同一入口访问。
+        var edition = query.getEditionId() == null ? null : readEdition(query, report);
+        // 分布按档案身份授权，采购理由另验采购字段权。
+        boolean distribution = report == Report.DISTRIBUTION || report == Report.PARTNERS;
+        boolean purchase = PURCHASE.name().equals(query.getScene());
         // 查询使用原单授权分支，允许一种档案授权不自动授予另一种。
         var rows = super.baseMapper.report(page, query, ranges, identities(distribution));
-        var now = DateUtil.now();
+        // 原始分布时间不随回看日期变化。
+        var now = edition == null ? DateUtil.now() : edition.getCreateTime();
         // 无来源查看权的理由与确认不能经历史报表或导出补取。
         for (var row : rows) {
             if (distribution) row.setOccurTime(now);
@@ -826,6 +1016,8 @@ public class SrmSelectionServiceImpl extends ServiceImpl<SrmSelectionDao, SrmSel
         if (q.getLineId() != null) require(visible(RESOURCE, "lineId"));
         if (q.getArchiveId() != null) require(visible(RESOURCE, "archiveId"));
         if (q.getCategoryId() != null) require(visible(RESOURCE, "categoryId"));
+        // 精确下钻不得绕过历史二级分类名查看权。
+        if (q.getCategoryName() != null) require(visible(RESOURCE, "categoryName"));
         if (q.getGrade() != null) require(visible(RESOURCE, "grade"));
         if (q.getState() != null) require(visible(RESOURCE, "state"));
         if (q.getMainName() != null) require(visible(RESOURCE, "mainName"));

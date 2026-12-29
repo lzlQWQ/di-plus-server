@@ -55,6 +55,28 @@ import static org.junit.jupiter.api.Assertions.*;
  * @since 2026/12/29
  */
 class SrmBidServiceTest {
+    /** 仅有截止日期拒绝推断到期状态 -> 已有字段权但公司关闭时返回可操作的筛选提示。 */
+    @Test
+    void urgentFilterRequiresFlagAndDoesNotMisreportDisabledReminder() {
+        // 不触发真实查询，直接验证分页前置边界。
+        var fields = mock(FieldAccess.class);
+        var bids = mock(SrmBidDao.class);
+        var rules = mock(SrmRuleService.class);
+        var service = new SrmBidService(bids, null, null, null, null, fields, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, null, rules, null);
+        // 可见日期不自动赋予到期标记权限。
+        var input = new SrmBidQueryDTO();
+        input.setUrgent(true);
+        when(fields.canView("srmBid", "deadline")).thenReturn(true);
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class,
+                () -> service.queryPage(input)).getErrorCode());
+        // 公司开关关闭时只需清除筛选，不能误导业务去申请权限。
+        when(fields.canView("srmBid", "urgent")).thenReturn(true);
+        assertEquals(UserErrorCode.PARAM_ERROR, assertThrows(BusinessException.class,
+                () -> service.queryPage(input)).getErrorCode());
+        verifyNoInteractions(bids);
+    }
+
     /** 启用询价 -> 无范围或仅授权其他部门时，建单在查询来源及写入前返回无权。 */
     @Test
     void creationRejectsUnassignedDepartment() {

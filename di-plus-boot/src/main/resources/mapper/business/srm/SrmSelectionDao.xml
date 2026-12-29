@@ -119,6 +119,15 @@
                     <otherwise>1=0</otherwise>
                 </choose>))
         <choose>
+            <!-- 版本仅保留当时可选的不可变事件。再次套用当前来源与人员范围，不能重新判断撤审。 -->
+            <when test="q.editionId != null">
+                AND e.id IN (
+                    SELECT f.fact_id FROM partner_srm_selection_edition d
+                    CROSS JOIN JSON_TABLE(d.basis, '$[*]' COLUMNS(fact_id BIGINT UNSIGNED PATH '$.id')) f
+                    WHERE d.id=#{q.editionId} AND d.scene=e.scene AND d.report IN ('DETAIL','RATIO')
+                )
+                <if test="q.report == 'DETAIL'">AND e.grade NOT IN ('S','A')</if>
+            </when>
             <when test="q.report == 'HISTORY'">AND e.source_id=#{q.sourceId}</when>
             <otherwise>
                 <choose>
@@ -156,11 +165,31 @@
         <if test="q.importance != null">AND c.importance=#{q.importance}</if>
     </sql>
 
+    <!-- 分布只回读入选时的供货组合。身份分类遵循 identity 的档案规则，不依赖今天的启停或评分。 -->
+    <sql id="editionDistribution">
+        SELECT p.id,p.category_id,p.main_name,p.first_name,p.category_name,p.importance,
+               p.archive_id,p.archive_code,p.archive_name,p.state,p.grade
+        FROM partner_srm_selection_edition d
+        CROSS JOIN JSON_TABLE(d.basis, '$[*]' COLUMNS(
+            id BIGINT UNSIGNED PATH '$.id', category_id BIGINT UNSIGNED PATH '$.categoryId',
+            main_name VARCHAR(100) PATH '$.mainName', first_name VARCHAR(100) PATH '$.firstName',
+            category_name VARCHAR(500) PATH '$.categoryName', importance INT PATH '$.importance',
+            archive_id BIGINT UNSIGNED PATH '$.archiveId', archive_code VARCHAR(500) PATH '$.archiveCode',
+            archive_name VARCHAR(500) PATH '$.archiveName', state VARCHAR(24) PATH '$.state',
+            grade VARCHAR(24) PATH '$.grade'
+        )) p
+        WHERE d.id=#{q.editionId} AND d.report='DISTRIBUTION'
+          AND (CASE WHEN p.main_name IN ('面料','辅料') THEN 1 WHEN p.main_name='加工厂' THEN 2 END) IN
+        <foreach collection="types" item="t" open="(" close=")" separator=",">#{t}</foreach>
+        <if test="q.importance != null">AND p.importance=#{q.importance}</if>
+    </sql>
+
     <sql id="filter">
         WHERE 1=1
         <if test="q.mainName != null">AND x.main_name=#{q.mainName}</if>
         <if test="q.firstName != null">AND x.first_name=#{q.firstName}</if>
         <if test="q.categoryId != null">AND x.category_id=#{q.categoryId}</if>
+        <if test="q.categoryName != null">AND x.category_name=#{q.categoryName}</if>
         <if test="q.archiveId != null">AND x.archive_id=#{q.archiveId}</if>
         <if test="q.grade != null">AND x.grade=#{q.grade}</if>
         <if test="q.state != null">AND x.state=#{q.state}</if>
@@ -181,15 +210,32 @@
         </foreach>
     </sql>
 
-    <select id="report" resultType="com.diluxue.diplus.boot.module.business.srm.selection.domain.vo.SrmSelectionVO">
-        WITH filtered AS (
+    <sql id="filtered">
             SELECT x.* FROM (
                 <choose>
+                    <when test="q.editionId != null and (q.report == 'DISTRIBUTION' or q.report == 'PARTNERS')">
+                        <include refid="editionDistribution"/>
+                    </when>
                     <when test="q.report == 'DISTRIBUTION' or q.report == 'PARTNERS'"><include refid="current"/></when>
                     <otherwise><include refid="facts"/></otherwise>
                 </choose>
             ) x
             <include refid="filter"/>
+    </sql>
+
+    <!-- 比例需保留分母的全部事件；明细、比例均不再复制事实中的姓名、理由和价格。 -->
+    <select id="editionRows" resultType="com.diluxue.diplus.boot.module.business.srm.selection.domain.entity.SrmSelectionEditionEntity$Basis">
+        SELECT id
+        <if test="q.report == 'DISTRIBUTION'">
+            ,category_id,main_name,first_name,category_name,importance,archive_id,archive_code,archive_name,state,grade
+        </if>
+        FROM (<include refid="filtered"/>) source_rows
+        ORDER BY id
+    </select>
+
+    <select id="report" resultType="com.diluxue.diplus.boot.module.business.srm.selection.domain.vo.SrmSelectionVO">
+        WITH filtered AS (
+            <include refid="filtered"/>
         )
         <choose>
             <when test="q.report == 'RATIO'">

@@ -2,6 +2,13 @@ package com.diluxue.diplus.boot.module.business.srm.selection.service.impl;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisXMLMapperBuilder;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
+import com.diluxue.diplus.boot.module.business.srm.rules.service.SrmRuleService;
+import com.diluxue.diplus.boot.module.business.srm.selection.dao.SrmSelectionEditionDao;
+import com.diluxue.diplus.boot.module.business.srm.selection.domain.entity.SrmSelectionEditionEntity;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -17,6 +24,9 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import org.apache.ibatis.io.Resources;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.AfterEach;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -24,6 +34,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.*;
 
 /**
  * 选商交集、资格、复核及报表离线回归。
@@ -147,12 +158,118 @@ public class SrmSelectionServiceImplTest {
         assertTrue(distribution.contains("COUNT(DISTINCT archive_id)"));
         assertTrue(distribution.contains("partner_srm_score"));
         assertFalse(distribution.contains("partner_srm_selection"));
+
+        // 固定分布后，当前评分和等级变化不能改变封存时的分类及家数。
+        q.setEditionId(88L);
+        var sealed = report.getBoundSql(params).getSql();
+        assertTrue(sealed.contains("JSON_TABLE(d.basis"));
+        assertTrue(sealed.contains("p.main_name"));
+        assertFalse(sealed.contains("partner_srm_score"));
+        // 下钻使用同版供方，不混入当前组合。
+        q.setReport("PARTNERS");
+        assertTrue(report.getBoundSql(params).getSql().contains("d.report='DISTRIBUTION'"));
+        // 采购撤审不重算封存版，人员和采购权限仍按今日范围收窄。
+        q.setReport("RATIO");
+        var ratioSql = report.getBoundSql(params).getSql();
+        assertTrue(ratioSql.contains("source_department_id IN"));
+        assertTrue(ratioSql.contains("source_creator_id ="));
+        assertTrue(ratioSql.contains("SELECT f.fact_id"));
+        assertFalse(ratioSql.contains("'REVERSE'"));
+        // 同一分类更名后必须精确定位分组，不能只按当前主键或模糊名称过滤。
+        q.setCategoryName("原梭织分类");
+        assertTrue(report.getBoundSql(params).getSql().contains("x.category_name="));
+        q.setCategoryName(null);
+        // 比例封存保留所有分母，不能只保留未选优质或汇总行。
+        q.setEditionId(null);
+        var capture = configuration.getMappedStatement(SrmSelectionDao.class.getName() + ".editionRows")
+                .getBoundSql(params).getSql();
+        assertTrue(capture.contains("'REVERSE'"));
+        assertFalse(capture.contains("e.grade NOT IN"));
+        assertFalse(capture.contains("AS total_count"));
+    }
+
+    /** 移除当前请求身份 -> 避免影响同一线程后续测试。 */
+    @AfterEach
+    void clearSession() {
+        // 测试中的管理员、应用及会话复核回调均随请求丢弃。
+        RequestUtil.remove();
+    }
+
+    /** 普通用户无权访问 -> 管理员按截止时间权限探测 -> 未开通返回关闭。 */
+    @Test
+    void bidReminderChecksDeadlineAndDoesNotExposeOtherSettings() {
+        // 此处只模拟读取，未启用和无授权应有不同结果。
+        var rules = mock(SrmRuleService.class);
+        var fields = mock(FieldAccess.class);
+        var service = new SrmSelectionServiceImpl(rules, null, null, null, null, fields, null);
+        assertThrows(BusinessException.class, () -> service.enabled("BID_REMINDER"));
+        // 管理员仍须核验截止字段。
+        admin();
+        assertThrows(BusinessException.class, () -> service.enabled("BID_REMINDER"));
+        when(fields.canView("srmBid", "deadline")).thenReturn(true);
+        assertFalse(service.enabled("BID_REMINDER"));
+        when(rules.enabled("BID_REMINDER")).thenReturn(true);
+        assertTrue(service.enabled("BID_REMINDER"));
+        assertThrows(BusinessException.class, () -> service.enabled("BID_DRAFT"));
+    }
+
+    /** 按完整组合封存 -> 不接受旧版本再封存 -> 撤权后不能复用原始标识读取。 */
+    @Test
+    void sealGuardsEmptyResultsOwnershipAndRevokedFields() {
+        // 设置身份、真实 MP 元数据和授权来源。
+        admin();
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "edition"), SrmSelectionEditionEntity.class);
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var archives = mock(PartnerArchiveService.class);
+        when(archives.canReference(any())).thenReturn(true);
+        var facts = mock(SrmSelectionDao.class);
+        var editions = mock(SrmSelectionEditionDao.class);
+        var service = new SrmSelectionServiceImpl(null, archives, null, null, null, fields, editions);
+        ReflectionTestUtils.setField(service, "baseMapper", facts);
+        // 先验证空集不会生成版本。
+        var query = new SrmSelectionQueryDTO();
+        query.setReport("DISTRIBUTION");
+        query.setPageNum(2L);
+        query.setPageSize(10L);
+        assertThrows(BusinessException.class, () -> service.seal(query));
+        verifyNoInteractions(editions);
+        // 封存取全部结果，浏览器传入的页码不能影响统计版本。
+        var basis = new SrmSelectionEditionEntity.Basis();
+        basis.setId(800L);
+        when(facts.editionRows(any(), any(), any(), any())).thenReturn(List.of(basis));
+        when(editions.insert(any(SrmSelectionEditionEntity.class))).thenAnswer(call -> {
+            // 模拟 MP 插入时生成主键。
+            SrmSelectionEditionEntity entity = call.getArgument(0);
+            assertEquals(List.of(basis), entity.getBasis());
+            assertEquals(0L, entity.getOpenAccount());
+            entity.setId(888L);
+            return 1;
+        });
+        assertEquals(888L, service.seal(query));
+        query.setEditionId(888L);
+        assertThrows(BusinessException.class, () -> service.seal(query));
+        // 版本缺失或不属于当前人时查询失败，并且不读业务明细。
+        assertThrows(BusinessException.class, () -> service.queryPage(query));
+        // 同一版本撤销时间字段权后不能再读取。
+        when(fields.canView("srmSelection", "occurTime")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.queryPage(query));
+        verify(facts, never()).report(any(), any(), any(), any());
+    }
+
+    /** 创建有效登录身份 -> 用于隔离验证普通字段权限与版本范围。 */
+    private void admin() {
+        // 模拟本次请求已登录，未绑定任何开放账号。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        when(user.getUserId()).thenReturn(3001L);
+        RequestUtil.setRequestUser(user);
     }
 
     /** 组装最小权限目录 -> 不连接数据库和外部服务。 */
     private SrmSelectionServiceImpl service() {
         return new SrmSelectionServiceImpl(null, null, null, null, null,
-                new FieldAccess(List.of(), SrmSelectionVO.class, SrmSelectionExcelVO.class));
+                new FieldAccess(List.of(), SrmSelectionVO.class, SrmSelectionExcelVO.class), null);
     }
 
     /** 仅在测试内建立已通过身份和供货资格校验的组合。 */

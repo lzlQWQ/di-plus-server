@@ -10,6 +10,7 @@ import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEnti
 import com.diluxue.diplus.boot.module.business.srm.selection.domain.dto.SrmCandidateQueryDTO;
 import com.diluxue.diplus.boot.module.business.srm.selection.domain.dto.SrmSelectionQueryDTO;
 import com.diluxue.diplus.boot.module.business.srm.selection.domain.vo.SrmSelectionVO;
+import com.diluxue.diplus.boot.module.business.srm.selection.domain.vo.SrmSelectionEditionVO;
 import com.diluxue.diplus.boot.module.business.srm.selection.domain.vo.SrmSelectionExcelVO;
 import com.diluxue.diplus.boot.module.business.srm.selection.domain.vo.SrmCandidateVO;
 
@@ -99,6 +100,20 @@ public interface SrmSelectionService {
      * @return 按来源授权查询历史或实时汇总的结果
      */
     PageResult<SrmSelectionVO> queryPage(SrmSelectionQueryDTO query);
+
+    /**
+     * 只允许基于已授权实时查询生成个人版本，空集、超限或撤权时拒绝。
+     * @param query 报表条件，忽略当前页
+     * @return 新版本主键
+     */
+    Long seal(SrmSelectionQueryDTO query);
+
+    /**
+     * 查看本人同一入口的近期版本。无对应报表授权时拒绝。
+     * @param query 报表及场景
+     * @return 本人版本选择项，不含业务行或总数
+     */
+    List<SrmSelectionEditionVO> queryEditions(SrmSelectionQueryDTO query);
 
     /**
      * 按完整筛选导出授权明细或汇总。权限或资格失效时中断业务。

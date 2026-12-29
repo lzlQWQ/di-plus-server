@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.srm.selection.domain.entity.SrmSelectionEntity;
+import com.diluxue.diplus.boot.module.business.srm.selection.domain.entity.SrmSelectionEditionEntity.Basis;
 import com.diluxue.diplus.boot.module.business.srm.selection.domain.vo.SrmCandidateVO.Line;
 import com.diluxue.diplus.boot.module.business.srm.selection.domain.vo.SrmSelectionVO;
 import com.diluxue.diplus.boot.module.business.srm.selection.domain.dto.SrmSelectionQueryDTO;
@@ -57,4 +58,15 @@ public interface SrmSelectionDao extends BaseMapper<SrmSelectionEntity> {
      */
     List<SrmSelectionVO> report(Page<SrmSelectionVO> page, @Param("q") SrmSelectionQueryDTO q,
                                 @Param("scopes") List<ResolvedDataScope> scopes, @Param("types") List<Integer> types);
+
+    /**
+     * 取全部筛选结果的统计依据，调用方在超限时拒绝整份封存。
+     * @param page 只用保护上限，不使用显示页码
+     * @param q 已校验的实时报表条件
+     * @param scopes 面料、辅料和员工授权
+     * @param types 允许的供方身份
+     * @return 事件主键或等级分布的逐组合依据
+     */
+    List<Basis> editionRows(Page<Basis> page, @Param("q") SrmSelectionQueryDTO q,
+                            @Param("scopes") List<ResolvedDataScope> scopes, @Param("types") List<Integer> types);
 }

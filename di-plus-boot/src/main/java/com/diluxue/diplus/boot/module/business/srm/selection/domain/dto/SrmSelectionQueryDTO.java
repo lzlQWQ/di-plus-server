@@ -25,6 +25,10 @@ public class SrmSelectionQueryDTO extends PageParam {
     @Pattern(regexp="DETAIL|RATIO|DISTRIBUTION|PARTNERS|EXCEPTION|HISTORY",groups={Default.class,Filter.class})
     private String report;
 
+    /** 封存版本，留空查询实时结果。不能据此跨报表或扩大原有来源范围。 */
+    @SerializeAsString
+    private Long editionId;
+
     /** 发生场景。 */
     @Pattern(regexp="MATERIAL|PURCHASE",groups={Default.class,Filter.class})
     private String scene;
@@ -50,6 +54,9 @@ public class SrmSelectionQueryDTO extends PageParam {
     /** 二级分类。 */
     @SerializeAsString
     private Long categoryId;
+
+    /** 事件发生时的二级分类全名，用于按原名精确下钻，防止同一分类更名后混入其他分组。 */
+    private String categoryName;
 
     /** 供方档案。 */
     @SerializeAsString

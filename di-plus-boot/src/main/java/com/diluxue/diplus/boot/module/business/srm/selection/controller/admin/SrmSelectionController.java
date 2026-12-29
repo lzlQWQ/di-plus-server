@@ -7,6 +7,8 @@ import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
+import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
+import com.diluxue.diplus.boot.module.business.srm.selection.domain.vo.SrmSelectionEditionVO;
 import com.diluxue.diplus.boot.module.business.srm.selection.domain.dto.SrmCandidateQueryDTO;
 import com.diluxue.diplus.boot.module.business.srm.selection.domain.dto.SrmSelectionQueryDTO;
 import com.diluxue.diplus.boot.module.business.srm.selection.domain.vo.SrmCandidateVO;
@@ -18,6 +20,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import java.io.IOException;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -75,6 +78,26 @@ public class SrmSelectionController {
     public ResponseDTO<PageResult<SrmSelectionVO>> queryPage(@Valid @ModelAttribute SrmSelectionQueryDTO query) {
         // 分页与统计均以实际可读行作为输入。
         return ResponseDTO.ok(service.queryPage(query));
+    }
+
+    /** 核对封存和回看操作 -> 复用实时筛选生成只读版本，失败不产生版本。 */
+    @Operation(summary = "封存选商报表")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"srm:selection:editions", "srm:selection:seal"}, type = "admin")
+    @PostMapping("/editions")
+    public ResponseDTO<String> createEdition(@Validated(PageParam.Filter.class) @RequestBody SrmSelectionQueryDTO query) {
+        // 不接收客户端传入的明细或汇总。版本键统一按十进制文本返回。
+        return ResponseDTO.ok(service.seal(query).toString());
+    }
+
+    /** 验证查看操作 -> 只列本人的版本，数据通过原分页接口读取。 */
+    @Operation(summary = "查询本人选商报表封存版本")
+    @SaCheckPermission(value = "srm:selection:editions", type = "admin")
+    @GetMapping("/editions")
+    public ResponseDTO<List<SrmSelectionEditionVO>> queryEditions(
+            @Validated(PageParam.Filter.class) @ModelAttribute SrmSelectionQueryDTO query) {
+        // 元数据不输出其他经办人的信息。
+        return ResponseDTO.ok(service.queryEditions(query));
     }
 
     /** 核对导出及报表操作 -> 写入字段裁剪后的完整筛选结果。 */
