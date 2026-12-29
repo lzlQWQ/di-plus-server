@@ -97,9 +97,20 @@ public class ProductLabelService extends ServiceImpl<ProductLabelDao, ProductLab
         private final boolean approved;
     }
 
-    /** 单据或来源不合规时整单回滚。 */
+    /**
+     * 校验打印单及条码来源，保留可供操作人纠正的业务提示。
+     * 执行流程为判断校验结果 -> 通过时继续，失败时记录拒绝原因并抛出参数异常让原事务回滚。
+     * @param ok 本次单据、来源或状态约束是否满足
+     * @param message 供操作人纠正的固定提示
+     * @throws BusinessException 校验失败时携带参数错误码
+     */
     private static void check(boolean ok, String message) {
-        if (!ok) throw new BusinessException(message);
+        if (!ok) {
+            // 仅记录固定业务提示，避免输出条码和原单内容。
+            log.error("条码打印单 - 校验失败, 原因: {}", message);
+            // 显式提供业务码，使输入错误和状态冲突按业务拒绝返回。
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, message);
+        }
     }
 
     /** 统一无权提示，避免探测主键。 */

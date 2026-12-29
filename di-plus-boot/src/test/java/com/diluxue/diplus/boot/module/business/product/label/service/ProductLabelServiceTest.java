@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.product.label.service;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.product.label.domain.dto.ProductLabelUpdateDTO;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
@@ -65,12 +66,18 @@ class ProductLabelServiceTest {
         Assertions.assertEquals(3, doc.getPrintCount());
     }
 
+    /** 清空数量 -> 保留原行键 -> 验证审核被参数错误拒绝 -> 再次清量失败后仍可删除草稿。 */
     @Test
     void zeroKeepsIdentityAndBlocksApproval() {
+        // 清量只更新打印份数，动态明细的关联行保持不变。
         change(Action.CLEAR);
         Assertions.assertEquals(501L, row.getId());
         Assertions.assertEquals(0, row.getQuantity());
-        Assertions.assertThrows(BusinessException.class, () -> change(Action.APPROVE));
+        // 捕获真实业务校验异常，确保保留操作提示并明确返回参数错误码。
+        var rejected = Assertions.assertThrows(BusinessException.class, () -> change(Action.APPROVE));
+        Assertions.assertSame(UserErrorCode.PARAM_ERROR, rejected.getErrorCode());
+        Assertions.assertEquals("没有需要打印的数量", rejected.getMessage());
+        // 校验失败不改变审核状态，草稿仍允许删除。
         Assertions.assertThrows(BusinessException.class, () -> change(Action.CLEAR));
         change(Action.REMOVE);
         Assertions.assertTrue(doc.getDeleted());
