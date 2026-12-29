@@ -1,0 +1,784 @@
+package com.diluxue.diplus.boot.module.business.finance.voucher.service;
+
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.*;
+import com.diluxue.diplus.base.module.support.audit.async.AuditEventPublisher;
+import com.diluxue.diplus.base.module.support.audit.context.AuditContextHolder;
+import com.diluxue.diplus.base.module.support.audit.event.*;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.*;
+import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
+import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
+import com.diluxue.diplus.boot.module.business.cost.share.service.CostShareService;
+import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
+import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
+import com.diluxue.diplus.boot.module.business.finance.voucher.dao.*;
+import com.diluxue.diplus.boot.module.business.finance.voucher.domain.dto.*;
+import com.diluxue.diplus.boot.module.business.finance.voucher.domain.entity.*;
+import com.diluxue.diplus.boot.module.business.finance.voucher.domain.vo.VoucherVO;
+import com.diluxue.diplus.boot.module.business.finance.voucher.service.VoucherKind.State;
+import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.*;
+import java.util.stream.Collectors;
+import static com.diluxue.diplus.boot.module.business.finance.voucher.service.VoucherKind.*;
+import static com.diluxue.diplus.boot.module.business.finance.voucher.service.VoucherKind.State.*;
+
+/** 公司账套、制证模板和记账凭证。所有上传操作仅改变本地模拟状态。 */
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class VoucherService {
+    private final VoucherDao documents;
+    private final VoucherLineDao lines;
+    private final AutomationService automation;
+    private final SupplyDao supply;
+    private final FieldAccess fields;
+    private final DataScopeResolver resolver;
+    private final DataScopeOperations scopes;
+    private final BizNoUtil numbers;
+    private final PageDesignService design;
+    private final DataChangeLogDao logs;
+    private final AuditEventPublisher publisher;
+    @Autowired
+    @Lazy
+    private FinanceService finance;
+    @Autowired
+    @Lazy
+    private CostShareService costs;
+
+    /** 公司配置不使用凭证部门范围。 */
+    private static final DataScopeTypeEnum SCOPE = DataScopeTypeEnum.FINANCE_VOUCHER;
+    /** 独立制造成本单，与往来单分别复核。 */
+    private static final String COST = "costshare";
+    /** 整行删除、制证审核及批量写入前必须有金额两侧和科目的权限。 */
+    private static final List<String> COLUMNS = List.of("subjectId", "debit", "credit", "memo");
+    /** 不允许按来源单字段直接查询，防止侧信道获取来源数据。 */
+    private static final Map<String,SFunction<VoucherEntity,?>> HEADERS = Map.of(
+            "number", VoucherEntity::getNumber, "status", VoucherEntity::getStatus,
+            "createTime", VoucherEntity::getCreateTime, "updateTime", VoucherEntity::getUpdateTime);
+
+    /** 校验业务前提 -> 失败时仅提示固定规则并回滚。 */
+    private static void check(boolean valid, String message) {
+        if (!valid) {
+            log.error("记账凭证 - 校验失败, 原因: {}", message);
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, message);
+        }
+    }
+
+    /** 检查授权 -> 拒绝时不返回受限单号或金额。 */
+    private static void permit(boolean valid) {
+        if (!valid) {
+            log.error("记账凭证 - 授权不足, 操作人: {}", RequestUtil.getRequestUserId());
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "请核对操作、字段、范围及来源权限");
+        }
+    }
+
+    /** 同时校验当前身份和角色个人合并授权，不缓存上一次请求。 */
+    private static boolean granted(String key) {
+        var user = RequestUtil.getRequestUser();
+        var perms = RequestUtil.getUserPermission();
+        return user != null && (Boolean.TRUE.equals(user.getAdministratorFlag())
+                || perms != null && perms.getPermissionList() != null && perms.getPermissionList().contains(key));
+    }
+
+    /** 固定入口 -> 同时核对查询及动作权限。 */
+    private static void require(VoucherKind k, String op) {
+        String prefix = "finance:" + k.name() + ":";
+        permit(granted(prefix + "query") && granted(prefix + op));
+    }
+
+    /** 明细字段与父组同时可见。 */
+    private boolean view(VoucherKind k, String field) {
+        return fields.canView(k.resource, field) && (!COLUMNS.contains(field) || k != voucher || fields.canView(k.resource, "lines"));
+    }
+
+    /** 创建和编辑分别授权，未授予查看权不能直接写入。 */
+    private void write(VoucherKind k, String field, boolean add) {
+        permit(view(k, field) && fields.canEdit(k.resource + (add ? "Create" : ""), field));
+    }
+
+    /** 只在科目编码、名称、状态同时有权时展示关联。 */
+    private boolean canSubject() {
+        return granted("supply:subject:query") && List.of("number","name","status").stream()
+                .allMatch(key -> fields.canView(SupplyKind.Subject.resource, key));
+    }
+
+    /** 按权限读已审核科目 -> 按需返回上级，打印另需独立授权。 */
+    public List<VoucherVO.Subject> subjects(boolean printing) {
+        permit(canSubject() && (!printing || granted("supply:subject:print")));
+        boolean hierarchy = fields.canView(SupplyKind.Subject.resource, "parentId");
+        if (printing) permit(hierarchy);
+        var rows = supply.selectList(Wrappers.lambdaQuery(SupplyRecord.class)
+                .select(SupplyRecord::getId, SupplyRecord::getName, SupplyRecord::getNumber, SupplyRecord::getSubjectId, SupplyRecord::getVersion)
+                .eq(SupplyRecord::getKind, SupplyKind.Subject.name()).eq(SupplyRecord::getStatus, APPROVED.name())
+                .orderByAsc(SupplyRecord::getNumber, SupplyRecord::getId));
+        var visible = rows.stream().map(SupplyRecord::getId).collect(Collectors.toSet());
+        return rows.stream().map(r -> new VoucherVO.Subject(r.id.toString(), r.version, r.number, r.name,
+                hierarchy && visible.contains(r.subjectId) ? r.subjectId.toString() : null)).toList();
+    }
+
+    /** 逐个按主键排序锁定科目 -> 批量复核类别、状态与名称。 */
+    private Map<Long,String> subjects(Collection<Long> ids, boolean active) {
+        permit(canSubject());
+        RequestUtil.requireOpenRoute("GET /openapi/supply/Subject/{id}");
+        var ordered = new TreeSet<>(ids);
+        if (active) for (Long id : ordered) permit(supply.lock(id) != null);
+        var rows = supply.selectList(Wrappers.lambdaQuery(SupplyRecord.class)
+                .select(SupplyRecord::getId, SupplyRecord::getNumber, SupplyRecord::getName)
+                .eq(SupplyRecord::getKind, SupplyKind.Subject.name()).in(SupplyRecord::getId, ordered)
+                .eq(active, SupplyRecord::getStatus, APPROVED.name()));
+        check(rows.size() == ordered.size(), "请核对凭证科目及启用状态");
+        return rows.stream().collect(Collectors.toMap(r -> r.id, r -> r.number + " · " + r.name));
+    }
+
+    /** 越权与不存在统一拒绝 -> 锁定后按同一类别、常规范围重读。 */
+    private VoucherEntity read(VoucherKind k, Long id, boolean lock) {
+        require(k, "query");
+        permit(id != null);
+        if (lock) permit(documents.lock(k.name(), id, k == voucher ? resolver.resolve(SCOPE) : null) != null);
+        var query = Wrappers.lambdaQuery(VoucherEntity.class).eq(VoucherEntity::getKind,k.name()).eq(VoucherEntity::getId,id);
+        var row = documents.selectOne(k == voucher ? scopes.query(query,SCOPE,VoucherEntity::getDepartmentId) : query);
+        permit(row != null);
+        return row;
+    }
+
+    /** 固定表头及授权 -> 扩展列筛选 -> 部门和本人范围内分页 -> 逐列投影。 */
+    public VoucherVO.Listing page(VoucherKind k, VoucherQueryDTO input) {
+        require(k, "query");
+        var q = Wrappers.lambdaQuery(VoucherEntity.class).eq(VoucherEntity::getKind,k.name());
+        PageUtil.validateHeaders(input);
+        if (input.getHeaderSort() != null) permit(view(k,input.getHeaderSort().getField()));
+        if (input.getHeaderFilters() != null) input.getHeaderFilters().forEach(f -> permit(view(k,f.getField())));
+        PageUtil.applyHeaders(input,q,HEADERS);
+        if (input.getKeyword() != null && !input.getKeyword().isBlank()) {
+            permit(view(k,"number"));
+            q.like(VoucherEntity::getNumber,input.getKeyword().strip().replace("\\","\\\\").replace("%","\\%").replace("_","\\_"));
+        }
+        if (input.getStatus() != null && !input.getStatus().isBlank()) {
+            permit(view(k,"status"));
+            q.eq(VoucherEntity::getStatus,input.getStatus());
+        }
+        design.restrict(q,k.resource,input.getExtensionFilter());
+        q.orderByDesc(VoucherEntity::getCreateTime,VoucherEntity::getId);
+        var page = documents.selectPage(new Page<>(input.getPageNum(),input.getPageSize()),
+                k == voucher ? scopes.query(q,SCOPE,VoucherEntity::getDepartmentId) : q);
+        design.fill(k.resource,page.getRecords());
+        return new VoucherVO.Listing(page.getTotal(),page.getRecords().stream().map(d -> project(k,d,false)).toList());
+    }
+
+    /** 主单权限 -> 扩展列 -> 来源和分录显示权限。 */
+    @Transactional(readOnly=true)
+    public VoucherVO detail(VoucherKind k, Long id) {
+        var d = read(k,id,false);
+        design.fill(k.resource,List.of(d));
+        return project(k,d,true);
+    }
+
+    /** 仅对有权字段创建输出键。 */
+    private void put(Map<String,Object> data, VoucherKind k, String key, Object value) {
+        if (value != null && view(k,key)) data.put(key,value instanceof Long ? value.toString() : value);
+    }
+
+    /** 列表不展开生成凭证的原单信息，详情重新检查所有来源身份。 */
+    private VoucherVO project(VoucherKind k, VoucherEntity d, boolean detail) {
+        var out = new LinkedHashMap<String,Object>();
+        out.put("id",d.id.toString());
+        out.put("version",d.version);
+        out.put("extensions",d.extensions);
+        put(out,k,"number",d.number);
+        put(out,k,"status",d.status);
+        put(out,k,"createTime",d.getCreateTime());
+        put(out,k,"updateTime",d.getUpdateTime());
+        put(out,k,"remark",d.remark);
+        if (k != voucher) put(out,k,"name",d.name);
+        if (k == book) return new VoucherVO(out);
+        if (k == voucher) {
+            put(out,k,"externalNo",d.externalNo);
+            put(out,k,"attempts",d.attempts);
+            put(out,k,"failure",d.failure);
+            // 自动生成日期和金额来自原单，不通过列表泄露来源字段。
+            if (d.sourceId != null && !detail) return new VoucherVO(out);
+            if (d.sourceId != null) {
+                permit(view(k,"sourceType") && view(k,"sourceId") && view(k,"templateId"));
+                var source = source(d,false);
+                RequestUtil.requireOpenRoute("GET /openapi/accounting/template/{id}");
+                var config = read(template,d.templateId,false);
+                permit(view(template,"name") && view(template,"sourceType"));
+                put(out,k,"sourceType",d.sourceType);
+                put(out,k,"templateId",d.templateId);
+                out.put("templateName",config.name);
+                put(out,k,"sourceId",d.sourceId);
+                out.put("sourceNumber",source);
+            }
+            put(out,k,"date",d.date);
+            if (view(k,"debit") && view(k,"credit")) put(out,k,"amount",d.amount);
+        } else put(out,k,"sourceType",d.sourceType);
+        if (!detail) return new VoucherVO(out);
+        if (view(k,"bookId") && granted("finance:book:query") && view(book,"name")
+                && (d.templateId == null || view(template,"bookId"))) {
+            RequestUtil.requireOpenRoute("GET /openapi/accounting/book/{id}");
+            var account = read(book,d.bookId,false);
+            put(out,k,"bookId",d.bookId);
+            out.put("bookName",account.name);
+        }
+        if (k == template && canSubject()) {
+            var names = subjects(List.of(d.debitId,d.creditId),false);
+            if (view(k,"debitId")) {
+                put(out,k,"debitId",d.debitId);
+                out.put("debitName",names.get(d.debitId));
+            }
+            if (view(k,"creditId")) {
+                put(out,k,"creditId",d.creditId);
+                out.put("creditName",names.get(d.creditId));
+            }
+        }
+        if (k == voucher && view(k,"lines")) {
+            var rows = children(d.id);
+            design.fillRows(k.resource,d.id,"lines",rows,VoucherLine::getId);
+            boolean show = view(k,"subjectId") && canSubject()
+                    && (d.templateId == null || view(template,"debitId") && view(template,"creditId"));
+            var labels = show ? subjects(rows.stream().map(VoucherLine::getSubjectId).toList(),false) : Map.<Long,String>of();
+            out.put("lines",rows.stream().map(r -> {
+                var line = new LinkedHashMap<String,Object>();
+                line.put("id",r.id.toString());
+                line.put("rowExtensions",r.rowExtensions);
+                if (show) {
+                    put(line,k,"subjectId",r.subjectId);
+                    line.put("subjectName",labels.get(r.subjectId));
+                }
+                put(line,k,"debit",r.debit);
+                put(line,k,"credit",r.credit);
+                put(line,k,"memo",r.memo);
+                return new VoucherVO(line);
+            }).toList());
+        }
+        return new VoucherVO(out);
+    }
+
+    /** 仅接受受控父单主键 -> 按保存顺序读取稳定行。 */
+    private List<VoucherLine> children(Long id) {
+        return lines.selectList(Wrappers.lambdaQuery(VoucherLine.class).eq(VoucherLine::getDocumentId,id)
+                .orderByAsc(VoucherLine::getSeq,VoucherLine::getId));
+    }
+
+    /** 原单在已持锁的冲销事务中调用 -> 按所有账套检查有效凭证，仅返回是否可释放。 */
+    public void requireReleased(Long sourceId) {
+        check(sourceId != null && !documents.exists(Wrappers.lambdaQuery(VoucherEntity.class)
+                .eq(VoucherEntity::getSourceId,sourceId).ne(VoucherEntity::getStatus,VOID.name())),
+                "原单已有有效凭证，请先撤销模拟上传、反审核并作废凭证");
+    }
+
+    /** 业务服务独立读取账套、模板和科目，防止同类模板多选时推断归属。 */
+    public VoucherEntity statementTemplate() {
+        require(template,"query");
+        permit(view(template,"status") && view(template,"sourceType"));
+        RequestUtil.requireOpenRoute("GET /openapi/accounting/template/{id}");
+        var configs = documents.selectList(Wrappers.lambdaQuery(VoucherEntity.class)
+                .select(VoucherEntity::getId).eq(VoucherEntity::getKind,template.name())
+                .eq(VoucherEntity::getStatus,ENABLED.name()).eq(VoucherEntity::getSourceType,FinanceKind.payablestatement.name()));
+        check(configs.size() == 1,"自动制证需要且仅能启用一个应付对账制证模板");
+        var config = read(template,configs.getFirst().id,true);
+        check(ENABLED.name().equals(config.status) && FinanceKind.payablestatement.name().equals(config.sourceType),
+                "应付对账模板已变化，请核对自动制证配置");
+        verifyTemplate(config,true);
+        return config;
+    }
+
+    /** 应付对账审核已锁定原单 -> 复核开关及唯一模板 -> 同一事务仅生成草稿。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public void afterStatementApproval(Long id, Integer version) {
+        if (!automation.get(VoucherPolicies.AUTO)) return;
+        require(voucher,"generate");
+        RequestUtil.requireOpenRoute("POST /openapi/accounting/voucher/generate");
+        var config = statementTemplate();
+        var input = new VoucherUpdateDTO(null,null,null,null,null,null,null,config.id,config.version,id,version,
+                null,null,null,null,null);
+        saveDocument(voucher,"generate",input,true);
+    }
+
+    /** 手工制证与操作复核 -> 只允许从已过账原单取数。 */
+    private String source(VoucherEntity d, boolean lock) {
+        return source(d,lock,false);
+    }
+
+    /** 固定类型白名单 -> 上游重新核权 -> 取得服务器单号、日期、金额和版本。 */
+    private String source(VoucherEntity d, boolean lock, boolean fromApproval) {
+        String number;
+        BigDecimal amount;
+        LocalDate date;
+        Integer version;
+        if (COST.equals(d.sourceType)) {
+            // 成本分摊单由成本域校验部门、状态、工资及项目。
+            var row = costs.voucher(d.sourceId,lock);
+            number = row.number();
+            amount = row.amount();
+            date = row.date();
+            version = row.version();
+        } else {
+            // 往来单由原服务校验关联对象与业务范围，不直接访问财务表。
+            var kind = FinanceKind.valueOf(d.sourceType);
+            RequestUtil.requireOpenRoute("GET /openapi/finance/" + kind.name() + "/{id}");
+            var row = finance.voucherSource(kind,d.sourceId,lock,fromApproval);
+            number = row.number;
+            amount = row.baseAmount;
+            date = row.date;
+            version = row.version;
+        }
+        if (d.id == null) {
+            // 生成时严格比对选单版本，负数调账交换借贷方向。
+            check(Objects.equals(version,d.sourceVersion) && amount.signum() != 0,"来源版本已变化或金额为零");
+            d.date = date;
+            d.amount = amount;
+        } else if (lock) {
+            check(d.amount.compareTo(amount.abs()) == 0 && d.date.equals(date),"原单日期或本币金额已变化");
+        }
+        return number;
+    }
+
+    /** 账套共享配置启用后可用；撤回类动作允许已停用档案。 */
+    private void verifyBook(VoucherKind k, Long id, boolean active) {
+        permit(view(k,"bookId") && view(book,"name") && view(book,"status"));
+        RequestUtil.requireOpenRoute("GET /openapi/accounting/book/{id}");
+        var account = read(book,id,active);
+        check(!active || ENABLED.name().equals(account.status),"请先启用账套");
+    }
+
+    /** 模板只允许同一借贷对，来源类型来自固定业务目录。 */
+    private void verifyTemplate(VoucherEntity d, boolean active) {
+        permit(List.of("sourceType","debitId","creditId","name","status").stream().allMatch(key -> view(template,key)));
+        check(d.debitId != null && d.creditId != null && !d.debitId.equals(d.creditId),"请选择不同的借贷科目");
+        check(COST.equals(d.sourceType) || Arrays.stream(FinanceKind.values()).anyMatch(k -> k.name().equals(d.sourceType)),
+                "请选择已支持的来源类型");
+        verifyBook(template,d.bookId,active);
+        subjects(List.of(d.debitId,d.creditId),active);
+    }
+
+    /** 主记录写入前按类型拒绝不相关字段 -> 按提交的可写键合并补丁。 */
+    private void patch(VoucherKind k, VoucherEntity d, VoucherUpdateDTO in, boolean add) {
+        if (in.name() != null) {
+            permit(k != voucher);
+            write(k,"name",add);
+            d.name = in.name().strip();
+        }
+        if (in.remark() != null) {
+            write(k,"remark",add);
+            d.remark = in.remark().strip();
+        }
+        if (in.bookId() != null) {
+            permit(k != book && d.templateId == null && (add || d.externalNo == null));
+            write(k,"bookId",add);
+            d.bookId = in.bookId();
+        }
+        if (in.date() != null) {
+            permit(k == voucher && d.templateId == null);
+            write(k,"date",add);
+            d.date = in.date();
+        }
+        if (in.sourceType() != null) {
+            permit(k == template);
+            write(k,"sourceType",add);
+            d.sourceType = in.sourceType();
+        }
+        if (in.debitId() != null) {
+            permit(k == template);
+            write(k,"debitId",add);
+            d.debitId = in.debitId();
+        }
+        if (in.creditId() != null) {
+            permit(k == template);
+            write(k,"creditId",add);
+            d.creditId = in.creditId();
+        }
+        if (k != voucher) {
+            check(d.name != null && !d.name.isBlank(),"请输入名称");
+            check(in.lines() == null,"当前配置不接受凭证分录");
+        }
+    }
+
+    /** 受控模板和原单生成两条互相平衡的分录，客户端不能指定金额或会计日期。 */
+    private List<VoucherUpdateDTO.Line> generate(VoucherEntity d, VoucherUpdateDTO in, boolean fromApproval) {
+        check(in.templateId() != null && in.sourceId() != null && in.lines() == null
+                && in.date() == null && in.bookId() == null,"请选择制证模板和原单，不得指定日期、账套或分录");
+        for (String key : List.of("templateId","sourceId","bookId","date")) write(voucher,key,true);
+        permit(view(voucher,"sourceType") && view(voucher,"amount"));
+        RequestUtil.requireOpenRoute("GET /openapi/accounting/template/{id}");
+        var config = read(template,in.templateId(),true);
+        check(ENABLED.name().equals(config.status) && config.version.equals(in.templateVersion()),"模板已变化或未启用");
+        verifyTemplate(config,true);
+        d.bookId = config.bookId;
+        d.templateId = config.id;
+        d.sourceType = config.sourceType;
+        d.sourceId = in.sourceId();
+        d.sourceVersion = in.sourceVersion();
+        source(d,true,fromApproval);
+        // 负数调账交换科目，不能出现负借方或负贷方。
+        boolean negative = d.amount.signum() < 0;
+        var amount = d.amount.abs();
+        return List.of(new VoucherUpdateDTO.Line(null,negative ? config.creditId : config.debitId,amount,null,null,null),
+                new VoucherUpdateDTO.Line(null,negative ? config.debitId : config.creditId,null,amount,null,null));
+    }
+
+    /** 校验每行仅一侧为正 -> 以十进制精确比较总额 -> 返回借方合计。 */
+    static BigDecimal balance(List<VoucherLine> rows) {
+        check(rows != null && rows.size() >= 2 && rows.size() <= 200,"凭证需包含 2 至 200 条分录");
+        BigDecimal debit = BigDecimal.ZERO;
+        BigDecimal credit = BigDecimal.ZERO;
+        for (var r : rows) {
+            check(r.subjectId != null && r.debit != null && r.credit != null && r.debit.signum() >= 0 && r.credit.signum() >= 0
+                    && (r.debit.signum() > 0 ^ r.credit.signum() > 0),"每行必须选择科目且仅借方或贷方有正金额");
+            debit = debit.add(r.debit);
+            credit = credit.add(r.credit);
+        }
+        check(debit.compareTo(credit) == 0 && debit.precision() - debit.scale() <= 21,"借贷金额不平或超出本币金额范围");
+        return debit;
+    }
+
+    /** 按主单锁定的旧行合并 -> 检查伪造、重复和删除权限 -> 保留无权列。 */
+    private List<VoucherLine> merge(List<VoucherUpdateDTO.Line> input, List<VoucherLine> previous, boolean add, boolean generated) {
+        if (input == null) {
+            check(!add,"请填写凭证分录");
+            return previous;
+        }
+        write(voucher,"lines",add);
+        var old = previous.stream().collect(Collectors.toMap(VoucherLine::getId,r -> r));
+        var result = new ArrayList<VoucherLine>();
+        for (var line : input) {
+            boolean fresh = line.id() == null;
+            var r = fresh ? new VoucherLine() : old.remove(line.id());
+            check(r != null,"分录重复或不属于当前凭证");
+            if (generated && !add) {
+                check(!fresh && line.subjectId() == null && line.debit() == null && line.credit() == null
+                        && r.seq == result.size()+1,"自动制证的科目、行序和金额不可变更");
+            }
+            if (fresh) {
+                for (String key : List.of("subjectId","debit","credit")) write(voucher,key,add);
+                r.debit = BigDecimal.ZERO;
+                r.credit = BigDecimal.ZERO;
+                r.version = 0;
+                r.deleted = false;
+            }
+            if (line.subjectId() != null) {
+                write(voucher,"subjectId",add);
+                r.subjectId = line.subjectId();
+            }
+            if (line.debit() != null) {
+                write(voucher,"debit",add);
+                r.debit = line.debit();
+            }
+            if (line.credit() != null) {
+                write(voucher,"credit",add);
+                r.credit = line.credit();
+            }
+            if (line.memo() != null) {
+                write(voucher,"memo",add);
+                r.memo = line.memo().strip();
+            }
+            r.rowExtensions = line.rowExtensions();
+            r.seq = result.size()+1;
+            result.add(r);
+        }
+        if (!old.isEmpty()) {
+            check(!generated,"自动生成的分录不能删除");
+            COLUMNS.forEach(key -> write(voucher,key,false));
+        }
+        return result;
+    }
+
+    /** 原行限定主单 -> 更新、新增及移除明细 -> 同步行扩展，失败回滚主单。 */
+    private void persistLines(VoucherEntity d, List<VoucherLine> rows, List<VoucherLine> previous, boolean add) {
+        var original = rows.stream().map(VoucherLine::getId).toList();
+        var removed = previous.stream().map(VoucherLine::getId).filter(id -> !original.contains(id)).toList();
+        if (!removed.isEmpty()) {
+            check(lines.delete(Wrappers.lambdaQuery(VoucherLine.class).eq(VoucherLine::getDocumentId,d.id)
+                    .in(VoucherLine::getId,removed)) == removed.size(),"分录移除冲突");
+        }
+        for (var row : rows) {
+            row.documentId = d.id;
+            if (row.id == null) check(lines.insert(row) == 1,"保存分录失败");
+            else check(lines.update(row,Wrappers.lambdaUpdate(VoucherLine.class).eq(VoucherLine::getId,row.id)
+                    .eq(VoucherLine::getDocumentId,d.id)) == 1,"分录版本冲突");
+        }
+        design.saveRows(voucher.resource,d.id,"lines",rows,original,rows.stream().map(VoucherLine::getId).toList(),add);
+    }
+
+    /** 校验建档范围 -> 按类别设定初始状态，不信任请求传入部门、编号和状态。 */
+    private VoucherEntity init(VoucherKind k) {
+        var d = new VoucherEntity();
+        if (k == voucher) {
+            d.departmentId = RequestUtil.getRequestUser().getDepartmentId();
+            var scope = resolver.resolve(SCOPE);
+            permit(d.departmentId != null && switch (scope.kind()) {
+                case ALL, SELF, SELF_OR_DEPARTMENTS -> true;
+                case DEPARTMENTS -> scope.departmentIds().contains(d.departmentId);
+                default -> false;
+            });
+        }
+        d.kind = k.name();
+        d.status = (k == voucher ? DRAFT : DISABLED).name();
+        d.version = 0;
+        d.deleted = false;
+        d.attempts = 0;
+        return d;
+    }
+
+    /** 复核编辑范围和草稿状态 -> 检查所有活动引用，不允许改写仍在使用的配置。 */
+    private void editable(VoucherKind k, VoucherEntity d) {
+        require(k,"update");
+        permit(view(k,"status"));
+        check((k == voucher ? DRAFT : DISABLED).name().equals(d.status),"仅草稿凭证或停用配置允许修改");
+        if (k == template) {
+            check(!documents.exists(Wrappers.lambdaQuery(VoucherEntity.class).eq(VoucherEntity::getTemplateId,d.id)
+                    .ne(VoucherEntity::getStatus,VOID.name())),"模板已有有效凭证，请另建模板");
+        }
+    }
+
+    /** 校验操作独立授权 -> 锁定旧单或取数制证 -> 原子保存单头、动态列、分录与审计。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public String save(VoucherKind k, String op, VoucherUpdateDTO in) {
+        return saveDocument(k,op,in,false);
+    }
+
+    /** 仅内部审核调用可传入自动生成标记，所有入口复用制证权限和版本复核。 */
+    private String saveDocument(VoucherKind k, String op, VoucherUpdateDTO in, boolean fromApproval) {
+        require(k,op);
+        boolean add = !"update".equals(op);
+        boolean generated = "generate".equals(op);
+        boolean external = "external".equals(op);
+        if (generated || external) {
+            permit(k == voucher);
+            require(k,"add");
+            RequestUtil.requireOpenRoute("POST /openapi/accounting/voucher");
+        }
+        check(add ? in.id() == null && in.version() == null : in.id() != null && in.version() != null,"请核对主键和版本");
+        check(generated || in.templateId() == null && in.templateVersion() == null && in.sourceId() == null
+                && in.sourceVersion() == null,"仅生成凭证允许指定模板和原单");
+        check(external ? in.externalNo() != null && !in.externalNo().isBlank() : in.externalNo() == null,"请核对外来凭证号");
+        var d = add ? init(k) : read(k,in.id(),true);
+        VoucherEntity before = null;
+        if (!add) {
+            editable(k,d);
+            check(in.version().equals(d.version),"记录版本已变化");
+            before = new VoucherEntity();
+            BeanUtils.copyProperties(d,before);
+            verify(k,d,true);
+        }
+        patch(k,d,in,add);
+        if (external) {
+            write(k,"externalNo",true);
+            d.externalNo = in.externalNo().strip();
+        }
+        var input = generated ? generate(d,in,fromApproval) : in.lines();
+        var previous = add || k != voucher ? List.<VoucherLine>of() : children(d.id);
+        if (k == template) verifyTemplate(d,true);
+        if (k == voucher) {
+            check(d.date != null && d.bookId != null,"请选择账套及记账日期");
+            verifyBook(k,d.bookId,true);
+            var rows = merge(input,previous,add,d.templateId != null);
+            d.amount = balance(rows);
+            subjects(rows.stream().map(VoucherLine::getSubjectId).toList(),true);
+            d.lines = rows;
+        }
+        design.validateRequired(k.resource,d,before);
+        if (add) d.number = numbers.generateOrderNo(k.numbering);
+        persist(k,d,add ? null : before.status);
+        design.save(k.resource,d.id,in.extensions(),add);
+        if (k == voucher && input != null) persistLines(d,d.lines,previous,add);
+        audit(k,d,add ? null : before.status,fromApproval ? "对账审核自动生成" : generated ? "生成" : external ? "导入外来" : add ? "新增" : "修改");
+        return d.id.toString();
+    }
+
+    /** 会话复核 -> 受控状态和乐观锁更新 -> 重号与重复来源按业务冲突回滚。 */
+    private void persist(VoucherKind k, VoucherEntity d, String previous) {
+        RequestUtil.verifyCurrentSession();
+        try {
+            if (previous == null) check(documents.insert(d) == 1,"新建记录失败");
+            else {
+                var query = Wrappers.lambdaUpdate(VoucherEntity.class).eq(VoucherEntity::getKind,k.name())
+                        .eq(VoucherEntity::getId,d.id).eq(VoucherEntity::getStatus,previous)
+                        .set(d.failure == null,VoucherEntity::getFailure,null);
+                check(documents.update(d,k == voucher ? scopes.update(query,SCOPE,VoucherEntity::getDepartmentId) : query) == 1,
+                        "记录状态、范围或版本已变化");
+            }
+        } catch (DuplicateKeyException e) {
+            log.error("记账凭证 - 编号或有效来源重复, 入口: {}",k);
+            throw new BusinessException(UserErrorCode.PARAM_ERROR,"名称、单号或本账套有效来源重复");
+        }
+    }
+
+    /** 来源、科目和金额整单重验，释放时允许老档案。 */
+    private void verify(VoucherKind k, VoucherEntity d, boolean active) {
+        if (k == book) return;
+        if (k == template) {
+            verifyTemplate(d,active);
+            return;
+        }
+        permit(List.of("date","lines","subjectId","debit","credit","amount").stream().allMatch(key -> view(k,key)));
+        if (d.templateId != null) {
+            permit(view(k,"sourceId") && view(k,"sourceType") && view(k,"templateId"));
+            RequestUtil.requireOpenRoute("GET /openapi/accounting/template/{id}");
+            var config = read(template,d.templateId,active);
+            verifyTemplate(config,active);
+            check(!active || ENABLED.name().equals(config.status),"制证模板已停用");
+            source(d,active);
+        }
+        verifyBook(k,d.bookId,active);
+        var rows = children(d.id);
+        check(balance(rows).compareTo(d.amount) == 0,"分录与凭证金额不符");
+        subjects(rows.stream().map(VoucherLine::getSubjectId).toList(),active);
+    }
+
+    /** 流转白名单 -> 每个动作限定当前状态；模拟失败可以重试或撤回。 */
+    static State next(VoucherKind k, String status, String op, boolean failed) {
+        var old = State.valueOf(status);
+        State target = k != voucher ? switch (op) {
+            case "enable" -> old == DISABLED ? ENABLED : null;
+            case "disable" -> old == ENABLED ? DISABLED : null;
+            default -> null;
+        } : switch (op) {
+            case "approve","batchApprove" -> old == DRAFT ? APPROVED : null;
+            case "unapprove","batchUnapprove" -> old == APPROVED ? DRAFT : null;
+            case "void" -> old == DRAFT ? VOID : null;
+            case "upload" -> old == APPROVED ? failed ? FAILED : UPLOADED : null;
+            case "retry" -> old == FAILED ? failed ? FAILED : UPLOADED : null;
+            case "withdraw" -> old == FAILED || old == UPLOADED ? APPROVED : null;
+            default -> null;
+        };
+        check(target != null,"当前状态不允许该操作，请刷新核对");
+        return target;
+    }
+
+    /** 按主键顺序锁定整个批次 -> 检查独立审核授权 -> 任一失败回滚全部。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public Integer batch(String action, VoucherUpdateDTO.Batch batch) {
+        require(voucher,"batchApprove".equals(action) ? "approve" : "unapprove");
+        RequestUtil.requireOpenRoute("PUT /openapi/accounting/voucher/" + ("batchApprove".equals(action) ? "approve" : "unapprove"));
+        var items = batch.items().stream().sorted(Comparator.comparing(VoucherUpdateDTO.Action::id)).toList();
+        check(items.stream().map(VoucherUpdateDTO.Action::id).distinct().count() == items.size(),"批次中有重复凭证");
+        for (var item : items) transition(voucher,action,item);
+        return items.size();
+    }
+
+    /** 锁单核权 -> 验证所有引用 -> 写入模拟结果与审计，不发送外部请求。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public String transition(VoucherKind k, String op, VoucherUpdateDTO.Action input) {
+        require(k,op);
+        permit(view(k,"status"));
+        var d = read(k,input.id(),true);
+        check(d.version.equals(input.version()),"记录版本已变化");
+        String previous = d.status;
+        State target = next(k,previous,op,Boolean.TRUE.equals(input.simulateFailure()));
+        boolean upload = "upload".equals(op) || "retry".equals(op);
+        check(upload || input.simulateFailure() == null,"只有模拟上传或重试允许指定模拟结果");
+        verify(k,d,target == ENABLED || "approve".equals(op) || "batchApprove".equals(op) || upload);
+        if (upload) {
+            permit(view(k,"attempts") && view(k,"failure"));
+            d.attempts++;
+            d.failure = target == FAILED ? "模拟接收方拒绝，可重试" : null;
+        } else if ("withdraw".equals(op)) d.failure = null;
+        d.status = target.name();
+        persist(k,d,previous);
+        String verb = switch (op) {
+            case "batchApprove" -> "批量审核";
+            case "batchUnapprove" -> "批量反审核";
+            case "unapprove" -> "反审核";
+            case "withdraw" -> "撤销模拟上传";
+            case "retry" -> "重试" + target.getDesc();
+            default -> target.getDesc();
+        };
+        audit(k,d,previous,verb);
+        return d.id.toString();
+    }
+
+    /** 仅接受已登记的三个资源。 */
+    private VoucherKind kind(String resource) {
+        return Arrays.stream(VoucherKind.values()).filter(k -> k.resource.equals(resource)).findFirst().orElseThrow();
+    }
+
+    /** 主单扩展写入前 -> 复核范围、状态、来源。 */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public void verifyExtensionUpdate(String resource, Long id) {
+        var k = kind(resource);
+        var d = read(k,id,true);
+        editable(k,d);
+        verify(k,d,true);
+    }
+
+    /** 提版后的扩展写入 -> 沿用主单审计路径。 */
+    public void recordExtensionChange(String resource, Long id, Integer version) {
+        var k = kind(resource);
+        var d = read(k,id,false);
+        check(d.version.equals(version),"扩展版本不一致");
+        audit(k,d,d.status,"修改动态列");
+    }
+
+    /** 明细工作簿独立授权 -> 检查已保存的行和所有来源 -> 只装填授权动态列。 */
+    @Transactional(readOnly=true)
+    public VoucherEntity workbook(Long id, boolean writing) {
+        require(voucher,writing ? "import" : "export");
+        var d = read(voucher,id,false);
+        if (writing) {
+            editable(voucher,d);
+            write(voucher,"lines",false);
+        }
+        verify(voucher,d,false);
+        d.lines = children(id);
+        design.fillRows(voucher.resource,id,"lines",d.lines,VoucherLine::getId);
+        return d;
+    }
+
+    /** 先校验原单 -> 仅返回最近百条授权操作及时间。 */
+    public List<VoucherVO.History> history(VoucherKind k, Long id) {
+        permit(granted("support:dataChangeLog:query") && view(k,"status"));
+        var d = read(k,id,false);
+        if (d.sourceId != null) source(d,false);
+        var query = new DataChangeLogQueryDTO();
+        query.setBusinessType(k.audit.getValue());
+        query.setTargetDataId(id);
+        return logs.queryByTarget(new Page<>(1,100,false),query).stream()
+                .map(r -> new VoucherVO.History(r.getOccurTime(),r.getOperation())).toList();
+    }
+
+    /** 冻结状态、版本和操作，不含原始金额与摘要 -> 事务提交后投递变更事件。 */
+    private void audit(VoucherKind k, VoucherEntity d, String old, String verb) {
+        var source = RequestUtil.getOpenAccount() == null ? AuditChangeSourceTypeEnum.HUMAN : AuditChangeSourceTypeEnum.THIRD_PARTY;
+        var changes = new ArrayList<AuditFieldChange>();
+        if (!Objects.equals(old,d.status)) changes.add(AuditFieldChange.builder().field("status")
+                .label("状态").before(old).after(d.status).build());
+        changes.add(AuditFieldChange.builder().field("version").label("版本")
+                .before(old == null ? null : Integer.toString(d.version - 1)).after(d.version.toString()).build());
+        var action = old == null ? DataChangeLogActionEnum.INSERT : DataChangeLogActionEnum.UPDATE;
+        var event = new DataChangeAuditEventCommand(AuditContextHolder.get(),d.id,k.audit.getValue(),
+                action.getValue(),source.getValue(),null,verb+k.title,null,null,null,null,verb+k.title,changes);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            /** 只在事务提交后异步写审计。 */
+            @Override public void afterCommit() {
+                publisher.publish(event);
+            }
+        });
+        log.info("记账凭证 - {}, 单据: {}",verb,d.id);
+    }
+}

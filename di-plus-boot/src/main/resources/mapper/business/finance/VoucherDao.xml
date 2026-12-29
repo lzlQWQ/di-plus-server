@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.finance.voucher.dao.VoucherDao">
+    <!-- 账套、模板公司共享；凭证仅常规部门和创建人范围可写。 -->
+    <select id="lock" resultType="long" flushCache="true" useCache="false">
+        SELECT d.id FROM finance_voucher d
+        WHERE d.deleted=0 AND d.kind=#{kind} AND d.id=#{id}
+        <if test="kind == 'voucher'">
+            <include refid="com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao.scope"/>
+        </if>
+        FOR UPDATE
+    </select>
+</mapper>
