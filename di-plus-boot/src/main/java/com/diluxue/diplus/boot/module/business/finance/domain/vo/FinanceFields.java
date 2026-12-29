@@ -538,6 +538,9 @@ public final class FinanceFields {
         /** 发票审核时间。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "发票审核时间", editable = false, order = 72)
         private Boolean invoiceApproveTime;
+        /** 应收分票金额，登记与撤销分别校验操作权及修改权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "发票金额", editable = true, order = 73)
+        private Boolean invoiceAmount;
         /** 来源销售单。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源销售单", editable = false, order = 54)
         private Boolean advanceSalesId;
@@ -943,6 +946,9 @@ public final class FinanceFields {
         /** 发票审核时间。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "发票审核时间", editable = false, order = 72)
         private Boolean invoiceApproveTime;
+        /** 应收分票金额，登记与撤销分别校验操作权及修改权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "发票金额", editable = true, order = 73)
+        private Boolean invoiceAmount;
         /** 核销关联单据。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核销关联单据", editable = false, order = 30)
         private Boolean matchTargetId;

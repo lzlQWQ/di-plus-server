@@ -5,6 +5,7 @@ import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
+import com.diluxue.diplus.base.common.util.DateFormatterEnum;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.boot.module.business.reportnote.domain.dto.ReportNoteDTO;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
@@ -67,7 +68,8 @@ public class FinanceLedgerController {
         // 无动态列时仅保留所选视图的实际列，来源动态值须在导出前按原单授权重新读取。
         var sheet = service.export(query);
         // 标题仅来自受控枚举。
-        String file = query.getView().getDesc() + ".xlsx";
+        String file = query.getView().getDesc() + (query.getOpenAsOf() == null ? ""
+                : "-" + query.getOpenAsOf().format(DateFormatterEnum.YMDHMS.getFormatter())) + ".xlsx";
         if (sheet.dynamic().isEmpty()) {
             // 由通用导出再复核列权限。
             ExcelUtil.exportExcel(response, file, FinanceLedgerExcelVO.class, sheet.rows(), sheet.columns());

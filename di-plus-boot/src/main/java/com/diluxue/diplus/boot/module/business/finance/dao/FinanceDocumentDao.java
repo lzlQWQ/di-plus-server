@@ -17,17 +17,17 @@ public interface FinanceDocumentDao extends BaseMapper<FinanceDocument> {
     /** 销售反审核、调量、调价前，核对所有部门的有效预收占用。 */
     boolean activeAdvances(@Param("salesId") Long salesId);
 
-    /** 查询指定销售来源的关闭状态。 */
+    /** 销售来源已按普通范围核对。只对全部有效期次可见的订单汇总金额，编辑时排除本单。 */
     List<com.diluxue.diplus.boot.module.business.finance.domain.vo.ReceivableVO.PoolState> poolStates(
-            @Param("ids") List<Long> ids);
+            @Param("ids") List<Long> ids, @Param("excluding") Long excluding, @Param("dataScope") ResolvedDataScope scope);
 
     /** 首次从销售单生成预收，占用来源主键。 */
     int insertClaim(@Param("id") Long id, @Param("documentId") Long documentId,
                     @Param("user") Long user, @Param("dataScope") ResolvedDataScope scope);
 
-    /** 占用已恢复的来源或释放当前单据的占用。 */
-    int updateClaim(@Param("id") Long id, @Param("documentId") Long documentId, @Param("release") boolean release,
-                    @Param("user") Long user, @Param("dataScope") ResolvedDataScope scope);
+    /** 按额度版本登记一期或释放本期。最后一期释放后占用标识为空。 */
+    int updateClaim(@Param("id") Long id, @Param("documentId") Long documentId, @Param("version") Integer version,
+                    @Param("release") boolean release, @Param("user") Long user, @Param("dataScope") ResolvedDataScope scope);
 
     /** 按销售来源的当前记录范围首次关单。 */
     int closePool(@Param("id") Long id, @Param("user") Long user, @Param("dataScope") ResolvedDataScope scope);

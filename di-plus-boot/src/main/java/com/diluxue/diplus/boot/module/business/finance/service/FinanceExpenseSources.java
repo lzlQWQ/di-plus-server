@@ -240,7 +240,7 @@ public class FinanceExpenseSources {
     }
 
     /** 输出图片展示必需的元数据，不暴露文件路径、直链、所属业务主键和人员信息。 */
-    static FileVO metadata(FileVO file) {
+    public static FileVO metadata(FileVO file) {
         var safe = new FileVO();
         safe.setId(file.getId());
         safe.setFileName(file.getFileName());

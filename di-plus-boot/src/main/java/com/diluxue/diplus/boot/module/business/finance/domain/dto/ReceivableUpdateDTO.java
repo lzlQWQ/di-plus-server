@@ -14,7 +14,13 @@ import java.util.List;
  */
 public record ReceivableUpdateDTO(
         @NotEmpty @Size(max = 100) List<FinanceUpdateDTO.@Valid @NotNull Transition> documents,
-        @Size(max = 64) @AuditField(policy = AuditFieldPolicy.IGNORE) String invoiceNo) {
+        @Size(max = 64) @AuditField(policy = AuditFieldPolicy.IGNORE) String invoiceNo,
+        @Size(min = 2, max = 20) @AuditField(policy = AuditFieldPolicy.IGNORE)
+        List<FinanceUpdateDTO.@Valid @NotNull InvoicePart> invoiceParts) {
+    /** 兼容原批量单票及审批请求。 */
+    public ReceivableUpdateDTO(List<FinanceUpdateDTO.Transition> documents, String invoiceNo) {
+        this(documents, invoiceNo, null);
+    }
     /** 关闭及恢复同时提交销售单和待收状态版本，首次关闭版本为零。 */
     public record Pool(@NotNull @Positive @SerializeAsString Long id,
                        @NotNull @PositiveOrZero Integer version,

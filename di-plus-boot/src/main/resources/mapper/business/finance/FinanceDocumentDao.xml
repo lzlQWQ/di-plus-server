@@ -1,6 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao">
+    <!-- 仅供销售授信约束使用。按客户归集全公司的带符号本币流水，冲销和原过账抵消，不联核销明细。 -->
+    <sql id="customerCreditEntries">
+        SELECT COALESCE(SUM(e.base_amount), 0) AS balance,
+               COALESCE(SUM(CASE WHEN d.kind IN ('receipt', 'advance') THEN e.base_amount ELSE 0 END), 0) AS collections
+          FROM finance_document d JOIN finance_entry e ON e.document_id = d.id
+         WHERE d.deleted = 0 AND d.partner_type = 'CUSTOMER' AND d.partner_id = #{customerId}
+           AND d.kind IN ('receivableopening', 'receivableadjust', 'receivableexpense', 'receivablestatement', 'receipt', 'advance')
+           AND e.event_type IN ('POSTED', 'REVERSED')
+    </sql>
+
     <!-- 锁和台账不借用额外人员查看授权。 -->
     <sql id="scope">
         <choose>
@@ -30,9 +40,20 @@
         SELECT EXISTS(SELECT 1 FROM finance_advance_pool
             WHERE sales_id = #{salesId} AND document_id IS NOT NULL FOR SHARE)
     </select>
-    <select id="poolStates" resultType="com.diluxue.diplus.boot.module.business.finance.domain.vo.ReceivableVO$PoolState">
-        SELECT sales_id, closed, version FROM finance_advance_pool WHERE sales_id IN
+    <!-- 占用涵盖全部部门，不能只加总当前可见的部分。销售和预收先按客户匹配，以复用往来单位索引。 -->
+    <select id="poolStates" resultType="com.diluxue.diplus.boot.module.business.finance.domain.vo.ReceivableVO$PoolState"
+            flushCache="true" useCache="false">
+        SELECT p.sales_id, p.closed, p.version, MAX(d.id) AS latest_id, COUNT(d.id) AS installments,
+               CASE WHEN COUNT(d.id) = COUNT(CASE WHEN d.id IS NOT NULL <include refid="scope"/> THEN 1 END)
+                    THEN COALESCE(SUM(d.total_amount), 0) END AS reserved_amount,
+               MAX(CASE WHEN d.id IS NOT NULL <include refid="scope"/> THEN d.contract_no END) AS contract_no
+        FROM finance_advance_pool p JOIN sales_order s ON s.id=p.sales_id AND s.deleted=0
+        LEFT JOIN finance_document d ON d.kind='advance' AND d.partner_type='CUSTOMER' AND d.partner_id=s.customer_id
+            AND d.advance_sales_id=p.sales_id AND d.deleted=0 AND d.status IN ('DRAFT','APPROVED','POSTED')
+            <if test="excluding != null">AND d.id != #{excluding}</if>
+        WHERE p.sales_id IN
         <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        GROUP BY p.sales_id, p.closed, p.version
     </select>
     <!-- 锁销售来源后尝试占用，已关闭、已占用和越权均无行。 -->
     <insert id="insertClaim">
@@ -43,12 +64,12 @@
     </insert>
     <update id="updateClaim">
         UPDATE finance_advance_pool p JOIN sales_order d ON d.id=p.sales_id
-        SET p.document_id=<choose><when test="release">NULL</when><otherwise>#{documentId}</otherwise></choose>,
+        SET p.document_id=#{documentId,jdbcType=BIGINT},
             p.version=p.version+1, p.update_by=#{user}, p.update_time=NOW()
-        WHERE d.id=#{id} AND d.deleted=0 AND p.closed=0
+        WHERE d.id=#{id} AND d.deleted=0 AND p.closed=0 AND p.version=#{version}
         <choose>
-            <when test="release">AND p.document_id=#{documentId}</when>
-            <otherwise>AND d.status='APPROVED' AND p.document_id IS NULL</otherwise>
+            <when test="release">AND p.document_id IS NOT NULL AND d.status IN ('APPROVED','CLOSED')</when>
+            <otherwise>AND d.status='APPROVED'</otherwise>
         </choose>
         <include refid="scope"/>
     </update>

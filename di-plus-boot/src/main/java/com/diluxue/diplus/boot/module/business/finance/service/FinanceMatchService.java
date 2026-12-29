@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.ExcelUtil.DynamicColumn;
 import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceExcelVO;
 import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
@@ -323,7 +324,10 @@ public class FinanceMatchService {
         // 原单版本也参与乐观锁，防止旧页面重复提交占用。
         finance.persist(sourceKind, source, source.status);
         finance.persist(targetKind, target, target.status);
-        int changed = row.id == null ? matches.insert(row) : matches.updateById(row);
+        // 确认及草稿修改只能从草稿发起，撤回只能从已确认发起；MP 同时校验原版本。
+        var prior = MatchStatus.WITHDRAWN.name().equals(row.status) ? MatchStatus.CONFIRMED : MatchStatus.DRAFT;
+        int changed = row.id == null ? matches.insert(row) : matches.update(row, Wrappers.lambdaUpdate(FinanceMatch.class)
+                .eq(FinanceMatch::getId, row.id).eq(FinanceMatch::getStatus, prior.name()));
         check(changed == 1, "核销记录已变化，请刷新后重试");
         finance.record(source, action, source.status);
         finance.record(target, action, target.status);
@@ -397,6 +401,9 @@ public class FinanceMatchService {
         // 行版本由数据库更新条件再次确认。状态变化不会改变双方主键。
         check(row.version.equals(input.version()), "核销记录已变化，请刷新后重试");
         var next = nextMatch(row.status, action);
+        // 记账流水和核销均以秒为最小粒度；同秒确认后立即撤回不产生有效区间。
+        if (next == MatchStatus.CONFIRMED) row.confirmedTime = DateUtil.now().withNano(0);
+        if (next == MatchStatus.WITHDRAWN) row.withdrawnTime = DateUtil.now().withNano(0);
         row.status = next.name();
         return persistMatch(source, target, row, next.getDesc() + "核销·");
     }

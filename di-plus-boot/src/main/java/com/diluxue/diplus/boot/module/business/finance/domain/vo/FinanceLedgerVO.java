@@ -189,10 +189,10 @@ public class FinanceLedgerVO {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已结抵扣额", editable = false, order = 24)
     private BigDecimal settledAmount;
 
-    /** 当前未结额。 */
+    /** 指定时点或当前的未结额。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @JsonSerialize(using = ToStringSerializer.class)
     @Schema(type = "string")
-    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "当前未结额", editable = false, order = 25)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "未结额", editable = false, order = 25)
     private BigDecimal unsettledAmount;
 }

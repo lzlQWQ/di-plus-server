@@ -467,6 +467,18 @@ class FinanceServiceTest {
         var activity = statement.getBoundSql(args);
         assertEquals(4, activity.getParameterMappings().size());
         assertTrue(activity.getSql().contains("e.create_time >= ?"));
+        // 原单和现金单均按流水时点剔除冲销，核销确认含当秒、撤回不含当秒。
+        var links = config.getMappedStatement(FinanceEntryDao.class.getName() + ".links");
+        args.put("kind", "payableadjust");
+        assertFalse(links.getBoundSql(args).getSql().contains("m.confirmed_time"));
+        args.put("openAsOf", LocalDate.of(2026, 9, 30).atTime(23, 59, 59));
+        var open = statement.getBoundSql(args).getSql();
+        assertTrue(open.contains("e.create_time <= ?") && open.contains("r.create_time <= ?"));
+        var historic = links.getBoundSql(args).getSql();
+        assertTrue(historic.contains("m.confirmed_time <= ?") && historic.contains("m.withdrawn_time > ?"));
+        assertTrue(historic.contains("r.event_type = 'REVERSED'") && historic.contains("r.create_time <= ?"));
+        assertFalse(historic.contains("d.status = 'POSTED'"));
+        args.remove("openAsOf");
         // 空集合也必须明确拒读。
         args.put("ids", List.of());
         assertTrue(statement.getBoundSql(args).getSql().contains("1 = 0"));

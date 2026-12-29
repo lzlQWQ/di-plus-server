@@ -135,8 +135,8 @@ public class FinanceLedgerExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     private String settledAmount;
 
-    /** 当前未结额。 */
-    @ExcelProperty("当前未结额")
+    /** 指定时点或当前的未结额。 */
+    @ExcelProperty("未结额")
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     private String unsettledAmount;
 
@@ -191,7 +191,7 @@ public class FinanceLedgerExcelVO {
         sheet.season = text("season", row.getSeason());
         // 输出已结抵扣额。
         sheet.settledAmount = text("settledAmount", row.getSettledAmount());
-        // 输出当前未结额。
+        // 输出指定时点或当前的未结额。
         sheet.unsettledAmount = text("unsettledAmount", row.getUnsettledAmount());
         return sheet;
     }

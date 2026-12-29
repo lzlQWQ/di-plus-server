@@ -314,12 +314,12 @@ class FinanceLedgerServiceTest {
         posted.setCreateTime(q.getStartDate().atStartOfDay());
         posted.documentId = doc.id;
         when(documents.selectPage(any(Page.class), any())).thenAnswer(call -> new Page<FinanceDocument>().setRecords(List.of(doc)));
-        when(entries.movements(List.of(doc.id), q.getEndDate(), q.getStartDate())).thenReturn(List.of(posted));
+        when(entries.movements(List.of(doc.id), q.getEndDate(), q.getStartDate(), null)).thenReturn(List.of(posted));
         when(sources.names(any(), eq("partnerId"), any(), any(), eq(false))).thenReturn(Map.of(doc.partnerId,"测试工厂"));
         when(sources.names(any(), eq("currencyId"), any(), any(), eq(false))).thenReturn(Map.of(doc.currencyId,"人民币"));
         when(finance.ledgerReadable(payableadjust, List.of(doc))).thenReturn(Set.of(doc.id));
         assertEquals(BigDecimal.TEN, ledger.queryPage(q).getList().getFirst().getUnsettledAmount());
-        when(entries.links(List.of(doc.id), doc.kind)).thenReturn(List.of(new FinanceEntryDao.Link(doc.id, payout.id, payout.kind, BigDecimal.ONE)));
+        when(entries.links(List.of(doc.id), doc.kind, null)).thenReturn(List.of(new FinanceEntryDao.Link(doc.id, payout.id, payout.kind, BigDecimal.ONE)));
         assertTrue(ledger.queryPage(q).getList().isEmpty());
         granted.add(FinanceKind.payout.permission + "query");
         when(scopes.resolve(FinanceKind.payout.scope)).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 5L, List.of()));
@@ -330,8 +330,39 @@ class FinanceLedgerServiceTest {
         assertThrows(BusinessException.class, () -> ledger.export(q));
         granted.add(FinanceKind.payout.permission + "export");
         assertEquals("9", ledger.export(q).rows().getFirst().getUnsettledAmount());
+        // 同一原单在历史时点只扣当时有效额，导出保持相同口径。测试日期固定为过去，避免依赖系统日期。
+        q.setStartDate(LocalDate.of(2020, 10, 1));
+        q.setEndDate(LocalDate.of(2020, 10, 31));
+        var cutoff = q.getEndDate().atTime(10, 30, 0);
+        q.setOpenAsOf(cutoff);
+        posted.setCreateTime(q.getStartDate().atStartOfDay());
+        when(entries.movements(List.of(doc.id), q.getEndDate(), q.getStartDate(), cutoff)).thenReturn(List.of(posted));
+        when(entries.links(List.of(doc.id), doc.kind, cutoff))
+                .thenReturn(List.of(new FinanceEntryDao.Link(doc.id, payout.id, payout.kind, new BigDecimal("2.50"))));
+        assertEquals(new BigDecimal("7.5"), ledger.queryPage(q).getList().getFirst().getUnsettledAmount());
+        assertEquals("7.5", ledger.export(q).rows().getFirst().getUnsettledAmount());
+        // 证据不完整时拒绝展示部分金额。另一侧失权后整笔隐藏，不能通过错误信息探测历史关系。
+        when(entries.links(List.of(doc.id), doc.kind, cutoff))
+                .thenReturn(List.of(new FinanceEntryDao.Link(doc.id, payout.id, payout.kind, null)));
+        assertThrows(BusinessException.class, () -> ledger.queryPage(q));
+        assertThrows(BusinessException.class, () -> ledger.export(q));
         payout.partnerId = 11L;
         assertTrue(ledger.queryPage(q).getList().isEmpty());
+    }
+
+    /** 核算时点不允许改变其他报表的余额或绕过记账日期。 */
+    @Test
+    void restrictsOpenCutoffToTheSelectedViewAndRange() {
+        setup();
+        var q = query(View.BALANCE);
+        q.setOpenAsOf(q.getStartDate().atStartOfDay());
+        assertThrows(BusinessException.class, () -> ledger.queryPage(q));
+        q.setView(View.OPEN);
+        q.setOpenAsOf(q.getStartDate().atStartOfDay().minusSeconds(1));
+        assertThrows(BusinessException.class, () -> ledger.queryPage(q));
+        q.setOpenAsOf(LocalDate.of(9999, 12, 31).atStartOfDay());
+        assertThrows(BusinessException.class, () -> ledger.queryPage(q));
+        verifyNoInteractions(entries);
     }
 
     /** 登记报表和导出模型 -> 检查来源撤权、跨页余额以及授权表头。 */
@@ -368,7 +399,7 @@ class FinanceLedgerServiceTest {
         reverse.eventType = "REVERSED";
         reverse.setCreateTime(posted.getCreateTime());
         reverse.documentId = doc.id;
-        when(entries.movements(eq(List.of(doc.id)), any(), any())).thenReturn(List.of(posted, reverse));
+        when(entries.movements(eq(List.of(doc.id)), any(), any(), isNull())).thenReturn(List.of(posted, reverse));
         // 页面倒序展示，第一行冲销的前余额含跨页的原过账。
         var q = query(View.DETAIL);
         var result = ledger.queryPage(q);
@@ -542,7 +573,7 @@ class FinanceLedgerServiceTest {
         when(sources.names(any(), eq("currencyId"), any(), any(), eq(false))).thenReturn(Map.of(9L, "人民币"));
         when(finance.ledgerReadable(payableadjust, List.of(adjustment))).thenReturn(Set.of(adjustment.id));
         when(finance.ledgerReadable(other, List.of(opening))).thenReturn(Set.of(opening.id));
-        when(entries.movements(any(), any(), any())).thenAnswer(call -> {
+        when(entries.movements(any(), any(), any(), isNull())).thenAnswer(call -> {
             // 第二账户在开始日之前已冲销完毕，隐藏零余额后不再计入。
             var id = call.<List<Long>>getArgument(0).getFirst();
             var event = new FinanceEntry();

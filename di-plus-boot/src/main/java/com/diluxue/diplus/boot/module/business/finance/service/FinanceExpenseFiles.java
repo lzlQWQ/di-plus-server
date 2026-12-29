@@ -92,7 +92,12 @@ public class FinanceExpenseFiles {
     /** 每次预览和下载重新核对身份，不签发一次性地址或把路径返回客户端。 */
     public void stream(FinanceKind kind, String field, Long documentId, Long fileId, boolean download, HttpServletResponse response) throws IOException {
         RequestUtil.verifyCurrentSession();
-        var file = authorize(kind, field, documentId, fileId);
+        streamAuthorized(authorize(kind, field, documentId, fileId), download, response);
+    }
+
+    /** 财务业务服务核实所属单据与图片权限后，共用私有目录的流式输出。 */
+    public void streamAuthorized(FileVO file, boolean download, HttpServletResponse response) throws IOException {
+        permit(FileFolderTypeEnum.isFinanceExpenseKey(file.getFileKey()));
         String ext = file.getFileType().toLowerCase(Locale.ROOT);
         var name = URLEncoder.encode(file.getFileName(), StandardCharsets.UTF_8).replace("+", "%20");
         try (var input = storage.openStream(file.getFileKey())) {

@@ -186,7 +186,31 @@ class FinanceMatchServiceTest {
         when(finance.cashOccupied(payableopening, List.of(dest.id))).thenReturn(Map.of(dest.id, new BigDecimal("90.01")));
         var input = new FinanceUpdateDTO.Transition(transfer.id, transfer.version);
         assertThrows(BusinessException.class, () -> service.transition(payableexpense, "withdraw", input));
-        verify(rows, never()).updateById(any(FinanceMatch.class));
+        verify(rows, never()).update(any(FinanceMatch.class), any());
+    }
+
+    /** 核销确认和撤回在同一行保存两个时间，不以最后一次更新时间覆盖确认时间。 */
+    @Test
+    void stampsConfirmationAndWithdrawalOnce() {
+        var row = new FinanceMatch();
+        row.id = 773L;
+        row.version = 1;
+        row.status = DRAFT.name();
+        row.amount = new BigDecimal("10.00");
+        row.sourceId = src.id;
+        row.targetId = dest.id;
+        when(rows.selectById(row.id)).thenReturn(row);
+        when(rows.update(eq(row), any())).thenReturn(1);
+        var input = new FinanceUpdateDTO.Transition(row.id, row.version);
+        service.transition(advance, "confirm", input);
+        var confirmed = row.confirmedTime;
+        assertNotNull(confirmed);
+        assertNull(row.withdrawnTime);
+        service.transition(advance, "withdraw", input);
+        assertEquals(confirmed, row.confirmedTime);
+        assertFalse(row.withdrawnTime.isBefore(confirmed));
+        assertThrows(BusinessException.class, () -> service.transition(advance, "confirm", input));
+        verify(rows, times(2)).update(eq(row), any());
     }
 
     /** 所有允许和不允许的流转边逐一检查。 */

@@ -34,6 +34,9 @@ public class FinanceUpdateDTO {
     /** 生成时复核销售单版本，不能由保存方推测。 */
     @PositiveOrZero
     private Integer advanceSalesVersion;
+    /** 从待预收池选取的额度版本，追加后续期次必须提交，人工预收不填。 */
+    @PositiveOrZero
+    private Integer advancePoolVersion;
     /** 客户外部合同编号，空值表示本次未提交。 */
     @Size(max = 80)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -94,11 +97,25 @@ public class FinanceUpdateDTO {
     public record Review(@NotEmpty @Size(max = 100) List<@Valid @NotNull Transition> items,
                          LocalDate dueDate) {}
 
-    /** 单票登记和撤回登记，金额与票号须同时提供或同时清空。 */
+    /** 每张发票的号码和正数原币金额，分票不允许号码内再使用分隔符。 */
+    public record InvoicePart(
+            @AuditField(policy = AuditFieldPolicy.IGNORE) @NotBlank @Size(max = 64)
+            @Pattern(regexp = "[^、\\p{Cc}]+", message = "分票号码不能包含顿号或控制字符") String invoiceNo,
+            @AuditField(policy = AuditFieldPolicy.IGNORE) @NotNull @Positive @Digits(integer = 15, fraction = 2)
+            BigDecimal invoiceAmount) {}
+
+    /** 单票号码与金额同时提供或清空。分票只传 invoiceParts。 */
     public record Invoice(@NotNull @Positive Long id, @NotNull @PositiveOrZero Integer version,
                           @AuditField(policy = AuditFieldPolicy.IGNORE) @Size(max = 64) String invoiceNo,
                           @AuditField(policy = AuditFieldPolicy.IGNORE) @Positive @Digits(integer = 15, fraction = 2)
-                          BigDecimal invoiceAmount) {}
+                          BigDecimal invoiceAmount,
+                          @AuditField(policy = AuditFieldPolicy.IGNORE) @Size(min = 2, max = 20)
+                          List<@Valid @NotNull InvoicePart> invoiceParts) {
+        /** 兼容单票调用方。 */
+        public Invoice(Long id, Integer version, String invoiceNo, BigDecimal invoiceAmount) {
+            this(id, version, invoiceNo, invoiceAmount, null);
+        }
+    }
 
     /** 只接受已保存的原行，金额仅调价时可传。 */
     public record Price(@NotNull @Positive Long id, @AuditField(policy = AuditFieldPolicy.IGNORE)

@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.ExcelUtil.DynamicColumn;
 import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
@@ -30,6 +31,7 @@ import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.temporal.IsoFields;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -300,6 +302,11 @@ public class FinanceLedgerService {
         // 只读页面、导出动作、报表维度与报表字段独立控制。
         permit(granted("finance:ledger:query") && (!exporting || granted("finance:ledger:export")));
         PageUtil.validateHeaders(query);
+        if (query.getOpenAsOf() != null) {
+            check(query.getView() == View.OPEN, "仅未结构成支持核算时点");
+            check(!query.getOpenAsOf().toLocalDate().isBefore(query.getStartDate())
+                    && !query.getOpenAsOf().isAfter(DateUtil.now()), "核算时点须在记账起始日与当前时间之间");
+        }
         check(!noteQuery(query) || query.getView() == View.DETAIL, "汇总行不支持流水备注条件");
         check(query.getNoteSort() == null || query.getSourceSort() == null && query.getHeaderSort() == null, "只能指定一种排序");
         // 校验数据库日期范围，阻止非法日期在驱动层被截断。
@@ -347,7 +354,8 @@ public class FinanceLedgerService {
             // 受控值全部由 MP 绑定。冲销过的单据保留原正向流水。
             var wrapper = Wrappers.lambdaQuery(FinanceDocument.class)
                     .eq(FinanceDocument::getKind, kind.name())
-                    .in(FinanceDocument::getStatus, query.getView() == View.OPEN ? List.of("POSTED") : List.of("POSTED", "REVERSED"))
+                    .in(FinanceDocument::getStatus, query.getView() == View.OPEN && query.getOpenAsOf() == null
+                            ? List.of("POSTED") : List.of("POSTED", "REVERSED"))
                     .eq(query.getPartnerType() != null, FinanceDocument::getPartnerType, query.getPartnerType() == null ? null : query.getPartnerType().name())
                     .eq(query.getPartnerId() != null, FinanceDocument::getPartnerId, query.getPartnerId())
                     .eq(StringUtils.isNotBlank(query.getCurrencyCode()), FinanceDocument::getCurrencyCode, query.getCurrencyCode())
@@ -360,14 +368,15 @@ public class FinanceLedgerService {
             if (batch.isEmpty()) break;
             // 先按父单范围查询流水，再按档案与被抵扣单据权限移除不可追溯的记录。
             var events = entries.movements(batch.stream().map(FinanceDocument::getId).toList(), query.getEndDate(),
-                    query.getView() == View.ACTIVITY || query.getView() == View.OPEN ? query.getStartDate() : null);
+                    query.getView() == View.ACTIVITY || query.getView() == View.OPEN ? query.getStartDate() : null,
+                    query.getOpenAsOf());
             if (!events.isEmpty()) {
                 // 已经按单头主键过滤，科目行和核销记录不进入流水数量。
                 var relevant = events.stream().map(FinanceEntry::getDocumentId).collect(Collectors.toSet());
                 var allowed = readable(query, kind, batch.stream().filter(doc -> relevant.contains(doc.id)).toList());
                 var docs = batch.stream().filter(d -> allowed.containsKey(d.id)).collect(Collectors.toMap(d -> d.id, d -> d));
                 var parts = query.getView() == View.SEASON && kind.statement() ? seasons(docs) : Map.<Long,List<Season>>of();
-                var claims = query.getView() == View.OPEN ? claims(kind, docs, exporting) : Map.<Long,BigDecimal>of();
+                var claims = query.getView() == View.OPEN ? claims(kind, docs, exporting, query.getOpenAsOf()) : Map.<Long,BigDecimal>of();
                 for (var event : events) {
                     // 关联档案失权不应凭历史快照继续计入。
                     var row = allowed.get(event.documentId);
@@ -467,10 +476,11 @@ public class FinanceLedgerService {
         return rows;
     }
 
-    /** 只核算当前生效的抵扣。关联单失权、缺失或串户，整笔未结项不得显示。 */
-    private Map<Long,BigDecimal> claims(FinanceKind kind, Map<Long,FinanceDocument> docs, boolean exporting) {
+    /** 核算指定时点或当前生效的抵扣。关联单失权、缺失或串户，整笔未结项不得显示。 */
+    private Map<Long,BigDecimal> claims(FinanceKind kind, Map<Long,FinanceDocument> docs, boolean exporting,
+                                        LocalDateTime openAsOf) {
         if (docs.isEmpty()) return Map.of();
-        var links = entries.links(List.copyOf(docs.keySet()), kind.name());
+        var links = entries.links(List.copyOf(docs.keySet()), kind.name(), openAsOf);
         var related = new HashMap<Long,FinanceDocument>();
         var targets = links.stream().filter(link -> link.kind() != null).collect(Collectors.groupingBy(Link::kind));
         for (var group : targets.entrySet()) {
@@ -481,7 +491,8 @@ public class FinanceLedgerService {
             var ids = group.getValue().stream().map(Link::relatedId).distinct().toList();
             for (int i = 0; i < ids.size(); i += BATCH) {
                 var wrapper = Wrappers.lambdaQuery(FinanceDocument.class)
-                        .eq(FinanceDocument::getKind, target.name()).eq(FinanceDocument::getStatus, "POSTED")
+                        .eq(FinanceDocument::getKind, target.name())
+                        .in(FinanceDocument::getStatus, openAsOf == null ? List.of("POSTED") : List.of("POSTED", "REVERSED"))
                         .in(FinanceDocument::getId, ids.subList(i, Math.min(i + BATCH, ids.size())));
                 var batch = documents.selectList(scopes.query(wrapper, target.scope, FinanceDocument::getDepartmentId));
                 var visible = readable(new FinanceLedgerQueryDTO(), target, batch);
@@ -498,7 +509,13 @@ public class FinanceLedgerService {
                 sums.remove(link.documentId());
                 continue;
             }
-            sums.computeIfPresent(link.documentId(), (id, sum) -> sum.add(contribution(kind, parent, target, link.amount())));
+        }
+        // 先排除任一侧无权的整张单，再校验可见关系，以免错误提示透露被隐藏的核销。
+        for (var link : links) {
+            if (!sums.containsKey(link.documentId())) continue;
+            check(link.amount() != null, "部分历史核销未留存完整生效时间，无法还原该时点，请缩小原单范围或清空核算时点");
+            sums.computeIfPresent(link.documentId(), (id, sum) ->
+                    sum.add(contribution(kind, docs.get(id), related.get(link.relatedId()), link.amount())));
         }
         if (exporting) {
             for (var link : links) {

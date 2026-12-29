@@ -70,7 +70,7 @@ public class FinanceService {
     private VoucherService voucherService;
 
     /** 复核来源的常规范围、金额依赖列和上游档案 -> 写操作锁单后只接受已过账原单。 */
-    public FinanceDocument voucherSource(FinanceKind kind, Long id, boolean lock, boolean fromApproval) {
+    public FinanceDocument voucherSource(FinanceKind kind, Long id, boolean lock, boolean fromApproval, boolean splitAdjustment) {
         // 查询时也不得利用额外人员查看权作为凭证来源授权。
         permit(authorized(kind, "number") && authorized(kind, "date") && authorized(kind, "status")
                 && authorized(kind, "baseAmount"));
@@ -79,7 +79,15 @@ public class FinanceService {
         // 仅审核同事务生成的应付凭证草稿可在过账前创建，手工制证和凭证审核均须已过账。
         if (lock) check(POSTED.name().equals(document.status) || fromApproval && kind == FinanceKind.payablestatement
                 && APPROVED.name().equals(document.status), "请先过账原单，再制证或审核凭证");
-        verifySources(kind, document, children(List.of(id)), false);
+        // 截取同一次读取的应付明细，原金额需要明细、来源与调价前金额的联合授权。
+        var rows = children(List.of(id));
+        // 所有制证路径都复核明细关联的可见性。
+        verifySources(kind, document, rows, false);
+        if (splitAdjustment) {
+            // 非应付单据或无原价权限不能借拆分后的分录推算调价。
+            permit(kind == FinanceKind.payablestatement && authorized(kind, "originalAmount"));
+            document.lines = rows;
+        }
         return document;
     }
 
@@ -113,8 +121,7 @@ public class FinanceService {
             case payablestatement -> List.of("submitTime", "financeApproveTime", "managerApproveTime", "invoiceNo", "invoiceAmount", "invoiceApproveTime");
             case prepayment -> List.of("submitTime", "financeApproveTime", "managerApproveTime", "cashierApproveTime", "dueDate", "invoiceNo", "invoiceAmount", "invoiceApproveTime");
             case payout -> List.of("submitTime", "financeApproveTime", "cashierApproveTime", "dueDate", "invoiceNo", "invoiceAmount", "invoiceApproveTime");
-            case receivablestatement -> List.of("financeApproveTime", "invoiceNo", "invoiceApproveTime");
-            case advance -> List.of("financeApproveTime", "invoiceNo", "invoiceApproveTime");
+            case receivablestatement, advance -> List.of("financeApproveTime", "invoiceNo", "invoiceAmount", "invoiceApproveTime");
             case receipt -> List.of("financeApproveTime");
             case receivableexpense -> List.of("financeApproveTime");
             default -> List.of();
@@ -850,6 +857,45 @@ public class FinanceService {
         return result;
     }
 
+    /** 分票时保留可直接筛选的有序票号。旧单票不参与拆分。 */
+    private static final String INVOICE_SEPARATOR = "、";
+
+    /** 原单上锁后按整单登记，单据内去重，负向账单按原币绝对额核对。 */
+    static void splitInvoice(FinanceDocument doc, List<FinanceUpdateDTO.InvoicePart> parts) {
+        var numbers = new LinkedHashSet<String>();
+        var amounts = new ArrayList<BigDecimal>();
+        for (var part : parts) {
+            check(numbers.add(part.invoiceNo().strip()), "同一单据不能重复登记相同票号");
+            amounts.add(part.invoiceAmount().setScale(2, RoundingMode.UNNECESSARY));
+        }
+        // 不允许通过分票改变往来金额，避免按票分别四舍五入产生尾差。
+        var total = amounts.stream().reduce(BigDecimal.ZERO, BigDecimal::add);
+        check(total.compareTo(doc.totalAmount.abs()) == 0, "分票金额之和须等于原币合计绝对值");
+        doc.invoiceNo = String.join(INVOICE_SEPARATOR, numbers);
+        doc.invoiceAmount = total;
+        doc.invoiceAmounts = amounts;
+    }
+
+    /** 只解释有独立金额数组的分票。读取和审票时校验票号配对及金额完整性。 */
+    static List<FinanceUpdateDTO.InvoicePart> invoiceParts(FinanceDocument doc) {
+        if (doc.invoiceAmounts == null) return List.of();
+        check(doc.invoiceNo != null && doc.invoiceAmount != null, "分票登记不完整");
+        String[] numbers = doc.invoiceNo.split(INVOICE_SEPARATOR, -1);
+        check(numbers.length == doc.invoiceAmounts.size() && numbers.length > 1
+                && new HashSet<>(Arrays.asList(numbers)).size() == numbers.length, "分票票号与金额不匹配");
+        var parts = new ArrayList<FinanceUpdateDTO.InvoicePart>();
+        var total = BigDecimal.ZERO;
+        for (int index = 0; index < numbers.length; index++) {
+            var amount = doc.invoiceAmounts.get(index);
+            check(!numbers[index].isBlank() && amount != null && amount.signum() > 0, "分票号码或金额无效");
+            total = total.add(amount);
+            parts.add(new FinanceUpdateDTO.InvoicePart(numbers[index], amount));
+        }
+        check(total.compareTo(doc.invoiceAmount) == 0 && total.compareTo(doc.totalAmount.abs()) == 0,
+                "分票金额与原单不一致");
+        return parts;
+    }
+
     /** 批量准备档案标签 -> 裁剪单头 -> 按需填充授权明细和动态值。 */
     private List<Map<String, Object>> project(FinanceKind k, List<FinanceDocument> docs, boolean detail, boolean strict) {
         if (docs.isEmpty()) return List.of();
@@ -890,6 +936,13 @@ public class FinanceService {
                     out.remove("invoiceAmount");
                     out.remove("totalAmount");
                     out.remove("baseAmount");
+                }
+                // 先裁剪来源金额再组合分票，不能通过子项反推被隐藏的票面金额或原单总额。
+                if (d.invoiceAmounts != null && out.containsKey("invoiceNo")) {
+                    out.put("invoiceSplit", true);
+                    if (out.containsKey("invoiceAmount") && out.containsKey("totalAmount")) {
+                        out.put("invoiceParts", invoiceParts(d));
+                    }
                 }
                 // 内部流程提示与状态共同授权，普通单据不能借此查看新审批时间。
                 if (k.payable && !k.opening && authorized(k, "status")) out.put("reviewRequired", Boolean.TRUE.equals(d.reviewRequired));
@@ -1158,6 +1211,7 @@ public class FinanceService {
                 .set(doc.cashierApproveTime == null, FinanceDocument::getCashierApproveTime, null)
                 .set(doc.invoiceNo == null, FinanceDocument::getInvoiceNo, null)
                 .set(doc.invoiceAmount == null, FinanceDocument::getInvoiceAmount, null)
+                .set(doc.invoiceAmounts == null, FinanceDocument::getInvoiceAmounts, null)
                 .set(doc.invoiceApproveTime == null, FinanceDocument::getInvoiceApproveTime, null)
                 .set(doc.dueDate == null, FinanceDocument::getDueDate, null)
                 .set(doc.approveTime == null, FinanceDocument::getApproveTime, null);
@@ -1221,7 +1275,8 @@ public class FinanceService {
     public List<String> group(FinanceKind kind, String action, FinanceUpdateDTO input) {
         permit(kind.statement() && "group".equals(action)
                 || kind == FinanceKind.prepayment && "factoryBatch".equals(action));
-        check(input.getAdvanceSalesId() == null && input.getAdvanceSalesVersion() == null && input.getContractNo() == null,
+        check(input.getAdvanceSalesId() == null && input.getAdvanceSalesVersion() == null
+                        && input.getAdvancePoolVersion() == null && input.getContractNo() == null,
                 "拆单不接受预收关联字段");
         // 原单提交与批量拆单独立授权，禁止把单一图片绑定到多个单据。
         require(kind, action);
@@ -1304,7 +1359,8 @@ public class FinanceService {
         // 标记不可由普通 DTO 写入。历史草稿及自动草稿发生实际人工变更时纳入复核。
         if (k.payable && !k.opening) doc.reviewRequired = !autoApprove;
         patch(k, doc, input.getValues(), add);
-        if (input.getAdvanceSalesId() != null || input.getAdvanceSalesVersion() != null || input.getContractNo() != null) {
+        if (input.getAdvanceSalesId() != null || input.getAdvanceSalesVersion() != null
+                || input.getAdvancePoolVersion() != null || input.getContractNo() != null) {
             permit(k == FinanceKind.advance);
             receivables.bind(doc, input, add);
         }
@@ -1330,6 +1386,9 @@ public class FinanceService {
             // 十进制比较不受提交格式尾零影响。
             if (!changed && !headChanged(k, previous, doc)) return doc.id.toString();
             persist(k, doc, DRAFT.name());
+            // 额度和合同变化会使其他经办人已打开的待预收候选失效。
+            if (doc.advanceSalesId != null && (previous.totalAmount.compareTo(doc.totalAmount) != 0
+                    || !Objects.equals(previous.contractNo, doc.contractNo))) receivables.claim(doc, false);
         }
         if (k.headers.contains("imageFileId1")) expenses.bindUploads(doc, previous);
         record(doc, add ? "新建" : "修改", add ? null : DRAFT.name());

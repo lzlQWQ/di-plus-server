@@ -17,6 +17,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -58,8 +59,14 @@ public class ReceivableService {
                     && finance.authorized(kind, "invoiceNo") && finance.authorized(kind, "invoiceApproveTime"));
             if (action.equals("invoice") || action.equals("invoiceClear")) permit(fields.canEdit(kind.resource, "invoiceNo"));
         }
-        check(action.equals("invoice") ? input.invoiceNo() != null && !input.invoiceNo().isBlank()
-                : input.invoiceNo() == null, "仅开票登记可填写发票号，且不能为空");
+        // 多单合开仍只登记一张外部票；一单多票按原单金额核对，不能把一组分票复制给多张单据。
+        if (input.invoiceParts() != null) {
+            check(action.equals("invoice") && input.invoiceNo() == null && input.documents().size() == 1,
+                    "分票只能登记一张单据，不能同时传入单票号码");
+        } else {
+            check(action.equals("invoice") ? input.invoiceNo() != null && !input.invoiceNo().isBlank()
+                    : input.invoiceNo() == null, "仅开票登记可填写发票号，且不能为空");
+        }
         // 重复行在加锁前即拒绝，不能让同一单据以两个不同版本参与一次操作。
         var sorted = input.documents().stream().sorted(Comparator.comparing(FinanceUpdateDTO.Transition::id)).toList();
         check(sorted.stream().map(FinanceUpdateDTO.Transition::id).distinct().count() == sorted.size(), "同一单据不能重复选择");
@@ -69,6 +76,12 @@ public class ReceivableService {
             // 写锁始终使用当前单据的普通范围。
             var doc = finance.read(kind, item.id(), true, false);
             check(item.version().equals(doc.version), "单据已变化，请刷新后重试");
+            // 不改变历史单票授权。含分票的复核必须能逐张查看金额，撤销登记也要修改权。
+            if (invoice && (input.invoiceParts() != null || doc.invoiceAmounts != null)) {
+                permit(finance.authorized(kind, "invoiceAmount"));
+                if (action.equals("invoice") || action.equals("invoiceClear")) permit(fields.canEdit(kind.resource, "invoiceAmount"));
+                check(sorted.size() == 1, "分票单据请逐单复核");
+            }
             if (invoice && first != null) {
                 check(Objects.equals(doc.partnerId, first.partnerId) && Objects.equals(doc.currencyId, first.currencyId)
                         && Objects.equals(doc.invoiceNo, first.invoiceNo), "请按客户、币种和原发票分别操作");
@@ -83,7 +96,7 @@ public class ReceivableService {
             finance.verifyReview(kind, doc, "financeApprove".equals(action));
             // 状态和版本在同一条带范围的更新中复核。
             var previous = doc.status;
-            apply(doc, action, input.invoiceNo());
+            apply(doc, action, input.invoiceNo(), input.invoiceParts());
             finance.persist(kind, doc, previous);
             finance.record(doc, OPERATIONS.get(action), previous);
         }
@@ -92,6 +105,11 @@ public class ReceivableService {
 
     /** 财审和开票均独立于过账，驳回退至可修订的草稿，不能越过已生效的后续动作。 */
     static void apply(FinanceDocument doc, String action, String number) {
+        apply(doc, action, number, null);
+    }
+
+    /** 单票与分票均在财审之后登记，按整单审核和逆向撤销。 */
+    private static void apply(FinanceDocument doc, String action, String number, List<FinanceUpdateDTO.InvoicePart> parts) {
         // 过账后只允许登记、审核或撤销发票，不可直接回退已入账凭据。
         boolean invoice = action.startsWith("invoice");
         check("APPROVED".equals(doc.status) || invoice && "POSTED".equals(doc.status), "请核对业务审核及过账状态");
@@ -112,10 +130,12 @@ public class ReceivableService {
             }
             case "invoice" -> {
                 check(doc.invoiceNo == null, "已有发票，请先撤销开票");
-                doc.invoiceNo = number.strip();
+                if (parts == null) doc.invoiceNo = number.strip();
+                else FinanceService.splitInvoice(doc, parts);
             }
             case "invoiceApprove" -> {
                 check(doc.invoiceNo != null && doc.invoiceApproveTime == null, "请核对发票及审核状态");
+                FinanceService.invoiceParts(doc);
                 doc.invoiceApproveTime = DateUtil.now();
             }
             case "invoiceRevoke" -> {
@@ -125,6 +145,8 @@ public class ReceivableService {
             case "invoiceClear" -> {
                 check(doc.invoiceNo != null && doc.invoiceApproveTime == null, "请先撤销发票审核");
                 doc.invoiceNo = null;
+                doc.invoiceAmount = null;
+                doc.invoiceAmounts = null;
             }
             default -> permit(false);
         }
@@ -132,6 +154,7 @@ public class ReceivableService {
 
     /** 跨域读取必须能同时核实销售单号、状态、客户，以及逐行规格和金额。 */
     private boolean sourceAccess() {
+        RequestUtil.requireOpenRoute("GET /openapi/sales/order/{id}");
         return granted("sales:order:query") && finance.authorized(advance, "advanceSalesId")
                 && finance.authorized(advance, "partnerId") && finance.authorized(advance, "totalAmount")
                 && List.of("number", "status", "customerId", "skuId", "totalAmount").stream().allMatch(sales::authorized);
@@ -167,10 +190,39 @@ public class ReceivableService {
         var currency = currencies.selectById(doc.currencyId);
         check(currency != null && Boolean.TRUE.equals(currency.getBaseFlag())
                 && BigDecimal.ONE.compareTo(doc.exchangeRate) == 0, "销售预收只允许本位币，汇率应为 1");
-        check(doc.totalAmount.compareTo(origin.totalAmount) <= 0, "预收金额超出销售单金额");
+        // 同一销售单锁内校验有效各期。修改、审核只排除当前单据，其他部门也不能重复占额。
+        var state = state(doc.advanceSalesId, doc.id);
+        if (state != null && state.installments() > 0) {
+            permit(finance.authorized(advance, "contractNo") && finance.authorized(advance, "status"));
+        }
+        checkInstallment(doc, origin.totalAmount, state);
     }
 
-    /** 初次生成锁定来源，更新仅可改合同号，预收与销售关系不可换绑。 */
+    /** 仅按已锁定并已授权的销售单读取待收状态，未操作过的订单无状态行。 */
+    private ReceivableVO.PoolState state(Long salesId, Long excluding) {
+        var states = documents.poolStates(List.of(salesId), excluding, scopes.resolve(advance.scope));
+        return states.isEmpty() ? null : states.getFirst();
+    }
+
+    /** 同一销售单不同期次沿用同一份合同。无完整范围时不能通过试填金额探测可用额。 */
+    static void checkInstallment(FinanceDocument doc, BigDecimal salesAmount, ReceivableVO.PoolState state) {
+        if (state != null) {
+            permit(state.reservedAmount() != null);
+            check(!state.closed(), "待预收已关闭，请先恢复");
+            check(state.installments() == 0 || Objects.equals(doc.contractNo, state.contractNo()), "客户合同号须与其他有效期次一致");
+        }
+        var used = state == null ? BigDecimal.ZERO : state.reservedAmount();
+        check(doc.totalAmount.add(used).compareTo(salesAmount) <= 0, "各期预收合计超出销售金额，请刷新待预收");
+    }
+
+    /** 首期兼容未传额度版本的原调用。已有有效期次时，必须从最新待收池另选一次。 */
+    static void checkPoolVersion(Integer version, ReceivableVO.PoolState state) {
+        if (state != null) permit(state.reservedAmount() != null);
+        check(version == null ? state == null || state.installments() == 0
+                : version.equals(state == null ? 0 : state.version()), "待预收额度已变化，请刷新后再生成本期");
+    }
+
+    /** 各期独立生成，更新不可更换原销售单。 */
     void bind(FinanceDocument doc, FinanceUpdateDTO input, boolean add) {
         permit(sourceAccess() && finance.authorized(advance, "contractNo")
                 && fields.canEdit(advance.resource + (add ? "Create" : ""), "contractNo"));
@@ -178,32 +230,38 @@ public class ReceivableService {
         if (add) {
             finance.require(advance, "generate");
             finance.require(advance, "pool");
+            RequestUtil.requireOpenRoute("GET /openapi/finance/advance/pool");
             permit(fields.canEdit(advance.resource + "Create", "advanceSalesId") && finance.authorized(advance, "poolClosed"));
             check(input.getAdvanceSalesId() != null && input.getAdvanceSalesVersion() != null, "请从待预收池重新选择来源");
             doc.advanceSalesId = sales.lockApproved(input.getAdvanceSalesId(), input.getAdvanceSalesVersion()).id;
+            checkPoolVersion(input.getAdvancePoolVersion(), state(doc.advanceSalesId, null));
         } else {
-            check(doc.advanceSalesId != null && input.getAdvanceSalesId() == null && input.getAdvanceSalesVersion() == null,
+            check(doc.advanceSalesId != null && input.getAdvanceSalesId() == null && input.getAdvanceSalesVersion() == null
+                            && input.getAdvancePoolVersion() == null,
                     "已保存的预收单不能改绑来源");
         }
         doc.contractNo = input.getContractNo().strip();
     }
 
-    /** 已锁定来源，按当前占用关系和部门范围原子更新，作废、冲销释放。 */
+    /** 同事务刷新占用标识。释放一期后仍指向其他有效单据，最后一期退出后才允许销售反审。 */
     void claim(FinanceDocument doc, boolean release) {
         // 来源主键由财务草稿保存时核实。
         var id = doc.advanceSalesId;
-        // 同一销售单只有一条来源状态，首笔使用插入，恢复后使用条件更新。
+        // 保存时已锁销售单，作废和冲销须额外锁定，避免两个期次同时释放留下过时指针。
+        if (release) sales.lockAdvanceRelease(id);
+        var state = state(id, null);
+        check(state != null || !release, "销售预收状态缺失，请核对来源");
         var user = RequestUtil.getRequestUserId();
         // 写操作禁止使用额外查看范围。
         var scope = scopes.resolve(SALES_ORDER);
-        // 已关闭、越权、并发及重复占用均不允许继续。
-        int count = !release && documents.poolStates(List.of(id)).isEmpty()
+        // 仅首期首次使用插入，后续各期均按销售范围和额度版本条件更新。
+        int count = state == null
                 ? documents.insertClaim(id, doc.id, user, scope)
-                : documents.updateClaim(id, doc.id, release, user, scope);
-        check(count == 1, "销售来源已关闭、已占用或授权已变化，请刷新");
+                : documents.updateClaim(id, release ? state.latestId() : doc.id, state.version(), release, user, scope);
+        check(count == 1, "销售来源已关闭、额度或授权已变化，请刷新");
     }
 
-    /** 已审核、未占用且可读取其完整金额的销售来源，关闭记录供恢复使用。 */
+    /** 仅展示销售与已有各期均可见的候选。可用金额按分向下取整，禁止尾差产生超额。 */
     public List<ReceivableVO> pool(String keyword) {
         finance.require(advance, "pool");
         permit(sourceAccess() && finance.authorized(advance, "poolClosed"));
@@ -213,37 +271,47 @@ public class ReceivableService {
         // 状态仅附着在当前有权的销售来源。
         var ids = rows.stream().map(row -> Long.valueOf((String) row.get("id"))).toList();
         // 初次关单版本从零开始，恢复后沿用递增版本。
-        var states = documents.poolStates(ids).stream().collect(Collectors.toMap(ReceivableVO.PoolState::salesId, v -> v));
+        var states = documents.poolStates(ids, null, scopes.resolve(advance.scope)).stream()
+                .collect(Collectors.toMap(ReceivableVO.PoolState::salesId, v -> v));
+        boolean showPeriods = finance.authorized(advance, "status") && finance.authorized(advance, "contractNo");
         return rows.stream().map(row -> {
             // 主键按字符串原样返回。
             var id = (String) row.get("id");
             // 尚未操作过的来源没有状态行。
             var state = states.get(Long.valueOf(id));
+            if (state != null && (state.reservedAmount() == null || state.installments() > 0 && !showPeriods)) return null;
+            var total = (String) row.get("totalAmount");
+            var reserved = state == null ? BigDecimal.ZERO : state.reservedAmount();
+            var remaining = new BigDecimal(total).subtract(reserved).setScale(2, RoundingMode.DOWN);
+            if (remaining.signum() <= 0 && (state == null || !state.closed())) return null;
             return new ReceivableVO(id, (Integer) row.get("version"), (String) row.get("number"),
-                    (String) row.get("customerId"), (String) row.get("customerName"), (String) row.get("totalAmount"),
-                    state != null && state.closed(), state == null ? 0 : state.version());
-        }).toList();
+                    (String) row.get("customerId"), (String) row.get("customerName"), total,
+                    state != null && state.closed(), state == null ? 0 : state.version(),
+                    reserved.toPlainString(), remaining.toPlainString(), state == null ? 0 : state.installments(),
+                    state == null ? null : state.contractNo());
+        }).filter(Objects::nonNull).toList();
     }
 
     /** 关闭与恢复按销售版本及来源状态版本双检，保留原单和历史记录。 */
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public ReceivableVO.Result changePool(ReceivableUpdateDTO.Pool input, boolean closed) {
         finance.require(advance, "pool");
+        RequestUtil.requireOpenRoute("GET /openapi/finance/advance/pool");
         finance.require(advance, closed ? "closePool" : "reopenPool");
         permit(sourceAccess() && finance.authorized(advance, "poolClosed"));
         sales.lockApproved(input.id(), input.version());
         check(!documents.activeAdvances(input.id()), "已有有效预收占用");
         // 销售来源锁防止首次关单和首次生成同时成功。
-        var states = documents.poolStates(List.of(input.id()));
-        check(states.isEmpty() ? closed && input.poolVersion() == 0 :
-                states.getFirst().closed() != closed && states.getFirst().version().equals(input.poolVersion()), "待预收状态已变化");
+        var state = state(input.id(), null);
+        check(state == null ? closed && input.poolVersion() == 0 :
+                state.closed() != closed && state.version().equals(input.poolVersion()), "待预收状态已变化");
         RequestUtil.verifyCurrentSession();
         // 更新限制为当前销售单记录范围。
         var scope = scopes.resolve(SALES_ORDER);
         // 身份只从当前会话取值。
         var user = RequestUtil.getRequestUserId();
         // 关闭和恢复作为销售来源的状态变更，不改销售主单任何字段。
-        int count = states.isEmpty() ? documents.closePool(input.id(), user, scope)
+        int count = state == null ? documents.closePool(input.id(), user, scope)
                 : documents.changePool(input.id(), input.poolVersion(), closed, user, scope);
         check(count == 1, "待预收状态已变化");
         sales.recordAdvancePool(input.id(), input.poolVersion() + 1, closed);

@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.finance.domain.entity;
 import com.baomidou.mybatisplus.annotation.*;
 import com.diluxue.diplus.base.common.domain.BaseEntity;
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -29,6 +30,10 @@ public class FinanceMatch extends BaseEntity {
     public String remark;
     /** 受控状态，参见 FinanceKind.MatchStatus。 */
     public String status;
+    /** 首次确认生效，撤回时保留。旧记录不根据更新时间倒填。 */
+    public LocalDateTime confirmedTime;
+    /** 撤回当秒起不再抵扣。作废草稿从未生效。 */
+    public LocalDateTime withdrawnTime;
     /** 核销行乐观锁。 */
     @Version
     public Integer version;

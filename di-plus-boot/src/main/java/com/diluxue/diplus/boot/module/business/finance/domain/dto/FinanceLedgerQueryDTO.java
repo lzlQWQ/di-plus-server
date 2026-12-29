@@ -12,9 +12,11 @@ import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import jakarta.validation.groups.Default;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.Setter;
+import org.springframework.format.annotation.DateTimeFormat;
 
 /**
  * 往来报表查询。记账区间限定发生额，区间前的授权流水形成期初。
@@ -54,6 +56,9 @@ public class FinanceLedgerQueryDTO extends ExtensionQuery {
     /** 记账截止日，含当日。 */
     @NotNull(groups = {Default.class, PageParam.Filter.class})
     private LocalDate endDate;
+    /** 未结构成的核算时点，上海时间，含当秒。不填按当前生效的收付与核销计算。 */
+    @DateTimeFormat(pattern = "yyyy-MM-dd HH:mm:ss")
+    private LocalDateTime openAsOf;
     /** 应付为真，应收为假，未指定时分别列示。 */
     private Boolean payable;
     /** 往来身份，见 {@link FinanceKind.Partner}。 */
@@ -74,7 +79,7 @@ public class FinanceLedgerQueryDTO extends ExtensionQuery {
     /** 只在余额与季度对账中按授权期末值过滤。 */
     private Boolean zeroHidden;
 
-    /** 余额、发生、流水、自然季度、原单、当前未结和过账季节分组。 */
+    /** 余额、发生、流水、自然季度、原单、未结和过账季节分组。 */
     @RequiredArgsConstructor
     public enum View implements BaseEnum {
         /** 按单据类别汇总。 */
@@ -87,7 +92,7 @@ public class FinanceLedgerQueryDTO extends ExtensionQuery {
         QUARTER("季度对账"),
         /** 原单维度滚动期初和期末。 */
         DOCUMENT("单据分组"),
-        /** 选择原单记账期间，按当前生效的收付和核销计算。 */
+        /** 选择原单记账期间，按指定时点或当前生效的收付和核销计算。 */
         OPEN("未结构成"),
         /** 财务对账行过账时的季节快照。 */
         SEASON("季节对账");

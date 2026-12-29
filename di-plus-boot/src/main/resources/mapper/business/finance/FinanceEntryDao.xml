@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.business.finance.dao.FinanceEntryDao">
+    <!-- 记账以 finance_entry 为准。原单和收付款共用同一时间边界，不能按当前状态覆盖过去。 -->
+    <sql id="postedAt">
+        e.event_type = 'POSTED' AND e.create_time &lt;= #{openAsOf}
+        AND NOT EXISTS (
+            SELECT 1 FROM finance_entry r WHERE r.document_id = e.document_id
+              AND r.event_type = 'REVERSED' AND r.create_time &lt;= #{openAsOf}
+        )
+    </sql>
     <!-- 只在服务端已授权的原单集合内读取。已冲销单的原过账仍参与历史结余，不能按原单当前状态抹掉。
          记账事件本身已带符号，不联明细或核销记录，避免同一笔金额按行数重复计算。 -->
     <select id="movements" resultType="com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceEntry">
@@ -14,6 +22,7 @@
                 <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
                 <if test="startDate != null">AND e.create_time &gt;= #{startDate}</if>
                 AND e.create_time &lt;= CONCAT(#{endDate}, ' 23:59:59.999999')
+                <if test="openAsOf != null">AND <include refid="postedAt"/></if>
             </when>
             <otherwise>AND 1 = 0</otherwise>
         </choose>
@@ -49,19 +58,47 @@
         ORDER BY document_id, seq, id
     </select>
 
-    <!-- 生效核销只按关系的当前方向计一次。现金行必须按来源类型和主键同时匹配。 -->
+    <!-- 有效区间为确认当秒至撤回前一秒；缺少旧时间的关系保留给服务层先验权，再拒绝猜测。 -->
+    <sql id="effectiveMatch">
+        <choose>
+            <when test="openAsOf != null">
+                m.status IN ('CONFIRMED','WITHDRAWN') AND m.create_time &lt;= #{openAsOf}
+                AND (m.confirmed_time IS NULL OR m.confirmed_time &lt;= #{openAsOf})
+                AND (m.withdrawn_time IS NULL OR m.withdrawn_time &gt; #{openAsOf})
+            </when>
+            <otherwise>m.status = 'CONFIRMED'</otherwise>
+        </choose>
+    </sql>
+
+    <sql id="effectiveAmount">
+        <choose>
+            <when test="openAsOf != null">
+                CASE WHEN m.confirmed_time IS NULL OR (m.status = 'WITHDRAWN' AND m.withdrawn_time IS NULL)
+                     THEN NULL ELSE m.amount END
+            </when>
+            <otherwise>m.amount</otherwise>
+        </choose>
+    </sql>
+
+    <!-- 生效核销按关系方向计一次。现金行必须按来源类型和主键同时匹配。 -->
     <select id="links" resultType="com.diluxue.diplus.boot.module.business.finance.dao.FinanceEntryDao$Link">
-        SELECT m.source_id AS document_id, m.target_id AS related_id, d.kind, m.amount
-        FROM finance_match m LEFT JOIN finance_document d ON d.id = m.target_id
-        WHERE m.status = 'CONFIRMED' AND m.source_id IN <include refid="ledgerIds"/>
+        SELECT m.source_id AS document_id, m.target_id AS related_id, d.kind, <include refid="effectiveAmount"/> AS amount
+        FROM finance_match m LEFT JOIN finance_document d ON d.id = m.target_id AND d.deleted = 0
+        WHERE <include refid="effectiveMatch"/> AND m.source_id IN <include refid="ledgerIds"/>
         UNION ALL
-        SELECT m.target_id, m.source_id, d.kind, m.amount
-        FROM finance_match m LEFT JOIN finance_document d ON d.id = m.source_id
-        WHERE m.status = 'CONFIRMED' AND m.target_id IN <include refid="ledgerIds"/>
+        SELECT m.target_id, m.source_id, d.kind, <include refid="effectiveAmount"/>
+        FROM finance_match m LEFT JOIN finance_document d ON d.id = m.source_id AND d.deleted = 0
+        WHERE <include refid="effectiveMatch"/> AND m.target_id IN <include refid="ledgerIds"/>
         UNION ALL
         SELECT l.source_id, l.document_id, d.kind, l.amount
         FROM finance_line l JOIN finance_document d ON d.id = l.document_id AND d.deleted = 0
-        WHERE d.kind IN ('receipt','payout') AND d.status = 'POSTED' AND l.deleted = 0
+        WHERE d.kind IN ('receipt','payout') AND l.deleted = 0
+        <choose>
+            <when test="openAsOf != null">
+                AND EXISTS (SELECT 1 FROM finance_entry e WHERE e.document_id = d.id AND <include refid="postedAt"/>)
+            </when>
+            <otherwise>AND d.status = 'POSTED'</otherwise>
+        </choose>
           AND l.source_type = #{kind} AND l.source_id IN <include refid="ledgerIds"/>
     </select>
 </mapper>

@@ -467,6 +467,8 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
         // 只有明确登记的业务列可进入文件，动态字段加命名空间以避开同名列。
         var titles = new LinkedHashMap<String, String>();
         fields.stream().filter(key -> service.authorized(kind, key)).forEach(key -> titles.put(key, title(key)));
+        // 整单与明细不重复展开分票，沿用发票号码与金额的双重可见性。
+        if (titles.containsKey("invoiceNo") && titles.containsKey("invoiceAmount")) titles.put("invoiceParts", "分票明细（票号与原币金额）");
         for (var v : visible) {
             // 保留分组和稳定代码以区分同名字段。
             var field = v.field();
@@ -502,6 +504,11 @@ public class FinanceImporter extends AbstractExcelImporter<FinanceImportDTO, Fin
     /** 执行流程：空值留空 -> 枚举转中文，日期时间转常用格式，十进制保留精度。 */
     private String display(String key, Object raw) {
         if (raw == null) return "";
+        if ("invoiceParts".equals(key) && raw instanceof List<?> parts) {
+            return parts.stream().map(FinanceUpdateDTO.InvoicePart.class::cast)
+                    .map(part -> part.invoiceNo() + "（" + part.invoiceAmount().toPlainString() + "）")
+                    .collect(java.util.stream.Collectors.joining("；"));
+        }
         // 只将已授权、经过单据服务裁剪的值转换为文本。
         String text = raw.toString();
         return switch (key) {

@@ -133,6 +133,8 @@ public class PayableService {
         boolean manager = kind == payablestatement || kind == prepayment;
         boolean draft = DRAFT.name().equals(doc.status);
         boolean approved = APPROVED.name().equals(doc.status);
+        // 整单审票需再次核实每张票与登记总额，不能只看摘要。
+        if (action == Action.invoiceCheck) FinanceService.invoiceParts(doc);
         check(switch (action) {
             case submit, purchaseRequest -> draft && doc.submitTime == null;
             case withdraw -> draft && doc.submitTime != null;
@@ -169,7 +171,7 @@ public class PayableService {
         }
     }
 
-    /** 校验专属两列写权 -> 按绝对原币合计校验单票 -> 仅未审核票可更正。 */
+    /** 校验专属两列写权 -> 核对整单票额 -> 仅未审核票可更正。 */
     public List<String> invoice(FinanceKind kind, FinanceUpdateDTO.Invoice input) {
         // 登记在已保存单据上，仅使用编辑权限。
         permit(fields.canEdit(kind.resource, "invoiceNo") && fields.canEdit(kind.resource, "invoiceAmount")
@@ -177,13 +179,21 @@ public class PayableService {
         var doc = locked(kind, Action.invoice, input.id(), input.version());
         check(APPROVED.name().equals(doc.status) && doc.invoiceApproveTime == null && doc.financeApproveTime == null,
                 "发票仅可在业务审核后、票审与财审前维护");
+        // 一张单据仅能选择一种登记方式。即使总额相同，各张票的分配也可能改变。
+        if (input.invoiceParts() != null) {
+            check(input.invoiceNo() == null && input.invoiceAmount() == null, "单票和分票不能同时登记");
+            FinanceService.splitInvoice(doc, input.invoiceParts());
+            return List.of(finish(kind, doc, Action.invoice, doc.status));
+        }
         // 空字符串与空金额同时提交表示撤回登记，避免漏传误清空。
         check(input.invoiceNo() != null, "请提供发票号码，撤回登记请传空字符串");
         String number = input.invoiceNo().strip();
         check(number.isEmpty() ? input.invoiceAmount() == null :
                 input.invoiceAmount() != null && input.invoiceAmount().compareTo(doc.totalAmount.abs()) == 0,
                 "发票金额须等于原币合计绝对值");
-        if (Objects.equals(doc.invoiceNo, number.isEmpty() ? null : number)) return List.of(doc.id.toString());
+        if (doc.invoiceAmounts == null && Objects.equals(doc.invoiceNo, number.isEmpty() ? null : number)
+                && Objects.equals(doc.invoiceAmount, input.invoiceAmount())) return List.of(doc.id.toString());
+        doc.invoiceAmounts = null;
         doc.invoiceNo = number.isEmpty() ? null : number;
         doc.invoiceAmount = input.invoiceAmount();
         return List.of(finish(kind, doc, Action.invoice, doc.status));

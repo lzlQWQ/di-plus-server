@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.finance.domain.entity;
 
 import com.baomidou.mybatisplus.annotation.*;
 import com.diluxue.diplus.base.common.domain.BaseEntity;
+import com.diluxue.diplus.base.common.json.typehandler.BigDecimalJsonListTypeHandler;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
@@ -21,7 +22,7 @@ import lombok.EqualsAndHashCode;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@TableName("finance_document")
+@TableName(value = "finance_document", autoResultMap = true)
 public class FinanceDocument extends BaseEntity implements PageDesignService.Row {
     /** 主键。 */
     @TableId
@@ -97,6 +98,10 @@ public class FinanceDocument extends BaseEntity implements PageDesignService.Row
     /** 发票金额。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     public BigDecimal invoiceAmount;
+    /** 仅一单多票时保存有序金额。单票与历史票号不按分隔符推断。 */
+    @TableField(typeHandler = BigDecimalJsonListTypeHandler.class)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public List<BigDecimal> invoiceAmounts;
     /** 发票审核时间。 */
     public LocalDateTime invoiceApproveTime;
     /** 付款到期日。 */
