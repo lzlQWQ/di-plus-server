@@ -29,22 +29,22 @@ import org.apache.commons.lang3.StringUtils;
 public class ExternalRecordQueryDTO extends PageParam {
 
     /** 单号或标题搜索。 */
-    @Size(max = 120)
+    @Size(max = 120, message = "查询关键词最多 120 个字符")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String keyword;
 
     /** 按公开应用标识精确筛选。 */
-    @Size(max = 40)
+    @Size(max = 40, message = "应用标识最多 40 个字符")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String appId;
 
     /** 来源记录唯一键。 */
-    @Size(max = 100)
+    @Size(max = 100, message = "外部记录键最多 100 个字符")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String externalId;
 
     /** 按来源关联单号精确筛选。 */
-    @Size(max = 100)
+    @Size(max = 100, message = "关联单号最多 100 个字符")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String referenceNo;
 

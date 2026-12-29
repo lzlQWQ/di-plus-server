@@ -18,43 +18,43 @@ import lombok.Data;
 @Data
 public class ExternalRecordLine {
 
-    /** 唯一键不接受空白、控制字符或不可见格式字符。 */
-    public static final String KEY = "[^\\p{Z}\\p{C}]+";
+    /** 空串由必填校验单独提示，避免同时返回格式错误。 */
+    public static final String KEY = "[^\\p{Z}\\p{C}]*";
 
     /** 只接收单行文本，不接受控制字符或不可见格式字符。 */
     public static final String TEXT = "[^\\p{C}]*";
 
     /** 来源行号。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    @NotBlank
-    @Size(max = 60)
-    @Pattern(regexp = KEY)
+    @NotBlank(message = "来源行号不能为空")
+    @Size(max = 60, message = "来源行号最多 60 个字符")
+    @Pattern(regexp = KEY, message = "来源行号不能含空格或不可见字符")
     private String lineNo;
 
     /** 项目编码或款号。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    @NotBlank
-    @Size(max = 100)
-    @Pattern(regexp = TEXT)
+    @NotBlank(message = "项目编码或款号不能为空")
+    @Size(max = 100, message = "项目编码或款号最多 100 个字符")
+    @Pattern(regexp = TEXT, message = "项目编码或款号不能含换行或控制字符")
     private String itemCode;
 
     /** 来源数量。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    @NotNull
-    @Pattern(regexp = "(?:0|[1-9][0-9]{0,11})(?:\\.[0-9]{1,6})?")
+    @NotNull(message = "来源数量不能为空")
+    @Pattern(regexp = "(?:0|[1-9][0-9]{0,11})(?:\\.[0-9]{1,6})?", message = "来源数量须为非负数，整数部分最多 12 位，小数部分最多 6 位")
     private String quantity;
 
     /** 来源单位。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    @NotBlank
-    @Size(max = 20)
-    @Pattern(regexp = TEXT)
+    @NotBlank(message = "来源单位不能为空")
+    @Size(max = 20, message = "来源单位最多 20 个字符")
+    @Pattern(regexp = TEXT, message = "来源单位不能含换行或控制字符")
     private String unit;
 
     /** 关联来源行号。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    @Size(max = 60)
-    @Pattern(regexp = TEXT)
+    @Size(max = 60, message = "关联来源行号最多 60 个字符")
+    @Pattern(regexp = TEXT, message = "关联来源行号不能含换行或控制字符")
     private String referenceLineNo;
 
     /**

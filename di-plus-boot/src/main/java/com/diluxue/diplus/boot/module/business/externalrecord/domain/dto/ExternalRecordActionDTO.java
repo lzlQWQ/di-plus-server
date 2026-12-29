@@ -29,9 +29,9 @@ public class ExternalRecordActionDTO {
     /** 来源记录唯一键。 */
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    @NotBlank
-    @Size(max = 100)
-    @Pattern(regexp = KEY)
+    @NotBlank(message = "外部记录键不能为空")
+    @Size(max = 100, message = "外部记录键最多 100 个字符")
+    @Pattern(regexp = KEY, message = "外部记录键不能含空格或不可见字符")
     private String externalId;
 
     /** 来源版本。 */
@@ -39,15 +39,15 @@ public class ExternalRecordActionDTO {
     @JsonDeserialize(using = LongJsonDeserializer.class)
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    @NotNull
-    @Positive
+    @NotNull(message = "请填写来源版本，版本号必须是正整数")
+    @Positive(message = "来源版本必须是正整数")
     private Long sourceVersion;
 
     /** 最近一次撤销或恢复原因。 */
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    @NotBlank
-    @Size(max = 200)
-    @Pattern(regexp = TEXT)
+    @NotBlank(message = "撤销或恢复原因不能为空")
+    @Size(max = 200, message = "撤销或恢复原因最多 200 个字符")
+    @Pattern(regexp = TEXT, message = "撤销或恢复原因不能含换行或控制字符")
     private String reason;
 }

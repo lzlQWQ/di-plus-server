@@ -5,6 +5,7 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordActionDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordAddDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordEditDTO;
+import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.query.ExternalRecordQueryDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.model.ExternalRecordLine;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.vo.ExternalRecordCreation;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.vo.ExternalRecordLineVO;
@@ -14,7 +15,11 @@ import com.diluxue.diplus.boot.module.system.design.PageModule;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.validation.ConstraintViolation;
+import jakarta.validation.Validation;
 import java.time.LocalDateTime;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -35,6 +40,55 @@ class ExternalRecordChangeTest {
 
     /** 固定时间避免本地时区和日期漂移影响比较。 */
     private static final LocalDateTime DATE = LocalDateTime.of(2026, 1, 2, 3, 4, 5);
+
+    /** 校验表头和状态动作中的必填、长度、版本及格式提示均包含业务字段名。 */
+    @Test
+    void validationReportsChineseFieldNames() {
+        try (var factory = Validation.buildDefaultValidatorFactory()) {
+            var validator = factory.getValidator();
+            var input = new ExternalRecordAddDTO();
+            input.setExternalId("");
+            var missing = validator.validate(input).stream().map(ConstraintViolation::getMessage).toList();
+            assertTrue(missing.containsAll(List.of("外部记录键不能为空", "来源标题不能为空", "来源单号不能为空",
+                    "请填写来源版本，版本号必须是正整数", "办结时间不能为空")));
+            assertEquals(5, missing.size());
+            var correction = new ExternalRecordEditDTO();
+            correction.setSourceVersion(0L);
+            correction.setExternalId("OA 1");
+            correction.setTitle("长".repeat(121));
+            correction.setDocNo("不合法\n单号");
+            correction.setCompletedAt(LocalDateTime.now().plusDays(2));
+            var messages = validator.validate(correction).stream().map(ConstraintViolation::getMessage).toList();
+            assertTrue(messages.containsAll(List.of("外部记录键不能含空格或不可见字符", "来源版本必须是正整数",
+                    "来源标题最多 120 个字符", "来源单号不能含换行或控制字符", "办结时间不能晚于当前时间")));
+            assertTrue(validator.validate(new ExternalRecordActionDTO()).stream()
+                    .anyMatch(error -> error.getMessage().equals("撤销或恢复原因不能为空")));
+            assertTrue(validator.validateValue(ExternalRecordQueryDTO.class, "keyword", "长".repeat(121)).stream()
+                    .anyMatch(error -> error.getMessage().equals("查询关键词最多 120 个字符")));
+        }
+    }
+
+    /** 明细格式错误应告知用户如何修正，禁止把约束名或正则表达式直接显示在页面上。 */
+    @Test
+    void validationDescribesNestedLineErrors() {
+        try (var factory = Validation.buildDefaultValidatorFactory()) {
+            var validator = factory.getValidator();
+            var input = new ExternalRecordAddDTO();
+            var invalid = line("错误 行");
+            invalid.setUnit("");
+            invalid.setQuantity("1.0000001");
+            invalid.setItemCode("长".repeat(101));
+            input.setLines(Arrays.asList(invalid, null));
+            var messages = validator.validate(input).stream().map(ConstraintViolation::getMessage).toList();
+            assertTrue(messages.containsAll(List.of("来源明细中不能有空行", "来源行号不能含空格或不可见字符",
+                    "来源单位不能为空", "项目编码或款号最多 100 个字符",
+                    "来源数量须为非负数，整数部分最多 12 位，小数部分最多 6 位")));
+            var edit = new ExternalRecordEditDTO();
+            edit.setLines(Collections.nCopies(101, line("1")));
+            assertTrue(validator.validate(edit).stream()
+                    .anyMatch(error -> error.getMessage().equals("来源明细最多 100 行")));
+        }
+    }
 
     /** 模块标识必须唯一，未登记页面设计的业务也必须逐个复合授权。 */
     @Test
