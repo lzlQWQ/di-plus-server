@@ -170,6 +170,121 @@
 | `20261228.99` | [生产转报价来源](migration/versions/V20261228.99__purchase_quote_source.sql) | 报价增加来源生产订单，历史记录不按备注补关联 |
 | `20261228.100` | [生产订单套装组成及子款用料](migration/versions/V20261228.100__production_suit_data.sql) | 订单保留套装组成和配码，生产用料行可指定所属子款 |
 | `20261228.101` | [自动执行权限](migration/versions/V20261228.101__automation_execution_actions.sql) | 为 10 个原页面增加 15 个独立操作点，不修改原菜单、布局与授权 |
+| `20261229.10` | [阶梯损耗范围](migration/versions/V20261229.10__material_pricing_ranges.sql) | 分类、含上限的区间和固定损耗量只适用于损耗规则，原记录继续按物料匹配 |
+| `20261229.11` | [库存预警合单采购](migration/versions/V20261229.11__warning_purchase_lines.sql) | 将主键从采购单改为采购明细行，单内按安全库存行去重 |
+| `20261229.12` | [成品检验适用范围](migration/versions/V20261229.12__quality_plan_scope.sql) | 在客户之外增加品牌与款号分类，重建发布唯一键 |
+| `20261229.14` | [样衣检验与水洗](migration/versions/V20261229.14__finished_sample_and_wash.sql) | 制单和样单配码二选一，分阶段记录缺陷及洗后实测 |
+| `20261229.16` | [生产用料计划分行确认](migration/versions/V20261229.16__material_plan_rows.sql) | 保存计划审核和确认的行键，以及用料来源与备料标记 |
+| `20261229.17` | [用料确认与技术附件](migration/versions/V20261229.17__product_material_confirmation.sql) | 增加用料确认人和时间，按款号与文件去重登记既有技术附件 |
+| `20261229.18` | [样品附属明细](migration/versions/V20261229.18__sample_details.sql) | 记录财审、改版和结案，分组保存用料、工序、客户尺寸、包装、图档和实验 |
+| `20261229.19` | [成品预留](migration/versions/V20261229.19__production_finished_hold.sql) | 按生产订单行和成品批次保留占用与释放记录 |
+| `20261229.20` | [销售订单流转](migration/versions/V20261229.20__sales_order_reviews.sql) | 增加提交、整单财审、逐款审核和明细关闭标记，历史已审单不补写行标记 |
+| `20261229.23` | [同仓预留转拨](migration/versions/V20261229.23__reservation_transfer.sql) | 以抵扣单主键识别同仓转拨，不推断既有订单归属 |
+| `20261229.26` | [采购复审与原币调价](migration/versions/V20261229.26__purchase_review.sql) | 保留复审、工厂财审时间和调价前后原币价格 |
+| `20261229.27` | [客户](migration/versions/V20261229.27__product_customer_po.sql) | PO 专价 客户价增加 PO 条件，保留原价与等级价的空 PO |
+| `20261229.28` | [制单反建订单](migration/versions/V20261229.28__mps_reverse_order.sql) | 新增反建客户与来源识别，通过唯一键防重 |
+| `20261229.29` | [物料加工产出](migration/versions/V20261229.29__cooperation_material_bom.sql) | 保存对应生产用料行，既有订单不按款号补来源 |
+| `20261229.30` | [面辅料抽检](migration/versions/V20261229.30__quality_material_rates.sql) | 细分物料分类、批量和抽检方式，旧方案不回写历史检验结果 |
+| `20261229.31` | [供应商报价与财审](migration/versions/V20261229.31__material_pricing_reviews.sql) | 增加供应商色号、颜色与分项报价，生效价唯一键包括财审生效状态 |
+| `20261229.32` | [收发达量结案](migration/versions/V20261229.32__production_stock_close.sql) | 记录生产订单结案类型与比例，区分制单同步结案和独立结案 |
+| `20261229.33` | [款号分项审核](migration/versions/V20261229.33__product_item_reviews.sql) | 增加体积、款图、附件、套装与用料审核信息，历史数据不追认 |
+| `20261229.34` | [成品检验图档](migration/versions/V20261229.34__finished_images_and_bom.sql) | 增加产前图片、工艺部位及图片和用料检验来源 |
+| `20261229.35` | [款号技术资料](migration/versions/V20261229.35__product_tech_links.sql) | 补齐洗唛、标准包装、报关、纸样与图样，按分组追溯文件归属 |
+| `20261229.36` | [客户尺寸](migration/versions/V20261229.36__item_customer_measure.sql) | 在技术资料中扩展客户分组、裁剪号、配套号与尺寸原文 |
+| `20261229.37` | [版单与工艺库](migration/versions/V20261229.37__product_pattern.sql) | 保存版单、样板文件和工艺引用关系 |
+| `20261229.38` | [分段运价与进出口档案](migration/versions/V20261229.38__freight_trade.sql) | 增加送货地址默认标记、运价、审核历史及港口和进出口项目 |
+| `20261229.39` | [合同主体与产能](migration/versions/V20261229.39__contract_agreement_capacity.sql) | 维护合同抬头、协议、工厂产能与用量引用，既有订单保留原来源 |
+| `20261229.40` | [结算档案与账户变更](migration/versions/V20261229.40__payment_archives.sql) | 分别建立收付款用途、付款方式层级和收款账户审批记录 |
+| `20261229.41` | [销售包装方案](migration/versions/V20261229.41__sales_packaging.sql) | 记录短溢、装箱规格、箱价和启用历史，不改历史销售单 |
+| `20261229.42` | [人员与班组](migration/versions/V20261229.42__personnel.sql) | 记录业务员工、班组与日人力，独立于平台登录及授权 |
+| `20261229.43` | [考勤与人事](migration/versions/V20261229.43__attendance.sql) | 分开保存班次等规则与排班、打卡、申请等业务记录 |
+| `20261229.44` | [绩效与工龄奖](migration/versions/V20261229.44__performance.sql) | 分开保存规则和绩效记录，按有效任务或奖励月份限制重复 |
+| `20261229.45` | [月工资与计件](migration/versions/V20261229.45__workpay_sheet.sql) | 按月登记工资、计件工时及调价与冲销流水 |
+| `20261229.46` | [理化检验](migration/versions/V20261229.46__quality_physical.sql) | 来源单与理化任务分开，作废后释放来源占用 |
+| `20261229.47` | [车间质检](migration/versions/V20261229.47__quality_workshop.sql) | 派工单或中标项目用料行各自限制有效任务重复，保留质检结果 |
+| `20261229.48` | [检验项目与不良定义](migration/versions/V20261229.48__quality_criterion.sql) | 分层保存检验项目、级别值域和工艺不良 |
+| `20261229.49` | [物料变更与条码](migration/versions/V20261229.49__material_changes_and_barcodes.sql) | 保留申请、旧值与合并去向，单独登记规格条码 |
+| `20261229.50` | [送货与签收](migration/versions/V20261229.50__delivery_dispatch.sql) | 登记送货条码、赠量与图片，追溯签收生成的入库、调拨及加工领料 |
+| `20261229.51` | [采购收货、入库及复检](migration/versions/V20261229.51__purchase_inbound_sources.sql) | 分离有效收货条码占用，记录入库方式、财审状态与复检转盘点来源 |
+| `20261229.53` | [领料申请及出库](migration/versions/V20261229.53__notice_issue_plan.sql) | 追加申请、盘点、强制出库依据及领料配库追溯数据 |
+| `20261229.54` | [裁剪计划与工票](migration/versions/V20261229.54__cutting_plan.sql) | 分开保存制单配码、排产、裁剪计划和分扎工票 |
+| `20261229.55` | [派工交接](migration/versions/V20261229.55__dispatch_job.sql) | 追溯派工、上线、下线、交接和返工进度 |
+| `20261229.56` | [辅料装框](migration/versions/V20261229.56__accessory_frame.sql) | 原库存单保留框码，另登记可释放的跨仓占用 |
+| `20261229.57` | [调拨与条码](migration/versions/V20261229.57__stock_transfer_trace.sql) | 增加调入色规、释放跟单标记及条码状态，旧单保留原色规 |
+| `20261229.60` | [成品入库追溯](migration/versions/V20261229.60__finished_receipt_links.sql) | 保存入库凭图、派工、匹数和关联销售出库单的版本 |
+| `20261229.61` | [配货与销售出库](migration/versions/V20261229.61__stock_dispatch.sql) | 保存原配货与调拨关系，独立记录审价、财审和确认收货 |
+| `20261229.62` | [成品改批与合并](migration/versions/V20261229.62__finished_lot_changes.sql) | 逐批追加变动记录，合并按库存调整单过账或冲销 |
+| `20261229.63` | [裁片与半成品](migration/versions/V20261229.63__piece_stock.sql) | 单据与有向流水独立保存，按工票、仓库核对余额 |
+| `20261229.64` | [成品装箱](migration/versions/V20261229.64__stock_packing.sql) | 分开保存计划、箱贴和单件码，按原库存明细追溯 |
+| `20261229.65` | [预约与装运](migration/versions/V20261229.65__stock_transport.sql) | 分开保存装运任务及货品行，按来源类型追溯 |
+| `20261229.66` | [客供来料加工](migration/versions/V20261229.66__stock_incoming.sql) | 独立保存做板、收发、结算及冲销流水，不计入自有库存 |
+| `20261229.67` | [库存锁期](migration/versions/V20261229.67__stock_month_locks.sql) | 保留原月结状态，增加锁月标记和面辅料送货期间控制 |
+| `20261229.69` | [财务账套与制证](migration/versions/V20261229.69__finance_voucher.sql) | 账套、模板、凭证共用主表，分录单独保存，上传仅模拟 |
+| `20261229.70` | [应付与发票](migration/versions/V20261229.70__finance_payable.sql) | 分开保存提交、财审、主管、出纳、发票及行金额确认信息 |
+| `20261229.71` | [销售预收](migration/versions/V20261229.71__finance_receivable.sql) | 记录来源销售单与合同，预收池保留关闭和恢复状态 |
+| `20261229.72` | [成品及外协结算](migration/versions/V20261229.72__finance_settlement_line.sql) | 按来源与明细逐次保留结算结果，内部登记与冲销不发起付款 |
+| `20261229.73` | [进出口发票及费用](migration/versions/V20261229.73__finance_trade_fee.sql) | 记录采购入库、销售出库、费用项目与异常费用单的来源 |
+| `20261229.74` | [成本分摊](migration/versions/V20261229.74__cost_share.sql) | 分摊单关联工资来源，明细按制单或独立项目分配 |
+| `20261229.75` | [成本盘点与金额月结](migration/versions/V20261229.75__finance_month_cost.sql) | 按仓库、成品或物料账及月份保存计价结果和锁定状态 |
+| `20261229.76` | [报表行备注](migration/versions/V20261229.76__report_notes.sql) | 只登记报表资源与稳定业务键，备注值复用页面动态字段 |
+| `20261229.77` | [产线日容量](migration/versions/V20261229.77__schedule_labor_capacity.sql) | 增加人数、人均小时和单件工时，既有容量不反推工时 |
+| `20261229.78` | [定制单与生产通知](migration/versions/V20261229.78__custom_orders.sql) | 单头、明细和销售子款分表，保留销售行与转产关系 |
+| `20261229.79` | [款号申请](migration/versions/V20261229.79__product_applications_and_item_workflow.sql) | 追溯申请与转款，保存设计款标志、款号审核和报价客户 |
+| `20261229.81` | [生产订单审核与配比](migration/versions/V20261229.81__production_order_reviews.sql) | 以分区审核信息、箱数、零散量和工时保留处理依据 |
+| `20261229.82` | [多币种报价](migration/versions/V20261229.82__sample_quote_schemes.sql) | 增加报价币种方案、工序及图片资料，旧报价不追补签名或财审状态 |
+| `20261229.85` | [订单审批及任务](migration/versions/V20261229.85__order_task_approval.sql) | 追加审批事件与任务仓库，不代替原单审核状态 |
+| `20261229.86` | [面料开发](migration/versions/V20261229.86__material_development.sql) | 保存开发单及其关联物料 |
+| `20261229.87` | [设计任务与招投标](migration/versions/V20261229.87__order_projects.sql) | 分开保存项目和明细 |
+| `20261229.90` | [业务操作权限](migration/versions/V20261229.90__business_followup_actions.sql) | 追加 0 个页面、60 个操作，不调整已有排序和授权 |
+| `20261229.91` | [业务页面初始布局](migration/versions/V20261229.91__business_page_layouts.sql) | 为 65 个资源添加布局，不覆盖原配置 |
+| `20261229.92` | [业务扩展菜单与权限](migration/versions/V20261229.92__business_extension_actions.sql) | 追加 61 个页面、1482 个操作，不调整已有排序和授权 |
+| `20261229.93` | [销售订单成本](migration/versions/V20261229.93__sales_order_cost.sql) | 按销售单登记物料和普通费用，未录成本不生成利润 |
+| `20261229.94` | [申购建议供应商](migration/versions/V20261229.94__requisition_supplier.sql) | 旧明细留空，继续使用单头供应商 |
+| `20261229.95` | [单位换算排序](migration/versions/V20261229.95__material_conversion_order.sql) | 按原创建时间与主键倒序填充未删除且顺序为零的换算行 |
+| `20261229.96` | [样衣逐件收发](migration/versions/V20261229.96__sample_stock_event.sql) | 追加逐件收发、借还及冲销流水，生产订单来源可用于报价和样品订单 |
+| `20261229.97` | [托盘与箱贴](migration/versions/V20261229.97__basic_pallet.sql) | 保存托盘、仓库、库位及当前装盘关系，箱贴不能重复装盘 |
+| `20261229.98` | [改价历史](migration/versions/V20261229.98__product_price_history.sql) | 区分货品价格与客户价格，记录调整前的有效期和金额 |
+| `20261229.99` | [采购回复与催办](migration/versions/V20261229.99__purchase_reply.sql) | 新增超时天数、扣分、原因及登记与催复时间，登记与撤销追加事件 |
+| `20261229.101` | [成品条码打印](migration/versions/V20261229.101__product_label.sql) | 按打印单和明细记录货品，不改既有条码及历史价格 |
+| `20261229.104` | [财务台账季节](migration/versions/V20261229.104__finance_ledger_season.sql) | 保存款号与季节信息，不回填旧对账明细 |
+| `20261229.105` | [产品共用参数](migration/versions/V20261229.105__product_price_ratio_size_translate.sql) | 按公司维护价格比例和尺码翻译 |
+| `20261229.107` | [成品检验项目结果](migration/versions/V20261229.107__finished_criterion_results.sql) | 成品检验及明细记录检验项目来源与结果 |
+| `20261229.108` | [应付提交复核](migration/versions/V20261229.108__finance_payable_review.sql) | 在应付单据上标记是否逐级复核，既有单据沿用原流程 |
+| `20261229.110` | [物流派工计价](migration/versions/V20261229.110__product_dispatch_charge.sql) | 记录派工草稿的货品规格、计价系数和金额，每张派工单限一笔有效计价 |
+| `20261229.111` | [整件外协入库结案](migration/versions/V20261229.111__cooperation_receipt_whole_outsource.sql) | 保存外协入库过账当时的整件标记，历史空值不按当前档案推定 |
+| `20261229.112` | [采购进度逐行结案](migration/versions/V20261229.112__purchase_line_close.sql) | 追加行结案时间、人员和说明，保留原采购单与进度事件 |
+| `20261229.113` | [样衣评审补图](migration/versions/V20261229.113__sample_review_pictures.sql) | 明细新增三张可选图片，主图及原坐标、批注不变 |
+| `20261229.115` | [托盘操作权限修正](migration/versions/V20261229.115__business_permission_reconcile.sql) | 仅停用并隐藏 .92 的托盘 Webhook 操作，保留原主键和历史，不分配权限 |
+
+### 20261229 业务扩展升级
+
+从已核对的 V20261228.101 起，按[主库升级顺序](#主库升级顺序)补齐本日实际存在的版本。序号有空档，超过 .99 后按整数排序。[结构汇总](../../docs/01-全局架构/数据库表结构.md#20261229-业务结构增量)逐版列出受影响的表。新旧程序不要混写。所有相关结构、布局和菜单齐备并通过核对后，再启动配套应用。自动化新开关默认关闭。
+
+**执行前**
+
+1. 核对目标库、分支、版本记录、校验值和实际结构。停写单据、库存、审批、配置和同步任务。备份同一时点的库、程序和文件，并在隔离环境验证恢复。先按版本演练升级及重复执行行为，记录表行数、唯一键与检查约束、已审来源、仓库余额及流水、财务余额、菜单和授权基数。改主键、重建唯一键及生成列可能重建表或等待元数据锁，先确认维护时间、磁盘和锁情况。
+2. [.11](migration/versions/V20261229.11__warning_purchase_lines.sql) 先查采购明细主键及采购单与安全库存行组合是否唯一。[.14](migration/versions/V20261229.14__finished_sample_and_wash.sql) 确认原成品检验有制单号、生产单号及配码。[.10](migration/versions/V20261229.10__material_pricing_ranges.sql) 先于 [.31](migration/versions/V20261229.31__material_pricing_reviews.sql)，[.12](migration/versions/V20261229.12__quality_plan_scope.sql) 先于 [.30](migration/versions/V20261229.30__quality_material_rates.sql)，[.35](migration/versions/V20261229.35__product_tech_links.sql) 先于 [.36](migration/versions/V20261229.36__item_customer_measure.sql)，[.70](migration/versions/V20261229.70__finance_payable.sql) 先于 [.71](migration/versions/V20261229.71__finance_receivable.sql) 和 [.108](migration/versions/V20261229.108__finance_payable_review.sql)，[.65](migration/versions/V20261229.65__stock_transport.sql) 和 [.105](migration/versions/V20261229.105__product_price_ratio_size_translate.sql) 先于 [.110](migration/versions/V20261229.110__product_dispatch_charge.sql)。按实际列、约束名和最终索引列顺序逐步比对。既有预留、出入库、核销和审批缺少明确来源时不补关联。
+3. 在首次授权前分别复核[业务补齐菜单](checks/业务补齐_菜单核对.sql)、[业务扩展菜单](checks/业务扩展_菜单核对.sql)和[开放接口](checks/业务补齐_开放接口核对.sql)。按各核对脚本列出的键与前置条件取数。发现旧授权命中新键、父级缺失、布局同名或部分节点已存在时暂停。核对脚本以其列明的范围为准，其他操作按实际注册清单另查。
+4. [.111](migration/versions/V20261229.111__cooperation_receipt_whole_outsource.sql) 依赖 [.32](migration/versions/V20261229.32__production_stock_close.sql)。先查生产订单中 stock_close_kind 为 processin 的记录，须为 0 行。若已有记录，暂停并核对自动结案的原始依据。[.112](migration/versions/V20261229.112__purchase_line_close.sql) 依赖 [.99](migration/versions/V20261229.99__purchase_reply.sql)，先确认 chk_purchase_reply_review 约束存在，升级后核对结案、复核和反结案事件的修订号连续。[.113](migration/versions/V20261229.113__sample_review_pictures.sql) 依赖 V20261228.39，核对三列新图片均为空，回退前先导出新增图片的关联。
+
+**历史数据与初始化核对**
+
+| 版本 | 范围及核对方法 |
+| --- | --- |
+| [.17](migration/versions/V20261229.17__product_material_confirmation.sql) | 先核对技术附件为正整数主键数组。按款号与文件去重，包括已删除款号，行数不超过原非空附件总数。无附件不产生记录 |
+| [.35](migration/versions/V20261229.35__product_tech_links.sql) | 检查包装、洗唛、充绒的非空图片可转换为有效文件主键。按款号、分组、字段和文件去重，旧行同时有移除和有效记录时保留有效归属。记录数不超过上述非空图片行数 |
+| [.39](migration/versions/V20261229.39__contract_agreement_capacity.sql) | 核对采购合同抬头主键和名称列均不存在，既有订单新增两列均为空。已存在同名列时先比较类型、含义和位置，禁止重放 |
+| [.67](migration/versions/V20261229.67__stock_month_locks.sql) | 面辅料送货关期只初始化主键为 1 的一行，原库存月结的锁月标记默认关闭 |
+| [.90](migration/versions/V20261229.90__business_followup_actions.sql)、[.91](migration/versions/V20261229.91__business_page_layouts.sql)、[.92](migration/versions/V20261229.92__business_extension_actions.sql) | 按表内上限核对 .90 和 .92 的菜单及操作共 1603 行，.91 的初始布局共 65 行。各版本按脚本在同一会话内执行，核对新增业务键、路由、布局资源及父子层级。保留旧菜单、人员、角色、个人、字段、数据范围和开放应用授权 |
+| [.95](migration/versions/V20261229.95__material_conversion_order.sql) | 只填充未删除且新顺序为零的单位换算行，按创建时间、主键倒序从 1 连续编号。影响不超过升级前未删除行数。核对原业务版本、单位及换算关系不变 |
+| [.110](migration/versions/V20261229.110__product_dispatch_charge.sql) | 派工计价的调整单价为 DECIMAL(35,8)，金额为 DECIMAL(51,14)。旧单不补算，同一派工限一笔有效计价 |
+| [.115](migration/versions/V20261229.115__business_permission_reconcile.sql) | 完成 .92 后，在更新前及提交前核对[业务权限补遗](checks/业务权限补遗_核对.sql)。托盘操作 design:basicPallet:webhook 只匹配 1 条，主键不变，可见、禁用标志由 1、0 变为 0、1，其他七项检查均为 0。此操作仍计入 .92 新增行数，不再可用。异常时停止并回滚未提交事务，已提交时先比对备份，不重放 |
+
+**验收与恢复**
+
+- 在隔离库核对新增空表、字段默认值、生成列、唯一键和检查约束，再抽查旧单与新单。按来源复核预留、过账、冲销、撤审和作废，按批次核对实存、占用及有向流水。客供、裁片、半成品与样衣分别核对专账。检查审批、财审、价格、工资分摊与凭证权限，不向真实设备、付款或外部系统发送请求。
+- 新增列、主键与约束调整通常不能重放。使用 IF NOT EXISTS 的建表遇同名表会保留原对象，不能据此判定结构一致。数据事务出错时停止，确认仍未提交后回滚当前事务。DDL 可隐式提交，按版本历史、实际表定义与已写入的业务键核对断点，禁止重发请求或整批重跑。
+- 恢复时保持停写，先保留升级后产生的单据、文件、审批和流水。已有占用时核实释放情况，不能单独删流转记录或新字段。按审核后的恢复方案还原同一时点的关联表、版本历史、布局、授权、文件和程序，或另行审阅只补缺项的修复增量。核对主从数量、库存、财务、授权和原单可读性后恢复写入。演示样例与核对脚本均不计入主线版本。
 
 ### 业务自动化与表格升级
 
