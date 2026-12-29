@@ -35,11 +35,15 @@ public interface SrmSelectionDao extends BaseMapper<SrmSelectionEntity> {
      * @param archiveId 仅复核指定供方时传入
      * @param lock 提交时锁定当前组合
      * @param reasonScope 只读候选时的限制申请可见范围，无权时为空
+     * @param material 仅物料绑定场景可使用物料级外部授权
      * @return 逐类可选记录
      */
     List<Line> eligible(@Param("categories") Collection<Long> categories, @Param("types") List<Integer> types,
                         @Param("archiveId") Long archiveId, @Param("lock") boolean lock,
-                        @Param("reasonScope") ResolvedDataScope reasonScope);
+                        @Param("reasonScope") ResolvedDataScope reasonScope, @Param("material") boolean material);
+
+    /** 草稿提交、审批时以当前读复核外部状态，关闭选商时同样生效。 */
+    String lockExternalMode(@Param("archiveId") Long archiveId);
 
     /**
      * 反查指定供方的规范分类所覆盖的旧物料节点。

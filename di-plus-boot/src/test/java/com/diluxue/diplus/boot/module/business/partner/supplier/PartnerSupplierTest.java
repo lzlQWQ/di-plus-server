@@ -1,5 +1,9 @@
 package com.diluxue.diplus.boot.module.business.partner.supplier;
 
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierExternalAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierExternalUpdateDTO;
+import com.diluxue.diplus.boot.module.system.openapi.OpenSourceAspect;
+import org.mockito.Mockito;
 import com.diluxue.diplus.boot.module.business.srm.profile.domain.vo.ProfileVO;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerBasicReferences;
@@ -229,6 +233,9 @@ class PartnerSupplierTest {
                 TestUserFieldsVO.class,
                 TestSupplierCategoryFieldsVO.class,
                 ProfileVO.class,
+                ProfileVO.CreateFields.class,
+                PartnerSupplierExternalAddDTO.class,
+                PartnerSupplierExternalUpdateDTO.class,
                 PartnerSupplierVO.class,
                 PartnerSupplierVO.CreateFields.class,
                 PartnerSupplierAddDTO.class,
@@ -355,7 +362,7 @@ class PartnerSupplierTest {
     }
 
     /**
-     * 反射校验 PartnerSupplierController 全部 26 个端点的路径、HTTP 方法、权限码与防重注解。
+     * 反射校验 PartnerSupplierController 全部 28 个端点的路径、HTTP 方法、权限码与防重注解。
      *
      * <p>执行流程：步骤一 -> 校验类级路径 /admin/partner/supplier ->
      * 步骤二 -> 逐一核对主档、动作、审核、付款方式、附件、日志及普通/多语言导入导出全部端点。</p>
@@ -382,6 +389,8 @@ class PartnerSupplierTest {
         assertArrayEquals(new String[]{"partner:supplier:attachmentQuery", "partner:supplier:attachmentList"}, attPerm.value());
 
         assertWriteEndpoint("create", PostMapping.class, "", new String[]{"partner:supplier:create"}, SaMode.AND);
+        assertWriteEndpoint("createExternal", PostMapping.class, "/external", new String[]{"partner:supplier:create"}, SaMode.AND);
+        assertWriteEndpoint("updateExternal", PutMapping.class, "/external", new String[]{"partner:supplier:update"}, SaMode.AND);
         assertWriteEndpoint("update", PutMapping.class, "", new String[]{"partner:supplier:update"}, SaMode.AND);
         assertWriteEndpoint("updateStatus", PutMapping.class, "/status",
                 new String[]{"partner:supplier:enable", "partner:supplier:disable"}, SaMode.OR);
@@ -466,6 +475,77 @@ class PartnerSupplierTest {
         intlInput.setSupplierType(PartnerSupplierEnum.SUPPLIER_TYPE_ALL);
         intlInput.setNameEn("Global Fabric");
         assertThrows(BusinessException.class, () -> service.create(intlInput));
+    }
+
+    /** 仅展示建档不产生本地审核，启用时也不授予未申请的本地组合和评分。 */
+    @Test
+    void externalSupplierUsesPlatformCodeAndNeverForgesApprovals() {
+        var input = new PartnerSupplierExternalAddDTO();
+        input.setName("DEMO 供方");
+        input.setSupplierType(PartnerSupplierEnum.SUPPLIER_TYPE_FABRIC);
+        input.setExternalMode("DISPLAY");
+        input.setExternalBasis("DEMO-PASS-01");
+        // 直接从普通后台调用专用控制器也必须拒绝。
+        assertThrows(BusinessException.class, () -> service.createExternal(input));
+        when(partnerArchiveService.generateCode(PartnerArchiveEnum.SUPPLIER)).thenReturn("PS2612301000001001");
+        when(partnerArchiveService.create(any(PartnerArchiveEntity.class), any())).thenReturn(SUPPLIER_ID_1);
+        when(partnerSupplierDao.insert(any(PartnerSupplierEntity.class))).thenReturn(1);
+        try (var source = Mockito.mockStatic(OpenSourceAspect.class)) {
+            source.when(OpenSourceAspect::current).thenReturn(new OpenSourceAspect.Source(17, 10, OPERATOR_ID,
+                    "partner/supplier/external", "DEMO-S1", 1));
+            assertEquals(SUPPLIER_ID_1, service.createExternal(input));
+        }
+        var main = ArgumentCaptor.forClass(PartnerArchiveEntity.class);
+        verify(partnerArchiveService).create(main.capture(), any());
+        assertEquals("PS2612301000001001", main.getValue().getCode());
+        assertEquals("openapi:17", main.getValue().getSourceTenantId());
+        assertEquals("DEMO-S1", main.getValue().getSourceId());
+        assertEquals("DISPLAY", main.getValue().getExternalMode());
+        assertEquals(PartnerArchiveEnum.STATUS_DISABLED, main.getValue().getStatus());
+        var extension = ArgumentCaptor.forClass(PartnerSupplierEntity.class);
+        verify(partnerSupplierDao).insert(extension.capture());
+        assertEquals(PartnerSupplierEnum.AUDIT_UNCHECKED, extension.getValue().getCheckState());
+        assertEquals(PartnerSupplierEnum.AUDIT_UNCHECKED, extension.getValue().getFinanceState());
+        assertEquals(PartnerSupplierEnum.AUDIT_UNCHECKED, extension.getValue().getFilesState());
+    }
+
+    /** 来源应用、来源键和新接入标识同时匹配才可写入。分类、资金与评分始终保留。 */
+    @Test
+    void externalUpdateRejectsLocalLegacyAndOtherOwners() {
+        var archive = makeArchive(SUPPLIER_ID_1, "PS001", "DEMO 供方", PartnerArchiveEnum.STATUS_ENABLED, 2);
+        archive.setBankAccount1("DEMO-ACCOUNT");
+        when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, 2)).thenReturn(archive);
+        when(partnerSupplierDao.lockExtension(SUPPLIER_ID_1)).thenReturn(makeExtension(SUPPLIER_ID_1, 10, 0, 0, 0));
+        var input = new PartnerSupplierExternalUpdateDTO();
+        input.setId(SUPPLIER_ID_1);
+        input.setVersion(2);
+        input.setExtensionVersion(1);
+        input.setSupplierType(PartnerSupplierEnum.SUPPLIER_TYPE_FABRIC);
+        input.setName("DEMO 供方");
+        input.setExternalMode("REVOKED");
+        input.setExternalBasis("DEMO-REVOKE-01");
+        try (var source = Mockito.mockStatic(OpenSourceAspect.class)) {
+            source.when(OpenSourceAspect::current).thenReturn(new OpenSourceAspect.Source(17, 10, OPERATOR_ID,
+                    "partner/supplier/external", "DEMO-S1", 2));
+            assertThrows(BusinessException.class, () -> service.updateExternal(input));
+            archive.setSourceTenantId("openapi:17");
+            archive.setSourceId("DEMO-S1");
+            assertThrows(BusinessException.class, () -> service.updateExternal(input));
+            archive.setExternalMode("PURCHASE");
+            archive.setSourceTenantId("openapi:18");
+            assertThrows(BusinessException.class, () -> service.updateExternal(input));
+            archive.setSourceTenantId("openapi:17");
+            archive.setSourceId("DEMO-s1");
+            assertThrows(BusinessException.class, () -> service.updateExternal(input));
+            archive.setSourceId("DEMO-S1");
+            service.updateExternal(input);
+        }
+        var target = ArgumentCaptor.forClass(PartnerArchiveEntity.class);
+        verify(partnerArchiveService).update(eq(archive), target.capture(), Mockito.isNull());
+        assertEquals("REVOKED", target.getValue().getExternalMode());
+        assertEquals(PartnerArchiveEnum.STATUS_DISABLED, target.getValue().getStatus());
+        assertEquals("DEMO-ACCOUNT", target.getValue().getBankAccount1());
+        verify(partnerSupplierDao, never()).update(any(PartnerSupplierEntity.class), any(Wrapper.class));
     }
 
     /**

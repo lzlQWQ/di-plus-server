@@ -327,7 +327,7 @@
     <!-- 供应商分页查询：仅投影本期开放的标准列与备用 1–3，严禁触碰证书、跟单人及备用 4–15 -->
     <select id="queryPage" resultMap="partnerSupplierVoMap">
         SELECT a.id, a.archive_type, a.code, a.external_code, a.erp_id, a.erp_subsidiary_id,
-               a.source_tenant_id, a.source_id, a.name, a.short_name, a.email,
+               a.source_tenant_id, a.source_id, a.external_mode, (a.external_mode IS NOT NULL) AS external_managed, a.name, a.short_name, a.email,
                a.contact_name, a.contact_phone, a.contact_email, a.contact_position, a.contact_remark,
                a.address, a.other_address, a.wechat, a.qq, a.credit_code, a.fax,
                a.payee, a.pay_type_name, a.pay_type_id, a.discount_rate,

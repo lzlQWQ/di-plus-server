@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.srm.selection.service.impl;
 
+import com.diluxue.diplus.boot.module.business.partner.supplier.constant.ExternalSupplierMode;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
@@ -261,7 +262,7 @@ public class SrmSelectionServiceImpl extends ServiceImpl<SrmSelectionDao, SrmSel
                 ? resolver.resolve(DataScopeTypeEnum.SRM_RELATION_CHANGE) : null;
         // 权限和档案身份先于求交集判断。
         var options = super.baseMapper.eligible(categories(demands), identities(BID.name().equals(query.getScene())),
-                query.getArchiveId(), false, reasonScope);
+                query.getArchiveId(), false, reasonScope, MATERIAL.name().equals(query.getScene()));
         // 页面始终显示受限组在后。
         return intersection(query, demands, options, rules.enabled(STRICT.name()));
     }
@@ -413,7 +414,7 @@ public class SrmSelectionServiceImpl extends ServiceImpl<SrmSelectionDao, SrmSel
         sourceAccess();
         check(categoryId != null && archiveId != null, "请选择有效的分类及供方");
         // 只有指定类别和供方的组合需要加锁。
-        var available = super.baseMapper.eligible(List.of(categoryId), identities(bid), archiveId, lock, null);
+        var available = super.baseMapper.eligible(List.of(categoryId), identities(bid), archiveId, lock, null, !bid);
         check(available.size() == 1, "当前供方不具备本类供货资格，请核对启停、合作状态和供货关系");
         // 物料首存与单分类询价都以单行为核对单位。
         Line line = available.get(0);
@@ -472,7 +473,7 @@ public class SrmSelectionServiceImpl extends ServiceImpl<SrmSelectionDao, SrmSel
             // 当时可选的 S/A 家数只取当前物料的规范分类。
             var chosen = selected(path.getCategoryId(), item.getSupplierId(), false, true);
             confirm(chosen, confirmed, reason, stamp, rules.enabled(STRICT.name()));
-            var options = super.baseMapper.eligible(List.of(path.getCategoryId()), identities(false), null, false, null);
+            var options = super.baseMapper.eligible(List.of(path.getCategoryId()), identities(false), null, false, null, true);
             capture(fact, chosen, confirmed, reason, (int) options.stream().filter(SrmSelectionServiceImpl::quality).count());
         }
         // 与原物料操作同事务，失败须回滚主档。
@@ -530,7 +531,7 @@ public class SrmSelectionServiceImpl extends ServiceImpl<SrmSelectionDao, SrmSel
         require(allowed(SELECT));
         sourceAccess();
         // 仅物料映射可用于筛选采购来源。
-        var ids = categories(super.baseMapper.eligible(List.of(), identities(false), archiveId, false, null));
+        var ids = categories(super.baseMapper.eligible(List.of(), identities(false), archiveId, false, null, false));
         return ids.isEmpty() ? List.of() : super.baseMapper.materialNodes(ids);
     }
 
@@ -539,7 +540,7 @@ public class SrmSelectionServiceImpl extends ServiceImpl<SrmSelectionDao, SrmSel
         RequestUtil.requireOpenRoute("GET /openapi/srm/selection/candidates");
         require(allowed(SELECT));
         sourceAccess();
-        return super.baseMapper.eligible(categories(demands), identities(false), null, false, null).stream()
+        return super.baseMapper.eligible(categories(demands), identities(false), null, false, null, false).stream()
                 .collect(Collectors.groupingBy(Line::getArchiveId, Collectors.toMap(Line::getCategoryId, Function.identity())));
     }
 
@@ -549,6 +550,11 @@ public class SrmSelectionServiceImpl extends ServiceImpl<SrmSelectionDao, SrmSel
     public void purchase(TradeOrderEntity order, List<OrderLineEntity> lines, String event, Boolean confirmed, String reason) {
         // 撤销未结记录不应受后来停用、权限或开关变化阻碍。
         Event action = Event.valueOf(event);
+        // 外部授权不依赖本地选商开关。停用、撤回或降为仅物料后，历史草稿亦不可提交或审批。
+        if (action != Event.REVERSE && order.getPartyId() != null) {
+            var mode = super.baseMapper.lockExternalMode(order.getPartyId());
+            check(mode == null || ExternalSupplierMode.PURCHASE.equalsValue(mode), "来源系统未授权该供应商采购");
+        }
         if (action != Event.REVERSE && !enabled(PURCHASE.name())) return;
         check(order.getId() != null && order.getVersion() != null, "请在采购单保存后记录选商依据");
         // 读取原单所有事件，按业务版本与主键倒序，不受同秒连续审批影响。
@@ -582,7 +588,7 @@ public class SrmSelectionServiceImpl extends ServiceImpl<SrmSelectionDao, SrmSel
             // 真实物料决定可选类别，锁指定供方，其他可选供方只用于记录当时优质家数。
             var demands = purchaseItems(lines.stream().map(OrderLineEntity::getItemId).toList(), true);
             var required = categories(demands);
-            var eligible = super.baseMapper.eligible(required, identities(false), order.getPartyId(), true, null).stream()
+            var eligible = super.baseMapper.eligible(required, identities(false), order.getPartyId(), true, null, false).stream()
                     .collect(Collectors.toMap(Line::getCategoryId, Function.identity()));
             // 只有能供整张单的档案，才是该采购行当时可选的优质替代。
             var alternatives = pool(demands).values().stream().filter(m -> m.keySet().containsAll(required))

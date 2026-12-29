@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.srm.selection.service.impl;
 
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisXMLMapperBuilder;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
@@ -43,6 +44,26 @@ import static org.mockito.Mockito.*;
  */
 
 public class SrmSelectionServiceImplTest {
+    /** 选商开关关闭时，外部授权仍是采购的前提。草稿建立后撤回也不可提交、审核。 */
+    @Test
+    void supplierExternalModeGuardsPurchasesEvenWithoutLocalSelection() {
+        var rules = mock(SrmRuleService.class);
+        var dao = mock(SrmSelectionDao.class);
+        var service = new SrmSelectionServiceImpl(rules, null, null, null, null, null, null);
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        var order = new TradeOrderEntity();
+        order.setPartyId(100L);
+        when(rules.enabled("PURCHASE")).thenReturn(false);
+        when(dao.lockExternalMode(100L)).thenReturn("PURCHASE");
+        service.purchase(order, List.of(), "DRAFT", null, null);
+        for (String mode : List.of("MATERIAL", "SUSPENDED", "DISPLAY", "REVOKED")) {
+            when(dao.lockExternalMode(100L)).thenReturn(mode);
+            for (String event : List.of("DRAFT", "SUBMIT", "EFFECTIVE")) {
+                assertThrows(BusinessException.class, () -> service.purchase(order, List.of(), event, null, null));
+            }
+        }
+    }
+
     /** 两类、三家交集以及一类暂停后退回拆单，不影响另一类单独选择。 */
     @Test
     void intersectionRechecksEachCategory() {
@@ -138,6 +159,13 @@ public class SrmSelectionServiceImplTest {
         String path = "mapper/business/srm/SrmSelectionDao.xml";
         try (var stream = Resources.getResourceAsStream(path)) {
             new MybatisXMLMapperBuilder(stream, configuration, path, configuration.getSqlFragments()).parse();
+        }
+        // 物料可选和采购可选不是同一授权，历史报表仍按事实读取。
+        var eligibility = configuration.getMappedStatement(SrmSelectionDao.class.getName() + ".eligible");
+        for (boolean material : List.of(true, false)) {
+            var sql = eligibility.getBoundSql(Map.of("types", List.of(1), "material", material)).getSql();
+            assertTrue(sql.contains("a.external_mode='PURCHASE'"));
+            assertEquals(material, sql.contains("a.external_mode='MATERIAL'"));
         }
         var report = configuration.getMappedStatement(SrmSelectionDao.class.getName() + ".report");
         var scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 55L, List.of(11L, 12L));

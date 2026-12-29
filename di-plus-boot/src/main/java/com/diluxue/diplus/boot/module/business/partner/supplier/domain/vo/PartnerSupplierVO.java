@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.supplier.domain.vo;
 
+import com.diluxue.diplus.boot.module.business.partner.supplier.constant.ExternalSupplierMode;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerBasicReferences;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
@@ -592,6 +593,14 @@ public class PartnerSupplierVO implements UserService.AuditRow, PartnerBasicRefe
     @Schema(description = "启停状态：0停用、1启用")
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "启停状态", editable = true, order = 77)
     private Integer status;
+
+    /** 仅标记本地禁写，未授予状态查看权时仍可据此禁用编辑控件。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private Boolean externalManaged;
+
+    /** 外部接入状态，见 {@link ExternalSupplierMode}。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "partnerSupplier", value = "status")
+    private String externalMode;
 
     /** 外部系统 ID（只读）。 */
     @Schema(description = "外部系统 ID")

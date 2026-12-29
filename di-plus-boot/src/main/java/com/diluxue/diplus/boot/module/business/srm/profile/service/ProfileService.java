@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.srm.profile.service;
 
+import java.util.List;
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.boot.module.business.srm.profile.domain.dto.ProfileAddDTO;
@@ -17,6 +18,9 @@ import com.diluxue.diplus.boot.module.business.srm.profile.domain.entity.Profile
  * @since 2026/12/29
  */
 public interface ProfileService extends IService<ProfileEntity> {
+    /** 外部准入仅初始化本地供货分类与组合，不建立虚假本地申请或审批记录。 */
+    void initializeExternal(Long archiveId, Integer supplierType, List<Long> categoryIds, Long primaryCategoryId, Long ownerId);
+
     /** 查询供方准入档案。按身份和记录范围返回授权字段。 */
     PageResult<ProfileVO> queryPage(ProfileQueryDTO query);
 

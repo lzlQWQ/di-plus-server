@@ -330,7 +330,7 @@ public class PartnerSupplierAddressServiceImpl extends ServiceImpl<PartnerSuppli
         if (row.getVoucherSubjectId() != null) row.setVoucherSubjectName(null);
         requireSupplier();
         if (old == null || !Objects.equals(old.getSupplierId(), row.getSupplierId())) {
-            archives.referenceName(PartnerArchiveEnum.SUPPLIER, row.getSupplierId());
+            archives.referenceMaterialSupplier(row.getSupplierId());
         }
         if (!Objects.equals(row.getExchangeRate(), old == null ? null : old.getExchangeRate())) {
             check(rateAccess(), "需要币种查询及编码、名称和汇率查看权");
@@ -368,6 +368,7 @@ public class PartnerSupplierAddressServiceImpl extends ServiceImpl<PartnerSuppli
 
     private List<SelectOptionVO> suppliers(boolean active, Set<Long> ids) {
         requireSupplier();
+        if (active && ids == null) return baseMapper.addressSuppliers(fields.canView("partnerSupplier", "code"));
         return baseMapper.suppliers(fields.canView("partnerSupplier", "code"), active, ids);
     }
 

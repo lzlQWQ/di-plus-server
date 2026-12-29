@@ -201,7 +201,7 @@ class MaterialSupplyTest {
         // 模拟供应商主档被授权，名称必须从服务端取。
         var partners = mock(PartnerArchiveService.class);
         when(partners.canReference(PartnerArchiveEnum.SUPPLIER)).thenReturn(true);
-        when(partners.referenceName(PartnerArchiveEnum.SUPPLIER, 92L)).thenReturn("真实供方");
+        when(partners.referenceMaterialSupplier(92L)).thenReturn("真实供方");
         ReflectionTestUtils.setField(service, "partnerArchives", partners);
         // 无关联的旧文本允许保留，复制成新档必须重新确认。
         var old = new MaterialItemEntity();

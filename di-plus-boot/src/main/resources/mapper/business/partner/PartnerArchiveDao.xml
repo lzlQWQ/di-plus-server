@@ -37,7 +37,7 @@
     <!-- 按可信身份锁住单条有效主档记录；other_contacts 不在此 XML 映射，交由实体 autoResultMap 在同持锁事务下当前读补齐 -->
     <select id="selectForUpdate" resultMap="partnerArchiveBaseMap">
         SELECT id, archive_type, code, external_code, erp_id, erp_subsidiary_id,
-               source_tenant_id, source_id, name, short_name, email,
+               source_tenant_id, source_id, external_mode, external_basis, name, short_name, email,
                contact_name, contact_phone, contact_email, contact_position, contact_remark,
                address, other_address, wechat, qq, credit_code, fax,
                payee, pay_type_name, pay_type_id, discount_rate,

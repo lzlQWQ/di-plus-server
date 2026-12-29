@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.partner;
 
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierExternalAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierExternalUpdateDTO;
 import com.diluxue.diplus.boot.module.business.srm.profile.domain.vo.ProfileVO;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
@@ -217,6 +219,8 @@ class PartnerFieldContractTest {
                 PartnerSupplierVO.class,
                 PartnerSupplierVO.CreateFields.class,
                 PartnerSupplierAddDTO.class,
+                PartnerSupplierExternalAddDTO.class,
+                PartnerSupplierExternalUpdateDTO.class,
                 PartnerSupplierUpdateDTO.class,
                 PartnerSupplierExcelVO.class,
                 PartnerTranslationExcelVO.class,
@@ -232,7 +236,7 @@ class PartnerFieldContractTest {
                 com.diluxue.diplus.boot.module.business.partner.supplieraddress.domain.dto.PartnerSupplierAddressAddDTO.class,
                 com.diluxue.diplus.boot.module.business.partner.supplieraddress.domain.dto.PartnerSupplierAddressUpdateDTO.class
         );
-        assertEquals(45, expectedControlledTypes.size());
+        assertEquals(47, expectedControlledTypes.size());
         for (Class<?> type : expectedControlledTypes) {
             assertTrue(fieldAccess.isRegistered(type), "缺少受控模型注册：" + type.getSimpleName());
         }

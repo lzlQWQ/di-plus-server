@@ -58,6 +58,8 @@
         LEFT JOIN partner_srm_profile p ON p.archive_id=a.id
         <include refid="identity"/>
         AND a.status=1 AND COALESCE(p.exited,0)=0
+        AND (a.external_mode IS NULL OR a.external_mode='PURCHASE'
+             <if test="material">OR a.external_mode='MATERIAL'</if>)
         AND (p.supply_type IS NULL OR p.supply_type='BOTH' OR (p.supply_type='FABRIC' AND c.main_name='面料')
              OR (p.supply_type='TRIM' AND c.main_name='辅料') OR (p.supply_type='FACTORY' AND c.main_name='加工厂'))
         AND r.cooperation_state IN ('OBSERVING','SAMPLING','TRIAL','FORMAL','LIMITED')
@@ -291,5 +293,8 @@
                 <otherwise>occur_time DESC,id DESC</otherwise>
             </choose>
         </if>
+    </select>
+    <select id="lockExternalMode" resultType="string">
+        SELECT external_mode FROM partner_archive WHERE id=#{archiveId} AND archive_type=1 FOR SHARE
     </select>
 </mapper>

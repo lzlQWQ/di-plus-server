@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.archive.service.impl;
 
+import com.diluxue.diplus.boot.module.business.partner.supplier.constant.ExternalSupplierMode;
 import com.diluxue.diplus.boot.module.business.srm.profile.domain.entity.ProfileEntity;
 import com.diluxue.diplus.boot.module.business.srm.profile.service.ProfileService;
 import org.springframework.beans.factory.ObjectProvider;
@@ -183,6 +184,16 @@ public class PartnerArchiveServiceImpl extends ServiceImpl<PartnerArchiveDao, Pa
 
     @Override
     public String referenceName(PartnerArchiveEnum type, Long id) {
+        return referenceName(type, id, false);
+    }
+
+    @Override
+    public String referenceMaterialSupplier(Long id) {
+        return referenceName(PartnerArchiveEnum.SUPPLIER, id, true);
+    }
+
+    /** 锁定档案复核来源授权。一般业务须允许采购，物料及地址可以接受物料级授权。 */
+    private String referenceName(PartnerArchiveEnum type, Long id, boolean material) {
         if (!canReference(type)) {
             throw businessError(UserErrorCode.NO_PERMISSION, "缺少往来单位查询或字段权限", "reference", null);
         }
@@ -190,6 +201,11 @@ public class PartnerArchiveServiceImpl extends ServiceImpl<PartnerArchiveDao, Pa
         lockExtensionVersion(type, id, null);
         if (!Objects.equals(archive.getStatus(), PartnerArchiveEnum.STATUS_ENABLED)) {
             throw businessError(UserErrorCode.PARAM_ERROR, "不能新关联已停用的往来单位", "reference", String.valueOf(id));
+        }
+        String mode = archive.getExternalMode();
+        if (mode != null && !ExternalSupplierMode.PURCHASE.equalsValue(mode)
+                && !(material && ExternalSupplierMode.MATERIAL.equalsValue(mode))) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "外部供应商未授权当前业务");
         }
         return archive.getName();
     }
@@ -1310,6 +1326,8 @@ public class PartnerArchiveServiceImpl extends ServiceImpl<PartnerArchiveDao, Pa
         changed |= applyDiff(before.getErpSubsidiaryId(), after.getErpSubsidiaryId(), PartnerArchiveEntity::getErpSubsidiaryId, target::setErpSubsidiaryId, wrapper);
         changed |= applyDiff(before.getSourceTenantId(), after.getSourceTenantId(), PartnerArchiveEntity::getSourceTenantId, target::setSourceTenantId, wrapper);
         changed |= applyDiff(before.getSourceId(), after.getSourceId(), PartnerArchiveEntity::getSourceId, target::setSourceId, wrapper);
+        changed |= applyDiff(before.getExternalMode(), after.getExternalMode(), PartnerArchiveEntity::getExternalMode, target::setExternalMode, wrapper);
+        changed |= applyDiff(before.getExternalBasis(), after.getExternalBasis(), PartnerArchiveEntity::getExternalBasis, target::setExternalBasis, wrapper);
         changed |= applyDiff(before.getName(), after.getName(), PartnerArchiveEntity::getName, target::setName, wrapper);
         changed |= applyDiff(before.getShortName(), after.getShortName(), PartnerArchiveEntity::getShortName, target::setShortName, wrapper);
         changed |= applyDiff(before.getEmail(), after.getEmail(), PartnerArchiveEntity::getEmail, target::setEmail, wrapper);

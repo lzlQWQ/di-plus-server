@@ -1,5 +1,10 @@
 package com.diluxue.diplus.boot.module.business.partner.supplier.service.impl;
 
+import com.diluxue.diplus.boot.module.business.partner.supplier.constant.ExternalSupplierMode;
+import com.diluxue.diplus.boot.module.business.srm.profile.service.ProfileService;
+import com.diluxue.diplus.boot.module.system.openapi.OpenSourceAspect;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import com.diluxue.diplus.boot.module.business.partner.account.service.PartnerAccountService;
 import com.diluxue.diplus.boot.module.system.design.PartnerRows;
 
@@ -51,6 +56,8 @@ import com.diluxue.diplus.boot.module.business.partner.supplier.dao.PartnerSuppl
 import com.diluxue.diplus.boot.module.business.partner.supplier.dao.PartnerSupplierPayTypeDao;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierActionDTO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierExternalAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierExternalUpdateDTO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierAttachmentAddDTO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierAttachmentUpdateDTO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierExportDTO;
@@ -171,6 +178,13 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     private final RoleDao roleDao;
     private final FieldAccess fieldAccess;
 
+    /** 仅首次供货分类初始化才加载，避免供方准入反向依赖本服务。 */
+    @Autowired
+    private ObjectProvider<ProfileService> externalProfiles;
+
+    /** 新接入档案还须带有非空状态，名称相同的历史下发来源不可接管。 */
+    private static final String OPEN_APP_PREFIX = "openapi:";
+
     /**
      * 读取供应商档案页面生效配置与已确认导入模板契约。
      *
@@ -288,6 +302,132 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
             operation = "新建供应商档案"
     )
     public Long create(PartnerSupplierAddDTO input) {
+        return createArchive(input, null);
+    }
+
+    /**
+     * 专用新增：核对应用来源与字段权限 -> 转换允许的字段 -> 复用主档建档与编号 -> 首次组合初始化。
+     *
+     * @param input 来源供应商基本资料及状态
+     * @return 本地供应商主键
+     */
+    @Override
+    @Transactional(isolation = Isolation.REPEATABLE_READ, rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PARTNER_SUPPLIER_VALUE,
+            action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "外部同步供应商")
+    public Long createExternal(PartnerSupplierExternalAddDTO input) {
+        OpenSourceAspect.current();
+        requireOperationPermission(PERM_CREATE, "缺少供应商新建权限");
+        // 显式白名单转换，不接受本地编码、审核、资金账户、开票信息或评分。
+        var data = new PartnerSupplierAddDTO();
+        data.setName(input.getName());
+        data.setSupplierType(input.getSupplierType());
+        data.setExternalCode(input.getExternalCode());
+        data.setShortName(input.getShortName());
+        data.setContactName(input.getContactName());
+        data.setContactPhone(input.getContactPhone());
+        data.setContactEmail(input.getContactEmail());
+        data.setAddress(input.getAddress());
+        data.setRemark(input.getRemark());
+        return createArchive(data, input);
+    }
+
+    /**
+     * 专用更新：锁定本地主扩展双版本 -> 核对来源归属 -> 校验状态、改名和字段权限 -> 差异更新。
+     *
+     * @param input 来源状态、外部字段与本地双版本
+     */
+    @Override
+    @Transactional(isolation = Isolation.REPEATABLE_READ, rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PARTNER_SUPPLIER_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0]?.id", operation = "外部更新供应商")
+    public void updateExternal(PartnerSupplierExternalUpdateDTO input) {
+        var source = OpenSourceAspect.current();
+        requireOperationPermission(PERM_UPDATE, "缺少供应商编辑权限");
+        var before = partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, input.getId(), input.getVersion());
+        // 本地或旧下发档案即使业务代码、来源字符串恰好相同也不允许认领。
+        if (before.getExternalMode() == null || !Objects.equals(before.getSourceTenantId(), OPEN_APP_PREFIX + source.appId())
+                || !Objects.equals(before.getSourceId(), source.externalId())) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "当前应用无权更新该来源档案");
+        }
+        var extension = lockExtensionWithVersion(input.getId(), input.getExtensionVersion());
+        var delta = copyArchiveEntity(before);
+        applyExternalState(delta, input);
+        // 缺省不改变，传空串明确清空。不得由外部改写未开放的本地字段。
+        delta.setName(StringUtils.trimToNull(input.getName()));
+        if (input.getShortName() != null) delta.setShortName(StringUtils.trimToNull(input.getShortName()));
+        if (input.getExternalCode() != null) delta.setExternalCode(StringUtils.trimToNull(input.getExternalCode()));
+        if (input.getContactName() != null) delta.setContactName(StringUtils.trimToNull(input.getContactName()));
+        if (input.getContactPhone() != null) delta.setContactPhone(StringUtils.trimToNull(input.getContactPhone()));
+        if (input.getContactEmail() != null) delta.setContactEmail(StringUtils.trimToNull(input.getContactEmail()));
+        if (input.getAddress() != null) delta.setAddress(StringUtils.trimToNull(input.getAddress()));
+        if (input.getRemark() != null) delta.setRemark(StringUtils.trimToNull(input.getRemark()));
+        boolean renamed = !Objects.equals(before.getName(), delta.getName()) || !Objects.equals(before.getShortName(), delta.getShortName());
+        if (renamed) requireOperationPermission(PERM_RENAME, "缺少供应商改名操作权限");
+        boolean activated = !Objects.equals(before.getStatus(), delta.getStatus())
+                && Objects.equals(delta.getStatus(), PartnerArchiveEnum.STATUS_ENABLED);
+        if (renamed || activated) {
+            var rows = partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.SUPPLIER);
+            partnerArchiveService.validateUniqueNameAndShortName(rows, delta, Boolean.TRUE.equals(queryConfiguration().getAllowDuplicateName()));
+        }
+        // 复用主档及扩展差异校验，已建立本地组合时禁止单独改写供货类型。
+        partnerArchiveService.update(before, delta, null);
+        if (!Objects.equals(extension.getSupplierType(), input.getSupplierType())) {
+            var target = copyExtensionEntity(extension);
+            target.setSupplierType(input.getSupplierType());
+            persistExtensionDiff(extension, target);
+        }
+        initializeExternalProfile(input.getId(), input);
+    }
+
+    /** 校验来源状态、业务权限和每个接收字段的编辑权 -> 写入来源和档案状态，不触碰本地审核。 */
+    private void applyExternalState(PartnerArchiveEntity archive, PartnerSupplierExternalAddDTO input) {
+        var source = OpenSourceAspect.current();
+        ExternalSupplierMode mode;
+        try {
+            mode = ExternalSupplierMode.valueOf(input.getExternalMode());
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "外部接入状态无效");
+        }
+        if (!PartnerSupplierEnum.isValidSupplierType(input.getSupplierType())) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "供货类型无效");
+        }
+        // 状态上限由单独授权的来源接口和原业务权限共同决定，不能由普通更新提升。
+        if (mode.allowsMaterial()) {
+            requireOperationPermission(PERM_ENABLE, "缺少供应商启用权限");
+            requireOperationPermission("srm:profile:admit", "缺少供方准入权限");
+            if (mode == ExternalSupplierMode.PURCHASE) requireOperationPermission(PERM_APPROVE, "缺少供应商审核权限");
+        } else {
+            requireOperationPermission(PERM_DISABLE, "缺少供应商停用权限");
+        }
+        fieldAccess.requireEdit(RESOURCE_SUPPLIER, "name");
+        fieldAccess.requireEdit(RESOURCE_SUPPLIER, "status");
+        fieldAccess.requireEdit(RESOURCE_SUPPLIER, "supplierType");
+        if (input.getExternalCode() != null) fieldAccess.requireEdit(RESOURCE_SUPPLIER, "externalCode");
+        if (input.getShortName() != null) fieldAccess.requireEdit(RESOURCE_SUPPLIER, "shortName");
+        if (input.getContactName() != null) fieldAccess.requireEdit(RESOURCE_SUPPLIER, "contactName");
+        if (input.getContactPhone() != null) fieldAccess.requireEdit(RESOURCE_SUPPLIER, "contactPhone");
+        if (input.getContactEmail() != null) fieldAccess.requireEdit(RESOURCE_SUPPLIER, "contactEmail");
+        if (input.getAddress() != null) fieldAccess.requireEdit(RESOURCE_SUPPLIER, "address");
+        if (input.getRemark() != null) fieldAccess.requireEdit(RESOURCE_SUPPLIER, "remark");
+        archive.setSourceTenantId(OPEN_APP_PREFIX + source.appId());
+        archive.setSourceId(source.externalId());
+        archive.setExternalMode(mode.name());
+        archive.setExternalBasis(input.getExternalBasis().trim());
+        archive.setStatus(mode.allowsMaterial() ? PartnerArchiveEnum.STATUS_ENABLED : PartnerArchiveEnum.STATUS_DISABLED);
+    }
+
+    /** 来源没有指定首批组合时不推测分类或维护人，待该来源补充，后续组合完全由本地管理。 */
+    private void initializeExternalProfile(Long id, PartnerSupplierExternalAddDTO input) {
+        if (input.getCategoryIds() == null && input.getPrimaryCategoryId() == null && input.getOwnerId() == null) return;
+        if (!ExternalSupplierMode.valueOf(input.getExternalMode()).allowsMaterial()) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "当前来源状态不能初始化供货组合");
+        }
+        externalProfiles.getObject().initializeExternal(id, input.getSupplierType(), input.getCategoryIds(), input.getPrimaryCategoryId(), input.getOwnerId());
+    }
+
+    /** 统一新建管线，外部信息只允许来自专用入口；普通新建仍按本地档案处理。 */
+    private Long createArchive(PartnerSupplierAddDTO input, PartnerSupplierExternalAddDTO external) {
         if (input == null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "新增供应商参数不能为空", "create", "null");
         }
@@ -322,6 +462,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
 
         // 组装主档候选实体用于范围锁查重与建档
         PartnerArchiveEntity archive = buildArchiveForCreate(input, effectiveCode, mergedContacts, normalizedRoles);
+        if (external != null) applyExternalState(archive, external);
         // 在可重复读事务中锁定供应商身份范围，串行校验名称及启用简称唯一性
         List<PartnerArchiveEntity> lockedRows = partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.SUPPLIER);
         partnerArchiveService.validateUniqueNameAndShortName(lockedRows, archive, allowDuplicateName);
@@ -346,6 +487,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         log.info("供应商档案 - 新建成功, supplierId: {}", archiveId);
         var createdId = archiveId;
         pageFields.save("partnerSupplier",Long.valueOf(createdId),input.getExtensions(),true);
+        if (external != null) initializeExternalProfile(createdId, external);
         return createdId;
     }
 
@@ -1989,6 +2131,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         vo.setExtendStr3(archive.getExtendStr3());
         vo.setRemark(archive.getRemark());
         vo.setStatus(archive.getStatus());
+        vo.setExternalManaged(archive.getExternalMode() != null);
+        vo.setExternalMode(archive.getExternalMode());
         vo.setErpId(archive.getErpId());
         vo.setErpSubsidiaryId(archive.getErpSubsidiaryId());
         vo.setSourceTenantId(archive.getSourceTenantId());
@@ -4104,6 +4248,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         copy.setErpId(source.getErpId());
         copy.setErpSubsidiaryId(source.getErpSubsidiaryId());
         copy.setSourceTenantId(source.getSourceTenantId());
+        copy.setExternalMode(source.getExternalMode());
+        copy.setExternalBasis(source.getExternalBasis());
         copy.setSourceId(source.getSourceId());
         copy.setName(source.getName());
         copy.setShortName(source.getShortName());
@@ -4281,7 +4427,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
 
     /** 判断档案是否由外企业下发同步而来。 */
     private static boolean hasExternalSource(PartnerArchiveEntity archive) {
-        return StringUtils.isNotBlank(archive.getSourceTenantId()) || StringUtils.isNotBlank(archive.getSourceId());
+        return archive.getExternalMode() != null || StringUtils.isNotBlank(archive.getSourceTenantId())
+                || StringUtils.isNotBlank(archive.getSourceId());
     }
 
     /** 比较两个 BigDecimal 是否数值相等。 */

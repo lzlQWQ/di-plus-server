@@ -1005,6 +1005,32 @@ class PartnerArchiveTest {
     /** 引用必须同时具备页面查询权、名称权，加工厂还需要编码权。 */
     @Test
     void referenceChecksIdentityFieldsAndActiveExtension() {
+        // 外部供方按使用场景授权，即便启停字段意外失配也不能越级引用。
+        var grant = new UserPermission.FieldGrant("partnerSupplier", "name", true, false);
+        var type = PartnerArchiveEnum.SUPPLIER;
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(type.getQueryPermission()), List.of(grant)));
+        var external = new PartnerArchiveEntity();
+        external.setId(SUPPLIER_ID);
+        external.setName("外部供方");
+        external.setOtherContacts(List.of());
+        external.setStatus(PartnerArchiveEnum.STATUS_ENABLED);
+        when(partnerArchiveDao.selectForUpdate(type.getValue(), SUPPLIER_ID)).thenReturn(external);
+        when(partnerArchiveDao.selectExtensionVersionForUpdate(type.getValue(), SUPPLIER_ID)).thenReturn(1);
+        for (String mode : List.of("DISPLAY", "REVOKED", "SUSPENDED", "INVALID")) {
+            external.setExternalMode(mode);
+            assertThrows(BusinessException.class, () -> service.referenceMaterialSupplier(SUPPLIER_ID));
+            assertThrows(BusinessException.class, () -> service.referenceName(type, SUPPLIER_ID));
+        }
+        external.setExternalMode("MATERIAL");
+        assertEquals("外部供方", service.referenceMaterialSupplier(SUPPLIER_ID));
+        assertThrows(BusinessException.class, () -> service.referenceName(type, SUPPLIER_ID));
+        external.setExternalMode("PURCHASE");
+        assertEquals("外部供方", service.referenceMaterialSupplier(SUPPLIER_ID));
+        assertEquals("外部供方", service.referenceName(type, SUPPLIER_ID));
+        external.setStatus(PartnerArchiveEnum.STATUS_DISABLED);
+        assertThrows(BusinessException.class, () -> service.referenceMaterialSupplier(SUPPLIER_ID));
+        assertThrows(BusinessException.class, () -> service.referenceName(type, SUPPLIER_ID));
+
         var factory = PartnerArchiveEnum.FACTORY;
         var supplier = PartnerArchiveEnum.SUPPLIER;
         var code = new UserPermission.FieldGrant("partnerFactory", "code", true, false);

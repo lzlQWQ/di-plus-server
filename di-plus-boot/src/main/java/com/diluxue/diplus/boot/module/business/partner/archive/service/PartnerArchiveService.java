@@ -33,6 +33,9 @@ public interface PartnerArchiveService extends IService<PartnerArchiveEntity> {
     /** 绑定前锁定真实身份、校验启用状态并读取可信名称。 */
     String referenceName(PartnerArchiveEnum type, Long id);
 
+    /** 物料和供应商地址允许关联仅获物料使用权的外部供方，不可据此下采购单。 */
+    String referenceMaterialSupplier(Long id);
+
     /** 系统参数键：供应商是否允许重名，未配置默认关闭。 */
     String CONFIG_KEY_SUPPLIER_ALLOW_DUPLICATE_NAME = "partner.supplier.allow_duplicate_name";
 

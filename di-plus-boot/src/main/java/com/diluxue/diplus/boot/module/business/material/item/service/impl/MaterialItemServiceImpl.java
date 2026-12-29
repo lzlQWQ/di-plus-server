@@ -1411,7 +1411,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
             throw new BusinessException(UserErrorCode.NO_PERMISSION);
         }
         if (row.getSupplierId() != null) {
-            row.setSupplierName(partnerArchives.referenceName(PartnerArchiveEnum.SUPPLIER, row.getSupplierId()));
+            row.setSupplierName(partnerArchives.referenceMaterialSupplier(row.getSupplierId()));
         }
     }
 }

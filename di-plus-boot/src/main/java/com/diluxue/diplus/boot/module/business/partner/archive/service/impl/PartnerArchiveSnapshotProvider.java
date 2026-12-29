@@ -94,6 +94,7 @@ public class PartnerArchiveSnapshotProvider implements DataChangeLogSnapshotProv
                         PartnerArchiveEntity::getArchiveType,
                         PartnerArchiveEntity::getCode,
                         PartnerArchiveEntity::getExternalCode,
+                        PartnerArchiveEntity::getExternalMode,
                         PartnerArchiveEntity::getName,
                         PartnerArchiveEntity::getShortName,
                         PartnerArchiveEntity::getExtendStr1,

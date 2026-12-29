@@ -17,7 +17,9 @@
         SELECT p.archive_id, p.supply_type, p.owner_id
         FROM partner_archive a JOIN partner_srm_profile p ON p.archive_id = a.id AND p.exited = 0
         WHERE a.id = #{archiveId} AND a.deleted = 0 AND a.status = 1
-          AND a.source_id IS NULL AND a.source_tenant_id IS NULL
+          AND ((a.source_id IS NULL AND a.source_tenant_id IS NULL AND a.external_mode IS NULL)
+               OR (a.archive_type = 1 AND a.external_mode IN ('MATERIAL','PURCHASE')
+                   AND a.source_id IS NOT NULL AND a.source_tenant_id LIKE 'openapi:%'))
           AND ((a.archive_type = 1 AND p.supply_type IN ('FABRIC','TRIM','BOTH'))
                OR (a.archive_type = 2 AND p.supply_type = 'FACTORY'))
         FOR UPDATE

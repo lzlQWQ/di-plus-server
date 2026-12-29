@@ -19,6 +19,8 @@ import com.diluxue.diplus.boot.module.business.partner.archive.domain.vo.Partner
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.vo.PartnerLogVO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierActionDTO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierExternalAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierExternalUpdateDTO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierAttachmentAddDTO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierAttachmentUpdateDTO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierExportDTO;
@@ -147,6 +149,25 @@ public class PartnerSupplierController {
     public ResponseDTO<Long> create(@Valid @RequestBody PartnerSupplierAddDTO input) {
         // 委托服务在同一事务写入主档、供应商扩展及分类关系
         return ResponseDTO.ok(partnerSupplierService.create(input));
+    }
+
+    /** 校验专用开放接口授权和来源标识 -> 写入主扩展和可选首批供货组合。 */
+    @PostMapping("/external")
+    @RepeatSubmit
+    @SaCheckPermission(value = "partner:supplier:create", type = "admin")
+    @Operation(summary = "外部系统同步新供应商")
+    public ResponseDTO<Long> createExternal(@Valid @RequestBody PartnerSupplierExternalAddDTO input) {
+        return ResponseDTO.ok(partnerSupplierService.createExternal(input));
+    }
+
+    /** 校验来源和版本 -> 更新外部拥有字段，保留本地组合、历史评分和审核。 */
+    @PutMapping("/external")
+    @RepeatSubmit
+    @SaCheckPermission(value = "partner:supplier:update", type = "admin")
+    @Operation(summary = "外部系统更新供应商及接入状态")
+    public ResponseDTO<Void> updateExternal(@Valid @RequestBody PartnerSupplierExternalUpdateDTO input) {
+        partnerSupplierService.updateExternal(input);
+        return ResponseDTO.ok();
     }
 
     /**

@@ -7,6 +7,8 @@ import com.diluxue.diplus.boot.module.business.partner.archive.domain.vo.Partner
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.vo.PartnerLogVO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierActionDTO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierExternalAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierExternalUpdateDTO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierAttachmentAddDTO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierAttachmentUpdateDTO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierExportDTO;
@@ -157,6 +159,12 @@ public interface PartnerSupplierService extends IService<PartnerSupplierEntity> 
      * @return 新建供应商档案主键 ID
      */
     Long create(PartnerSupplierAddDTO input);
+
+    /** 仅接受已绑定来源应用的外部接入，自动生成本地编码。 */
+    Long createExternal(PartnerSupplierExternalAddDTO input);
+
+    /** 按应用、来源键、双版本和逐字段权限同步已有外部档案。 */
+    void updateExternal(PartnerSupplierExternalUpdateDTO input);
 
     /**
      * 在可重复读本地事务中更新供应商主档、扩展资料及多选分类关系差异。

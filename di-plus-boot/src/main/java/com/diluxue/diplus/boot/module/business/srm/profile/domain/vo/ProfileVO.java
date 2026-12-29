@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.srm.profile.domain.vo;
 
+import com.diluxue.diplus.boot.module.business.partner.supplier.constant.ExternalSupplierMode;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
 import com.diluxue.diplus.base.common.permission.FieldResource;
@@ -102,6 +103,14 @@ public class ProfileVO implements PageDesignService.Row {
     /** 启停状态。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Integer status;
+
+    /** 仅标记本地禁写，未授予状态查看权时仍可据此禁用编辑控件。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private Boolean externalManaged;
+
+    /** 外部接入状态，见 {@link ExternalSupplierMode}。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private String externalMode;
     /** 供货类型。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供货类型", editable = true, order = 17)
     private String supplyType;

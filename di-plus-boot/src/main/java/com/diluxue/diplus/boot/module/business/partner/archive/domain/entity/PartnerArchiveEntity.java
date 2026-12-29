@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.archive.domain.entity;
 
+import com.diluxue.diplus.boot.module.business.partner.supplier.constant.ExternalSupplierMode;
 import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
@@ -74,6 +75,14 @@ public class PartnerArchiveEntity extends BaseEntity {
     /** 来源档案标识，与来源企业标识成对记录跨企业来源。 */
     @DataChangeLogFieldLabel("来源档案标识")
     private String sourceId;
+
+    /** 外部接入状态，见 {@link ExternalSupplierMode}，本地和历史下发均为空。 */
+    @DataChangeLogFieldLabel("外部接入状态")
+    private String externalMode;
+
+    /** 仅留存来源状态依据，不进入请求或变更日志。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String externalBasis;
 
     /** 档案名称。 */
     @DataChangeLogFieldLabel("名称")

@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.partner.supplieraddress.dao;
 
+import java.util.List;
+import com.diluxue.diplus.base.common.domain.SelectOptionVO;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
 import com.diluxue.diplus.base.module.support.datachangelog.aop.DataChangeLogSnapshotProvider;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
@@ -35,6 +37,9 @@ public interface PartnerSupplierAddressDao extends BaseMapper<PartnerSupplierAdd
     /** 复用供应商主表及身份扩展范围，只读取选项需要的字段。 */
     java.util.List<com.diluxue.diplus.base.common.domain.SelectOptionVO> suppliers(
             @Param("code") boolean code, @Param("active") boolean active, @Param("ids") java.util.Set<Long> ids);
+
+    /** 地址维护也可选择仅获物料授权的外部供方。 */
+    List<SelectOptionVO> addressSuppliers(@Param("code") boolean code);
 
     /** 在档案行锁内核对未删除单据引用，含草稿和已结束单据。 */
     boolean usedByOrder(@Param("id") Long id);

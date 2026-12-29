@@ -155,7 +155,7 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         var wrapper = Wrappers.lambdaQuery(PartnerArchiveEntity.class)
                 .select(PartnerArchiveEntity::getId, PartnerArchiveEntity::getArchiveType,
                         PartnerArchiveEntity::getCode, PartnerArchiveEntity::getName, PartnerArchiveEntity::getShortName,
-                        PartnerArchiveEntity::getCreditCode, PartnerArchiveEntity::getStatus,
+                        PartnerArchiveEntity::getCreditCode, PartnerArchiveEntity::getStatus, PartnerArchiveEntity::getExternalMode,
                         PartnerArchiveEntity::getVersion, PartnerArchiveEntity::getCreateBy)
                 .eq(PartnerArchiveEntity::getArchiveType, type.getValue());
         // 组合搜索必须具备参与匹配的字段权限。
@@ -342,10 +342,13 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
             var value = original(row, profile, supplier == null ? null : supplier.getSupplierType());
             value.setRelationCount(impacts.get(row.getId()));
             var vo = project(value, detail);
+            vo.setExternalManaged(row.getExternalMode() != null);
+            if (fields.canView("partnerSupplier", "status")) vo.setExternalMode(row.getExternalMode());
             // 仅详情提示原因，提交仍在事务中重检，不依赖浏览器传回的状态。
             if (detail && RequestUtil.getOpenAccount() == null && allowed("srm:profile:change")) {
-                if (!StringUtils.isAllBlank(row.getSourceId(), row.getSourceTenantId())) {
+                if (row.getExternalMode() != null || !StringUtils.isAllBlank(row.getSourceId(), row.getSourceTenantId())) {
                     vo.setChangeRestriction("外部下发档案，请在来源系统维护");
+                    vo.setSupplyTypeRestriction("外部下发档案，请在来源系统维护");
                 } else if (profile != null && Boolean.TRUE.equals(profile.getExited())) {
                     vo.setChangeRestriction(fields.canView(PROFILE, "exited") ? "已清退，请先办理启用" : "当前档案不可变更");
                 } else if (profile != null && changes.exists(Wrappers.lambdaQuery(ProfileChangeEntity.class)
@@ -397,8 +400,11 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         data.setAdmitted(profile != null);
         data.setVersion(0);
         data.setInvoiceAbility(Ability.UNKNOWN.name());
-        data.setIntroducerId(archive.getCreateBy());
-        data.setOwnerId(archive.getCreateBy());
+        // 外部接入时建档人是技术账号，不可冒充真实业务引入人或维护人。
+        if (archive.getExternalMode() == null) {
+            data.setIntroducerId(archive.getCreateBy());
+            data.setOwnerId(archive.getCreateBy());
+        }
         data.setSupplyType(supply(archive.getArchiveType(), supplierType));
         if (profile != null) BeanUtils.copyProperties(profile, data);
         return data;
@@ -736,7 +742,8 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
     /** 锁原档、身份扩展与准入行 -> 检查来源、版本 -> 形成只读前值。 */
     private ProfileSnapshot lockedSource(PartnerArchiveEnum type, ProfileChangeEntity row) {
         var archive = archives.lock(type, row.getArchiveId(), row.getArchiveVersion());
-        require(StringUtils.isBlank(archive.getSourceTenantId()) && StringUtils.isBlank(archive.getSourceId()),
+        require(archive.getExternalMode() == null && StringUtils.isBlank(archive.getSourceTenantId())
+                        && StringUtils.isBlank(archive.getSourceId()),
                 "外部下发档案不允许本地维护");
         row.setExtensionVersion(archives.lockExtensionVersion(type, row.getArchiveId(), row.getExtensionVersion()));
         var profile = super.getOne(Wrappers.lambdaQuery(ProfileEntity.class)
@@ -976,6 +983,51 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
             log.error("供方准入 - 网址格式无效, archiveId: {}", data.getArchiveId());
             throw new BusinessException("联系网址不合法");
         }
+    }
+
+    /**
+     * 外部准入只写首批本地资料。主档已由来源事务持锁，分类和人员仍按本地范围复核。
+     * 步骤一 -> 校验准入、创建字段与关联权限 -> 步骤二 -> 核对分类、维护人及唯一主要分类
+     * -> 步骤三 -> 新增资料并在同一事务初始化组合，不接管已有资料或评分。
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void initializeExternal(Long archiveId, Integer supplierType, List<Long> categoryIds, Long primaryCategoryId, Long ownerId) {
+        require(allowed("srm:profile:admit") && allowed("system:user:query"), "缺少准入或维护人查询权限");
+        RequestUtil.requireOpenRoute("GET /openapi/srm/directory/page");
+        requireView("systemUser", "realName");
+        for (String key : List.of("categoryIds", "primaryCategoryId", "ownerId", "supplyType")) {
+            fields.requireEdit("srmProfileCreate", key);
+        }
+        require(archiveId != null && ownerId != null && primaryCategoryId != null && categoryIds != null,
+                "首次供货组合请同时提供供货分类、主要分类和维护人");
+        require(super.getOne(Wrappers.lambdaQuery(ProfileEntity.class).eq(ProfileEntity::getId, archiveId)
+                .last("FOR UPDATE")) == null, "已建立本地组合，请移除首批组合参数并在本地维护");
+        var data = new ProfileSnapshot();
+        data.setArchiveId(archiveId);
+        data.setArchiveType(PartnerArchiveEnum.SUPPLIER_VALUE);
+        data.setSupplyType(supply(PartnerArchiveEnum.SUPPLIER_VALUE, supplierType));
+        data.setOwnerId(ownerId);
+        data.setInvoiceAbility(Ability.UNKNOWN.name());
+        data.setCategoryIds(categoryIds);
+        data.setPrimaryCategoryId(primaryCategoryId);
+        checkCategories(data);
+        // 原系统引入人未知，不能把开放应用或本地维护人虚构成引入人。
+        require(users.visibleNames(Set.of(ownerId)).containsKey(ownerId)
+                && users.count(Wrappers.lambdaQuery(UserEntity.class).eq(UserEntity::getId, ownerId)
+                .eq(UserEntity::getDisabledFlag, false)) == 1, "维护人不可用或超出授权范围");
+        var profile = new ProfileEntity();
+        profile.setId(archiveId);
+        profile.setArchiveId(archiveId);
+        profile.setSupplyType(data.getSupplyType());
+        profile.setOwnerId(ownerId);
+        profile.setInvoiceAbility(data.getInvoiceAbility());
+        profile.setVersion(1);
+        profile.setExited(false);
+        designs.validateRequired(PROFILE, data, null);
+        require(super.save(profile), "外部供应商供货资料初始化失败");
+        designs.save(PROFILE, archiveId, null, true);
+        relations.initialize(archiveId, categoryIds, primaryCategoryId, ownerId);
     }
 
     /** 校验人员存在且启用 -> 新增或改变人选时检查人员范围。 */
@@ -1425,7 +1477,8 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         var type = identity(input.getArchiveType());
         require(allowed("srm:profile:change") && allowed(type.getDetailPermission()), "无权变更档案资料");
         var archive = archives.lock(type, input.getId(), null);
-        require(StringUtils.isAllBlank(archive.getSourceId(), archive.getSourceTenantId()), "外部下发档案禁止修改");
+        require(archive.getExternalMode() == null && StringUtils.isAllBlank(archive.getSourceId(), archive.getSourceTenantId()),
+                "外部下发档案禁止修改");
         var profile = super.getOne(Wrappers.lambdaQuery(ProfileEntity.class)
                 .eq(ProfileEntity::getId, input.getId()).last("FOR UPDATE"));
         require(profile != null && Objects.equals(profile.getVersion(), input.getVersion()), "准入档案已变化");
