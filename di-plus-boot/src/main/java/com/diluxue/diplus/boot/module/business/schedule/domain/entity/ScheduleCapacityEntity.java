@@ -25,6 +25,12 @@ public class ScheduleCapacityEntity extends BaseEntity {
     private LocalDate bizDate;
     /** 当日最大排产件数。 */
     private BigDecimal capacity;
+    /** 已配置的当日出勤人数，零表示停工。 */
+    private Integer workers;
+    /** 每人当日工作小时数。 */
+    private BigDecimal shiftHours;
+    /** 产线采用的每件标准分钟数。 */
+    private BigDecimal minutesPerPiece;
     /** 并发修改以客户端读到的版本作为前提。 */
     @Version
     private Integer version;

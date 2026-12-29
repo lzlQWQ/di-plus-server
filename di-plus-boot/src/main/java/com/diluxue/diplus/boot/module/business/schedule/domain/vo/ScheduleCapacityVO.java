@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.common.permission.FieldResource;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 
 /**
  * 公司共享产能视图，返回前逐项要求产能、占用、余量和日历查看权。
@@ -22,4 +23,16 @@ public record ScheduleCapacityVO(@SerializeAsString Long id, Integer version, @F
         @FieldProperty @Schema(type = "string") BigDecimal capacity,
         @FieldProperty @Schema(type = "string") BigDecimal occupied,
         @FieldProperty @Schema(type = "string") BigDecimal available,
-        @FieldProperty(resource = "workday", value = "kind") boolean working) {}
+        @FieldProperty(resource = "workday", value = "kind") boolean working,
+        @FieldProperty Integer workers,
+        @FieldProperty @Schema(type = "string") BigDecimal shiftHours,
+        @FieldProperty @Schema(type = "string") BigDecimal minutesPerPiece) {
+    /** 直接设置的日容量 -> 不派生工时计算依据。 */
+    public ScheduleCapacityVO(Long id, Integer version, LocalDate bizDate, BigDecimal capacity,
+                              BigDecimal occupied, BigDecimal available, boolean working) {
+        this(id, version, bizDate, capacity, occupied, available, working, null, null, null);
+    }
+
+    /** 仅保留操作时间与名称，历史差异不进入前台。 */
+    public record History(LocalDateTime time, String action) {}
+}

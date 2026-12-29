@@ -1,6 +1,12 @@
 package com.diluxue.diplus.boot.module.business.supply.service;
 
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeAudit;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogActionEnum;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
+import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
+import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -16,12 +22,16 @@ import com.diluxue.diplus.boot.module.business.workday.service.WorkdayService;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,6 +44,7 @@ import static com.diluxue.diplus.boot.module.business.supply.service.SupplyServi
  * @since 2026/12/28
  */
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCapacityEntity> {
     /** MySQL DATE 能表达的最后一天。 */
@@ -45,6 +56,12 @@ public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCa
     private final FieldAccess fields;
     private final WorkdayService calendar;
     private final PageDesignService design;
+    private final DataChangeLogDao logs;
+    private final ObjectProvider<ScheduleService> self;
+    /** 工时口径三项必须同时维护，防止通过单项重算推导受限配置。 */
+    private static final List<String> LABOR_FIELDS = List.of("workers", "shiftHours", "minutesPerPiece");
+    /** 小时换算为标准工时分钟。 */
+    private static final BigDecimal MINUTES = BigDecimal.valueOf(60);
 
     /** 已裁剪的排产导出清单与同序动态列。 */
     public record ExportData(List<ScheduleExcelVO> rows, List<ExcelUtil.DynamicColumn> columns) {}
@@ -91,7 +108,10 @@ public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCa
             // 休息日不支持再次排产，但保留原历史占用供核查。
             var remaining = !open ? BigDecimal.ZERO : limit == null ? null : limit.subtract(occupied).max(BigDecimal.ZERO);
             output.add(new ScheduleCapacityVO(setting == null ? null : setting.getId(),
-                    setting == null ? null : setting.getVersion(), date, limit, occupied, remaining, open));
+                    setting == null ? null : setting.getVersion(), date, limit, occupied, remaining, open,
+                    setting == null || !fields.canView(Schedule.resource, "workers") ? null : setting.getWorkers(),
+                    setting == null || !fields.canView(Schedule.resource, "shiftHours") ? null : setting.getShiftHours(),
+                    setting == null || !fields.canView(Schedule.resource, "minutesPerPiece") ? null : setting.getMinutesPerPiece()));
         }
         return output;
     }
@@ -114,6 +134,38 @@ public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCa
     /** 串行锁定产线 -> 核对全批日期与权限 -> 调整未产生冲突的日容量，冲突整批回滚。 */
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public int updateCapacities(ScheduleDTO.Capacities input) {
+        // 手工件数不允许覆盖按工时保存的配置。
+        return updateCapacities(input, Map.of());
+    }
+
+    /** 人数乘人均小时 -> 换算分钟 -> 向下取整，余下分钟不可拼成一件。 */
+    static BigDecimal dailyLimit(ScheduleDTO.Labor day) {
+        // 一次除法直接向下取整，避免中间浮点误差多排一件。
+        return day.shiftHours().multiply(BigDecimal.valueOf(day.workers())).multiply(MINUTES)
+                .divide(day.minutesPerPiece(), 0, RoundingMode.DOWN);
+    }
+
+    /** 复核工时设置权 -> 按日换算整件 -> 进入相同产线锁和原配置版本校验。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public int updateWorkloads(ScheduleDTO.Workloads input) {
+        // 试图使用工时配置的用户必须可查看全部实参。
+        require(allowed(Schedule.permission + "workload") && LABOR_FIELDS.stream().allMatch(k -> fields.canView(Schedule.resource, k)));
+        // 每个日期只能提供一套算法输入。
+        var labor = new LinkedHashMap<LocalDate, ScheduleDTO.Labor>();
+        // 原有批量配置负责校验日期区间、版本、产线及已用额度。
+        var days = new ArrayList<ScheduleDTO.Day>();
+        for (var day : input.days()) {
+            // 在换算前禁止覆盖同日请求。
+            check(labor.put(day.bizDate(), day) == null, "同一日期不能重复配置");
+            // 客户端不提交计算结果。
+            days.add(new ScheduleDTO.Day(day.id(), day.version(), day.bizDate(), dailyLimit(day)));
+        }
+        // 只有本次工时设置动作可写入换算依据。
+        return updateCapacities(new ScheduleDTO.Capacities(input.factoryId(), input.lineId(), days), labor);
+    }
+
+    /** 锁定产线 -> 复核权限和占用 -> 逐日经审计代理写入，任一失败整批撤销。 */
+    private int updateCapacities(ScheduleDTO.Capacities input, Map<LocalDate, ScheduleDTO.Labor> labor) {
         // 锁定与单张排产相同的生产线，避免刚排上之后下调上限。
         authorize();
         var dates = new TreeSet<LocalDate>();
@@ -141,9 +193,28 @@ public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCa
             }
             // 有占用时保持历史排产当天的同一容量约束。
             verifyCapacity(row, prior, usage.get(row.bizDate()));
-            if (!adding && row.capacity().compareTo(prior.getCapacity()) == 0) continue;
+            // 工时输入独立授权，直接改件数不能令已保存的工时依据失真。
+            var hours = labor.get(row.bizDate());
+            if (hours == null) {
+                check(adding || prior.getWorkers() == null, "该日已按工时设置，请通过工时调整");
+                if (!adding && row.capacity().compareTo(prior.getCapacity()) == 0) continue;
+            } else {
+                // 人员与工时按日配置，修改冲突时禁止改写已有生产计划的依据。
+                for (var key : LABOR_FIELDS) fields.requireEdit(Schedule.resource + (adding ? "Create" : ""), key);
+                check(!usage.containsKey(row.bizDate()), "该日已有排产，请先调整原排产");
+                if (!adding && hours.workers().equals(prior.getWorkers())
+                        && hours.shiftHours().compareTo(prior.getShiftHours()) == 0
+                        && hours.minutesPerPiece().compareTo(prior.getMinutesPerPiece()) == 0) continue;
+            }
+            // 只写入已校验的输入和服务端换算的容量。
             var change = new ScheduleCapacityEntity();
             change.setCapacity(row.capacity());
+            if (hours != null) {
+                // 三项一并保存，防止部分更新后展示混合口径。
+                change.setWorkers(hours.workers());
+                change.setShiftHours(hours.shiftHours());
+                change.setMinutesPerPiece(hours.minutesPerPiece());
+            }
             RequestUtil.verifyCurrentSession();
             if (adding) {
                 // 产线归属已锁定，主键交由框架分配。
@@ -151,16 +222,56 @@ public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCa
                 change.setLineId(input.lineId());
                 change.setBizDate(row.bizDate());
                 change.setVersion(0);
-                check(save(change), "日产能未能保存");
+                // 在批量事务内通过代理记录本次新增。
+                self.getObject().createDay(change);
             } else {
                 // 既有配置只更新容量，以客户持有的版本执行乐观锁更新。
                 change.setId(prior.getId());
                 change.setVersion(row.version());
-                check(updateById(change), "日产能已被修改，请刷新");
+                // 并发冲突时本批已写入的日配置也会回滚。
+                self.getObject().updateDay(change);
             }
             count++;
         }
+        // 不在业务日志中记录考勤、工时或订单。
+        log.info("生产排产 - 维护日容量, days: {}", count);
         return count;
+    }
+
+    /** 原事务校验后的新配置 -> 保存并返回主键作为审计目标。 */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.SCHEDULE_CAPACITY_VALUE,
+            action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "新增产线日容量")
+    public Long createDay(ScheduleCapacityEntity day) {
+        // 不能在并发冲突时另行覆盖已有产能。
+        check(super.save(day), "日产能未能保存");
+        return day.getId();
+    }
+
+    /** 原事务锁定的日配置 -> 按版本写入，保存前后快照。 */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.SCHEDULE_CAPACITY_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#day.id", operation = "调整产线日容量")
+    public void updateDay(ScheduleCapacityEntity day) {
+        // 版本变化必须刷新后重新确认。
+        check(super.updateById(day), "日产能已被修改，请刷新");
+    }
+
+    /** 复核原生产线与配置 -> 查询该日最近一百条变更 -> 仅返回操作与时间。 */
+    @Transactional(readOnly = true)
+    public List<ScheduleCapacityVO.History> history(ScheduleDTO.History input) {
+        // 与日历使用相同的产线、工作日和产能权限。
+        require(allowed("support:dataChangeLog:query"));
+        // 只允许用已授权的产线和日期定位审计记录。
+        var day = capacities(new ScheduleDTO.Calendar(input.factoryId(), input.lineId(), input.bizDate(), input.bizDate())).getFirst();
+        if (day.id() == null) return List.of();
+        // 历史配置原值不进入响应。
+        var query = new DataChangeLogQueryDTO();
+        query.setBusinessType(DataChangeLogBusinessTypeEnum.SCHEDULE_CAPACITY_VALUE);
+        query.setTargetDataId(day.id());
+        // 统一使用已有审计分页读取，隐藏人员和差异。
+        return logs.queryByTarget(new Page<>(1, 100, false), query).stream()
+                .map(row -> new ScheduleCapacityVO.History(row.getOccurTime(), row.getOperation())).toList();
     }
 
     /** 校验真实记录与预期版本 -> 比对当日有效排产数量及容量。 */
@@ -182,6 +293,14 @@ public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCa
 
     /** 核验明细和制单 -> 锁产线 -> 计算日程。 */
     private List<ScheduleDTO.Allocation> plan(ScheduleDTO input, boolean lock) {
+        // 复用来源审批和余量检查，再按单线排产。
+        verifySource(input, lock);
+        supply.checkScheduleLine(input.factoryId(), input.lineId(), lock);
+        return allocate(window(input.lineId(), input.bizDate(), HORIZON), input.quantity(), input.capacity(), false);
+    }
+
+    /** 核验新增与转单权限 -> 按总需求复核生产行和制单行。 */
+    private void verifySource(ScheduleDTO input, boolean lock) {
         // 试排与正式拆单使用同样的授权，不让试排成为探测订单余额的旁路。
         authorize();
         require(allowed(Schedule.permission + "split") && allowed(Schedule.permission + "add")
@@ -201,8 +320,6 @@ public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCa
         row.mpsLineId = input.mpsLineId();
         row.quantity = input.quantity();
         supply.checkSchedule(row, lock);
-        supply.checkScheduleLine(input.factoryId(), input.lineId(), lock);
-        return allocate(window(input.lineId(), input.bizDate(), HORIZON), input.quantity(), input.capacity(), false);
     }
 
     /** 逐工作日扣减剩余待排量 -> 顺延要求整张能放下 -> 超限时拒绝局部排程。 */
@@ -246,20 +363,177 @@ public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCa
         verifyPreview(input.days(), rows);
         var keys = new ArrayList<String>();
         for (var row : rows) {
-            // 只从请求带入已核验的来源和说明，单号、日分配量由服务端决定。
-            var values = new LinkedHashMap<String, String>();
-            values.put("productionId", input.productionId().toString());
-            values.put("factoryId", input.factoryId().toString());
-            values.put("lineId", input.lineId().toString());
-            if (input.mpsLineId() != null) values.put("mpsLineId", input.mpsLineId().toString());
-            if (input.remark() != null && !input.remark().isBlank()) values.put("remark", input.remark());
-            values.put("bizDate", row.bizDate().toString());
-            values.put("capacity", row.capacity().toPlainString());
-            values.put("quantity", row.quantity().toPlainString());
-            // 每一张都走原子分配和逐字段授权，任一条被拒绝时整个事务回滚。
-            keys.add(supply.execute(Schedule, "add", new Command(null, null, values, input.extensions())));
+            // 单线沿用原生产线及产能。
+            keys.add(createDraft(input, row, input.factoryId(), input.lineId()));
         }
         return keys;
+    }
+
+    /** 组装经校验的产线和来源 -> 调用原功能保存草稿、扩展和供给事件。 */
+    private String createDraft(ScheduleDTO input, ScheduleDTO.Allocation row, Long factoryId, Long lineId) {
+        // 只从请求带入已核验的来源和说明，单号、日分配量由服务端决定。
+        var values = new LinkedHashMap<String, String>();
+        values.put("productionId", input.productionId().toString());
+        values.put("factoryId", factoryId.toString());
+        values.put("lineId", lineId.toString());
+        if (input.mpsLineId() != null) values.put("mpsLineId", input.mpsLineId().toString());
+        if (input.remark() != null && !input.remark().isBlank()) values.put("remark", input.remark());
+        values.put("bizDate", row.bizDate().toString());
+        values.put("capacity", row.capacity().toPlainString());
+        values.put("quantity", row.quantity().toPlainString());
+        // 每一张都走原子分配和逐字段授权，任一条被拒绝时整个事务回滚。
+        return supply.execute(Schedule, "add", new Command(null, null, values, input.extensions()));
+    }
+
+    /** 只读核验生产单及候选产线 -> 优先最早完成，再减少同日拆分。 */
+    @Transactional(readOnly = true)
+    public List<ScheduleDTO.Placement> previewCross(ScheduleDTO.Cross input) {
+        // 不写入排产、不占用生产单额度。
+        return cross(input, false);
+    }
+
+    /** 先复核订单行与制单 -> 按固定顺序校验或锁住所有产线 -> 批量读取各线日历。 */
+    private List<ScheduleDTO.Placement> cross(ScheduleDTO.Cross input, boolean lock) {
+        // 防止将原单线的分配结果与跨线确认混用。
+        require(allowed(Schedule.permission + "optimize"));
+        var plan = input.plan();
+        check(plan.days() == null, "请仅在跨线确认中指定试排结果");
+        // 生产单和制单必须先于生产线加锁，需求量只扣一次。
+        verifySource(plan, lock);
+        // 请求顺序决定相同余量时的优先级。
+        var lines = new ArrayList<>(input.alternatives());
+        lines.addFirst(new ScheduleDTO.Line(plan.factoryId(), plan.lineId(), plan.capacity()));
+        // 生产线主键全局唯一，同线重复会虚增可用量。
+        check(lines.stream().map(ScheduleDTO.Line::lineId).distinct().count() == lines.size(), "生产线不能重复");
+        // 产线锁顺序与用户排列先后无关。
+        lines.stream().sorted(Comparator.comparing(ScheduleDTO.Line::lineId))
+                .forEach(line -> supply.checkScheduleLine(line.factoryId(), line.lineId(), lock));
+        // 已排数据仅聚合容量与数量，不携带其他排产单。
+        var windows = new LinkedHashMap<ScheduleDTO.Line, List<ScheduleCapacityVO>>();
+        for (var line : lines) windows.put(line, window(line.lineId(), plan.bizDate(), HORIZON));
+        // 跨线拆分总数仍须受单次一百张限制。
+        return optimize(windows, plan.quantity());
+    }
+
+    /** 逐日汇集正余量 -> 当天从大到小分配 -> 完成即止，无法排完则整批拒绝。 */
+    static List<ScheduleDTO.Placement> optimize(Map<ScheduleDTO.Line, List<ScheduleCapacityVO>> windows, BigDecimal demand) {
+        // 按自然日升序，避开休假日及配置停产日。
+        var calendar = new TreeMap<LocalDate, List<ScheduleDTO.Placement>>();
+        windows.forEach((line, days) -> {
+            for (var day : days) {
+                if (!day.working()) continue;
+                // 有日配置或历史占用时遵守原上限。
+                var capacity = day.capacity() == null ? line.capacity() : day.capacity();
+                // 先扣除有效单据占用，零余量不能进入试排。
+                var free = capacity.subtract(day.occupied());
+                if (free.signum() > 0) calendar.computeIfAbsent(day.bizDate(), ignored -> new ArrayList<>())
+                        .add(new ScheduleDTO.Placement(line.factoryId(), line.lineId(), day.bizDate(), capacity, day.occupied(), free));
+            }
+        });
+        // 同日按剩余容量降序取线，仅最后一张允许部分占用。
+        var rows = new ArrayList<ScheduleDTO.Placement>();
+        for (var day : calendar.values()) {
+            // 稳定排序保留同量候选线的录入次序。
+            day.sort(Comparator.comparing(ScheduleDTO.Placement::quantity).reversed());
+            for (var slot : day) {
+                // 最后一张只分配剩余需求量。
+                var quantity = demand.min(slot.quantity());
+                rows.add(new ScheduleDTO.Placement(slot.factoryId(), slot.lineId(), slot.bizDate(), slot.capacity(), slot.occupied(), quantity));
+                check(rows.size() <= 100, "单次最多拆分 100 张，请减少本次数量");
+                demand = demand.subtract(quantity);
+                if (demand.signum() == 0) break;
+            }
+            if (demand.signum() == 0) break;
+        }
+        // 不返回无法满足需求的部分结果。
+        check(demand.signum() == 0, "未来 365 日跨线产能不足");
+        return rows;
+    }
+
+    /** 核对产线、日期和数值 -> 拒绝任何错序、缺失或变化的预览。 */
+    static void verifyCross(List<ScheduleDTO.Placement> expected, List<ScheduleDTO.Placement> actual) {
+        // 确认必须覆盖全部分配。
+        check(expected != null && expected.size() == actual.size(), "请重新跨线试排并确认");
+        for (int i = 0; i < actual.size(); i++) {
+            // 用户实际确认的产线和日期。
+            var left = expected.get(i);
+            // 事务锁下重新计算的结果。
+            var right = actual.get(i);
+            // 余量足以重复容纳同一需求时也要校验原占用，不能重放已落库的试排。
+            check(left.factoryId().equals(right.factoryId()) && left.lineId().equals(right.lineId())
+                    && left.occupied().compareTo(right.occupied()) == 0
+                    && left.bizDate().equals(right.bizDate()) && left.capacity().compareTo(right.capacity()) == 0
+                    && left.quantity().compareTo(right.quantity()) == 0, "跨线结果已变化，请重新试排");
+        }
+    }
+
+    /** 锁后重算 -> 复核用户确认 -> 逐张创建，任一失败则全部回滚。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public List<String> splitCross(ScheduleDTO.Cross input) {
+        // 使用持锁复算结果保存，禁止直接按用户提交的分单落库。
+        var actual = cross(input, true);
+        verifyCross(input.days(), actual);
+        log.info("生产排产 - 跨线拆分, count: {}", actual.size());
+        return actual.stream().map(row -> createDraft(input.plan(),
+                new ScheduleDTO.Allocation(row.bizDate(), row.capacity(), row.quantity()), row.factoryId(), row.lineId())).toList();
+    }
+
+    /** 验证原草稿与目标线 -> 只接受指定工作日 -> 以差异更新原单，释放原日占用。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public String move(ScheduleDTO.Move input) {
+        // 甘特调整不可修改需求、生产明细或制单。
+        authorize();
+        require(allowed(Schedule.permission + "move") && allowed(Schedule.permission + "update")
+                && allowed(Schedule.permission + "transfer"));
+        for (var key : List.of("quantity", "productionId", "scheduleLocked", "status")) {
+            require(fields.canView(Schedule.resource, key));
+        }
+        // 先锁定有权限的原单，复核生产行和制单。
+        var row = supply.shiftTarget(input.id(), input.version());
+        // 禁止无实际调整的请求和无权修改的列。
+        var values = new LinkedHashMap<String, String>();
+        if (!input.bizDate().equals(row.bizDate)) values.put("bizDate", input.bizDate().toString());
+        if (!input.factoryId().equals(row.factoryId)) values.put("factoryId", input.factoryId().toString());
+        if (!input.lineId().equals(row.lineId)) values.put("lineId", input.lineId().toString());
+        check(!values.isEmpty(), "请选择其他日期或生产线");
+        for (var key : values.keySet()) fields.requireEdit(Schedule.resource, key);
+        // 原线与目标线按同一顺序加锁，避免互换产线时反向等待。
+        if (row.lineId < input.lineId()) supply.checkScheduleLine(row.factoryId, row.lineId, true);
+        supply.checkScheduleLine(input.factoryId(), input.lineId(), true);
+        if (row.lineId > input.lineId()) supply.checkScheduleLine(row.factoryId, row.lineId, true);
+        // 仅查询目标当天，未配置且未排产时继承原单容量。
+        var day = window(input.lineId(), input.bizDate(), 1).getFirst();
+        check(day.working(), "目标日期为休息日");
+        var capacity = day.capacity() == null ? row.capacity : day.capacity();
+        check(capacity.subtract(day.occupied()).compareTo(row.quantity) >= 0, "目标日期剩余产能不足");
+        if (capacity.compareTo(row.capacity) != 0) {
+            // 不得借拖动动作绕开容量修改权限。
+            fields.requireEdit(Schedule.resource, "capacity");
+            values.put("capacity", capacity.toPlainString());
+        }
+        // 单条带版本更新同时释放旧位置，原动态字段保持不变。
+        log.info("生产排产 - 甘特调整, id: {}", input.id());
+        return supply.execute(Schedule, "update", new Command(input.id(), input.version(), values, null));
+    }
+
+    /** 复核分组与审核或冲销授权 -> 按固定主键顺序执行原单操作，失败整组回滚。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public int processGroup(ScheduleDTO.Group input, boolean release) {
+        // 独立授权不能取代原单审核、冲销权限。
+        var action = release ? "approve" : "reverse";
+        require(allowed(Schedule.permission + "query") && allowed(Schedule.permission + action)
+                && allowed(Schedule.permission + (release ? "releaseGroup" : "reverseGroup")));
+        for (var key : List.of("status", "productionId", "factoryId", "lineId", "bizDate", "quantity")) {
+            require(fields.canView(Schedule.resource, key));
+        }
+        // 同一原单不能在一组中靠不同版本重复办理。
+        check(input.rows().stream().map(ScheduleDTO.Lock::id).distinct().count() == input.rows().size(), "组内排产单重复");
+        for (var row : input.rows().stream().sorted(Comparator.comparing(ScheduleDTO.Lock::id)).toList()) {
+            // 原单入口复核数据范围、来源、版本、状态、裁剪与报工占用并记录事件。
+            supply.execute(Schedule, action, new Command(row.id(), row.version(), null, null));
+        }
+        log.info("生产排产 - 分组办理, count: {}", input.rows().size());
+        return input.rows().size();
     }
 
     /** 验证原草稿 -> 按生产单、制单、产线顺序加锁 -> 整张移到首个有余量的工作日。 */

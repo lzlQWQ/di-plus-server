@@ -33,6 +33,82 @@ import org.springframework.web.bind.annotation.*;
 public class ScheduleController {
     private final ScheduleService service;
 
+    /** 核对入口及参数 -> 按最早完工和最少同日分单试排多条产线 -> 返回受控结果。 */
+    @PostMapping("/cross/previews")
+    @SaCheckPermission(value = {"supply:schedule:query",
+            "supply:schedule:capacityQuery", "supply:schedule:split", "supply:schedule:add", "supply:schedule:transfer", "supply:schedule:optimize"}, type = "admin")
+    @Operation(summary = "按最早完工和最少同日分单试排多条产线")
+    public ResponseDTO<List<ScheduleDTO.Placement>> previewCross(@Valid @RequestBody ScheduleDTO.Cross input) {
+        // 业务权限、来源与状态均由排产服务复核。
+        return ResponseDTO.ok(service.previewCross(input));
+    }
+
+    /** 核对入口及参数 -> 确认跨线试排并创建排产草稿 -> 返回受控结果。 */
+    @PostMapping("/cross/splits")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"supply:schedule:query",
+            "supply:schedule:capacityQuery", "supply:schedule:split", "supply:schedule:add", "supply:schedule:transfer", "supply:schedule:optimize"}, type = "admin")
+    @Operation(summary = "确认跨线试排并创建排产草稿")
+    public ResponseDTO<List<String>> executeCross(@Valid @RequestBody ScheduleDTO.Cross input) {
+        // 业务权限、来源与状态均由排产服务复核。
+        return ResponseDTO.ok(service.splitCross(input));
+    }
+
+    /** 核对入口及参数 -> 按甘特指定日期和产线调整排产草稿 -> 返回受控结果。 */
+    @PutMapping("/moves")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"supply:schedule:query",
+            "supply:schedule:capacityQuery", "supply:schedule:move", "supply:schedule:update", "supply:schedule:transfer"}, type = "admin")
+    @Operation(summary = "按甘特指定日期和产线调整排产草稿")
+    public ResponseDTO<String> executeMove(@Valid @RequestBody ScheduleDTO.Move input) {
+        // 业务权限、来源与状态均由排产服务复核。
+        return ResponseDTO.ok(service.move(input));
+    }
+
+    /** 核对入口及参数 -> 分组审核下达排产单 -> 返回受控结果。 */
+    @PutMapping("/groups/releases")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"supply:schedule:query",
+            "supply:schedule:releaseGroup", "supply:schedule:approve"}, type = "admin")
+    @Operation(summary = "分组审核下达排产单")
+    public ResponseDTO<Integer> executeReleaseGroup(@Valid @RequestBody ScheduleDTO.Group input) {
+        // 业务权限、来源与状态均由排产服务复核。
+        return ResponseDTO.ok(service.processGroup(input, true));
+    }
+
+    /** 核对入口及参数 -> 分组冲销已下达排产单 -> 返回受控结果。 */
+    @PutMapping("/groups/reversals")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"supply:schedule:query",
+            "supply:schedule:reverseGroup", "supply:schedule:reverse"}, type = "admin")
+    @Operation(summary = "分组冲销已下达排产单")
+    public ResponseDTO<Integer> executeReverseGroup(@Valid @RequestBody ScheduleDTO.Group input) {
+        // 业务权限、来源与状态均由排产服务复核。
+        return ResponseDTO.ok(service.processGroup(input, false));
+    }
+
+    /** 核对入口及参数 -> 按人员和工时批量设置产线日容量 -> 返回受控结果。 */
+    @PutMapping("/workloads")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"supply:schedule:query",
+            "supply:schedule:capacityQuery", "supply:schedule:workload"}, type = "admin")
+    @Operation(summary = "按人员和工时批量设置产线日容量")
+    public ResponseDTO<Integer> updateWorkloads(@Valid @RequestBody ScheduleDTO.Workloads input) {
+        // 业务权限、来源与状态均由排产服务复核。
+        return ResponseDTO.ok(service.updateWorkloads(input));
+    }
+
+    /** 核对入口及参数 -> 查询产线日容量变更记录 -> 返回受控结果。 */
+    @GetMapping("/capacities/history")
+    @SaCheckPermission(value = {"supply:schedule:query",
+            "supply:schedule:capacityQuery", "support:dataChangeLog:query"}, type = "admin")
+    @Operation(summary = "查询产线日容量变更记录")
+    public ResponseDTO<List<ScheduleCapacityVO.History>> queryHistory(@Valid @ModelAttribute ScheduleDTO.History input) {
+        // 业务权限、来源与状态均由排产服务复核。
+        return ResponseDTO.ok(service.history(input));
+    }
+
+
     /** 读取可见产线 -> 按日返回可安排数量。 */
     @GetMapping("/capacities")
     @SaCheckPermission(value = {"supply:schedule:query", "supply:schedule:capacityQuery"}, type = "admin")

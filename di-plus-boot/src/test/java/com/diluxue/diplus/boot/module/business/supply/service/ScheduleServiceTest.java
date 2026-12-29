@@ -23,6 +23,7 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.IntStream;
@@ -35,6 +36,68 @@ import static org.mockito.Mockito.*;
 class ScheduleServiceTest {
     /** 固定试排首日。 */
     private static final LocalDate START = LocalDate.of(2027, 1, 1);
+
+    /** 整件产能只取可完成的数量，零人停工，分数临界点不能四舍五入。 */
+    @Test
+    void laborUsesExactWholePieces() {
+        assertEquals(BigDecimal.valueOf(320), ScheduleService.dailyLimit(new ScheduleDTO.Labor(
+                null, null, START, 8, BigDecimal.valueOf(8), BigDecimal.valueOf(12))));
+        assertEquals(BigDecimal.ZERO, ScheduleService.dailyLimit(new ScheduleDTO.Labor(
+                null, null, START, 0, BigDecimal.valueOf(24), BigDecimal.ONE)));
+        assertEquals(BigDecimal.valueOf(2), ScheduleService.dailyLimit(new ScheduleDTO.Labor(
+                null, null, START, 1, BigDecimal.ONE, new BigDecimal("20.0001"))));
+    }
+
+    /** 同日大余量优先，休息日跳过，不可换线伪造确认或只返回部分结果。 */
+    @Test
+    void optimizeByDateThenRemaining() {
+        var lines = new LinkedHashMap<ScheduleDTO.Line, List<ScheduleCapacityVO>>();
+        lines.put(new ScheduleDTO.Line(1L, 2L, BigDecimal.TEN),
+                List.of(day(0, true, 4, "1"), day(1, false, 90, "0"), day(2, true, null, "0")));
+        lines.put(new ScheduleDTO.Line(3L, 4L, BigDecimal.TEN),
+                List.of(day(0, true, 9, "2"), day(1, true, 0, "0"), day(2, true, 10, "0")));
+        var rows = ScheduleService.optimize(lines, BigDecimal.valueOf(11));
+        assertEquals(List.of(4L, 2L, 2L), rows.stream().map(ScheduleDTO.Placement::lineId).toList());
+        assertEquals(List.of(BigDecimal.valueOf(7), BigDecimal.valueOf(3), BigDecimal.ONE),
+                rows.stream().map(ScheduleDTO.Placement::quantity).toList());
+        assertEquals(START.plusDays(2), rows.getLast().bizDate());
+        assertDoesNotThrow(() -> ScheduleService.verifyCross(rows, rows));
+        assertThrows(BusinessException.class, () -> ScheduleService.verifyCross(null, rows));
+        assertThrows(BusinessException.class, () -> ScheduleService.verifyCross(List.of(
+                rows.getFirst(), rows.get(1), new ScheduleDTO.Placement(3L, 4L, START.plusDays(2), BigDecimal.TEN, BigDecimal.ZERO, BigDecimal.ONE)), rows));
+        // 试排和保存之间出现新增占用时，即使分配结果相同也要重新确认。
+        assertThrows(BusinessException.class, () -> ScheduleService.verifyCross(List.of(
+                rows.getFirst(), rows.get(1), new ScheduleDTO.Placement(1L, 2L, START.plusDays(2), BigDecimal.TEN, BigDecimal.ONE, BigDecimal.ONE)), rows));
+        assertThrows(BusinessException.class, () -> ScheduleService.optimize(lines, BigDecimal.valueOf(31)));
+    }
+
+    /** 组内重复或字段缺权直接拒绝，下游占用异常必须传播给外层事务。 */
+    @Test
+    void groupChecksPermissionsAndPropagatesFailure() {
+        var fields = mock(FieldAccess.class);
+        var supply = mock(SupplyService.class);
+        var service = new ScheduleService(supply, null, fields, null, null, null, null);
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            var one = new ScheduleDTO.Lock(1L, 3);
+            var two = new ScheduleDTO.Lock(2L, 7);
+            var group = new ScheduleDTO.Group(List.of(two, one));
+            assertThrows(BusinessException.class, () -> service.processGroup(group, true));
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            assertThrows(BusinessException.class, () -> service.processGroup(new ScheduleDTO.Group(List.of(one, one)), true));
+            verifyNoInteractions(supply);
+            when(supply.execute(SupplyKind.Schedule, "reverse", new SupplyService.Command(2L, 7, null, null)))
+                    .thenThrow(new IllegalStateException("下游已占用"));
+            assertThrows(IllegalStateException.class, () -> service.processGroup(group, false));
+            verify(supply).execute(SupplyKind.Schedule, "reverse", new SupplyService.Command(1L, 3, null, null));
+            assertEquals(2, service.processGroup(group, true));
+            verify(supply).execute(SupplyKind.Schedule, "approve", new SupplyService.Command(2L, 7, null, null));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
 
     /** 停用工厂 -> 拒绝直接作废、旧版本和越权解锁 -> 允许原草稿解锁后作废，仍不能新锁排。 */
     @Test
@@ -114,7 +177,7 @@ class ScheduleServiceTest {
     private static ScheduleCapacityVO day(int offset, boolean open, Integer limit, String used) {
         // 只设置算法实际使用的字段。
         return new ScheduleCapacityVO(null, null, START.plusDays(offset),
-                limit == null ? null : BigDecimal.valueOf(limit), new BigDecimal(used), null, open);
+                limit == null ? null : BigDecimal.valueOf(limit), new BigDecimal(used), null, open, null, null, null);
     }
 
     /** 排除休息、停工及满量日 -> 精确补齐剩余量。 */

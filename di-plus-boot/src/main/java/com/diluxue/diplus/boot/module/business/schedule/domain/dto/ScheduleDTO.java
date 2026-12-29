@@ -49,6 +49,50 @@ public record ScheduleDTO(
     public record Shift(@NotNull @Positive @SerializeAsString Long id, @NotNull @Min(0) Integer version,
                         @NotNull LocalDate bizDate) {}
 
+    /** 甘特调整保持原数量与来源，服务端核算目标容量。 */
+    public record Move(@NotNull @Positive @SerializeAsString Long id, @NotNull @Min(0) Integer version,
+                       @NotNull @Positive @SerializeAsString Long factoryId,
+                       @NotNull @Positive @SerializeAsString Long lineId, @NotNull LocalDate bizDate) {}
+
+    /** 一次下达或冲销的整组排产及各自期望版本。 */
+    public record Group(@NotNull @Size(min = 1, max = 100) List<@NotNull @Valid Lock> rows) {}
+
+    /** 候选生产线及无配置时的日上限。 */
+    public record Line(@NotNull @Positive @SerializeAsString Long factoryId,
+                       @NotNull @Positive @SerializeAsString Long lineId,
+                       @NotNull @Positive @Digits(integer = 14, fraction = 10) @Schema(type = "string") BigDecimal capacity) {}
+
+    /** 跨线确认保留生产线身份，避免不同生产线同日同量时误下达。 */
+    public record Placement(@NotNull @Positive @SerializeAsString Long factoryId,
+                            @NotNull @Positive @SerializeAsString Long lineId, @NotNull LocalDate bizDate,
+                            @NotNull @Positive @Digits(integer = 14, fraction = 10) @Schema(type = "string") BigDecimal capacity,
+                            @NotNull @PositiveOrZero @Digits(integer = 14, fraction = 10) @Schema(type = "string") BigDecimal occupied,
+                            @NotNull @Positive @Digits(integer = 14, fraction = 10) @Schema(type = "string") BigDecimal quantity) {}
+
+    /** 复用原单起始条件，候选线依输入顺序处理同量并列。 */
+    public record Cross(@NotNull @Valid ScheduleDTO plan,
+                        @NotNull @Size(min = 1, max = 9) List<@NotNull @Valid Line> alternatives,
+                        @Size(min = 1, max = 100) List<@NotNull @Valid Placement> days) {}
+
+    /** 配置历史按原产线和自然日核对，不能凭配置主键访问。 */
+    public record History(@NotNull @Positive @SerializeAsString Long factoryId,
+                          @NotNull @Positive @SerializeAsString Long lineId,
+                          @NotNull @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate bizDate) {}
+
+    /** 本批日工时配置均须属于同一产线。 */
+    public record Workloads(@NotNull @Positive @SerializeAsString Long factoryId,
+                            @NotNull @Positive @SerializeAsString Long lineId,
+                            @AuditField(policy = AuditFieldPolicy.IGNORE)
+                            @NotNull @Size(min = 1, max = 93) List<@NotNull @Valid Labor> days) {}
+
+    /** 人数及小时可为零表示停工，每件标准工时须为正值。 */
+    public record Labor(@Positive @SerializeAsString Long id, @Min(0) Integer version, @NotNull LocalDate bizDate,
+                        @NotNull @Min(0) @Max(99999) Integer workers,
+                        @NotNull @PositiveOrZero @DecimalMax("24") @Digits(integer = 2, fraction = 2)
+                        @Schema(type = "string") BigDecimal shiftHours,
+                        @NotNull @Positive @Digits(integer = 6, fraction = 4)
+                        @Schema(type = "string") BigDecimal minutesPerPiece) {}
+
     /** 查询单条产线在指定自然日区间的有效容量。 */
     public record Calendar(@NotNull @Positive @SerializeAsString Long factoryId,
             @NotNull @Positive @SerializeAsString Long lineId,
