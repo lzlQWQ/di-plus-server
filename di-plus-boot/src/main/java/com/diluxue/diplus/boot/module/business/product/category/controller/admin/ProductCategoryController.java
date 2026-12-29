@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.category.controller.admin;
 
+import com.diluxue.diplus.boot.module.business.product.common.domain.dto.ProductDispatchDTO;
 import com.diluxue.diplus.boot.module.business.product.category.service.ProductCategoryImporter;
 import com.diluxue.diplus.boot.module.business.archive.domain.dto.ArchiveImportDTO;
 import com.diluxue.diplus.base.module.support.excelimport.domain.dto.ExcelImportRequestDTO;
@@ -214,5 +215,27 @@ public class ProductCategoryController {
     @OperateLog(recordResponseData = false)
     public ResponseDTO<ExcelImportResultVO<ArchiveImportDTO>> importRows(@RequestBody ExcelImportRequestDTO<ArchiveImportDTO> request) {
         return ResponseDTO.ok(importer.importRows(request));
+    }
+
+    /** 执行流程：校验独立授权 -> 服务核验当前记录 -> 只返回模拟同步条数。 */
+    @PostMapping("/sync-preview")
+    @Operation(summary = "模拟同步")
+    @SaCheckPermission(value = {"product:category:query", "product:category:sync"}, type = "admin")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<Integer> previewSync(@Valid @RequestBody ProductDispatchDTO input) {
+        // 只生成本次模拟的记录数量。
+        return ResponseDTO.ok(service.previewTransfer(input,false));
+    }
+
+    /** 执行流程：校验独立授权 -> 服务核验当前记录 -> 只返回模拟发送条数。 */
+    @PostMapping("/dispatch-preview")
+    @Operation(summary = "模拟发送")
+    @SaCheckPermission(value = {"product:category:query", "product:category:send"}, type = "admin")
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<Integer> previewDispatch(@Valid @RequestBody ProductDispatchDTO input) {
+        // 只生成本次模拟的记录数量。
+        return ResponseDTO.ok(service.previewTransfer(input,true));
     }
 }

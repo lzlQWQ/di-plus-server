@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.brand.service;
 
+import com.diluxue.diplus.boot.module.business.product.common.domain.dto.ProductDispatchDTO;
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
@@ -90,4 +91,18 @@ public interface ProductBrandService extends IService<ProductBrandEntity> {
      * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
      */
     void updateStatus(ProductBrandUpdateDTO.Status input);
+
+    /**
+     * 模拟外部操作，任何来源或版本不符时拒绝。
+     * @param input 原记录版本与模拟目标
+     * @param dispatch 仅发送需填写接收方
+     * @return 可处理条数，不产生外部请求
+     */
+    int previewTransfer(ProductDispatchDTO input,boolean dispatch);
+
+    /**
+     * 调整可操作品牌中相邻两条记录的顺序，边界或版本冲突整批回滚。
+     * @param input 品牌主键、版本与前后方向
+     */
+    void updatePosition(ProductBrandUpdateDTO.Position input);
 }

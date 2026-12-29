@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.colorcategory.service;
 
+import com.diluxue.diplus.boot.module.business.product.common.domain.dto.ProductDispatchDTO;
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -81,4 +82,12 @@ public interface ProductColorCategoryService extends IService<ProductColorCatego
      * @throws BusinessException 校验失败或数据超出授权范围时拒绝操作
      */
     void updatePosition(ProductColorCategoryUpdateDTO.Position input);
+
+    /**
+     * 模拟外部操作，任何来源或版本不符时拒绝。
+     * @param input 原记录版本与模拟目标
+     * @param dispatch 仅发送需填写接收方
+     * @return 可处理条数，不产生外部请求
+     */
+    int previewTransfer(ProductDispatchDTO input,boolean dispatch);
 }

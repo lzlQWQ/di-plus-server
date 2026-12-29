@@ -14,6 +14,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
+import jakarta.validation.constraints.Pattern;
 import lombok.Data;
 
 import java.math.BigDecimal;
@@ -149,5 +150,34 @@ public class ProductBrandUpdateDTO {
         @Schema(description = "停用状态")
         @NotNull(message = "目标状态不能为空")
         private Boolean disabledFlag;
+    }
+    /**
+     * 品牌方向专用请求，禁止混入普通编辑字段。
+     *
+     * @author Codex
+     * @since 2026/12/29
+     */
+    @Data
+    @Schema(name = "ProductBrandPosition")
+    public static class Position {
+
+        /** 主键 ID。 */
+        @Schema(description = "主键 ID")
+        @SerializeAsString
+        @NotNull(message = "主键 ID不能为空")
+        @Positive(message = "主键 ID必须为正数")
+        private Long id;
+
+        /** 乐观锁版本号。 */
+        @Schema(description = "乐观锁版本号")
+        @NotNull(message = "乐观锁版本号不能为空")
+        @PositiveOrZero(message = "乐观锁版本号不能小于零")
+        private Integer version;
+
+        /** 方向。 */
+        @Schema(description = "方向")
+        @NotBlank(message = "方向不能为空")
+        @Pattern(regexp = "up|down", message = "方向仅支持 up 或 down")
+        private String direction;
     }
 }

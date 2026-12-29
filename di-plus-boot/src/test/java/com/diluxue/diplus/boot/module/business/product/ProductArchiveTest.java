@@ -133,6 +133,8 @@ class ProductArchiveTest {
         // 初始化真实 Lambda 列映射，避免仅依赖字符串 SQL 检查。
         GlobalConfigUtils.setGlobalConfig(CONFIG, new GlobalConfig().setDbConfig(new GlobalConfig.DbConfig()));
         CONFIG.setMapUnderscoreToCamelCase(true);
+        // 分类及品牌删除保护依赖品质方案的真实引用条件。
+        com.diluxue.diplus.boot.module.business.ExtensionSqlFixture.register(CONFIG);
         for (Class<?> mapper : MAPPERS) {
             // 从实际交付位置取对应 XML。
             CONFIG.addMapper(mapper);

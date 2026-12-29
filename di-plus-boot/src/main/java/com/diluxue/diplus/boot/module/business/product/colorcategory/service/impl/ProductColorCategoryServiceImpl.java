@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.colorcategory.service.impl;
 
+import com.diluxue.diplus.boot.module.business.product.common.domain.dto.ProductDispatchDTO;
 import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
@@ -601,5 +602,20 @@ public class ProductColorCategoryServiceImpl extends ServiceImpl<ProductColorCat
         for (var input : rows) {
             insertArchive(input);
         }
+    }
+
+    /** 执行流程：按详情范围重读 -> 核对字段、目标和版本 -> 只记模拟操作，不发送数据。 */
+    @Override
+    public int previewTransfer(ProductDispatchDTO input,boolean dispatch) {
+        // 沿用原档案查询，拒绝只凭主键或隐藏名称发起预览。
+        var row=queryDetail(input.getId());
+        if (!fields.canView("productColorCategory","name") || !input.getVersion().equals(row.getVersion())
+                || (dispatch && (input.getTarget()==null || input.getTarget().isBlank()))) {
+            // 日志不含用户填写的目标或业务内容。
+            log.error("产品档案 - 模拟校验失败, id: {}",input.getId());
+            throw new BusinessException(UserErrorCode.PARAM_ERROR,"请核对档案版本、名称权限和模拟接收方");
+        }
+        log.info("产品档案 - 模拟校验通过, id: {}",input.getId());
+        return 1;
     }
 }

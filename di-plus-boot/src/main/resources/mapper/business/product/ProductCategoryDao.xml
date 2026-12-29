@@ -50,6 +50,7 @@
         SELECT EXISTS (SELECT 1 FROM product_category r WHERE r.parent_id = #{id} AND r.deleted = 0 FOR UPDATE)
             OR EXISTS (SELECT 1 FROM material_item r WHERE r.clothing_category_id = #{id} AND r.deleted = 0 FOR UPDATE)
             OR EXISTS (SELECT 1 FROM product_item r WHERE r.category_id = #{id} AND r.deleted = 0 FOR UPDATE)
+            OR <include refid="com.diluxue.diplus.boot.module.business.quality.dao.QualityPlanDao.referencesCategory"/>
     </select>
 
     <select id="lockSiblings" resultType="com.diluxue.diplus.boot.module.business.product.category.domain.entity.ProductCategoryEntity">

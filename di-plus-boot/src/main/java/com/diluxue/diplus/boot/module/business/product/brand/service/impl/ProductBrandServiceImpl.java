@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.brand.service.impl;
 
+import com.diluxue.diplus.boot.module.business.product.common.domain.dto.ProductDispatchDTO;
 import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
@@ -35,6 +36,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
@@ -538,4 +540,74 @@ public class ProductBrandServiceImpl extends ServiceImpl<ProductBrandDao, Produc
             insertArchive(input);
         }
     }
+
+    /** 执行流程：按详情范围重读 -> 核对字段、目标和版本 -> 只记模拟操作，不发送数据。 */
+    @Override
+    public int previewTransfer(ProductDispatchDTO input,boolean dispatch) {
+        // 沿用原档案查询，拒绝只凭主键或隐藏名称发起预览。
+        var row=queryDetail(input.getId());
+        if (!fields.canView("productBrand","name") || !input.getVersion().equals(row.getVersion())
+                || (dispatch && (input.getTarget()==null || input.getTarget().isBlank()))) {
+            // 日志不含用户填写的目标或业务内容。
+            log.error("产品档案 - 模拟校验失败, id: {}",input.getId());
+            throw new BusinessException(UserErrorCode.PARAM_ERROR,"请核对档案版本、名称权限和模拟接收方");
+        }
+        log.info("产品档案 - 模拟校验通过, id: {}",input.getId());
+        return 1;
+    }
+
+    /** 执行流程：核对排序字段及版本 -> 按范围查找相邻品牌 -> 交换并仅顺延冲突区间。 */
+    @Override
+    @Transactional(rollbackFor=Exception.class)
+    public void updatePosition(ProductBrandUpdateDTO.Position input) {
+        // 禁止在不能读取排序号时通过移动推断排名。
+        log.info("品牌档案 - 调整顺序, id: {}",input.getId());
+        fields.requireEdit("productBrand","sortOrder");
+        if (!fields.canView("productBrand","sortOrder")) {
+            throw failure(UserErrorCode.NO_PERMISSION,"缺少品牌排序号查看权限",input.getId());
+        }
+        // 读取当前版本，只加载排序必要的列，不允许越过写范围。
+        var row=lock(input.getId(),input.getVersion(),resolver.resolve(DataScopeTypeEnum.PRODUCT_BRAND));
+        var query=Wrappers.lambdaQuery(ProductBrandEntity.class)
+                .select(ProductBrandEntity::getId,ProductBrandEntity::getVersion,ProductBrandEntity::getSortOrder)
+                .orderByAsc(ProductBrandEntity::getSortOrder)
+                .orderByDesc(ProductBrandEntity::getCreateTime,ProductBrandEntity::getId);
+        // 每条实际变更再次验证版本和数据权限，保持整次移动原子性。
+        var siblings=super.list(scopes.query(query,DataScopeTypeEnum.PRODUCT_BRAND,ProductBrandEntity::getDepartmentId));
+        // 当前下标依据真实排序确定，不接受前端提供任意目标行号。
+        int from = siblings.stream().map(ProductBrandEntity::getId).toList().indexOf(row.getId());
+        // 使用连续两个位置表示上移或下移，越过边界时拒绝请求。
+        if (from < 0) {
+            throw failure(UserErrorCode.DATA_NOT_EXIST, "品牌已变更，请刷新", row.getId());
+        }
+        int first = "up".equals(input.getDirection()) ? from - 1 : from;
+        if (first < 0 || first + 1 >= siblings.size()) {
+            throw failure(UserErrorCode.PARAM_ERROR, "已到可操作品牌排序边界", row.getId());
+        }
+        // 保存原序号，在不同序号间只交换相邻节点，遇到同序号则顺延受影响区间。
+        int low = siblings.get(first).getSortOrder();
+        int high = siblings.get(first + 1).getSortOrder();
+        Collections.swap(siblings, first, first + 1);
+        // 若前面还有同序号，则当前行仍需严格位于前一行之后，避免被创建时间重新排序。
+        long previous = first == 0 ? -1 : siblings.get(first - 1).getSortOrder();
+        for (int i = first; i < siblings.size(); i++) {
+            // 第一个未受影响的后续位置就是停止边界。
+            ProductBrandEntity sibling = siblings.get(i);
+            if (i > first + 1 && sibling.getSortOrder() > previous) {
+                break;
+            }
+            // 同序号冲突时推移至最近的可用位置，不影响后续有间隔的行。
+            long next = Math.max(previous + 1, i == first ? low : high);
+            if (next > Integer.MAX_VALUE) {
+                throw failure(UserErrorCode.PARAM_ERROR, "排序号已满，请先调低排序号", row.getId());
+            }
+            if (sibling.getSortOrder() != next) {
+                // 所有改变顺序的节点均按原版本写入，任一冲突则整批回滚。
+                persist(sibling, Wrappers.lambdaUpdate(ProductBrandEntity.class)
+                        .eq(ProductBrandEntity::getId, sibling.getId()).set(ProductBrandEntity::getSortOrder, (int) next));
+            }
+            previous = next;
+        }
+    }
+
 }
