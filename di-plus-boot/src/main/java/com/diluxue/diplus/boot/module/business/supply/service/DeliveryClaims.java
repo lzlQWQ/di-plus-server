@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.supply.service;
 
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.DeliverySignatureEntity;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -12,6 +13,42 @@ import static com.diluxue.diplus.boot.module.business.supply.service.SupplyServi
 /** 锁定采购单后复算。采购量由送货单与直收共用，转收货只消费原送货行。 */
 final class DeliveryClaims {
     private DeliveryClaims() {}
+
+    /** 核对送货有效引用 -> 拒绝重复实物 -> 累计各批数量，不得超过送货实物量。 */
+    static void checkSignature(SupplyRecord row, SupplyRecord lot, List<DeliverySignatureEntity> active) {
+        // 原单已有签收时必须具备完整迁移关系，避免覆盖尚未核实的原目标。
+        check(row.signedLotId == null ? active.isEmpty() : active.stream().anyMatch(link ->
+                row.signedLotId.equals(link.getId()) && Objects.equals(row.signedIssueId, link.getIssueId())
+                        && Objects.equals(row.signedTransferId, link.getTransferId())), "请核对原送货签收关联");
+        // 同批次号可以分次入库，唯一判断依据为实际入库主键。
+        check(active.stream().noneMatch(link -> lot.id.equals(link.getId())), "该入库批次已经签收");
+        // 赠量已包含在实物总量内，不能二次放大上限。
+        var total = active.stream().map(DeliverySignatureEntity::getQuantity).reduce(lot.quantity, BigDecimal::add);
+        check(lot.quantity.signum() > 0 && total.compareTo(row.quantity) <= 0, "累计签收数量超过送货实物量");
+    }
+
+    /** 优先核对指定批次 -> 旧请求只允许撤销唯一一批，不能误撤同单其他签收。 */
+    static DeliverySignatureEntity cancellation(List<DeliverySignatureEntity> active, Long inboundId) {
+        // 不能从同批号、同采购或其他送货单上取关联。
+        check(!active.isEmpty(), "该送货单尚未签收");
+        if (inboundId == null) {
+            // 仅兼容无歧义的历史请求。
+            check(active.size() == 1, "该送货单有多批签收，请指定要撤销的入库单");
+            return active.get(0);
+        }
+        // 只接受当前送货单仍然有效的签收。
+        var selected = active.stream().filter(link -> inboundId.equals(link.getId())).findFirst();
+        check(selected.isPresent(), "所选入库单没有本次送货的有效签收");
+        return selected.orElseThrow();
+    }
+
+    /** 选择一组完整引用 -> 同步更新互斥目标，避免沿用另一批次的去向。 */
+    static void restoreSignature(SupplyRecord row, DeliverySignatureEntity link) {
+        // 三个标识始终来自同一条有效签收，禁止跨批拼接。
+        row.signedLotId = link.getId();
+        row.signedTransferId = link.getTransferId();
+        row.signedIssueId = link.getIssueId();
+    }
 
     /** 送货分配与转收货使用同一订单、用料和配码复合键。 */
     static String demandKey(SupplyRecord row) {

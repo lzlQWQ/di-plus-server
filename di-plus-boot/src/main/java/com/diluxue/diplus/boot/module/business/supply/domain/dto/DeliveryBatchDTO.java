@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.supply.domain.dto;
 
+import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyService.Command;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
@@ -31,6 +32,13 @@ public record DeliveryBatchDTO(@NotNull @Size(min = 1, max = 100) List<@Valid @N
     /** 已保存单据的独立动作，仅接受主键和读到的版本。 */
     public record Target(@NotNull @Positive Long id, @NotNull @PositiveOrZero Integer version) {}
 
+    /** 按扫码顺序提交多个辅料整框，单框业务字段与动态值沿用采购入库新增契约。 */
+    public record Frames(@NotNull @Size(min = 1, max = 30) List<@Valid @NotNull Command> rows) {}
+
+    /** 多批必须指定被撤的入库主键，旧单仅有一批时仍可按送货主键与版本撤签。 */
+    public record Cancellation(@NotNull @Positive @SerializeAsString Long id, @NotNull @PositiveOrZero Integer version,
+                               @Positive @SerializeAsString Long inboundId) {}
+
     /** 拆分数量与新批次由用户确认，原采购归属和赠量由服务端确定。 */
     public record Split(@NotNull @Positive Long id, @NotNull @PositiveOrZero Integer version,
                         @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -40,7 +48,9 @@ public record DeliveryBatchDTO(@NotNull @Size(min = 1, max = 100) List<@Valid @N
                         @AuditField(policy = AuditFieldPolicy.IGNORE) Map<String, List<String>> extensions) {}
 
     /** 仅接受已入库批次和目的地，严禁客户端指定来源仓、数量或单价。 */
-    public record Signature(@NotNull @Positive Long id, @NotNull @PositiveOrZero Integer version,
-                            @NotNull @Positive Long inboundId, @Positive Long targetWarehouseId,
-                            @Positive Long targetBinId, @Positive Long processId, @Positive Long processLineId) {}
+    public record Signature(@NotNull @Positive @SerializeAsString Long id, @NotNull @PositiveOrZero Integer version,
+                            @NotNull @Positive @SerializeAsString Long inboundId,
+                            @Positive @SerializeAsString Long targetWarehouseId,
+                            @Positive @SerializeAsString Long targetBinId,
+                            @Positive @SerializeAsString Long processId, @Positive @SerializeAsString Long processLineId) {}
 }

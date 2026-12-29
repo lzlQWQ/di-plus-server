@@ -10,6 +10,10 @@ import org.springframework.stereotype.Component;
 public final class DeliveryPolicies implements AutomationService.Policies {
     private static final String GROUP = "采购送货与入库";
 
+    /** 按实际用料显示可见的已审核赠量，不改变订单需求、采购金额和库存。 */
+    static final Key<Boolean> DELIVERY_GIFT = Key.flag("deliveryGiftQty", GROUP, "订单物料计划显示已审送货赠量",
+            "按生产订单、用料及配码汇总有权查看的同单位送货赠量。撤审后不再计入，未指定订单用料的送货不参与。");
+
     /** 签收明确指定调入仓 -> 按已入库批次生成待审调拨，代工直送走独立领料。 */
     static final Key<Boolean> SIGN_TRANSFER = Key.flag("deliverySignTransfer", GROUP, "送货签收生成调拨单",
             "启用后普通签收必须选择调入仓和库位，生成调拨草稿。代工直送仅生成加工领料草稿，不重复占用。");
@@ -34,6 +38,6 @@ public final class DeliveryPolicies implements AutomationService.Policies {
     /** 将同组开关与仓库、库位选择交给公司配置统一授权。 */
     @Override
     public List<Key<?>> keys() {
-        return List.of(OVERAGE, WAREHOUSE, RECEIPT, RECEIPT_APPROVE, BIN, INBOUND, INBOUND_APPROVE, INBOUND_POST, SIGN_TRANSFER);
+        return List.of(OVERAGE, WAREHOUSE, RECEIPT, RECEIPT_APPROVE, BIN, INBOUND, INBOUND_APPROVE, INBOUND_POST, SIGN_TRANSFER, DELIVERY_GIFT);
     }
 }

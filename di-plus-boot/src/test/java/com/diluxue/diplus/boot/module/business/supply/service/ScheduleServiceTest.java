@@ -37,6 +37,72 @@ class ScheduleServiceTest {
     /** 固定试排首日。 */
     private static final LocalDate START = LocalDate.of(2027, 1, 1);
 
+    /** 跨年周不拆分 -> 周一另起一组 -> 只统计可见原单，日历调整不消除历史占用。 */
+    @Test
+    void macroPlansUseNaturalPeriodsAndSeparateLineUsageFromVisibleOrders() {
+        // 2026-12-31 至 2027-01-04 跨月、跨年且末日为下周一。
+        var days = List.of(
+                new ScheduleCapacityVO(null, null, START.minusDays(1), BigDecimal.TEN, BigDecimal.valueOf(4), BigDecimal.valueOf(6), true),
+                new ScheduleCapacityVO(null, null, START, BigDecimal.valueOf(5), BigDecimal.valueOf(2), BigDecimal.valueOf(3), true),
+                new ScheduleCapacityVO(null, null, START.plusDays(1), BigDecimal.TEN, BigDecimal.ONE, BigDecimal.ZERO, false),
+                new ScheduleCapacityVO(null, null, START.plusDays(2), null, BigDecimal.ZERO, BigDecimal.ZERO, false),
+                new ScheduleCapacityVO(null, null, START.plusDays(3), null, BigDecimal.ZERO, null, true));
+        // 同一订单部分下达，仍有另一张草稿。不可见排产只在全线上体现。
+        var plans = List.of(new ScheduleCapacityVO.Plan(1L, "A", START, "DRAFT", "订单一", new BigDecimal("0.11")),
+                new ScheduleCapacityVO.Plan(2L, "B", START, "APPROVED", "订单一", new BigDecimal("1.23")));
+        var weeks = ScheduleService.summarize(days, plans, "WEEK");
+        assertEquals(2, weeks.size());
+        var first = weeks.getFirst();
+        assertEquals(START.minusDays(1), first.startDate());
+        assertEquals(START.plusDays(2), first.endDate());
+        assertEquals(2, first.workingDays());
+        assertEquals(0, first.missingDays());
+        assertEquals(BigDecimal.valueOf(15), first.capacity());
+        assertEquals(BigDecimal.valueOf(7), first.occupied());
+        assertEquals(BigDecimal.valueOf(9), first.available());
+        assertEquals(new BigDecimal("46.67"), first.loadRate());
+        assertEquals(plans, first.plans());
+        assertEquals(new BigDecimal("0.11"), first.draftQty());
+        assertEquals(new BigDecimal("1.23"), first.approvedQty());
+        assertEquals(1, weeks.getLast().missingDays());
+        assertNull(weeks.getLast().capacity());
+        assertNull(weeks.getLast().available());
+        assertNull(weeks.getLast().loadRate());
+        assertTrue(weeks.getLast().plans().isEmpty());
+        // 月内任一工作日产能未知则不返回误导性的合计与百分数。
+        var months = ScheduleService.summarize(days, plans, "MONTH");
+        assertEquals(START, months.getLast().startDate());
+        assertNull(months.getLast().capacity());
+        assertEquals(BigDecimal.valueOf(3), months.getLast().occupied());
+        // 非工作日容量为零，负载率不以零为分母。
+        var daily = ScheduleService.summarize(days, plans, "DAY");
+        assertEquals(5, daily.size());
+        assertEquals(BigDecimal.ZERO, daily.get(2).capacity());
+        assertNull(daily.get(2).loadRate());
+    }
+
+    /** 缺字段授权或超出一年时 -> 拒绝查询，禁止调用底层业务表。 */
+    @Test
+    void macroPlansRejectDeniedFieldsAndInvalidDatesBeforeRead() {
+        var fields = mock(FieldAccess.class);
+        var supply = mock(SupplyService.class);
+        var service = new ScheduleService(supply, null, fields, null, null, null, null);
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            when(fields.canView("supplySchedule", "status")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.macroPlans(new ScheduleDTO.Calendar(1L, 2L, START, START), "DAY"));
+            when(fields.canView("supplySchedule", "status")).thenReturn(true);
+            assertThrows(BusinessException.class, () -> service.macroPlans(new ScheduleDTO.Calendar(1L, 2L, START, START.plusDays(366)), "MONTH"));
+            assertThrows(BusinessException.class, () -> service.macroPlans(new ScheduleDTO.Calendar(1L, 2L, START, START.minusDays(1)), "WEEK"));
+            verifyNoInteractions(supply);
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
     /** 整件产能只取可完成的数量，零人停工，分数临界点不能四舍五入。 */
     @Test
     void laborUsesExactWholePieces() {

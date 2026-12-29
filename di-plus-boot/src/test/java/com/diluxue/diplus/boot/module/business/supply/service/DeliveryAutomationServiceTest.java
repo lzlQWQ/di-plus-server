@@ -12,6 +12,7 @@ import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.DeliveryBatchDTO;
+import com.diluxue.diplus.boot.module.business.supply.constant.InboundMode;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
@@ -28,6 +29,8 @@ import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEnti
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.partner.supplieraddress.dao.PartnerSupplierAddressDao;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
+import com.diluxue.diplus.boot.module.business.supply.dao.DeliverySignatureDao;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.DeliverySignatureEntity;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
@@ -36,6 +39,7 @@ import java.io.IOException;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import java.util.HashMap;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.io.Resources;
@@ -59,15 +63,17 @@ class DeliveryAutomationServiceTest {
     @Test
     void signedTargetsBlockInboundReleaseAndBothKindsOfDeleteUntilWithdrawal() {
         // 不连库，验证三个入口绑定的列、实际键值及拒绝结果。
-        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "delivery-signature"), SupplyRecord.class);
-        var guard = new DeliverySignatureGuard(dao);
-        var columns = Map.of(91L, "signed_lot_id", 92L, "signed_transfer_id", 93L, "signed_issue_id");
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "delivery-signature"), DeliverySignatureEntity.class);
+        // 独立关系按目标键拦截，同一送货单较早的签收也必须计入。
+        var signatures = mock(DeliverySignatureDao.class);
+        var guard = new DeliverySignatureGuard(signatures);
+        var columns = Map.of(91L, "id =", 92L, "transfer_id", 93L, "issue_id");
         var signed = new java.util.HashSet<>(columns.keySet());
-        when(dao.exists(any())).thenAnswer(call -> {
-            LambdaQueryWrapper<SupplyRecord> query = call.getArgument(0);
+        when(signatures.exists(any())).thenAnswer(call -> {
+            LambdaQueryWrapper<DeliverySignatureEntity> query = call.getArgument(0);
             var sql = query.getSqlSegment();
             var params = query.getParamNameValuePairs().values();
-            assertTrue(params.containsAll(List.of(FabricDelivery.name(), AccessoryDelivery.name())));
+            assertEquals(1, params.size());
             var id = columns.keySet().stream().filter(params::contains).findFirst().orElseThrow();
             assertTrue(sql.contains(columns.get(id)));
             return signed.contains(id);
@@ -80,7 +86,7 @@ class DeliveryAutomationServiceTest {
         guard.beforeInboundRelease(91L);
         guard.beforeTransferDelete(92L);
         guard.beforeIssueDelete(93L);
-        verify(dao, times(6)).exists(any());
+        verify(signatures, times(6)).exists(any());
     }
 
     /** 已由原业务作废的目标允许撤签，缺少实际批次或同时挂两个目标则不能释放。 */
@@ -208,7 +214,8 @@ class DeliveryAutomationServiceTest {
     @Test
     void flagsDefaultOffAndChildOperationsAreIndependent() {
         var keys = new DeliveryPolicies().keys();
-        assertEquals(9, keys.size());
+        assertEquals(10, keys.size());
+        assertTrue(keys.contains(DELIVERY_GIFT));
         assertTrue(keys.contains(SIGN_TRANSFER));
         for (var key : keys) {
             if (key.type() == AutomationService.Type.BOOLEAN) assertEquals("false", key.defaultValue());
@@ -221,6 +228,102 @@ class DeliveryAutomationServiceTest {
         service.afterApproval(AccessoryDelivery, source(), supply);
         service.afterApproval(Quality, source(), supply);
         verifyNoInteractions(supply, fields, dao);
+    }
+
+    /** 两张送货同页读取 -> 分别核对部分签收和足量签收 -> 撤字段查看后不读取签收行。 */
+    @Test
+    void signatureProgressUsesOnlyTheSelectedDeliveriesAndItsOwnFieldPermission() {
+        // 汇总前先按当前页限定送货主键，无需准许读取其他仓库的入库明细。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "progress"), DeliverySignatureEntity.class);
+        var signatures = mock(DeliverySignatureDao.class);
+        var actual = new SupplyService(dao, null, fields, null, null, null, null, null, null, null, null, null, null, null, null);
+        ReflectionTestUtils.setField(actual, "signatureDetails", signatures);
+        // 相同的实际入库量在不同单据中分开判断，一个签足，一个仍有余额。
+        var first = source();
+        first.id = 10L;
+        first.quantity = BigDecimal.TEN;
+        first.signedLotId = 11L;
+        var second = source();
+        second.id = 20L;
+        second.quantity = BigDecimal.TEN;
+        second.signedLotId = 22L;
+        // 第二张分两次签足，不因首批不足而误判。
+        var links = List.of(10L, 20L, 20L).stream().map(id -> {
+            var item = new DeliverySignatureEntity();
+            item.setDeliveryId(id);
+            item.setQuantity(new BigDecimal("5"));
+            return item;
+        }).toList();
+        when(signatures.selectList(any())).thenReturn(links);
+        when(fields.canView(FabricDelivery.resource, "signed")).thenReturn(true);
+        // 只有送货签收字段权时，仍应返回状态且不输出任何目标主键或数量。
+        var user = mock(RequestUser.class);
+        RequestUtil.setRequestUser(user);
+        try {
+            var rows = List.of(first, second);
+            var output = List.<Map<String, Object>>of(new HashMap<>(), new HashMap<>());
+            output.forEach(item -> item.put("signed", "已签收"));
+            ReflectionTestUtils.invokeMethod(actual, "bindDeliveryChecks", FabricDelivery, rows, output);
+            assertEquals(List.of(Map.of("signed", "部分签收"), Map.of("signed", "已签收")), output);
+            // 失去字段权限时不得再次查询。
+            when(fields.canView(FabricDelivery.resource, "signed")).thenReturn(false);
+            output.forEach(Map::clear);
+            ReflectionTestUtils.invokeMethod(actual, "bindDeliveryChecks", FabricDelivery, rows, output);
+            assertTrue(output.stream().allMatch(Map::isEmpty));
+            verify(signatures).selectList(any());
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 生成完整框码与来源 -> 模拟扫描命中的一张整框检验单。 */
+    private SupplyService.Command frame(String barcode, String source) {
+        // 使用字符串主键、数量和带前导零的条码，避免浮点或数值转码。
+        return new SupplyService.Command(null, null, Map.of("materialBarcode", barcode, "sourceId", source,
+                "inboundMode", InboundMode.FRAME.getValue(), "binId", "8", "quantity", "4", "bizDate", "2026-12-29"), null);
+    }
+
+    /** 逆序扫码 -> 按检验单顺序加锁 -> 按原扫码顺序返回。重复、非法及混入其他方式均拒绝。 */
+    @Test
+    void frameReceiptsKeepScanOrderAndRejectAmbiguousInput() {
+        // 两码只差一个前导零，不能合并。
+        var first = frame("0021", "22");
+        var next = frame("021", "3");
+        var input = new DeliveryBatchDTO.Frames(List.of(first, next));
+        // 条码重复、同一来源重复及越界主键都在写入前被拒绝。
+        assertThrows(BusinessException.class, () -> SupplyService.frameOrder(List.of(first, frame("0021 ", "4"))));
+        assertThrows(BusinessException.class, () -> SupplyService.frameOrder(List.of(first, frame("0023", "22"))));
+        assertThrows(BusinessException.class, () -> SupplyService.frameOrder(List.of(frame("001", "9223372036854775808"))));
+        assertThrows(BusinessException.class, () -> SupplyService.frameOrder(List.of(
+                new SupplyService.Command(null, null, Map.of("inboundMode", "UNTESTED"), null))));
+        // 保留真实的入口权限、顺序和来源匹配，仅模拟与普通单据共享的数据库读写边界。
+        var actual = spy(new SupplyService(dao, null, fields, null, null, null, null, null, null, null, null, null, null, null, null));
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            // 无查看权、跨业务入口和伪造来源不能执行任何新增。
+            assertThrows(BusinessException.class, () -> actual.frameReceipts(Inbound, input));
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            assertThrows(BusinessException.class, () -> actual.frameReceipts(Receipt, input));
+            doReturn(List.of(new SupplyService.Option("4", "不可用"))).when(actual)
+                    .inboundOptions(Inbound, "sourceId", InboundMode.FRAME, "021");
+            assertThrows(BusinessException.class, () -> actual.frameReceipts(Inbound, input));
+            verify(actual, never()).execute(any(), anyString(), any());
+            // 恢复准确候选。数据库先写小主键，响应必须和输入顺序相同。
+            doReturn(List.of(new SupplyService.Option("3", "021"))).when(actual)
+                    .inboundOptions(Inbound, "sourceId", InboundMode.FRAME, "021");
+            doReturn(List.of(new SupplyService.Option("22", "0021"))).when(actual)
+                    .inboundOptions(Inbound, "sourceId", InboundMode.FRAME, "0021");
+            doReturn("103").when(actual).execute(Inbound, "add", next);
+            doReturn("122").when(actual).execute(Inbound, "add", first);
+            assertEquals(List.of("122", "103"), actual.frameReceipts(Inbound, input));
+            var writes = inOrder(actual);
+            writes.verify(actual).execute(Inbound, "add", next);
+            writes.verify(actual).execute(Inbound, "add", first);
+        } finally {
+            RequestUtil.remove();
+        }
     }
 
     /** 送货与检验的五个入口分别要求转单和自动执行，其他来源授权不能替代。 */

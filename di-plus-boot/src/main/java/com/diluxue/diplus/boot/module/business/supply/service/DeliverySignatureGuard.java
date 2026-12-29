@@ -2,8 +2,8 @@ package com.diluxue.diplus.boot.module.business.supply.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
-import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
-import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
+import com.diluxue.diplus.boot.module.business.supply.dao.DeliverySignatureDao;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.DeliverySignatureEntity;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -20,7 +20,7 @@ import static com.diluxue.diplus.boot.module.business.supply.service.SupplyServi
 @RequiredArgsConstructor
 @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
 public class DeliverySignatureGuard {
-    private final SupplyDao dao;
+    private final DeliverySignatureDao dao;
 
     /**
      * 入库行加锁后、释放预留前阻断冲销。无调拨、无领料的普通签收也须解除。
@@ -28,7 +28,7 @@ public class DeliverySignatureGuard {
      */
     public void beforeInboundRelease(Long id) {
         // 入库主键跨采购单唯一，不依赖可变的明细和批次文本。
-        unbound(SupplyRecord::getSignedLotId, id, "该批次已签收，请先撤销送货签收");
+        unbound(DeliverySignatureEntity::getId, id, "该批次已签收，请先撤销送货签收");
     }
 
     /**
@@ -37,7 +37,7 @@ public class DeliverySignatureGuard {
      */
     public void beforeTransferDelete(Long id) {
         // 草稿即使被改过仓库、批次也以签收时记录的目标主键为准。
-        unbound(SupplyRecord::getSignedTransferId, id, "调拨单关联有效送货签收，请先撤销签收");
+        unbound(DeliverySignatureEntity::getTransferId, id, "调拨单关联有效送货签收，请先撤销签收");
     }
 
     /**
@@ -46,14 +46,12 @@ public class DeliverySignatureGuard {
      */
     public void beforeIssueDelete(Long id) {
         // 同时涵盖加工领面料和加工领辅料。
-        unbound(SupplyRecord::getSignedIssueId, id, "加工领料单关联有效送货签收，请先撤销签收");
+        unbound(DeliverySignatureEntity::getIssueId, id, "加工领料单关联有效送货签收，请先撤销签收");
     }
 
-    /** 全公司只查是否存在引用，不返回其他部门的单号、人员或数量。 */
-    private void unbound(SFunction<SupplyRecord, Long> column, Long id, String message) {
+    /** 持有目标锁 -> 按全公司逐批检查引用，不返回其他部门的单号、人员或数量。 */
+    private void unbound(SFunction<DeliverySignatureEntity, Long> column, Long id, String message) {
         // 不能反序加锁送货单。目标持锁期间不能新增引用，撤签提交前保守拒绝删除。
-        check(id != null && id > 0 && !dao.exists(Wrappers.lambdaQuery(SupplyRecord.class)
-                .in(SupplyRecord::getKind, SupplyKind.FabricDelivery.name(), SupplyKind.AccessoryDelivery.name())
-                .eq(column, id)), message);
+        check(id != null && id > 0 && !dao.exists(Wrappers.lambdaQuery(DeliverySignatureEntity.class).eq(column, id)), message);
     }
 }

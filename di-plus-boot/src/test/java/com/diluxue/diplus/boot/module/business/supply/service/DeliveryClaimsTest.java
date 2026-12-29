@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.supply.service;
 
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.DeliverySignatureEntity;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import org.junit.jupiter.api.Test;
 
@@ -11,6 +12,58 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 来源行上的占用与转单不能重复计算。 */
 class DeliveryClaimsTest {
+    /** 先签收同批号首笔 -> 第二笔恰好足量 -> 重复签收、超量和丢失旧签收均失败。 */
+    @Test
+    void separateLotsUseTheRealInboundKeyAndConserveDeliveredQuantity() {
+        // 两批共十件，实际赠量已经包含在实物里。
+        var shipment = row(1, SupplyKind.FabricDelivery, null, "10");
+        shipment.giftQuantity = BigDecimal.ONE;
+        // 同一批号分成两次入库，入库主键彼此独立。
+        var first = row(2, SupplyKind.Inbound, 4L, "7.5");
+        var second = row(3, SupplyKind.Inbound, 5L, "2.5");
+        // 首批可签，随后按入库单唯一登记。
+        DeliveryClaims.checkSignature(shipment, first, List.of());
+        var link = new DeliverySignatureEntity();
+        link.setId(first.id);
+        link.setTransferId(91L);
+        link.setQuantity(first.quantity);
+        DeliveryClaims.restoreSignature(shipment, link);
+        // 首批引用缺失时禁止继续签收。
+        assertThrows(BusinessException.class, () -> DeliveryClaims.checkSignature(shipment, second, List.of()));
+        assertThrows(BusinessException.class, () -> DeliveryClaims.checkSignature(shipment, first, List.of(link)));
+        // 允许同批号第二笔入库，十位小数超量也必须拒绝。
+        DeliveryClaims.checkSignature(shipment, second, List.of(link));
+        second.quantity = new BigDecimal("2.5000000001");
+        assertThrows(BusinessException.class, () -> DeliveryClaims.checkSignature(shipment, second, List.of(link)));
+    }
+
+    /** 旧请求单批可撤 -> 多批必须指明目标 -> 调拨和代工引用不能混用。 */
+    @Test
+    void cancellationRequiresAnUnambiguousAndBoundLot() {
+        // 两批分别转向调拨和加工领料。
+        var shipment = row(1, SupplyKind.AccessoryDelivery, null, "10");
+        var transfer = new DeliverySignatureEntity();
+        transfer.setId(2L);
+        transfer.setTransferId(20L);
+        var issue = new DeliverySignatureEntity();
+        issue.setId(3L);
+        issue.setIssueId(30L);
+        // 无签收、跨单和多批不明确都不能撤签。
+        var both = List.of(transfer, issue);
+        assertThrows(BusinessException.class, () -> DeliveryClaims.cancellation(List.of(), null));
+        assertThrows(BusinessException.class, () -> DeliveryClaims.cancellation(both, null));
+        assertThrows(BusinessException.class, () -> DeliveryClaims.cancellation(both, 9L));
+        assertSame(transfer, DeliveryClaims.cancellation(List.of(transfer), null));
+        // 批次撤签时必须重取其真实目标，防止复用主表最后一笔。
+        DeliveryClaims.restoreSignature(shipment, DeliveryClaims.cancellation(both, 3L));
+        assertNull(shipment.signedTransferId);
+        assertEquals(30L, shipment.signedIssueId);
+        DeliveryClaims.restoreSignature(shipment, DeliveryClaims.cancellation(both, 2L));
+        assertNull(shipment.signedIssueId);
+        assertEquals(20L, shipment.signedTransferId);
+        assertEquals(2L, shipment.signedLotId);
+    }
+
     /** 拆分总量 -> 保留长尾精度 -> 不得分配零批次或负权重。 */
     @Test
     void proportionalAllocationConservesTheSmallestUnit() {

@@ -136,6 +136,46 @@ class InboundSourcesTest {
                 .contains("WHERE id=? AND barcode=?"));
     }
 
+    /** 真实有份额的送货合并 -> 撤权、错料、错单位及零份额不得挪入其他订单赠量。 */
+    @Test
+    void approvedGiftsStayOnTheAllocatedOrderLineAndUnit() {
+        // 采购按同一用料分摊到两行，后者没有实际采购份额。
+        var purchase = new OrderLineEntity();
+        purchase.setOrderId(11L);
+        purchase.setSourceOrderId(1L);
+        purchase.setSourceBomId(2L);
+        purchase.setItemId(3L);
+        purchase.setUnitName("米");
+        purchase.setSourceLineIds(List.of("4", "5"));
+        purchase.setDemandShares(new DemandShares(Map.of("4", "0.002", "5", "0")));
+        // 模拟按采购、生产单及送货记录范围裁剪后的可见明细。
+        var demand = new MaterialPlanLineVO();
+        demand.setSourceOrderId(1L);
+        demand.setSourceBomId(2L);
+        demand.setItemId(3L);
+        demand.setUnitName("米");
+        demand.setSourceLineIds(List.of("4"));
+        demand.setDeliveryGiftQty(BigDecimal.ZERO);
+        // 十位小数逐批精确累加，第二行、错单位或失去采购权限都不能继续累计。
+        var delivery = new SupplyRecord();
+        delivery.purchaseOrderId = 11L;
+        delivery.materialId = 3L;
+        delivery.unit = "米";
+        delivery.giftQuantity = new BigDecimal("0.0000000001");
+        SupplyService.addDeliveryGift(demand, delivery, purchase);
+        SupplyService.addDeliveryGift(demand, delivery, purchase);
+        SupplyService.addDeliveryGift(demand, delivery, null);
+        delivery.unit = "码";
+        SupplyService.addDeliveryGift(demand, delivery, purchase);
+        delivery.unit = "米";
+        delivery.materialId = 7L;
+        SupplyService.addDeliveryGift(demand, delivery, purchase);
+        delivery.materialId = 3L;
+        demand.setSourceLineIds(List.of("5"));
+        SupplyService.addDeliveryGift(demand, delivery, purchase);
+        assertEquals(new BigDecimal("0.0000000002"), demand.getDeliveryGiftQty());
+    }
+
     /** 一张采购行有多个配码 -> 只允许原用料且分摊为正的配码。 */
     @Test
     void bomUsesActualAllocatedLine() {

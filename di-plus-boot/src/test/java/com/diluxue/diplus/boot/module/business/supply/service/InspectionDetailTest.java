@@ -2,6 +2,9 @@ package com.diluxue.diplus.boot.module.business.supply.service;
 
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.boot.module.business.quality.domain.entity.QualityCriterionEntity;
+import com.diluxue.diplus.boot.module.business.quality.service.QualityCriterionService;
 import com.diluxue.diplus.boot.module.business.supply.dao.InspectionDetailDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.InspectionDetailEntity;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.InspectionDetailEntity.Flaw;
@@ -9,12 +12,16 @@ import com.diluxue.diplus.boot.module.business.supply.domain.entity.InspectionDe
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.InspectionDetailEntity.Roll;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.domain.vo.AqlVO;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -24,6 +31,120 @@ class InspectionDetailTest {
     private final InspectionDetailDao dao = mock(InspectionDetailDao.class);
     private final FieldAccess fields = mock(FieldAccess.class);
     private final InspectionDetailService service = new InspectionDetailService(dao, fields, new ObjectMapper());
+
+    /** 保存数值选用行 -> 校验稳定键和长主键 -> 拒绝重复来源、缺失版本或错用级别。 */
+    @Test
+    void numericCriterionRetainsSourceAndVersionOnCreate() {
+        // 复用真实明细解析和替换逻辑，隔离参数、扩展列和写库。
+        var criteria = mock(QualityCriterionService.class);
+        var ids = mock(SnowflakeIdGenerator.class);
+        ReflectionTestUtils.setField(service, "criteria", criteria);
+        ReflectionTestUtils.setField(service, "ids", ids);
+        ReflectionTestUtils.setField(service, "design", mock(PageDesignService.class));
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(criteria.canSelectItems()).thenReturn(true);
+        when(ids.nextLongId()).thenReturn(87L);
+        when(dao.insert(any(InspectionDetailEntity.class))).thenReturn(1);
+        // 前端内部的 JSON 字符串以原精度传递标识，零版本可正常创建。
+        long key = 9007199254740993012L;
+        when(criteria.verifyItems(Map.of(key, 0))).thenReturn(Map.of(key, "硬度"));
+        when(criteria.verifyLevels(Set.of(key))).thenReturn(Map.of());
+        var raw = "{\"criterionId\":\"9007199254740993012\",\"criterionVersion\":\"0\",\"testName\":\"硬度\",\"testMin\":\"1\",\"testValue\":\"2\"}";
+        service.save(SupplyKind.FabricQuality, sample(), Map.of("tests", "[" + raw + "]"), true, () -> null);
+        // 写入的行键独立于引用主键，按稳定键处理后续动态列更新。
+        var stored = ArgumentCaptor.forClass(InspectionDetailEntity.class);
+        verify(dao).insert(stored.capture());
+        var saved = stored.getValue().getTests().getFirst();
+        assertEquals(87L, saved.getId());
+        assertEquals(key, saved.getCriterionId());
+        assertEquals(0, saved.getCriterionVersion());
+        // 重复选用或条件不匹配时不应触发第二次写库。
+        for (var invalid : List.of(raw + "," + raw, raw.replace("\"criterionVersion\":\"0\",", ""),
+                raw.replace("\"testMin\":\"1\",\"testValue\":\"2\"", "\"levelValues\":\"A\",\"levelAccepted\":\"A\",\"levelActual\":\"A\""))) {
+            assertThrows(BusinessException.class, () -> service.save(SupplyKind.FabricQuality, sample(),
+                    Map.of("tests", "[" + invalid + "]"), true, () -> null));
+        }
+        verify(dao, times(1)).insert(any(InspectionDetailEntity.class));
+    }
+
+    /** 构造零版本长主键关联 -> 复核双侧授权 -> 覆盖提交时名称、合格等级和来源撤权的变化。 */
+    @Test
+    void linkedTestRechecksSourceOnApprovalAndPreventsHiddenDeletion() {
+        // 来源参数服务不修改业务单据，测试固定一项合格级别。
+        var criteria = mock(QualityCriterionService.class);
+        ReflectionTestUtils.setField(service, "criteria", criteria);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(criteria.canSelectItems()).thenReturn(true);
+        // 长主键与旧单稳定行键分开保存。
+        long key = 9007199254740993012L;
+        var level = new QualityCriterionEntity();
+        level.setName("甲");
+        level.setAccepted(true);
+        when(criteria.verifyItems(Map.of(key, 0))).thenReturn(Map.of(key, "色牢度"));
+        when(criteria.verifyLevels(Set.of(key))).thenReturn(Map.of(key, List.of(level)));
+        // 由审核入口重取保存明细，不能使用请求传入的临时判定。
+        var detail = new InspectionDetailEntity();
+        var test = new LabTest();
+        test.setCriterionId(key);
+        test.setCriterionVersion(0);
+        test.setTestName("色牢度");
+        test.setLevelValues("甲");
+        test.setLevelAccepted("甲");
+        test.setLevelActual("甲");
+        detail.setTests(List.of(test));
+        when(dao.selectOne(any())).thenReturn(detail);
+        // 关联项目在页面展示时保留完整主键和零版本。
+        var row = sample();
+        row.kind = SupplyKind.AccessoryQuality.name();
+        var output = new HashMap<String, Object>();
+        service.project(SupplyKind.AccessoryQuality, row, output);
+        assertTrue(output.get("tests").toString().contains("\"criterionId\":\"9007199254740993012\""));
+        assertTrue(output.get("tests").toString().contains("\"criterionVersion\":\"0\""));
+        service.verifySaved(row, () -> null);
+        // 参数级别独立变更时，旧项目版本仍相同，也不能按旧标准通过审核。
+        level.setAccepted(false);
+        assertThrows(BusinessException.class, () -> service.verifySaved(row, () -> null));
+        level.setAccepted(true);
+        test.setTestName("改写名称");
+        assertThrows(BusinessException.class, () -> service.verifySaved(row, () -> null));
+        // 参数查询权撤销后，原值不可见、不可删除、不可外发和审核。
+        when(criteria.canSelectItems()).thenReturn(false);
+        service.project(SupplyKind.AccessoryQuality, row, output);
+        assertEquals("[{}]", output.get("tests"));
+        assertThrows(BusinessException.class, () -> service.prepareSnapshot(output, Set.of("tests")));
+        assertThrows(BusinessException.class, () -> service.verifySaved(row, () -> null));
+        assertThrows(BusinessException.class, () -> service.save(SupplyKind.AccessoryQuality, row, Map.of("tests", "[]"), false, () -> null));
+        verify(dao, never()).updateById(any(InspectionDetailEntity.class));
+    }
+
+    /** 原单重提明细 -> 检查旧客户端省略引用、非法版本和越权换绑 -> 验证未发生写入。 */
+    @Test
+    void identityCannotBeSilentlyClearedOrReplaced() {
+        // 保留绑定行，模拟版本零已被选用。
+        var criteria = mock(QualityCriterionService.class);
+        ReflectionTestUtils.setField(service, "criteria", criteria);
+        when(criteria.canSelectItems()).thenReturn(true);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(criteria.verifyItems(Map.of(23L, 0))).thenReturn(Map.of(23L, "硬度"));
+        var detail = new InspectionDetailEntity();
+        var test = new LabTest("硬度", null, "1", null, "2");
+        test.setId(81L);
+        test.setCriterionId(23L);
+        test.setCriterionVersion(0);
+        detail.setTests(List.of(test));
+        when(dao.selectOne(any())).thenReturn(detail);
+        // 省略主键和版本仍按旧项目核验，不能把它改成任意名称。
+        for (var source : List.of("", "\"criterionId\":\"23\",", "\"criterionId\":\"25\",\"criterionVersion\":\"0\",",
+                "\"criterionId\":\"23\",\"criterionVersion\":\"1\",")) {
+            // 每次都按原明细重新送入。
+            detail.setTests(List.of(test));
+            var raw = "[{\"id\":\"81\"," + source + "\"testName\":\"硬度二\",\"testMin\":\"1\",\"testValue\":\"2\"}]";
+            assertThrows(BusinessException.class, () -> service.save(SupplyKind.FabricQuality, sample(), Map.of("tests", raw), false, () -> null));
+        }
+        // 只有旧客户端省略引用的场景会进入来源批量检查。
+        verify(criteria).verifyItems(Map.of(23L, 0));
+        verify(dao, never()).updateById(any(InspectionDetailEntity.class));
+    }
 
     private static SupplyRecord sample() {
         var row = new SupplyRecord();

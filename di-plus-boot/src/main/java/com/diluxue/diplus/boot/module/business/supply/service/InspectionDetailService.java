@@ -5,6 +5,8 @@ import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.boot.module.business.quality.domain.entity.QualityCriterionEntity;
+import com.diluxue.diplus.boot.module.business.quality.service.QualityCriterionService;
 import com.diluxue.diplus.boot.module.business.quality.service.QualityPlanService;
 import com.diluxue.diplus.boot.module.business.supply.constant.InspectionType;
 import com.diluxue.diplus.boot.module.business.supply.dao.InspectionDetailDao;
@@ -55,6 +57,8 @@ class InspectionDetailService {
     private PageDesignService design;
     @Resource
     private SnowflakeIdGenerator ids;
+    @Resource
+    private QualityCriterionService criteria;
 
     /** 查询唯一有效档位。配置缺失、区间重叠或样本量超过批量时均不得随意降档。 */
     AqlVO rule(BigDecimal quantity, String sampling, String quality) {
@@ -150,7 +154,12 @@ class InspectionDetailService {
         switch (section) {
             case "rolls" -> book.setRolls(fill(kind, book.getId(), section, detail.getRolls()));
             case "flaws" -> book.setFlaws(fill(kind, book.getId(), section, detail.getFlaws()));
-            case "tests" -> book.setTests(fill(kind, book.getId(), section, detail.getTests()));
+            case "tests" -> {
+                // 工作簿会输出项目名称及行标识，来源撤权后禁止绕过原单读取。
+                require(canReadTests(kind, detail.getTests()));
+                // 沿用原组的动态列与稳定行键。
+                book.setTests(fill(kind, book.getId(), section, detail.getTests()));
+            }
             default -> throw new BusinessException(UserErrorCode.PARAM_ERROR, "不支持的检验明细");
         }
     }
@@ -170,7 +179,10 @@ class InspectionDetailService {
                 for (var item : rows) {
                     require(item.hasNonNull("id"));
                     // 文件引用走主单已复核的附件通道，明细不外发文件主键串。
-                    if (item instanceof com.fasterxml.jackson.databind.node.ObjectNode line) line.remove("flawImages");
+                    if (item instanceof com.fasterxml.jackson.databind.node.ObjectNode line) {
+                        // 项目标识与版本只供下游保存复核，模板不对外发送这些关联凭据。
+                        line.remove(List.of("flawImages", "criterionId", "criterionVersion"));
+                    }
                 }
                 output.put(group, json.convertValue(rows, List.class));
             } catch (JsonProcessingException ex) {
@@ -184,12 +196,23 @@ class InspectionDetailService {
         boolean canJudge = !rows.isEmpty() && rows.getFirst() instanceof LabTest && readable(kind, "testResult");
         for (var row : rows) {
             var safe = new LinkedHashMap<String,Object>();
+            // 已撤销项目来源权限时保留占位，防止旧表单把未展示的行当作可覆盖的空明细。
+            if (row instanceof LabTest test && test.getCriterionId() != null && !canReadCriterion(kind)) {
+                filtered.add(safe);
+                continue;
+            }
             json.valueToTree(row).fields().forEachRemaining(field -> {
-                if ("id".equals(field.getKey())) return;
+                // 关联键与版本共用理化项目和来源授权，不能作为独立的实测字段。
+                if ("id".equals(field.getKey()) || criterionKey(field.getKey())) return;
                 if (readable(kind, field.getKey()) && !field.getValue().isNull()) {
                     safe.put(field.getKey(), field.getValue().asText());
                 }
             });
+            // 字符串明细保持行内所有普通值为字符串，版本零同样回传。
+            if (row instanceof LabTest test && test.getCriterionId() != null) {
+                safe.put("criterionId", test.getCriterionId().toString());
+                safe.put("criterionVersion", test.getCriterionVersion().toString());
+            }
             if (row.getId() != null) {
                 safe.put("id", row.getId().toString());
                 if (row.getRowExtensions() != null) safe.put("rowExtensions", row.getRowExtensions());
@@ -264,7 +287,7 @@ class InspectionDetailService {
         for (var group : List.of(old, rows)) {
             for (T row : group) {
                 json.valueToTree(row).fields().forEachRemaining(field -> {
-                    if (!"id".equals(field.getKey()) && !field.getValue().isNull()
+                    if (!"id".equals(field.getKey()) && !criterionKey(field.getKey()) && !field.getValue().isNull()
                             && !field.getValue().asText().isEmpty()) keys.add(field.getKey());
                 });
             }
@@ -299,7 +322,16 @@ class InspectionDetailService {
         }
         if (flaws) detail.setFlaws(replace(kind, create, detail.getFlaws(), values.get("flaws"), Flaw.class));
         var original = detail.getTests();
-        if (tests) detail.setTests(replace(kind, create, original, values.get("tests"), LabTest.class));
+        if (tests) {
+            // 包括移除在内的整组替换不能利用来源撤权删除被隐藏的原行。
+            require(canReadTests(kind, original));
+            // 先完成明细的旧、新非空列授权，再按稳定行键核对来源。
+            var incoming = replace(kind, create, original, values.get("tests"), LabTest.class);
+            preserveCriteria(original, incoming);
+            detail.setTests(incoming);
+        }
+        // 在保存动态列前核验主项目和子级别，草稿更换送检来源也不能跳过。
+        verifyCriteria(kind, detail.getTests());
         validate(row, detail, detail.getRolls().isEmpty() ? null : sourceRoll.get());
         if (rolls) saveRows(kind, row.id, "rolls", originalRolls, detail.getRolls(), create);
         if (flaws) saveRows(kind, row.id, "flaws", originalFlaws, detail.getFlaws(), create);
@@ -404,7 +436,87 @@ class InspectionDetailService {
     /** 锁定主单后按保存的明细复核，提交、审核不采信客户端补丁。 */
     void verifySaved(SupplyRecord row, Supplier<String> sourceRoll) {
         var detail = find(row.id);
-        if (detail != null) validate(row, detail, detail.getRolls().isEmpty() ? null : sourceRoll.get());
+        if (detail == null) return;
+        // 提交与审核按锁定主单的类型复核绑定行；旧手工行不反查同名参数。
+        if (detail.getTests().stream().anyMatch(test -> test.getCriterionId() != null)) {
+            verifyCriteria(SupplyKind.valueOf(row.kind), detail.getTests());
+        }
+        // 与草稿沿用相同的实测范围和卷号校验。
+        validate(row, detail, detail.getRolls().isEmpty() ? null : sourceRoll.get());
+    }
+
+    /** 判断项目引用元数据 -> 仅在单独的项目授权校验中读取。 */
+    private static boolean criterionKey(String key) {
+        // 保留理化明细既有授权目录，来源键和版本随项目名控制。
+        return "criterionId".equals(key) || "criterionVersion".equals(key);
+    }
+
+    /** 检查检验单与项目名称 -> 复查来源操作、名称、类别、状态和级别权限。 */
+    private boolean canReadCriterion(SupplyKind kind) {
+        // 两类检验共用参数，但不共用明细权限。
+        return readable(kind, "tests") && readable(kind, "testName") && criteria.canSelectItems();
+    }
+
+    /** 手工记录按原授权读取 -> 含引用时额外检查来源。 */
+    private boolean canReadTests(SupplyKind kind, List<LabTest> rows) {
+        // 不根据名称推断历史记录的来源。
+        return rows.stream().noneMatch(row -> row.getCriterionId() != null) || canReadCriterion(kind);
+    }
+
+    /** 按已有行键恢复未传的关联 -> 拒绝直接改绑或升级，须移除后重新选用。 */
+    private static void preserveCriteria(List<LabTest> original, List<LabTest> rows) {
+        // 旧无键行不参与匹配，行的归属和重复仍由 saveRows 统一核对。
+        var owned = original.stream().filter(test -> test.getId() != null)
+                .collect(Collectors.toMap(Line::getId, test -> test));
+        for (var row : rows) {
+            // 仅已绑定的原行需要防止降级为手工项目。
+            var prior = owned.get(row.getId());
+            if (prior == null || prior.getCriterionId() == null) continue;
+            if (row.getCriterionId() == null && row.getCriterionVersion() == null) {
+                // 旧客户端提交实测值时仍按原版本复核，禁止移除来源后改写标准。
+                row.setCriterionId(prior.getCriterionId());
+                row.setCriterionVersion(prior.getCriterionVersion());
+            }
+            // 不把一项的动态列与实测历史直接转给另一版本。
+            check(Objects.equals(row.getCriterionId(), prior.getCriterionId())
+                    && Objects.equals(row.getCriterionVersion(), prior.getCriterionVersion()), "检验项目已变更，请移除后重新选用");
+        }
+    }
+
+    /** 收集唯一引用 -> 批量锁定项目和级别 -> 核对名称、值域和合格项。手工行只参与原实测校验。 */
+    private void verifyCriteria(SupplyKind kind, List<LabTest> rows) {
+        // 每个来源项目在同一单中只允许选用一次。
+        var versions = new TreeMap<Long, Integer>();
+        for (var row : rows) {
+            // 兼容无关联的手工行和旧单据。
+            if (row.getCriterionId() == null && row.getCriterionVersion() == null) continue;
+            // 拒绝未配对的主键和版本、非法值与重复选用。
+            check(row.getCriterionId() != null && row.getCriterionId() > 0 && row.getCriterionVersion() != null
+                    && row.getCriterionVersion() >= 0 && versions.putIfAbsent(row.getCriterionId(), row.getCriterionVersion()) == null,
+                    "检验项目重复或缺少版本，请重新选择");
+        }
+        if (versions.isEmpty()) return;
+        // 先锁定所有上级，避免级别在同一业务事务中被并发加入。
+        require(canReadCriterion(kind));
+        var names = criteria.verifyItems(versions);
+        // 启用级别有独立版本，子项变化不一定带动项目版本变化。
+        var domains = criteria.verifyLevels(versions.keySet());
+        for (var row : rows) {
+            if (row.getCriterionId() == null) continue;
+            // 直接传入其他项目名不能更换或冒用已选参数。
+            check(Objects.equals(row.getTestName(), names.get(row.getCriterionId())), "检验项目名称已变化，请重新选用");
+            // 未配置级别的来源只适用于数值实测。
+            var domain = domains.getOrDefault(row.getCriterionId(), List.of());
+            if (domain.isEmpty()) {
+                check(!graded(row), "所选检验项目没有启用级别，请按数值录入");
+                continue;
+            }
+            // 值域顺序受参数顺序查看权影响，按成员精确比较，不允许新增、删除或改变合格标志。
+            require(levelsVisible(kind));
+            check(levels(row.getLevelValues()).equals(domain.stream().map(QualityCriterionEntity::getName).collect(Collectors.toSet()))
+                    && levels(row.getLevelAccepted()).equals(domain.stream().filter(level -> Boolean.TRUE.equals(level.getAccepted()))
+                    .map(QualityCriterionEntity::getName).collect(Collectors.toSet())), "检验项目级别或合格范围已变化，请重新选用");
+        }
     }
 
     /** 换算率和方向保留送检时的实测依据。旧衣智方向 0 为供应商量乘换算率，1 为除。 */
@@ -511,6 +623,8 @@ class InspectionDetailService {
         for (var row : records) days.computeIfAbsent(row.bizDate, ignored -> new ArrayList<>()).add(row);
         List<InspectionStatisticsVO> output = new ArrayList<>();
         for (var day : days.entrySet()) {
+            // 隐藏受限来源涉及的当日项目统计，不误报缺失行等于零。
+            boolean showTests = tests;
             int failed = 0, exempt = 0, dyeLots = 0, tested = 0, rejected = 0;
             for (var row : day.getValue()) {
                 if (InspectionType.EXEMPT.equalsValue(row.inspectionType)) exempt++;
@@ -519,11 +633,12 @@ class InspectionDetailService {
                 if (detail == null) continue;
                 if (lots) dyeLots += (int) detail.getRolls().stream().map(Roll::getDyeLot)
                         .filter(value -> !blank(value)).map(String::strip).distinct().count();
-                if (tests) tested += detail.getTests().size();
-                if (results) rejected += (int) detail.getTests().stream().filter(item -> !passes(item)).count();
+                if (showTests) showTests = canReadTests(kind, detail.getTests());
+                if (showTests) tested += detail.getTests().size();
+                if (showTests && results) rejected += (int) detail.getTests().stream().filter(item -> !passes(item)).count();
             }
             output.add(new InspectionStatisticsVO(day.getKey().toString(), day.getValue().size(), failed, exempt,
-                    lots ? dyeLots : null, tests ? tested : null, results ? rejected : null));
+                    lots ? dyeLots : null, showTests ? tested : null, showTests && results ? rejected : null));
         }
         return output;
     }

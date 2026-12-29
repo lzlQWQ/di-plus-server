@@ -1295,6 +1295,12 @@ public final class SupplyFields {
 
     @FieldResource(value = "supplyRate", name = "工价审批", purpose = FieldResource.Purpose.OUTPUT)
     public static class Rate {
+        /** 工价财审与业务审核分开授权，只允许专用动作维护。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "财审状态", editable = false, order = 11)
+        private Boolean financeChecked;
+        /** 工价提交由独立审批动作维护，普通新增、编辑不可指定。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "提交状态", editable = false, order = 10)
+        private Boolean submitted;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "编号", editable = false, order = 1)
         private Boolean number;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)

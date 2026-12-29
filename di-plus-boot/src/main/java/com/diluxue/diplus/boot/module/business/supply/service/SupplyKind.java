@@ -98,7 +98,8 @@ public enum SupplyKind {
     /** 工作簿的动态字段更新也要锁原单，按普通保存入口复核来源。 */
     public boolean verifyExtensions() {
         // 与普通编辑及开放平台共用转单规则，避免新增入口漏掉采购行、检验、结算等上游复核。
-        return requiresTransfer();
+        // 工价虽无上游转单，但提交后仅可由审批动作解锁，动态字段须同样校验。
+        return this == Rate || requiresTransfer();
     }
 
     public boolean archive() {

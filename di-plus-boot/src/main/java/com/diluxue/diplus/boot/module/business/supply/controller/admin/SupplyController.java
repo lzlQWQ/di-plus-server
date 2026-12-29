@@ -71,6 +71,14 @@ public class SupplyController {
         return ResponseDTO.ok(service.deliveryLots(kind, id));
     }
 
+    /** 复核撤签权 -> 仅列出当前仍有效且有权操作的已签收批次。 */
+    @Operation(summary = "查询送货已签收入库批次")
+    @GetMapping("/{id}/delivery-signatures")
+    public ResponseDTO<List<SupplyService.Option>> queryDeliverySignatures(@PathVariable SupplyKind kind, @PathVariable Long id) {
+        // 撤签不需要额外授予新签收权限。
+        return ResponseDTO.ok(service.signedDeliveryLots(kind, id));
+    }
+
     /** 复核批次 -> 签收并按实际目的地生成下游草稿。 */
     @Operation(summary = "签收送货并联动调拨或代工发料")
     @PostMapping("/delivery-signatures")
@@ -84,7 +92,7 @@ public class SupplyController {
     @Operation(summary = "撤销送货签收")
     @PostMapping("/delivery-cancellations")
     @RepeatSubmit
-    public ResponseDTO<String> executeCancelDeliverySignature(@PathVariable SupplyKind kind, @Valid @RequestBody DeliveryBatchDTO.Target input) {
+    public ResponseDTO<String> executeCancelDeliverySignature(@PathVariable SupplyKind kind, @Valid @RequestBody DeliveryBatchDTO.Cancellation input) {
         // 下游已修改则整单拒绝。
         return ResponseDTO.ok(service.cancelDeliverySignature(kind, input));
     }
@@ -97,6 +105,15 @@ public class SupplyController {
     @RepeatSubmit
     public ResponseDTO<List<String>> createDeliveries(@PathVariable SupplyKind kind, @RequestBody @Valid DeliveryBatchDTO request) {
         return ResponseDTO.ok(service.deliveries(kind, request));
+    }
+
+    /** 接收扫码行 -> 同一事务逐框建立采购入库草稿 -> 返回原扫码顺序的主键。 */
+    @Operation(summary = "多框扫码新建采购入库草稿")
+    @PostMapping("/frame-receipts")
+    @RepeatSubmit
+    public ResponseDTO<List<String>> createFrameReceipts(@PathVariable SupplyKind kind, @RequestBody @Valid DeliveryBatchDTO.Frames input) {
+        // 每框独立占用一张合格检验单，不自动审核或过账。
+        return ResponseDTO.ok(service.frameReceipts(kind, input));
     }
 
     /** 查询当前批量匹配的辅料抽样规则，实际保存时由服务端重新计算。 */
@@ -240,6 +257,7 @@ public class SupplyController {
         if (!List.of("approve","void","disable","enable","reverse","post").contains(transition)
                 && !(kind == SupplyKind.FabricQuality && "shortageCount".equals(transition))
                 && !(kind == SupplyKind.Inbound && List.of("forceApprove", "financeApprove", "financeReverse").contains(transition))
+                && !(kind == SupplyKind.Rate && List.of("submit", "unsubmit", "reject", "financeApprove", "financeReverse").contains(transition))
                 && !(kind.inspection() && List.of("submit", "unsubmit").contains(transition)))
             throw new BusinessException(UserErrorCode.PARAM_ERROR,"不支持该状态操作");
         return ResponseDTO.ok(service.execute(kind,transition,input));

@@ -136,6 +136,32 @@
         </choose>
         <if test="lock">FOR SHARE</if>
     </select>
+    <!-- 物测直取采购行。不以同名物料或供应商推测来源，行关闭后不再受理新的送检。 -->
+    <select id="physicalPurchases" resultType="com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity"
+            useCache="false" flushCache="true">
+        SELECT l.id,l.order_id,l.position_no,l.item_name
+        FROM trade_order_line l
+        JOIN trade_order p ON p.id=l.order_id AND p.deleted=0
+        JOIN material_item m ON m.id=l.item_id AND m.deleted=0 AND m.accessory_flag=#{accessory}
+        WHERE l.deleted=0
+        AND p.kind=<choose><when test="accessory">'ACCESSORY_PURCHASE'</when><otherwise>'FABRIC_PURCHASE'</otherwise></choose>
+        <include refid="inspectionScope"><property name="scope" value="purchase"/><property name="owner" value="p"/></include>
+        <include refid="inspectionScope"><property name="scope" value="material"/><property name="owner" value="m"/></include>
+        <if test="keyword != null and keyword != ''">AND p.order_no LIKE CONCAT('%',#{keyword},'%')</if>
+        <if test="subset != null">
+            <choose>
+                <when test="!subset.isEmpty()">AND l.id IN <foreach collection="subset" item="key" open="(" close=")" separator=",">#{key}</foreach></when>
+                <otherwise>AND 1=0</otherwise>
+            </choose>
+        </if>
+        <if test="active">
+            AND m.disabled_flag=0 AND p.status IN ('APPROVED','FINANCED')
+            AND NOT EXISTS (SELECT 1 FROM purchase_progress_event e
+                WHERE e.order_id=p.id AND e.purchase_id=l.id AND e.line_closed_at IS NOT NULL
+                AND e.revision=(SELECT MAX(v.revision) FROM purchase_progress_event v WHERE v.purchase_id=l.id))
+        </if>
+        ORDER BY p.id DESC,l.position_no,l.id
+    </select>
     <!-- 送货记录的采购、物料和实际面辅料类别都须匹配，记录自身范围另由调用方收紧。 -->
     <select id="deliveryReferences" resultType="long">
         SELECT d.id FROM supply_record d
@@ -576,7 +602,7 @@
             OR EXISTS(SELECT 1 FROM supply_record WHERE kind='Subject' AND subject_id=#{id}
                       AND deleted=0 AND status!='VOID' FOR SHARE)
             OR EXISTS(SELECT 1 FROM finance_voucher WHERE kind='template' AND deleted=0
-                      AND (debit_id=#{id} OR credit_id=#{id}) FOR SHARE)
+                      AND (debit_id=#{id} OR credit_id=#{id} OR adjustment_id=#{id}) FOR SHARE)
             OR EXISTS(SELECT 1 FROM finance_voucher_line WHERE subject_id=#{id} AND deleted=0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM partner_supplier WHERE voucher_subject_id=#{id} AND deleted=0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM partner_supplier_address WHERE voucher_subject_id=#{id} AND deleted=0 FOR SHARE)
@@ -590,7 +616,8 @@
             OR reservation_id=#{id} OR subject_id=#{id})
             AND id != #{id} AND <include refid="active"/> FOR SHARE)
             <!-- 送检与冲销持有相同来源锁，已退回或关闭的待转记录恢复前重验来源。 -->
-            OR EXISTS(SELECT 1 FROM quality_physical p WHERE p.source_id=#{id} AND p.source_type!='MpsLine'
+            OR EXISTS(SELECT 1 FROM quality_physical p WHERE p.source_id=#{id}
+                AND p.source_type IN ('FabricDelivery','AccessoryDelivery','FabricQuality','AccessoryQuality','Inbound')
                 AND p.status NOT IN ('VOID','CLOSED','RETURNED') FOR SHARE)
             <!-- 报工已持排他锁，新建与编辑自制入库须持同一锁。此处按读已提交查询，避免反向锁库存单。 -->
             OR EXISTS(SELECT 1 FROM stock_line l JOIN stock_document d ON d.id=l.document_id
@@ -610,6 +637,14 @@
     </delete>
     <select id="receiptForBarcode" resultType="long">
         SELECT id FROM supply_receipt_barcode WHERE barcode=#{barcode}
+    </select>
+    <!-- 仅在已按工价权限裁剪的版本中命中本次提交。撤回、驳回、重新提交均有独立版本。 -->
+    <select id="submittedRates" resultType="long">
+        SELECT record_id FROM supply_event
+        WHERE action_name='submit' AND (record_id,record_version) IN
+        <foreach collection="rows" item="row" open="(" separator="," close=")">
+            (#{row.id},#{row.version})
+        </foreach>
     </select>
     <insert id="event">
         INSERT INTO supply_event(id,record_id,record_version,action_name,lot_id,delta,operator_id,event_time)

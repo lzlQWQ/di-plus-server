@@ -6,6 +6,10 @@ import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
+import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
+import com.diluxue.diplus.boot.module.business.stock.service.StockCountPolicies;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.InspectionDetailEntity;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.InspectionDetailEntity.Flaw;
@@ -158,18 +162,58 @@ class InspectionPoliciesTest {
     @Test
     void disabledByDefaultAndReturnsRequireParents() {
         var keys = new InspectionPolicies().keys();
-        assertEquals(13, keys.size());
-        for (var flag : List.of(SUBMIT, SCORE, RETURN, APPROVE, POST, UNTESTED, DEVIATION, FINANCE)) {
+        assertEquals(16, keys.size());
+        for (var flag : List.of(SUBMIT, SCORE, RETURN, APPROVE, POST, UNTESTED, DEVIATION, FINANCE,
+                SHORTAGE_COUNT, SHORTAGE_APPROVE, SHORTAGE_POST)) {
             assertTrue(keys.contains(flag));
             assertFalse(flag.parse(flag.defaultValue()));
         }
         assertEquals(List.of(RETURN), APPROVE.dependencies());
         assertEquals(List.of(APPROVE), POST.dependencies());
+        assertEquals(List.of(SHORTAGE_COUNT), SHORTAGE_APPROVE.dependencies());
+        assertEquals(List.of(SHORTAGE_APPROVE), SHORTAGE_POST.dependencies());
         assertEquals("0", MODE.defaultValue());
         assertEquals(List.of("28", "34", "25", "18"),
                 List.of(YARD.defaultValue(), METER.defaultValue(), KNIT.defaultValue(), WOVEN.defaultValue()));
         assertThrows(IllegalArgumentException.class, () -> KNIT.parse("0.5"));
         assertThrows(IllegalArgumentException.class, () -> MODE.parse("4"));
+    }
+
+    /** 盘点无需提交时只审核 -> 开启强制提交和过账后，按草稿、已提交、已审版本逐步推进。 */
+    @Test
+    void shortageApprovalRespectsStockPolicyAndSeparatePosting() {
+        // 只关注原库存服务收到的动作和版本，不模拟实际库存。
+        var service = new SupplyService(null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null);
+        var settings = mock(AutomationService.class);
+        var stock = mock(StockService.class);
+        ReflectionTestUtils.setField(service, "automation", settings);
+        when(settings.get(StockCountPolicies.SUBMIT)).thenReturn(false, true);
+        when(settings.get(SHORTAGE_POST)).thenReturn(false, true);
+        // 两张草稿的首版本均为零，第二张须先提交再审核并单独过账。
+        ReflectionTestUtils.invokeMethod(service, "advanceShortageCount", stock, 11L);
+        ReflectionTestUtils.invokeMethod(service, "advanceShortageCount", stock, 12L);
+        var sequence = inOrder(stock);
+        sequence.verify(stock).transition(StockKind.count, "approve", new StockUpdateDTO.Transition(11L, 0));
+        sequence.verify(stock).transition(StockKind.count, "submit", new StockUpdateDTO.Transition(12L, 0));
+        sequence.verify(stock).transition(StockKind.count, "approve", new StockUpdateDTO.Transition(12L, 1));
+        sequence.verify(stock).transition(StockKind.count, "post", new StockUpdateDTO.Transition(12L, 2));
+        verifyNoMoreInteractions(stock);
+    }
+
+    /** 审核被库存权限拒绝 -> 异常必须传回复检事务，不能继续过账。 */
+    @Test
+    void shortageStopsAtTheFirstRejectedStockAction() {
+        // 模拟盘点审核失败，校验同事务异常不被吞掉。
+        var service = new SupplyService(null, null, null, null, null, null, null, null,
+                null, null, null, null, null, null, null);
+        var settings = mock(AutomationService.class);
+        var stock = mock(StockService.class);
+        ReflectionTestUtils.setField(service, "automation", settings);
+        when(settings.get(StockCountPolicies.SUBMIT)).thenReturn(false);
+        when(stock.transition(eq(StockKind.count), eq("approve"), any())).thenThrow(BusinessException.class);
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "advanceShortageCount", stock, 14L));
+        verify(stock, never()).transition(eq(StockKind.count), eq("post"), any());
     }
 
     @Test

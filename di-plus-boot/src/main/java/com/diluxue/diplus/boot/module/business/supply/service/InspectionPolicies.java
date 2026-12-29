@@ -43,6 +43,15 @@ public final class InspectionPolicies implements AutomationService.Policies {
             "按原操作员权限审核本次生成的退货单。").requires(RETURN);
     static final Key<Boolean> POST = Key.flag("qualityReturnPost", GROUP, "自动过账采购退货",
             "采购入库复检生成的采购退货单审核后扣减实存。收货不良退货不动实存。").requires(APPROVE);
+    /** 仅对入库全检的整卷实测短码生成盘点草稿。 */
+    static final Key<Boolean> SHORTAGE_COUNT = Key.flag("fabricShortageCount", GROUP, "面料复检审核转短码盘点",
+            "按原入库卷码及整卷实测量生成库存盘点草稿。原卷已收发或有预占时整笔回滚。");
+    /** 先提交再审核的盘点仍需单独取得提交权。 */
+    static final Key<Boolean> SHORTAGE_APPROVE = Key.flag("fabricShortageApprove", GROUP, "自动审核短码盘点",
+            "仅审核本次复检新建的盘点单。启用盘点先提交时，按操作员权限先提交。").requires(SHORTAGE_COUNT);
+    /** 自动过账仅影响由本次复检生成的盘点单。 */
+    static final Key<Boolean> SHORTAGE_POST = Key.flag("fabricShortagePost", GROUP, "自动过账短码盘点",
+            "按原卷实测差异调整实存。撤销复检前须先冲销并作废对应盘点单。").requires(SHORTAGE_APPROVE);
 
     private static Key<BigDecimal> threshold(String code, String label, int initial) {
         return Key.decimal(code, GROUP, label, "得分取整数，等于上限仍合格。", BigDecimal.valueOf(initial))
@@ -52,7 +61,7 @@ public final class InspectionPolicies implements AutomationService.Policies {
     @Override
     public List<Key<?>> keys() {
         return List.of(SUBMIT, SCORE, MODE, YARD, METER, KNIT, WOVEN, RETURN, APPROVE, POST,
-                UNTESTED, DEVIATION, FINANCE);
+                UNTESTED, DEVIATION, FINANCE, SHORTAGE_COUNT, SHORTAGE_APPROVE, SHORTAGE_POST);
     }
 
     /** 扣分逐项相加，不按疵点数量二次放大。逐卷判定，平均扣分按本次同一来源的实检数累计。 */

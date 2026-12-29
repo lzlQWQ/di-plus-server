@@ -119,6 +119,10 @@ public class InspectionDetailEntity extends BaseEntity {
     @EqualsAndHashCode(callSuper = true)
     @NoArgsConstructor
     public static class LabTest extends Line {
+        /** 选用的启用检验项目。手工和历史项目均不推断关联。 */
+        private Long criterionId;
+        /** 选择时的检验项目版本，和项目标识成对保存。 */
+        private Integer criterionVersion;
         /** 项目。 */
         private String testName;
         /** 计量单位。 */

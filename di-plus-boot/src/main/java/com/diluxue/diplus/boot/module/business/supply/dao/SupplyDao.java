@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.cost.domain.bo.CostSourceBO;
 import com.diluxue.diplus.boot.module.business.material.control.domain.entity.MaterialOverageControlEntity;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.schedule.domain.bo.ScheduleLineBO;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.InspectionSearchDTO;
@@ -19,6 +20,20 @@ import org.apache.ibatis.annotations.Param;
 /** 行锁和只供服务内部使用的跨部门占用合计。 */
 @Mapper
 public interface SupplyDao extends BaseMapper<SupplyRecord> {
+    /**
+     * 查询同类型且采购和物料同时有权的物测来源，返回前由服务复核采购指定仓。
+     * @param accessory 是否为辅料采购
+     * @param purchase 采购操作范围
+     * @param material 物料操作范围
+     * @param subset 已引用行的主键，未指定时按单号搜索候选
+     * @param keyword 采购单号关键字
+     * @param active 新送检及正向流转必须有有效采购行，历史查看与解除允许停用
+     * @return 按采购单倒序、原行号升序展示的最小采购明细投影
+     */
+    List<OrderLineEntity> physicalPurchases(@Param("accessory") boolean accessory,
+            @Param("purchase") ResolvedDataScope purchase, @Param("material") ResolvedDataScope material,
+            @Param("subset") List<Long> subset, @Param("keyword") String keyword, @Param("active") boolean active);
+
     /**
      * 已锁定收货主单后按当前版本及有效状态占码，冲突由唯一键拒绝。
      * @param row 已写入的收货记录
@@ -246,6 +261,12 @@ public interface SupplyDao extends BaseMapper<SupplyRecord> {
     /** 科目释放前按 ID 检查各模块的有效引用，不返回无权查看的档案名称。 */
     boolean usedSubject(@Param("id") Long id);
     boolean usedRecord(@Param("id") Long id);
+    /**
+     * 批量核对工价草稿当前版本的提交事件。调用前已按工价单范围裁剪，写入时须先锁主单。
+     * @param rows 非空的授权工价草稿，按主键和版本成对匹配
+     * @return 已提交的草稿主键，不包含历史版本，查询失败中止当前操作
+     */
+    List<Long> submittedRates(@Param("rows") List<SupplyRecord> rows);
     int event(@Param("id") Long id, @Param("row") SupplyRecord row, @Param("action") String action,
               @Param("delta") BigDecimal delta, @Param("user") Long user, @Param("time") java.time.LocalDateTime time);
     List<java.util.Map<String,Object>> history(@Param("id") Long id, @Param("lot") boolean lot);

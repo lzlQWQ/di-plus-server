@@ -16,6 +16,8 @@ import com.diluxue.diplus.boot.module.business.finance.service.StatementSources;
 import com.diluxue.diplus.boot.module.business.finance.tradefee.dao.TradeFeeDao;
 import com.diluxue.diplus.boot.module.business.schedule.dao.ScheduleCapacityDao;
 import com.diluxue.diplus.boot.module.business.schedule.domain.bo.ScheduleLineBO;
+import com.diluxue.diplus.boot.module.business.schedule.domain.dto.ScheduleDTO;
+import com.diluxue.diplus.boot.module.business.schedule.domain.vo.ScheduleCapacityVO;
 import com.diluxue.diplus.boot.module.business.schedule.domain.entity.ScheduleCapacityEntity;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -58,6 +60,8 @@ import com.diluxue.diplus.boot.module.business.supply.domain.vo.AqlVO;
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.DeliveryBatchDTO;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.boot.module.business.supply.dao.DeliveryBarcodeDao;
+import com.diluxue.diplus.boot.module.business.supply.dao.DeliverySignatureDao;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.DeliverySignatureEntity;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.DeliveryBarcodeEntity;
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.InspectionSearchDTO;
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.SupplyQueryDTO;
@@ -75,6 +79,7 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.business.stock.service.StockPeriodGuard;
 import com.diluxue.diplus.boot.module.business.stock.service.StockLots;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import com.diluxue.diplus.boot.module.business.stock.service.StockCountPolicies;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
 import com.diluxue.diplus.base.common.util.DateUtil;
@@ -95,6 +100,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Isolation;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.*;
@@ -142,8 +148,8 @@ public class SupplyService {
                         txt(line.getOrderId()), plain(line.getQuantity()))).toList();
     }
 
-    /** 已指定仓库的采购先核对字段权和查询范围，写入另核对操作仓，逆向允许停用仓释放。 */
-    private boolean transportWarehouse(TradeOrderEntity order, boolean lock, boolean active) {
+    /** 空运和独立物测共用。先核对采购仓字段权和查询范围 -> 写入另核对操作仓，逆向允许停用仓释放。 */
+    public boolean transportWarehouse(TradeOrderEntity order, boolean lock, boolean active) {
         // 没有指定仓库的旧采购沿用原采购范围。
         if (blank(order.getWarehouse())) return true;
         if (!fields.canView(OrderKind.valueOf(order.getKind()).resource, "warehouse")) return false;
@@ -218,6 +224,8 @@ public class SupplyService {
     private SnowflakeIdGenerator deliveryEvents;
     @Resource
     private DeliveryBarcodeDao deliveryBarcodes;
+    @Resource
+    private DeliverySignatureDao signatureDetails;
     @Resource
     private DeliverySignatureGuard deliverySignatures;
 
@@ -518,6 +526,86 @@ public class SupplyService {
         return styles.selectList(scopes.query(q,DataScopeTypeEnum.PRODUCT_ITEM,ProductItemEntity::getDepartmentId));
     }
 
+    /**
+     * 对本页已通过生产订单范围及物料档案检查的配码行回填赠量。
+     * 检查开关和计划字段 -> 分面辅料核实送货、采购与来源权限 -> 按可见批次汇总，撤审自动移除。
+     * @param demand 订单物料计划展开的逐行明细，不允许以合并行或名称反推来源
+     */
+    public void fillDeliveryGifts(List<MaterialPlanLineVO> demand) {
+        // 该值是独立的只读统计，不参与采购抵扣、应付或实收数量计算。
+        if (demand.isEmpty() || !see("materialPlanLine", "deliveryGiftQty", "unitName", "accessoryFlag")
+                || !automation.get(DeliveryPolicies.DELIVERY_GIFT)) return;
+        for (var kind : List.of(FabricDelivery, AccessoryDelivery)) {
+            // 只要任意来源字段撤权，整个对应类别均不返回该列，不能以零代替隐藏数据。
+            if (!allowed(kind.permission + "query") || !view(kind, "demand") || !canUseDeliverySource(kind, fields)
+                    || !see(kind.resource, "giftQuantity", "status", "unit", "materialId", "quantity")) continue;
+            // 订单、BOM 和配码行构成唯一来源，无法确认计划单位时不折算。
+            var targets = demand.stream().filter(line -> Boolean.valueOf(kind == AccessoryDelivery).equals(line.getAccessoryFlag())
+                            && !blank(line.getUnitName()) && line.getSourceLineIds().size() == 1)
+                    .collect(Collectors.toMap(this::demandKey, Function.identity()));
+            if (targets.isEmpty()) continue;
+            // 每个授权范围单独取数，避免按批次逐条查询采购或档案。
+            fillVisibleGifts(kind, targets);
+        }
+    }
+
+    /**
+     * 初始化可见行 -> 按送货和采购各自范围取数 -> 只累计仍匹配供应商、实际用料和单位的已审核记录。
+     * @param kind 仅面料或辅料送货
+     * @param targets 当前类型可见的订单计划行
+     */
+    private void fillVisibleGifts(SupplyKind kind, Map<String, MaterialPlanLineVO> targets) {
+        // 有权但本次尚无有效赠量的配码行可参与同一 BOM 内的精确求和。
+        targets.values().forEach(line -> line.setDeliveryGiftQty(ZERO));
+        // 限定生产单和已审送货，避免把收货、入库再次投影回原用料。
+        var orderIds = targets.values().stream().map(MaterialPlanLineVO::getSourceOrderId).collect(Collectors.toSet());
+        var query = Wrappers.lambdaQuery(SupplyRecord.class)
+                .select(SupplyRecord::getOrderId, SupplyRecord::getBomId, SupplyRecord::getStyleLineId, SupplyRecord::getMaterialId,
+                        SupplyRecord::getPartyId, SupplyRecord::getPurchaseOrderId, SupplyRecord::getPurchaseId,
+                        SupplyRecord::getUnit, SupplyRecord::getGiftQuantity)
+                .in(SupplyRecord::getOrderId, orderIds).eq(SupplyRecord::getKind, kind.name())
+                .eq(SupplyRecord::getStatus, APPROVED).gt(SupplyRecord::getGiftQuantity, ZERO)
+                .isNotNull(SupplyRecord::getPurchaseId).isNotNull(SupplyRecord::getPurchaseOrderId).isNotNull(SupplyRecord::getPartyId);
+        // 只读统计仍按来源单自身部门及创建人授权。
+        var deliveries = dao.selectList(scopes.query(query, kind.scope, SupplyRecord::getDepartmentId));
+        if (deliveries.isEmpty()) return;
+        // 历史停用供应商可以回查，已丢失访问范围的来源一律排除。
+        var parties = deliveries.stream().map(SupplyRecord::getPartyId).collect(Collectors.toSet());
+        var visible = suppliers.suppliers(false, false, parties).stream().map(option -> option.getValue()).collect(Collectors.toSet());
+        if (visible.isEmpty()) return;
+        // 按真实采购单类别过滤单头和供应商，采购行不能借其他单头的可见性进入统计。
+        var purchase = kind == AccessoryDelivery ? OrderKind.ACCESSORY_PURCHASE : OrderKind.FABRIC_PURCHASE;
+        var heads = Wrappers.lambdaQuery(TradeOrderEntity.class).select(TradeOrderEntity::getId, TradeOrderEntity::getPartyId)
+                .in(TradeOrderEntity::getId, deliveries.stream().map(SupplyRecord::getPurchaseOrderId).collect(Collectors.toSet()))
+                .in(TradeOrderEntity::getPartyId, visible).eq(TradeOrderEntity::getKind, purchase.name())
+                .in(TradeOrderEntity::getStatus, APPROVED, "FINANCED");
+        // 采购单头与明细共用记录范围，仅加载通过范围核验的单头所属行。
+        var owners = orders.selectList(scopes.query(heads, purchase.scope, TradeOrderEntity::getDepartmentId)).stream()
+                .collect(Collectors.toMap(TradeOrderEntity::getId, TradeOrderEntity::getPartyId));
+        if (owners.isEmpty()) return;
+        // 沿用采购行现有的配码分摊 JSON 解析，不能只按订单和物料名称归集。
+        var sources = lines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class).in(OrderLineEntity::getOrderId, owners.keySet())
+                        .in(OrderLineEntity::getId, deliveries.stream().map(SupplyRecord::getPurchaseId).collect(Collectors.toSet())))
+                .stream().collect(Collectors.toMap(OrderLineEntity::getId, Function.identity()));
+        // 无效关联不向目标提供数量，其他批次仍按可见范围累计。
+        for (var delivery : deliveries) {
+            if (delivery.partyId.equals(owners.get(delivery.purchaseOrderId))) {
+                // 逐批进行配码与用量单位复核，保留十位小数。
+                addDeliveryGift(targets.get(demandKey(delivery)), delivery, sources.get(delivery.purchaseId));
+            }
+        }
+    }
+
+    /** 核对送货采购归属、物料、单位及配码份额 -> 只累加仍可追溯到本计划行的赠量。 */
+    static void addDeliveryGift(MaterialPlanLineVO target, SupplyRecord delivery, OrderLineEntity purchase) {
+        // 配码未命中、无采购权限、料号或单位不一致时，不能把其他配码的赠量记入本行。
+        if (target == null || purchase == null || !Objects.equals(delivery.purchaseOrderId, purchase.getOrderId())
+                || !Objects.equals(delivery.materialId, target.getItemId()) || !Objects.equals(delivery.unit, target.getUnitName())
+                || !Objects.equals(delivery.unit, purchase.getUnitName()) || !purchaseDemandMatches(purchase, target)) return;
+        // 只修改本次查询结果，不改写冻结 BOM 或任何原单。
+        target.setDeliveryGiftQty(target.getDeliveryGiftQty().add(delivery.giftQuantity));
+    }
+
     /** 通过原采购行取得订单用料 -> 复核实际配码及分摊值，不允许跨订单引用。 */
     private List<Option> deliveryDemand(SupplyKind kind, OrderLineEntity purchase, String keyword) {
         // 旧采购没有明确生产单和用料时，不按物料名称推定关联。
@@ -616,45 +704,101 @@ public class SupplyService {
                 "warehouseId", "materialId", "purchaseId", "quantity", "batch"));
     }
 
-    /** 从已审核送货单开始 -> 过滤真实来源和可操作仓库 -> 返回授权批次及实收量。 */
+    /** 按签收权限筛选 -> 只返回尚未签收的可操作批次。 */
     public List<Option> deliveryLots(SupplyKind kind, Long id) {
-        // 草稿、已撤销或已经签收的来源不再提供候选。
-        requireDeliverySign(kind, "sign");
+        // 送货已部分签收时可以继续签收其他入库单。
+        return deliveryLots(kind, id, false);
+    }
+
+    /** 按撤签权限筛选 -> 只返回仍有有效签收的可操作批次。 */
+    public List<Option> signedDeliveryLots(SupplyKind kind, Long id) {
+        // 草稿关联和其他仓库的入库单不出现在候选中。
+        return deliveryLots(kind, id, true);
+    }
+
+    /** 读取已审核送货 -> 按签收关系划分候选 -> 过滤真实来源和可操作仓库 -> 返回授权批次及实收量。 */
+    private List<Option> deliveryLots(SupplyKind kind, Long id, boolean signed) {
+        // 新签收和撤签的动作权限不可互相替代。
+        requireDeliverySign(kind, signed ? "unsign" : "sign");
+        // 先限定送货记录范围，再读取所属签收关系。
         var row = read(kind, id, false);
-        check(APPROVED.equals(row.status) && row.signedLotId == null, "请选择已审核且尚未签收的送货单");
+        check(APPROVED.equals(row.status), "请选择已审核的送货单");
+        // 真实入库主键区分同一批号下的多次入库。
+        var registered = signatures(row.id).stream().map(DeliverySignatureEntity::getId).toList();
+        if (signed && registered.isEmpty()) return List.of();
         // 仅加载同采购行、同批次的已过账入库。
         var query = Wrappers.lambdaQuery(SupplyRecord.class).eq(SupplyRecord::getKind, Inbound.name())
                 .eq(SupplyRecord::getStatus, POSTED).eq(SupplyRecord::getPurchaseId, row.purchaseId)
-                .eq(SupplyRecord::getBatch, row.batch).orderByDesc(SupplyRecord::getCreateTime);
+                .eq(SupplyRecord::getBatch, row.batch).in(signed, SupplyRecord::getId, registered)
+                .notIn(!signed && !registered.isEmpty(), SupplyRecord::getId, registered)
+                .orderByDesc(SupplyRecord::getCreateTime, SupplyRecord::getId);
+        // 只展示有权追溯到当前送货的实物，跨部门不可推断。
         return dao.selectList(scopes.query(query, Inbound.scope, SupplyRecord::getDepartmentId)).stream()
                 .filter(lot -> deliveryLotAccess(row, lot))
                 .map(lot -> new Option(txt(lot.id), lot.number + " · " + lot.batch + " · " + plain(lot.quantity),
                         lot.batch, plain(lot.quantity))).toList();
     }
 
-    /** 锁定未签收送货单 -> 复核实际入库来源和仓库 -> 生成调拨或代工领料草稿。 */
+    /** 按已核权送货主键加载有效签收 -> 稳定排序供撤签后重建主表引用。写入前已锁定送货。 */
+    private List<DeliverySignatureEntity> signatures(Long deliveryId) {
+        // 不按仓库裁剪内部占用，防止旧批次被跨部门重复签收。
+        return signatureDetails.selectList(Wrappers.lambdaQuery(DeliverySignatureEntity.class)
+                .eq(DeliverySignatureEntity::getDeliveryId, deliveryId).orderByDesc(DeliverySignatureEntity::getId));
+    }
+
+    /** 锁定送货和入库批次 -> 复核来源和仓库 -> 单批生成下游草稿 -> 登记占用并写事件。 */
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public String signDelivery(SupplyKind kind, DeliveryBatchDTO.Signature input) {
         // 不信任预览结果，签收与入库冲销通过锁定同一批次串行。
         requireDeliverySign(kind, "sign");
         var row = deliveryTarget(kind, new DeliveryBatchDTO.Target(input.id(), input.version()), "sign", APPROVED);
-        check(row.signedLotId == null, "送货已经签收");
+        // 实际入库是签收的最小单位，一张入库单只能使用一次。
         var lot = read(Inbound, input.inboundId(), true);
         require(deliveryLotAccess(row, lot));
+        // 范围外已签收的入库也要计入总额，但不回显其他部门数量。
+        DeliveryClaims.checkSignature(row, lot, signatures(row.id));
+        // 主表保留一组当前有效引用，不得把上一批的调拨或领料带到新批次。
+        row.signedTransferId = null;
+        row.signedIssueId = null;
         // 下游写入、签收状态和事件共用事务，任何环节失败回滚。
         deliveryAutomation.dispatch(kind, row, lot, input);
+        // 在目标事务成功后按实物入库主键登记。唯一约束兼作防重兜底。
+        var link = new DeliverySignatureEntity();
+        link.setId(lot.id);
+        link.setDeliveryId(row.id);
+        link.setQuantity(lot.quantity);
+        link.setTransferId(row.signedTransferId);
+        link.setIssueId(row.signedIssueId);
+        check(signatureDetails.insert(link) == 1, "入库批次签收登记失败");
+        // 保持原送货单返回契约，版本或锁期失败一并回滚。
         return recordDeliveryAction(kind, row, input.processId() == null ? "sign" : "dispatch");
     }
 
     /** 锁定已签收送货单 -> 按原入库批次、目标权限撤回草稿 -> 清除签收占用。 */
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
-    public String cancelDeliverySignature(SupplyKind kind, DeliveryBatchDTO.Target input) {
+    public String cancelDeliverySignature(SupplyKind kind, DeliveryBatchDTO.Cancellation input) {
         // 撤签必须使用原始批次和已持久化的目标，客户端不能更换下游单据。
         requireDeliverySign(kind, "unsign");
-        var row = deliveryTarget(kind, input, "unsign", APPROVED);
-        check(row.signedLotId != null, "该送货单尚未签收");
-        require(deliveryLotAccess(row, read(Inbound, row.signedLotId, true)));
+        // 锁定同一送货主键并复核版本，避免并发撤签或追加。
+        var row = deliveryTarget(kind, new DeliveryBatchDTO.Target(input.id(), input.version()), "unsign", APPROVED);
+        // 仅有一批时兼容旧版按送货撤签，多批必须明确指定入库单。
+        var active = signatures(row.id);
+        var link = DeliveryClaims.cancellation(active, input.inboundId());
+        // 复核该批入库范围、数量、原始链路，不能绕开仓库授权撤签。
+        var lot = read(Inbound, link.getId(), true);
+        require(deliveryLotAccess(row, lot));
+        check(link.getQuantity().compareTo(lot.quantity) == 0, "签收时的入库数量已变化，请核对库存");
+        // 仅把用户选择的这批历史目标交给原撤销逻辑。
+        DeliveryClaims.restoreSignature(row, link);
         deliveryAutomation.withdraw(kind, row);
+        // 目标撤销、释放签收及送货版本更新必须同时成功。
+        check(signatureDetails.delete(Wrappers.lambdaQuery(DeliverySignatureEntity.class)
+                .eq(DeliverySignatureEntity::getId, link.getId())
+                .eq(DeliverySignatureEntity::getDeliveryId, row.id)) == 1, "签收关联已变化，请刷新");
+        // 剩余签收继续阻断原单撤审。最后一批撤销后由 withdraw 清空主表引用。
+        active.stream().filter(other -> !other.getId().equals(link.getId())).findFirst()
+                .ifPresent(other -> DeliveryClaims.restoreSignature(row, other));
+        // 继续通过原送货单版本和事件完成本次撤销。
         return recordDeliveryAction(kind, row, "unsign");
     }
 
@@ -1420,13 +1564,20 @@ public class SupplyService {
                 ProductItemEntity::getDepartmentId)).stream().map(ProductItemEntity::getId).collect(Collectors.toSet());
     }
 
+    /** 同步核对排产来源 -> 核对生产订单主表和配码 -> 验证款号描述权。 */
+    private boolean canReadScheduleOrders() {
+        // 生产行标签同时包括订单、款号和件数，缺少任何一项均无法展示。
+        var type = OrderKind.PRODUCTION_ORDER;
+        return view(Schedule, "productionId") && allowed("order:productionorder:query")
+                && see(type.resource, "orderNo", "lines", "status")
+                && see(type.resource + "Line", "itemId", "quantity", "itemName")
+                && allowed("product:item:query") && see("productItem", "code", "name");
+    }
+
     /** 先按已通过范围校验的排产查明细，再对生产单、款号分别求交。 */
     private Map<Long, String> scheduleOrders(List<SupplyRecord> rows) {
         var type = OrderKind.PRODUCTION_ORDER;
-        if (!view(Schedule, "productionId") || !allowed("order:productionorder:query")
-                || !see(type.resource, "orderNo", "lines", "status")
-                || !see(type.resource + "Line", "itemId", "quantity", "itemName")
-                || !allowed("product:item:query") || !see("productItem", "code", "name")) return Map.of();
+        if (!canReadScheduleOrders()) return Map.of();
         var ids = rows.stream().map(SupplyRecord::getProductionId).filter(Objects::nonNull).distinct().toList();
         if (ids.isEmpty()) return Map.of();
         // 只加载生成来源文案的字段，不读取单价、金额等无关列。
@@ -1504,6 +1655,31 @@ public class SupplyService {
         check(page.getTotal() <= 2000 && page.getRecords().size() == page.getTotal(),
                 "检验统计最多 2000 单，请缩小筛选范围");
         return inspectionDetails.statistics(kind, page.getRecords());
+    }
+
+    /** 限定指定产线与日期 -> 应用排产范围 -> 批量求交生产订单及款号，未获授权的来源不计入明细。 */
+    List<ScheduleCapacityVO.Plan> visiblePlans(ScheduleDTO.Calendar input) {
+        // 宏观报表需要查看订单明细，无权时不返回看似无排产的空报表。
+        require(canReadScheduleOrders());
+        // 只取组成授权明细需要的列，日期和工厂均与已经核验的日历一致。
+        var query = Wrappers.lambdaQuery(SupplyRecord.class)
+                .select(SupplyRecord::getId, SupplyRecord::getNumber, SupplyRecord::getBizDate,
+                        SupplyRecord::getStatus, SupplyRecord::getProductionId, SupplyRecord::getQuantity)
+                .eq(SupplyRecord::getKind, Schedule.name()).eq(SupplyRecord::getFactoryId, input.factoryId())
+                .eq(SupplyRecord::getLineId, input.lineId()).in(SupplyRecord::getStatus, DRAFT, APPROVED)
+                .between(SupplyRecord::getBizDate, input.startDate(), input.endDate())
+                .orderByDesc(SupplyRecord::getCreateTime, SupplyRecord::getId);
+        // 与排产查询使用相同的仓库、部门、本人及关联人可读范围。
+        limitWarehouses(query);
+        var visible = scopes.read(query, Schedule.scope, SupplyRecord::getDepartmentId, SupplyRecord::getCreateBy);
+        // 与排产导出保持相同上限，禁止返回截断的汇总数。
+        var page = dao.selectPage(new Page<>(1, 2000), visible);
+        check(page.getTotal() <= 2000 && page.getTotal() == page.getRecords().size(), "排产明细超过 2000 条，请缩短查询期间");
+        // 以来源可见标签为准，保留同一订单同一天的不同排产。
+        var labels = scheduleOrders(page.getRecords());
+        return page.getRecords().stream().filter(row -> row.productionId != null && labels.containsKey(row.productionId))
+                .map(row -> new ScheduleCapacityVO.Plan(row.id, row.number, row.bizDate, row.status,
+                        labels.get(row.productionId), row.quantity)).toList();
     }
 
     /** 按当前筛选及原始可读范围导出排产 -> 复用同一列表投影和制单授权。 */
@@ -2255,6 +2431,8 @@ public class SupplyService {
     /** 按送货直接前检取已审检验 -> 复核逐单范围 -> 汇总可见数量和匹数，冲销随即退出统计。 */
     private void bindDeliveryChecks(SupplyKind kind, List<SupplyRecord> rows, List<Map<String, Object>> output) {
         if (!kind.delivery() || rows.isEmpty()) return;
+        // 签收状态走送货自身的只读授权，不能依赖检验单的查询权。
+        if (view(kind, "signed")) bindDeliverySignatures(kind, rows, output);
         // 送货前检与收货检验可能指向同一件实物，不能把两阶段的量相加。
         var quality = kind == FabricDelivery ? FabricQuality : AccessoryQuality;
         if (!allowed(quality.permission + "query") || !see(quality.resource, "sourceType", "sourceId", "status")) return;
@@ -2284,6 +2462,27 @@ public class SupplyService {
         }
     }
 
+    /** 单页一次读取签收量 -> 仅回传状态。详情、导出和表头筛选沿用同一投影。 */
+    private void bindDeliverySignatures(SupplyKind kind, List<SupplyRecord> rows, List<Map<String, Object>> output) {
+        // 未签收时避免查询明细。只读取当前页送货范围，不投影入库数量或目标主键。
+        var ids = rows.stream().filter(row -> row.signedLotId != null).map(SupplyRecord::getId).toList();
+        if (ids.isEmpty()) return;
+        // 一张送货可能经多张收货、检验单入库，以入库实物累计数判断是否已签足。
+        var amounts = signatureDetails.selectList(Wrappers.lambdaQuery(DeliverySignatureEntity.class)
+                        .select(DeliverySignatureEntity::getDeliveryId, DeliverySignatureEntity::getQuantity)
+                        .in(DeliverySignatureEntity::getDeliveryId, ids)).stream()
+                .collect(Collectors.toMap(DeliverySignatureEntity::getDeliveryId, DeliverySignatureEntity::getQuantity, BigDecimal::add));
+        // 数组位置与当前页送货一一对应。
+        for (int index = 0; index < rows.size(); index++) {
+            // 签收未达原送货量时保留继续签收以及分批撤签入口。
+            var row = rows.get(index);
+            if (row.signedLotId != null && amounts.getOrDefault(row.id, ZERO).compareTo(row.quantity) < 0) {
+                // 只显示进度，不泄露可操作仓库之外的批次明细。
+                text(output.get(index), kind, "signed", "部分签收");
+            }
+        }
+    }
+
     /** 单号与目标抵扣单字段双重授权，库存服务还须按单据范围裁剪。 */
     private void bindAllots(SupplyKind kind, List<SupplyRecord> rows, List<Map<String, Object>> records) {
         if (kind != Hold || !view(Hold, "allotNumber")) return;
@@ -2298,6 +2497,11 @@ public class SupplyService {
 
     /** 检查提交字段权限 -> 每批仅读一次公司开关 -> 已提交草稿停用开关后仍保留撤回入口。 */
     private void bindSubmissions(SupplyKind kind, List<SupplyRecord> rows, List<Map<String, Object>> output) {
+        // 工价用版本事件表示提交，不能读写面辅料检验专用的提交列。
+        if (kind == Rate) {
+            bindRateSubmissions(rows, output);
+            return;
+        }
         if (!kind.inspection() || rows.isEmpty() || !view(kind, "submitted")) return;
         // 未启用且从未提交的历史记录不补造流程。已提交记录不依赖当前配置。
         boolean enabled = rows.stream().anyMatch(row -> DRAFT.equals(row.status) && !Boolean.TRUE.equals(row.submitted))
@@ -2305,6 +2509,29 @@ public class SupplyService {
         for (int i = 0; i < rows.size(); i++) {
             var row = rows.get(i);
             if (Boolean.TRUE.equals(row.submitted)) output.get(i).put("submitted", "已提交");
+            else if (enabled && DRAFT.equals(row.status)) output.get(i).put("submitted", "未提交");
+        }
+    }
+
+    /**
+     * 工价审批的列表、详情和表头筛选共用同一投影。
+     * 过滤已结束的审批 -> 按当前版本批量读取提交事件 -> 对未开启流程的普通草稿省略提交状态。
+     * @param rows 已按工价权限过滤的原记录
+     * @param output 与原记录顺序一致的授权投影，查询失败中止整页
+     */
+    private void bindRateSubmissions(List<SupplyRecord> rows, List<Map<String, Object>> output) {
+        // 提交标志为只读流程字段，不能借此看到已撤权的单据状态。
+        if (rows.isEmpty() || !see(Rate.resource, "status", "submitted")) return;
+        // 只需对草稿查找当前提交版本。已审核单据保留动作历史。
+        var drafts = rows.stream().filter(row -> DRAFT.equals(row.status)).toList();
+        if (drafts.isEmpty()) return;
+        // 关闭开关后旧提交仍可撤回、驳回或独立审核。
+        var submitted = Set.copyOf(dao.submittedRates(drafts));
+        boolean enabled = submitted.size() < drafts.size() && automation.get(RatePolicies.SUBMIT);
+        // 以原始行位置写回，不能用过滤后的草稿位置覆盖其他行。
+        for (int i = 0; i < rows.size(); i++) {
+            var row = rows.get(i);
+            if (submitted.contains(row.id)) output.get(i).put("submitted", "已提交");
             else if (enabled && DRAFT.equals(row.status)) output.get(i).put("submitted", "未提交");
         }
     }
@@ -2705,7 +2932,7 @@ public class SupplyService {
                 && view(Rate,"factoryId") && allowed(Rate.permission+"query")) {
             references("factoryId",null,r.factoryId,null).stream().findFirst().ifPresent(v->text(out,k,"party",v.label()));
         }
-        if (k == Inbound && view(k, "financeChecked")) out.put("financeChecked", Boolean.TRUE.equals(r.financeChecked));
+        if ((k == Inbound || k == Rate) && view(k, "financeChecked")) out.put("financeChecked", Boolean.TRUE.equals(r.financeChecked));
         // 条码来源失权时连同表头筛选、明细和导出一起裁剪。
         if ((k == Receipt || k == Inbound || k == Reject || k == Return) && r.materialBarcode != null
                 && view(k, "materialBarcode") && barcodeVisible(r)) {
@@ -2723,13 +2950,13 @@ public class SupplyService {
         }
         if (detail && view(k,"status")) {
             // 提交状态不可见时，历史也不能暴露提交或撤回记录。
-            boolean submissionVisible = !k.inspection() || view(k, "submitted");
+            boolean submissionVisible = !(k.inspection() || k == Rate) || view(k, "submitted");
             out.put("history", dao.history(r.id, false).stream()
                     .filter(event -> k != FabricQuality || view(k, "countNumber") || !"shortageCount".equals(event.get("action")))
-                    .filter(event -> k != Inbound || view(k, "financeChecked")
+                    .filter(event -> k != Inbound && k != Rate || view(k, "financeChecked")
                             || !Set.of("financeApprove", "financeReverse").contains(event.get("action")))
                     .filter(event -> k != Inbound || view(k, "inboundMode") || !"forceApprove".equals(event.get("action")))
-                    .filter(event -> submissionVisible || !Set.of("submit", "unsubmit").contains(event.get("action")))
+                    .filter(event -> submissionVisible || !Set.of("submit", "unsubmit", "reject").contains(event.get("action")))
                     .map(x -> reservationHistory(x, k == Hold && r.reservationId != null && out.containsKey("reservationId")
                             && view(k, "allotDelta") && view(k, "quantity") ? r.quantity : null)).toList());
             if (k==Inbound && view(k,"balance") && view(k,"quantity")) out.put("movements",dao.history(r.id,true));
@@ -3034,7 +3261,7 @@ public class SupplyService {
     public void verifyExtensionUpdate(SupplyKind kind, Long id) {
         // 动态字段不能绕过原单的修改及转单授权。
         require(kind.verifyExtensions()
-                && allowed(kind.permission + "update") && allowed(kind.permission + "transfer")
+                && allowed(kind.permission + "update") && (!kind.requiresTransfer() || allowed(kind.permission + "transfer"))
                 && view(kind, "status"));
         // 原主单和来源必须按写范围复查，禁止使用本人关联只读范围。
         var row = read(kind, id, true);
@@ -3043,6 +3270,8 @@ public class SupplyService {
         if (kind == Schedule) check(!Boolean.TRUE.equals(row.scheduleLocked), "排产已锁定，请先解锁");
         if (kind.inspection()) check(!Boolean.TRUE.equals(row.submitted), "已提交的检验单请先撤回");
         check(DRAFT.equals(row.status), "只有草稿可以编辑");
+        // 工作簿更新同样会递增版本，不得借该入口使待审事件失效。
+        if (kind == Rate) verifyRateApproval(row, "update");
         // 工作簿和表单编辑必须核对同一张自动退单背后的检验与原始入库。
         if (row.autoReturnOf != null) verifyReturnInspection(kind, row, false);
         if (kind == Receipt || kind == Inbound) requireDeliveryHistory(kind, row, false);
@@ -3139,7 +3368,13 @@ public class SupplyService {
                     || "quantity".equals(key) && plain(r.quantity).equals(command.values().get(key))),
                     "自动退货的日期、来源和数量不能修改");
         }
-        // 仅检验单支持独立提交和撤回，已提交单据在关闭开关后仍需先撤回再编辑。
+        // 锁定工价草稿后再复核提交人、状态和开关，独立于检验单的提交配置。
+        boolean rateAction = k == Rate && Set.of("submit", "unsubmit", "reject").contains(action);
+        // 财审与业务审核分开办理，只有已审工价才进入财务复核。
+        boolean rateFinance = k == Rate && ("financeApprove".equals(action) || "financeReverse".equals(action));
+        if (k == Rate && !add && !rateFinance && (rateAction || DRAFT.equals(r.status))) verifyRateApproval(r, action);
+        if (k == Rate && "reverse".equals(action)) check(!Boolean.TRUE.equals(r.financeChecked), "请先撤销工价财审");
+        // 已提交检验单在关闭开关后仍需先撤回再编辑。
         boolean submission = k.inspection() && ("submit".equals(action) || "unsubmit".equals(action));
         if (k.inspection() && !add) {
             boolean required = (submission || "approve".equals(action)) && automation.get(InspectionPolicies.SUBMIT);
@@ -3268,8 +3503,14 @@ public class SupplyService {
                 inboundTransition(r, action);
             } else if (k == FabricQuality && "shortageCount".equals(action)) {
                 // 仅创建盘点草稿，审核和过账仍由库存业务办理。
-                createShortageCount(r);
-            } else r.status=next(k,old,action);
+                createShortageCount(r, false);
+            } else if (rateFinance) {
+                // 财审不改业务状态或价格，保留当前已审核单与下游引用。
+                rateFinanceTransition(r, action);
+            } else if (!rateAction) {
+                // 工价提交、撤回和驳回保持草稿，仅追加版本事件。审核仍走公共状态机。
+                r.status=next(k,old,action);
+            }
         }
         if (release) {
             if (k == FabricQuality && r.inspectionCountId != null) {
@@ -3311,6 +3552,10 @@ public class SupplyService {
             }
             if (r.lotId!=null) dao.lock(r.lotId);
             if (k==Refund && POSTED.equals(old)) check(available(dao.selectById(r.lotId)).compareTo(r.quantity)>=0,"冲销退料将导致库存不足");
+        } else if (rateAction && !"submit".equals(action) || rateFinance && "financeReverse".equals(action)) {
+            // 撤销类动作不承接新业务，允许原档案停用，但须继续具备来源查询和字段权限。
+            require(allowed("partner:factory:query") && see("partnerFactory", "code", "name")
+                    && allowed("process:outsource:query") && see("processOutsource", "name"));
         } else if (k == Inbound && "financeReverse".equals(action)) {
             // 撤财审不受例外开关停用影响，仍复核来源与仓库。
             origin(r.sourceId, inboundSources(r), true);
@@ -3359,6 +3604,10 @@ public class SupplyService {
                         ? inspectionScore(r) : null;
             }
         }
+        // 仅对入库来源的面料全检尝试转盘点，手工转单和其他来源不触发联动审核。
+        boolean countCreated = k == FabricQuality && "approve".equals(action) && InspectionSource.INBOUND.equalsValue(r.sourceType)
+                && InspectionType.FULL.equalsValue(r.inspectionType) && automation.get(InspectionPolicies.SHORTAGE_COUNT)
+                && createShortageCount(r, true);
         RequestUtil.verifyCurrentSession();
         // 转单、批量新增与手工改期都须复核最终送货日期。
         if (k.delivery() && (add || update)) stockPeriods.requireDeliveryOpen(r.bizDate);
@@ -3368,7 +3617,7 @@ public class SupplyService {
                     .eq(SupplyRecord::getKind,r.kind).eq(SupplyRecord::getStatus,old);
             if (toggle) condition.eq(SupplyRecord::getScheduleLocked, !r.scheduleLocked);
             // 同状态的财审切换还需校验原财审标记及实体版本。
-            if (k == Inbound && ("financeApprove".equals(action) || "financeReverse".equals(action))) {
+            if (rateFinance || k == Inbound && ("financeApprove".equals(action) || "financeReverse".equals(action))) {
                 condition.eq(SupplyRecord::getFinanceChecked, !r.financeChecked);
             }
             // 更新时再次限定原记录的仓库，未关联仓库的单据继续按本人或部门授权处理。
@@ -3404,6 +3653,10 @@ public class SupplyService {
         String event = generated ? (k == Hold || k == Transit ? "planAutoAdd" : "deliveryAutoAdd") : action;
         if (k == Hold && r.reservationId != null && add) event = generated ? "transitAllot" : "reserveAllot";
         check(dao.event(IdWorker.getId(),r,event,delta,RequestUtil.getRequestUserId(),DateUtil.now())==1,"记账失败");
+        // 盘点和供货单关联已经落库。后续的审批、库存记账、退货任一失败均由原事务回滚。
+        if (countCreated && automation.get(InspectionPolicies.SHORTAGE_APPROVE)) {
+            advanceShortageCount(inspectionStock.getObject(), r.inspectionCountId);
+        }
         // 由已生效的检验单触发下游，任何异常交外层事务回滚。
         if (k.inspection() && "approve".equals(action)) inspectionReturn(k, r, false);
         // 新增和草稿编辑沿用同一事务、版本与仓库范围，流程操作不得夹带动态字段。
@@ -3419,6 +3672,58 @@ public class SupplyService {
         if (k == Hold && r.reservationId != null && add) reservationAllot.create(r, generated);
         if (k == Inbound && "post".equals(action) && automation.get(ReservationPolicies.CREATE)) reserveInbound(r);
         return txt(r.id);
+    }
+
+    /**
+     * 锁后检查工价提交状态，避免自审及工作簿绕过。
+     * 核实草稿 -> 读取相同版本的提交事件 -> 已提交时限制审核人和可执行动作，否则按公司策略检查送审要求。
+     * @param row 已经按操作范围加锁并核实版本的工价
+     * @param action 当前动作，只有状态流转能产生提交或解除提交的版本
+     * @throws BusinessException 无权查看审批依据、本人审核或状态不匹配时拒绝
+     */
+    private void verifyRateApproval(SupplyRecord row, String action) {
+        // 草稿之外的审核、冲销、作废由通用状态机处理，不能给已审单重复送审。
+        check(DRAFT.equals(row.status), "只有工价草稿可办理提交、撤回或驳回");
+        // 版本与提交事件一一对应。普通编辑和作废不读取开关，也不能解锁已提交的原单。
+        boolean submitted = !dao.submittedRates(List.of(row)).isEmpty();
+        if ("update".equals(action) || "void".equals(action)) {
+            check(!submitted, "工价已提交，请先撤回或由审核人驳回");
+            return;
+        }
+        // 关闭开关前送审的工价仍须由他人复核，开关不能绕过已开始的流程。
+        boolean required = submitted || automation.get(RatePolicies.SUBMIT);
+        if (!required && "approve".equals(action)) return;
+        // 流程动作不接受改价，送审和审核必须能看到实际工价及对应工序、加工厂。
+        require(see(Rate.resource, "submitted", "price", "factoryId", "processId", "bizDate"));
+        if ("submit".equals(action)) {
+            check(required && !submitted, "公司未启用工价提交或工价已提交");
+            return;
+        }
+        // 撤回、驳回与开启流程后的审核均须命中当前版本的提交记录。
+        check(submitted, "请先提交工价");
+        if ("approve".equals(action) || "reject".equals(action)) {
+            // 提交版本的更新人由 MybatisPlusFillHandler 写入，提交期间所有编辑入口均被锁定。
+            check(row.getUpdateBy() != null && !Objects.equals(row.getUpdateBy(), RequestUtil.getRequestUserId()),
+                    "工价提交人不能审核或驳回本人提交的工价");
+        }
+    }
+
+    /**
+     * 复核工价财审与撤销权限，保留工价及关联金额。
+     * 核实财审依据 -> 检查业务状态及原财审标记 -> 撤销时防止已有外发占用 -> 切换财审标记。
+     * @param row 已锁定工价草稿或历史工价
+     * @param action 财审或撤销财审
+     * @throws BusinessException 审批依据缺失、状态错误或关联外发仍有效时中止
+     */
+    private void rateFinanceTransition(SupplyRecord row, String action) {
+        // 只允许复核有权查看的工价、工厂和工序，不要求采购单或入库权限。
+        require(see(Rate.resource, "financeChecked", "price", "factoryId", "processId", "bizDate"));
+        // 已审核才允许财审，重复执行及逆序操作均无效。
+        boolean approve = "financeApprove".equals(action);
+        check(APPROVED.equals(row.status) && Boolean.TRUE.equals(row.financeChecked) != approve, "工价财审状态已变化，请核对原单");
+        // 原单与外发建单共用工价行锁，任何部门的有效下游均阻断撤财审。
+        if (!approve) check(!dao.usedRecord(row.id), "请先撤销关联的外发加工单");
+        row.financeChecked = approve;
     }
 
     /** 读取锁内已提交标记 -> 校验草稿状态与公司开关 -> 审核前拦截未提交单据。 */
@@ -3850,15 +4155,31 @@ public class SupplyService {
                 "仅已审且未转盘点的入库全检可办理短码盘点");
     }
 
-    /** 通过整卷复检确认短码 -> 核对库存流水和实存 -> 生成待独立审核的盘点单并绑定原复检。 */
-    private void createShortageCount(SupplyRecord row) {
+    /**
+     * 通过整卷复检确认短码 -> 核对库存流水和实存 -> 生成盘点草稿并绑定原复检。
+     * @param row 已锁定的面料复检
+     * @param automatic 审核联动时排除不涉及短码的复检，并额外检查自动转单权
+     * @return 本次是否实际生成草稿
+     */
+    private boolean createShortageCount(SupplyRecord row, boolean automatic) {
+        // 自动化只能使用可见的来源和实测数，普通足量复检无需盘点操作授权。
+        require(see(FabricQuality.resource, "sourceId", "sourceType", "inspectionType", "quantity")
+                && allowed(Inbound.permission + "query") && see(Inbound.resource, "quantity"));
+        requireCountSource(row);
+        // 只用当前复检原始来源确定账面量，不能将本次不合格量推断为短码。
+        var inbound = origin(row.sourceId, List.of(Inbound.name()), true);
+        if (automatic && row.quantity.compareTo(inbound.quantity) >= 0) return false;
+        if (automatic) {
+            // 单独授权自动执行、手工转盘点和转单，开放平台还需有该检验的转盘点路由。
+            require(allowed(FabricQuality.permission + "autoShortageCount") && allowed(FabricQuality.permission + "shortageCount")
+                    && allowed(FabricQuality.permission + "transfer"));
+            RequestUtil.requireOpenRoute("POST /openapi/supply/FabricQuality/transitions/shortageCount");
+        }
         require(see(FabricQuality.resource, "countNumber", "sourceId", "sourceType", "inspectionType", "quantity",
                 "bizDate", "rolls", "rollNo", "rollQuantity", "warehouseId")
                 && allowed(Inbound.permission + "query") && see(Inbound.resource, "materialBarcode", "quantity",
                 "warehouseId", "balance", "available", "materialId"));
         // 仅允许按真实来源整卷盘点，抽样量和不合格量都不能作为实际库存。
-        requireCountSource(row);
-        var inbound = origin(row.sourceId, List.of(Inbound.name()), true);
         var detail = inspectionDetails.find(row.id);
         check(detail != null && detail.getRolls().size() == 1 && !blank(inbound.materialBarcode)
                 && inbound.materialBarcode.equals(detail.getRolls().getFirst().getRollNo())
@@ -3884,6 +4205,79 @@ public class SupplyService {
         input.setLines(List.of(line));
         // 保存与复检版本、操作历史同一事务。后续校验失败则盘点草稿一并回滚。
         row.inspectionCountId = Long.valueOf(stock.save(StockKind.count, input, true));
+        return true;
+    }
+
+    /** 按库存盘点配置先提交 -> 使用本次新草稿的连续版本审核 -> 仅独立开启过账时调整实存。 */
+    private void advanceShortageCount(StockService stock, Long countId) {
+        // 只有当前事务刚创建的第零版盘点单进入自动操作，版本变化会触发原服务的冲突保护。
+        int version = 0;
+        if (automation.get(StockCountPolicies.SUBMIT)) {
+            // 公司强制提交时必须取得提交权限，禁止跳步审核。
+            RequestUtil.requireOpenRoute("POST /openapi/stock/count/transitions/submit");
+            stock.transition(StockKind.count, "submit", new StockUpdateDTO.Transition(countId, version++));
+        }
+        // 原盘点服务逐步重验仓库、审批范围、盘中变动、锁期及本人操作权。
+        RequestUtil.requireOpenRoute("POST /openapi/stock/count/transitions/approve");
+        stock.transition(StockKind.count, "approve", new StockUpdateDTO.Transition(countId, version++));
+        if (automation.get(InspectionPolicies.SHORTAGE_POST)) {
+            // 审核和过账分别授权，未启用时停留在已审状态。
+            RequestUtil.requireOpenRoute("POST /openapi/stock/count/transitions/post");
+            stock.transition(StockKind.count, "post", new StockUpdateDTO.Transition(countId, version));
+        }
+    }
+
+    /**
+     * 核对批内重复和来源模式 -> 按来源主键顺序重查整框候选并复用入库写流程 -> 按扫码顺序返回。
+     * @param kind 仅接受采购入库
+     * @param input 每框一张检验单及独立库位和动态值
+     * @return 按原扫码顺序排列的采购入库主键。任一框失效或失权整批回滚。
+     */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public List<String> frameReceipts(SupplyKind kind, DeliveryBatchDTO.Frames input) {
+        // 入口受普通采购入库查询、新增与转单权限共同控制。
+        require(kind == Inbound && allowed(Inbound.permission + "query") && allowed(Inbound.permission + "add")
+                && allowed(Inbound.permission + "transfer") && see(Inbound.resource, "materialBarcode", "sourceId",
+                "inboundMode", "quantity", "binId"));
+        // 先查整批格式，按来源稳定排序以避免两组逆序扫码互锁。
+        var order = frameOrder(input.rows());
+        // 返回值与前端扫码顺序一一对应，不能用数据库锁定顺序替代。
+        var result = new String[input.rows().size()];
+        for (int index : order) {
+            // 不信任前端缓存的框号、数量和来源关联，重查精确框码可见范围。
+            var command = input.rows().get(index);
+            var values = command.values();
+            var candidates = inboundOptions(Inbound, "sourceId", InboundMode.FRAME, values.get("materialBarcode"));
+            check(candidates.stream().anyMatch(item -> item.value().equals(values.get("sourceId"))),
+                    "第" + (index + 1) + "行框码与来源不符，或该框已不可入库");
+            // 锁内再次校验来源、整框合格量、库存占用、原仓库位、字段与动态值，只生成草稿。
+            result[index] = execute(Inbound, "add", command);
+        }
+        // 上层事务保证不会返回仅部分成功的结果。
+        return List.of(result);
+    }
+
+    /** 拒绝混入已有单据或非整框模式 -> 检查重复框号及检验单 -> 按来源主键返回原始行号。 */
+    static Collection<Integer> frameOrder(List<Command> rows) {
+        // 框码保留原有前导零及大小写，主键必须采用候选返回的十进制文本。
+        var codes = new HashSet<String>();
+        var positions = new TreeMap<Long, Integer>();
+        for (int index = 0; index < rows.size(); index++) {
+            // 禁止用修改、检验预览或普通入库参数绕过按框校验。
+            var command = rows.get(index);
+            var values = command.values();
+            check(command.id() == null && command.version() == null && command.expectedPlanId() == null && values != null
+                    && InboundMode.FRAME.equalsValue(values.get("inboundMode")), "本次只能新建辅料整框入库单");
+            // 精确扫描原框号，不允许空码通过普通入库继承来源。
+            var code = values.get("materialBarcode");
+            check(!blank(code) && code.length() <= 100 && codes.add(code.strip()), "请核对重复或无效的供应商框码");
+            // 统一 Long 锁顺序，并在首次写入前拒绝重复检验来源。
+            var source = values.get("sourceId");
+            check(source != null && source.matches("[1-9][0-9]{0,18}") && new BigInteger(source).bitLength() <= 63
+                    && positions.putIfAbsent(Long.valueOf(source), index) == null, "请核对重复或无效的整框检验单");
+        }
+        // 顺序只影响锁获取，不影响原扫描行号或响应次序。
+        return positions.values();
     }
 
     /** 读取有权整框收货 -> 锁定候选所属仓库与辅料类型 -> 仅列无占用的整框合格单。 */

@@ -24,7 +24,9 @@ import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.time.DayOfWeek;
 import java.time.temporal.ChronoUnit;
+import java.time.temporal.TemporalAdjusters;
 import java.util.*;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -84,6 +86,63 @@ public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCa
         check(days > 0 && days <= 93 && !input.endDate().isAfter(LAST), "产能查询请指定连续的 1 至 93 天");
         supply.checkScheduleLine(input.factoryId(), input.lineId(), false);
         return window(input.lineId(), input.startDate(), (int) days);
+    }
+
+    /** 校验原产能与排产字段 -> 验证产线和期间 -> 同一读快照分别读取全线产能和可见明细，再按周期合计。 */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<ScheduleCapacityVO.Macro> macroPlans(ScheduleDTO.Calendar input, String period) {
+        // 汇总与下钻都需要原产能、排产单号、生产行、数量和状态的查看权。
+        authorize();
+        for (var key : List.of("number", "productionId", "status", "quantity")) {
+            require(fields.canView(Schedule.resource, key));
+        }
+        // 最长覆盖完整闰年，日期首尾都计入。
+        var span = ChronoUnit.DAYS.between(input.startDate(), input.endDate()) + 1;
+        check(span > 0 && span <= 366 && !input.endDate().isAfter(LAST), "宏观计划请指定连续的 1 至 366 天");
+        // 查询日历之前先验证工厂与产线的对应关系。
+        supply.checkScheduleLine(input.factoryId(), input.lineId(), false);
+        // 整个区间批量查询，用于周、月首尾不足完整周期的情况。
+        var days = window(input.lineId(), input.startDate(), (int) span);
+        return summarize(days, supply.visiblePlans(input), period);
+    }
+
+    /** 按日索引已授权排产 -> 以周一或月初划分自然周期 -> 日期仅使用输入区间实际覆盖的部分。 */
+    static List<ScheduleCapacityVO.Macro> summarize(List<ScheduleCapacityVO> days, List<ScheduleCapacityVO.Plan> plans,
+                                                   String period) {
+        // 日期晚于日历调整时也不遗漏原有排产。
+        var details = plans.stream().collect(Collectors.groupingBy(ScheduleCapacityVO.Plan::bizDate));
+        // 沿用日历顺序，跨年周不按年份拆分。
+        var periods = days.stream().collect(Collectors.groupingBy(day -> switch (period) {
+            case "MONTH" -> day.bizDate().withDayOfMonth(1);
+            case "WEEK" -> day.bizDate().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY));
+            case "DAY" -> day.bizDate();
+            default -> throw new IllegalArgumentException("无效的排产统计周期");
+        }, LinkedHashMap::new, Collectors.toList()));
+        // 每个期间输出一组指标和同范围的可见原单。
+        return periods.values().stream().map(group -> {
+            // 工作日没有产能时保留未知；显式配置的零是停工。
+            var working = group.stream().filter(ScheduleCapacityVO::working).toList();
+            int missing = (int) working.stream().filter(day -> day.capacity() == null).count();
+            // 保留历史休息日上的占用，但这些日期不贡献可排数量。
+            var occupied = group.stream().map(ScheduleCapacityVO::occupied).reduce(BigDecimal.ZERO, BigDecimal::add);
+            var capacity = missing > 0 ? null : working.stream().map(ScheduleCapacityVO::capacity)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            // 余量按日下限合计，避免一个休息日的既有占用扣减另一工作日的额度。
+            var available = missing > 0 ? null : working.stream().map(ScheduleCapacityVO::available)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            // 百分数保留两位，分母未知或为零时不显示负载率。
+            var rate = capacity == null || capacity.signum() == 0 ? null :
+                    occupied.movePointRight(2).divide(capacity, 2, RoundingMode.HALF_UP);
+            // 只从可见排产集计算分状态件数，禁止依据全线总数倒推不可见订单状态。
+            var rows = group.stream().flatMap(day -> details.getOrDefault(day.bizDate(), List.of()).stream()).toList();
+            var drafts = rows.stream().filter(row -> "DRAFT".equals(row.status())).map(ScheduleCapacityVO.Plan::quantity)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            var releases = rows.stream().filter(row -> "APPROVED".equals(row.status())).map(ScheduleCapacityVO.Plan::quantity)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            // 首尾日期取本组真实日历边界，避免跨月跨年时多展示日期。
+            return new ScheduleCapacityVO.Macro(group.getFirst().bizDate(), group.getLast().bizDate(),
+                    working.size(), missing, capacity, occupied, available, rate, drafts, releases, rows);
+        }).toList();
     }
 
     /** 读取日历 -> 批量汇总有效占用 -> 合并按日配置和历史排产上的容量。 */
