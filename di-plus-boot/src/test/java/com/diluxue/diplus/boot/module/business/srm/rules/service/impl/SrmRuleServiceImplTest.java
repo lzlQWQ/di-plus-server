@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.srm.rules.service.impl;
 
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.srm.rules.dao.SrmSettingsDao;
@@ -232,6 +233,13 @@ class SrmRuleServiceImplTest {
         assertFalse(service.isSuccessor(9L));
         assertFalse(service.canScore("DEV", 9L));
         assertNull(service.currentApprover("SUPPLY", 9L));
+        // 空配置下，准入和财审都必须返回可处理的审批配置错误。
+        var directors = assertThrows(BusinessException.class, () -> service.directors(9L));
+        assertEquals(UserErrorCode.PARAM_ERROR, directors.getErrorCode());
+        assertEquals("请配置两位不同的总监", directors.getMessage());
+        var finance = assertThrows(BusinessException.class, () -> service.finance(9L));
+        assertEquals(UserErrorCode.PARAM_ERROR, finance.getErrorCode());
+        assertEquals("评分人或审批节点未配置、已失效", finance.getMessage());
     }
 
     /** 开发含下级 -> 实际子部门负责人审批 -> 自审及停用后节点立即失效。 */

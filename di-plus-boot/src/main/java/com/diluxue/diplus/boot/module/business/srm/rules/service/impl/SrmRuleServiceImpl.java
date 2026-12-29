@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.srm.rules.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BeanUtil;
@@ -684,7 +685,7 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         checkOrganization(current.getCenters(), next);
         if ((next.getFirstDirectorId() == null) != (next.getSecondDirectorId() == null)
                 || next.getFirstDirectorId() != null && next.getFirstDirectorId().equals(next.getSecondDirectorId())) {
-            throw error("两位总监必须同时配置且不能重复");
+            throw approvalError("两位总监必须同时配置且不能重复");
         }
         if ((next.getReviewMode() == null) != (next.getReviewDueDays() == null)
                 || next.getReviewMode() != null && (!Set.of("HALF_YEAR", "DAYS_180").contains(next.getReviewMode())
@@ -932,7 +933,7 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         Long departmentId = active(applicantId).getDepartmentId();
         DepartmentEntity department = departmentId == null ? null : departments.getById(departmentId);
         if (department == null) {
-            throw error("申请人所属部门无效");
+            throw approvalError("申请人所属部门无效");
         }
         return reviewer(department.getManagerId(), applicantId);
     }
@@ -943,7 +944,7 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         // 不允许同一人代替两个不同审批节点。
         SrmCenterBO c = latest(false).getCenters();
         if (Objects.equals(c.getFirstDirectorId(), c.getSecondDirectorId())) {
-            throw error("请配置两位不同的总监");
+            throw approvalError("请配置两位不同的总监");
         }
         return List.of(reviewer(c.getFirstDirectorId(), applicantId), reviewer(c.getSecondDirectorId(), applicantId));
     }
@@ -958,7 +959,7 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
     /** 排除自审 -> 核验人员有效性。 */
     private Long reviewer(Long id, Long applicantId) {
         if (applicantId == null || applicantId.equals(id)) {
-            throw error("申请人与审批人必须为不同人员");
+            throw approvalError("申请人与审批人必须为不同人员");
         }
         return active(id).getId();
     }
@@ -968,7 +969,7 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         // 按账号状态实时拦截离职、删除和空节点。
         UserEntity user = id == null ? null : users.getById(id);
         if (user == null || !Boolean.FALSE.equals(user.getDisabledFlag())) {
-            throw error("评分人或审批节点未配置、已失效");
+            throw approvalError("评分人或审批节点未配置、已失效");
         }
         return user;
     }
@@ -990,6 +991,13 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
     @Override
     public Integer reviewDueDays() {
         return latest(false).getCenters().getReviewDueDays();
+    }
+
+    /** 审批路线配置不完整或人员不适用时，向经办人返回可处理的业务提示。 */
+    private BusinessException approvalError(String message) {
+        // 不捕获持久化异常，实际系统故障仍交由统一异常处理器。
+        log.warn("供应商规则 - 审批路线校验未通过, reason: {}", message);
+        return new BusinessException(UserErrorCode.PARAM_ERROR, message);
     }
 
     /** 记录不含人员或审批原文的业务失败 -> 返回业务异常。 */
