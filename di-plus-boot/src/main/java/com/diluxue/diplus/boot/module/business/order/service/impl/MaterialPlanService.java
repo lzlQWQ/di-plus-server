@@ -137,6 +137,55 @@ public class MaterialPlanService {
         return changePlan(input, input.getRows(), confirm, true);
     }
 
+    /** 锁定最新生产单 -> 重查已审或免审的选中需求 -> 按公司策略补抵余料 -> 提升原单版本防重。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.TRADE_ORDER_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#input.id", operation = "物料计划匹配余料")
+    public String reserveSelected(MaterialPlanActionDTO input) {
+        // 不允许以空选或省略明细自动匹配整张计划。
+        check(input.getRows() != null, "请选择需要匹配余料的需求明细");
+        check(current() == PRODUCTION_ORDER && DemandLedger.allowed("order:productionorder:query")
+                && DemandLedger.allowed("order:materialplan:query") && DemandLedger.allowed("order:materialplan:transfer")
+                && DemandLedger.allowed("order:productionorder:transfer") && fields.canView("productionOrder", "status")
+                && fields.canView("productionOrder", "orderNo") && fields.canView("materialPlan", "orderNo")
+                && fields.canView("materialPlan", "approvalRequired") && fields.canView("materialPlan", "approved")
+                && fields.canView("materialPlan", "partialApproved") && fields.canView("materialPlanLine", "approved")
+                && fields.canView("materialPlanLine", "plannedQty"), "缺少物料计划转单或需求状态查看权限");
+        // 明细键和整批审批使用同一生产单范围与版本锁。
+        var selected = selectedKeys(input.getRows());
+        var row = lockPlan(input);
+        // 公司启用逐行审核时，禁止用全单中其他已审行替代本次所选行。
+        boolean required = automation.get(OrderBomPolicies.APPROVAL);
+        var lines = new ArrayList<MaterialPlanLineVO>();
+        for (var line : demandForReview(row)) {
+            // 冻结 BOM 与配码共同定位一条需求。
+            var detail = line.getSourceLineIds().getFirst();
+            if (!selected.remove(line.getSourceBomId() + ":" + detail)) continue;
+            check(!required || row.planApproved(line.getSourceBomId(), detail), "请先审核选中的物料需求");
+            lines.add(line);
+        }
+        // 不接受跨订单、过期或仅存在于筛选汇总中的行。
+        check(selected.isEmpty() && !lines.isEmpty(), "所选需求已变化，请刷新物料计划");
+        reserveDemand(row, lines, true);
+        // 生成抵扣单与原单版本同时提交，重复请求不得沿用旧版本。
+        persistPlan(row, Boolean.TRUE.equals(row.getMaterialPlanApproved()));
+        return row.getId().toString();
+    }
+
+    /** 校验实际可操作的生产单范围 -> 锁后重验版本 -> 排除调整中的订单。 */
+    private TradeOrderEntity lockPlan(OrderActionDTO input) {
+        // 行锁覆盖确认、审核、生产调整和下游需求分配。
+        var query = Wrappers.lambdaQuery(TradeOrderEntity.class)
+                .eq(TradeOrderEntity::getKind, PRODUCTION_ORDER.name())
+                .eq(TradeOrderEntity::getId, input.getId())
+                .in(TradeOrderEntity::getStatus, "APPROVED", "FINANCED");
+        var row = orders.selectOne(scopes.query(query, PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId).last("FOR UPDATE"));
+        check(row != null && row.getVersion().equals(input.getVersion()),
+                "计划状态或版本已变化，或不在可操作范围内，请刷新");
+        check(!"PENDING".equals(row.getAdjustmentStatus()), "请先处理生产订单调整申请");
+        return row;
+    }
+
     /** 验证独立操作和字段 → 锁单复核 → 落库 → 仅对新通过的需求执行自动化。 */
     private String changePlan(OrderActionDTO input, List<MaterialPlanActionDTO.Row> rows, boolean forward, boolean confirmation) {
         // 仅由内部审核和确认入口指定动作，客户端不能传目标状态。
@@ -148,15 +197,8 @@ public class MaterialPlanService {
                 && fields.canView("productionOrder", "status") && fields.canView("productionOrder", "orderNo")
                 && fields.canView("materialPlan", "orderNo"), "缺少物料计划审核操作或状态查看权限");
         check(!forward || automation.get(OrderBomPolicies.APPROVAL), "公司未启用计划审核");
-        // 行锁覆盖确认、审核、生产调整和下游需求分配。
-        var query = Wrappers.lambdaQuery(TradeOrderEntity.class)
-                .eq(TradeOrderEntity::getKind, PRODUCTION_ORDER.name())
-                .eq(TradeOrderEntity::getId, input.getId())
-                .in(TradeOrderEntity::getStatus, "APPROVED", "FINANCED");
-        var row = orders.selectOne(scopes.query(query, PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId).last("FOR UPDATE"));
-        check(row != null && row.getVersion().equals(input.getVersion()),
-                "计划状态或版本已变化，或不在可操作范围内，请刷新");
-        check(!"PENDING".equals(row.getAdjustmentStatus()), "请先处理生产订单调整申请");
+        // 与匹配余料、需求分摊使用相同的生产单锁。
+        var row = lockPlan(input);
         // 开关关闭后仍可逆向释放历史确认和审核。
         boolean needConfirmation = forward && confirmationRequired(row);
         check(!confirmation || !forward || needConfirmation, "本单未启用备料确认");
@@ -182,6 +224,14 @@ public class MaterialPlanService {
         } else {
             lines = transition(row, rows, forward, confirmation, needConfirmation);
         }
+        // 后续采购必须使用保存后的最新版本。
+        persistPlan(row, approved);
+        if (forward && !confirmation) afterReview(row, lines);
+        return row.getId().toString();
+    }
+
+    /** 复核当前授权 -> 按生产状态、原审核标记和版本更新计划，冲突整笔回滚。 */
+    private void persistPlan(TradeOrderEntity row, boolean approved) {
         RequestUtil.verifyCurrentSession();
         // 原始整单状态及乐观锁版本必须仍匹配。
         var condition = Wrappers.lambdaUpdate(TradeOrderEntity.class)
@@ -191,8 +241,18 @@ public class MaterialPlanService {
         row.setUpdateTime(null);
         check(orders.update(row, scopes.update(condition, PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId)) == 1,
                 "计划已被修改，请刷新");
-        if (forward && !confirmation) afterReview(row, lines);
-        return row.getId().toString();
+    }
+
+    /** 限制选择数 -> 去重冻结用料与配码的组合键；整单审批允许省略行。 */
+    private static Set<String> selectedKeys(List<MaterialPlanActionDTO.Row> rows) {
+        // 后续从此集合移除命中项，剩余键表示有不存在或跨单的请求。
+        var selected = new HashSet<String>();
+        if (rows != null) {
+            check(!rows.isEmpty() && rows.size() <= 500, "一次请选择 1 到 500 条需求");
+            for (var part : rows) check(part != null && selected.add(part.getSourceBomId() + ":" + part.getSourceLineId()),
+                    "需求明细重复或为空");
+        }
+        return selected;
     }
 
     /** 按数据库真实适用的 BOM 与生产明细核对请求，防止用任意主键拼接或重复勾选。 */
@@ -200,12 +260,7 @@ public class MaterialPlanService {
                                                boolean forward, boolean confirmation, boolean required) {
         // 整单反向校验与逐行操作都依据当前完整需求，不能借筛选遗漏不可见行。
         var all = demandForReview(row);
-        var selected = new HashSet<String>();
-        if (rows != null) {
-            check(!rows.isEmpty() && rows.size() <= 500, "一次请选择 1 到 500 条需求");
-            for (var part : rows) check(part != null && selected.add(part.getSourceBomId() + ":" + part.getSourceLineId()),
-                    "需求明细重复或为空");
-        }
+        var selected = selectedKeys(rows);
         // 整单已审历史记录按原需求还原，支持撤审其中一行。
         var approvals = new LinkedHashSet<String>();
         var confirmations = new LinkedHashSet<String>();
@@ -293,8 +348,17 @@ public class MaterialPlanService {
 
     /** 先按已存在的占用取净需求，再分配批次和在途，最后由采购重新查询实际占用。 */
     private void afterReview(TradeOrderEntity row, List<MaterialPlanLineVO> lines) {
+        // 只有审批联动能自动采购，事后匹配余料不会生成新采购单。
+        reserveDemand(row, lines, false);
+        if (automation.get(OrderBomPolicies.PURCHASE) && matchesType(row)) purchase(row, lines);
+    }
+
+    /** 校验抵扣开关与授权 -> 重算实际未覆盖量 -> 按来源分配，手工触发时无匹配应明确反馈。 */
+    private void reserveDemand(TradeOrderEntity row, List<MaterialPlanLineVO> lines, boolean manual) {
+        // 手工补抵与原审核后联动使用完全相同的公司策略。
         boolean hold = automation.get(OrderBomPolicies.HOLD);
         boolean transit = automation.get(OrderBomPolicies.TRANSIT);
+        check(!manual || hold || transit, "公司尚未启用库存或在途自动抵扣，请改用单行手工抵扣");
         if (hold || transit) {
             check(!hold || DemandLedger.allowed("order:materialplan:autoHold"), "缺少计划自动抵扣库存权限");
             check(!transit || DemandLedger.allowed("order:materialplan:autoTransit"), "缺少计划自动抵扣在途权限");
@@ -312,9 +376,18 @@ public class MaterialPlanService {
             }
             // 抵扣策略仅限定本次分配范围，采购仍复核所有新审核需求的净额。
             var eligible = reservationLines(row, lines);
+            if (manual) {
+                // 主动选择不得静默忽略不符合策略或已经没有余额的行。
+                check(eligible.size() == lines.size(), "部分需求不符合公司抵扣范围，请核对备料确认、物料来源和备料标记");
+                check(eligible.stream().allMatch(line -> line.getRemainingQty().signum() > 0),
+                        "部分需求已结案或没有未覆盖量，请重新选择");
+            }
+            // 占用服务逐行扣减本次成功生成的抵扣量，不能跨物料或计量单位相加。
+            var before = manual ? eligible.stream().map(MaterialPlanLineVO::getRemainingQty).toList() : List.of();
             if (!eligible.isEmpty()) supply.getObject().reservePlan(row, eligible);
+            if (manual) check(!before.equals(eligible.stream().map(MaterialPlanLineVO::getRemainingQty).toList()),
+                    "未找到可抵扣的库存或在途余料，请核对仓库、规格、颜色和单位");
         }
-        if (automation.get(OrderBomPolicies.PURCHASE) && matchesType(row)) purchase(row, lines);
     }
 
     /** 读取公司策略 → 校验筛选字段的来源和计划权限 → 按确认、物料来源或备料标记选择。 */
@@ -544,6 +617,10 @@ public class MaterialPlanService {
                 && keys.containsAll(List.of("productionBom","sourceStyle","bom.itemId","bom.materialId","bom.po",
                         "bom.styleColor","bom.styleSize"))) {
             expand(output,keys,query,null,false);
+            // 只向授权的订单用料明细回填，汇总选择器和业务占用计算均不消费赠量。
+            if (fields.canView("materialPlanLine", "deliveryGiftQty")) {
+                supply.getObject().fillDeliveryGifts(output.values().stream().flatMap(header -> header.getLines().stream()).toList());
+            }
             // 只在权限过滤过的实际需求上回显，聚合选择器不复用逐行审核状态。
             for (var record : page.getRecords()) {
                 for (var line : output.get(record.getId()).getLines()) {

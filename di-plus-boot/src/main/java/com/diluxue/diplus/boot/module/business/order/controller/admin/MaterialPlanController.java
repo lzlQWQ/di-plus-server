@@ -25,6 +25,17 @@ import org.springframework.web.bind.annotation.*;
 public class MaterialPlanController {
     private final MaterialPlanService service;
 
+    /** 接收勾选配码 -> 按原生产单锁定可用需求 -> 同一事务匹配余料并返回原单主键。 */
+    @PostMapping("/reservations")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"order:materialplan:query", "order:productionorder:query",
+            "order:materialplan:transfer", "order:productionorder:transfer"}, type = "admin")
+    @Operation(summary = "按物料计划选中需求匹配库存和在途余料")
+    public ResponseDTO<String> createReservations(@Valid @RequestBody MaterialPlanActionDTO input) {
+        // 生产单上下文约束来源查询和本次版本变更审计。
+        return ResponseDTO.ok(OrderKind.PRODUCTION_ORDER.withTarget(() -> service.reserveSelected(input)));
+    }
+
     /** 分页查找生产订单并展开符合条件的物料。 */
     @GetMapping("/page")
     @SaCheckPermission(value = "order:materialplan:query", type = "admin")

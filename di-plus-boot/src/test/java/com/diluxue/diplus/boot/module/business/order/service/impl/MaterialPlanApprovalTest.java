@@ -32,6 +32,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.beans.factory.ObjectProvider;
 
 import static com.diluxue.diplus.boot.module.business.order.service.OrderKind.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -171,6 +172,67 @@ class MaterialPlanApprovalTest {
         assertEquals("4", PRODUCTION_ORDER.withTarget(() -> service.review(input, false)));
         assertFalse(row.getMaterialPlanApproved());
         assertEquals(4, row.getVersion());
+    }
+
+    /** 开启事后库存匹配 -> 仅读取已审核的选中配码和净额 -> 禁止重复及采购联动。 */
+    @Test
+    void selectedReservationUsesCurrentNetAndDoesNotPurchaseOrRepeat() {
+        // 第一行已审，第二行保持未审。
+        enableRows();
+        row.setMaterialPlanRows(Set.of("42:1"));
+        when(settings.get(OrderBomPolicies.HOLD)).thenReturn(true);
+        when(settings.get(OrderBomPolicies.PURCHASE)).thenReturn(true);
+        // 10 米需求已有 1 米申购，只有余下 9 米可匹配。
+        used.pending.put(new DemandLedger.Key(42L, "1"), BigDecimal.ONE);
+        var supply = mock(SupplyService.class);
+        var provider = mock(ObjectProvider.class);
+        when(provider.getObject()).thenReturn(supply);
+        ReflectionTestUtils.setField(service, "supply", provider);
+        // 模拟匹配到 3 米，部分匹配仍保留剩余需求。
+        doAnswer(call -> {
+            List<MaterialPlanLineVO> selected = call.getArgument(1);
+            assertEquals(1, selected.size());
+            assertEquals(List.of("1"), selected.getFirst().getSourceLineIds());
+            assertEquals(new BigDecimal("9"), selected.getFirst().getRemainingQty());
+            selected.getFirst().setRemainingQty(new BigDecimal("6"));
+            return null;
+        }).when(supply).reservePlan(eq(row), anyList());
+        var command = select(1);
+        assertEquals("4", PRODUCTION_ORDER.withTarget(() -> service.reserveSelected(command)));
+        assertEquals(4, row.getVersion());
+        assertEquals(Set.of("42:1"), row.getMaterialPlanRows());
+        assertThrows(BusinessException.class, () -> PRODUCTION_ORDER.withTarget(() -> service.reserveSelected(command)));
+        verify(supply, times(1)).reservePlan(eq(row), anyList());
+        verifyNoInteractions(purchases);
+    }
+
+    /** 未勾选、跨单、未审、公司关闭、撤权、无余额或无可用批次时均不推进原单。 */
+    @Test
+    void matchingRejectsHiddenUnapprovedOrEmptyRows() {
+        // 第一行已审但初始未启用库存或在途抵扣。
+        enableRows();
+        row.setMaterialPlanRows(Set.of("42:1"));
+        var command = select(1);
+        command.setRows(null);
+        assertThrows(BusinessException.class, () -> PRODUCTION_ORDER.withTarget(() -> service.reserveSelected(command)));
+        for (long id : List.of(1L, 2L, 99L)) {
+            assertThrows(BusinessException.class, () -> PRODUCTION_ORDER.withTarget(() -> service.reserveSelected(select(id))));
+        }
+        when(settings.get(OrderBomPolicies.HOLD)).thenReturn(true);
+        var supply = mock(SupplyService.class);
+        var provider = mock(ObjectProvider.class);
+        when(provider.getObject()).thenReturn(supply);
+        ReflectionTestUtils.setField(service, "supply", provider);
+        // 没有匹配结果时不能回报成功。
+        assertThrows(BusinessException.class, () -> PRODUCTION_ORDER.withTarget(() -> service.reserveSelected(select(1))));
+        used.offsets.put(new DemandLedger.Key(42L, "1"), BigDecimal.TEN);
+        assertThrows(BusinessException.class, () -> PRODUCTION_ORDER.withTarget(() -> service.reserveSelected(select(1))));
+        used.offsets.clear();
+        when(fields.canView("materialPlanLine", "remainingQty")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> PRODUCTION_ORDER.withTarget(() -> service.reserveSelected(select(1))));
+        verify(supply, times(1)).reservePlan(eq(row), anyList());
+        verify(orders, never()).update(any(TradeOrderEntity.class), any());
+        verifyNoInteractions(purchases);
     }
 
     @Test

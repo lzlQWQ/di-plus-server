@@ -14,6 +14,12 @@ import lombok.Data;
 @Data
 @FieldResource(value = "materialPlanLine", purpose = FieldResource.Purpose.OUTPUT, name = "订单物料计划明细")
 public class MaterialPlanLineVO {
+    /** 本配码行的已审送货赠量，随送货和采购来源权限实时重算。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已审送货赠量", editable = false, order = 223)
+    @SerializeAsString
+    private BigDecimal deliveryGiftQty;
+
     /** 冻结用料与配码行的审核状态。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "用料行已审核", editable = false, order = 219)
