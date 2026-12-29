@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationAdjustmentDao">
+    <!-- 审批窗口内，结算通过同一入库单办理，先锁来源再检查占用。 -->
+    <select id="lockReceipts" useCache="false" flushCache="true" resultType="long">
+        SELECT id FROM cooperation_document
+        WHERE source_id=#{id} AND deleted=0 AND kind='processin' AND status='POSTED'
+        ORDER BY id FOR UPDATE
+    </select>
+    <select id="hasSettlement" useCache="false" flushCache="true" resultType="boolean">
+        SELECT EXISTS(
+            SELECT 1 FROM cooperation_document r
+            JOIN cooperation_document s ON s.source_id=r.id AND s.deleted=0 AND s.kind='settle'
+              AND s.status IN ('DRAFT','APPROVED','POSTED')
+            WHERE r.source_id=#{id} AND r.deleted=0 AND r.kind='processin' AND r.status='POSTED'
+        )
+    </select>
+</mapper>

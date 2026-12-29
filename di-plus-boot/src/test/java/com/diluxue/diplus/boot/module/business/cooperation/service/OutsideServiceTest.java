@@ -22,6 +22,8 @@ import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.OutsideVO;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -61,9 +63,12 @@ class OutsideServiceTest {
     /** 关联字段和来源身份。 */
     private final CooperationReferences references = mock(CooperationReferences.class);
     private final CooperationAllocation allocation = mock(CooperationAllocation.class);
+    /** 模拟领料单头的可读字段。 */
+    private final PageDesignService design = mock(PageDesignService.class);
     /** 生产用 Service，仅模拟本次用例应触达的边界。 */
+    private final ReportNotes notes = mock(ReportNotes.class);
     private final OutsideService service = new OutsideService(ledger, documents, null, references,
-            allocation, mock(CooperationStock.class), resolver, new DataScopeOperations(resolver), fields, null);
+            allocation, mock(CooperationStock.class), resolver, new DataScopeOperations(resolver), fields, design, notes);
 
     /** 开通查询入口 -> 每个负例单独撤销其来源权限。 */
     @BeforeEach
@@ -191,6 +196,10 @@ class OutsideServiceTest {
                 new Query(1, 20, null, null, null, "consume", false, null, null, null)));
         assertThrows(BusinessException.class, () -> service.page(
                 new Query(1, 20, null, null, null, null, false, null, null, "{}")));
+        assertThrows(BusinessException.class, () -> service.page(
+                new Query(1, 20, null, null, null, null, false, null, null, null, null, null, "ext_7", true)));
+        assertThrows(BusinessException.class, () -> service.export(
+                new Query(1, 20, null, null, null, "fabricpick", false, null, null, null, null, null, "ext_7", null)));
         verifyNoInteractions(ledger, documents);
     }
 
@@ -205,6 +214,7 @@ class OutsideServiceTest {
         when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY)).thenReturn(
                 new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES, 1L, List.of(), null, List.of(7L)));
         when(resolver.read(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.DEPARTMENTS, 1L, List.of(8L)));
+        when(resolver.resolve(fabricpick.scope)).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.DEPARTMENTS, 1L, List.of(8L)));
         when(references.visible(any(), anyString())).thenReturn(true);
         when(allocation.visible(any(), anyString())).thenReturn(true);
         when(references.label(any(), anyString(), anyLong())).thenReturn("授权档案");
@@ -242,15 +252,30 @@ class OutsideServiceTest {
         var sort = new PageParam.HeaderSort();
         sort.setField("available");
         sort.setAsc(true);
-        var sorted = new Query(1, 1, null, null, null, null, false, null, null, null, null, sort);
+        var sorted = new Query(1, 1, null, null, null, null, false, null, null, null, null, sort, null, null);
         assertEquals("张500", service.page(sorted).list().getFirst().number);
         assertEquals(List.of("2", "10"), service.export(sorted).rows().stream().map(row -> row.available).toList());
         var term = new PageParam.HeaderFilter();
         term.setField("number");
         term.setValue("张500");
-        var filtered = new Query(1, 1, null, null, null, null, false, null, null, null, List.of(term), sort);
+        var filtered = new Query(1, 1, null, null, null, null, false, null, null, null, List.of(term), sort, null, null);
         assertEquals(1, service.page(filtered).total());
         assertEquals("张500", service.export(filtered).rows().getFirst().number);
+        // 动态值挂在单头，行号顺序和单号顺序相反，跨批全量排序后再分页。
+        var field = new PageDesignService.Field("ext_7", "等级", PageDesignService.Kind.NUMBER, null,
+                null, true, true, true, false, true);
+        var column = new PageDesignService.Visible(field, false, false, List.of());
+        when(design.schema(fabricpick.resource)).thenReturn(new PageDesignService.Schema(1, List.of(column), List.of(), null));
+        doAnswer(call -> {
+            List<CooperationDocument> heads = call.getArgument(1);
+            heads.forEach(head -> head.extensions = Map.of("ext_7", List.of(head.id == 1L ? "10" : "2")));
+            return null;
+        }).when(design).fill(eq(fabricpick.resource), anyList());
+        var dynamic = new Query(1, 1, null, null, null, fabricpick.name(), false, null, null, null, null, null, "ext_7", true);
+        assertEquals("张500", service.page(dynamic).list().getFirst().number);
+        assertEquals(List.of("张500", "张0"), service.export(dynamic).rows().stream().map(row -> row.number).toList());
+        when(design.schema(fabricpick.resource)).thenReturn(new PageDesignService.Schema(2, List.of(), List.of(), null));
+        assertThrows(BusinessException.class, () -> service.export(dynamic));
         when(fields.canView("cooperationOutside", "available")).thenReturn(false);
         assertThrows(BusinessException.class, () -> service.page(sorted));
         assertThrows(BusinessException.class, () -> service.export(filtered));

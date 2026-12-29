@@ -6,6 +6,13 @@ import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
+import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import com.diluxue.diplus.base.module.support.file.service.FileService;
+import com.diluxue.diplus.boot.module.business.basic.currency.domain.entity.BasicCurrencyEntity;
+import com.diluxue.diplus.boot.module.business.basic.currency.service.BasicCurrencyService;
+import java.math.RoundingMode;
 import com.diluxue.diplus.boot.module.business.basic.covenant.dao.BasicCovenantDao;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.*;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.bo.CooperationAdjustmentBO;
@@ -55,6 +62,16 @@ public class CooperationAdjustmentService {
     private final FieldAccess fields;
     private final SnowflakeIdGenerator ids;
     private final PageDesignService design;
+    private final FileService files;
+    private final BasicCurrencyService currencies;
+    /** 费用拆分整组提交，需同时具备拆分字段和总费用编辑权。 */
+    private static final List<String> FEE_FIELDS = List.of("feeName", "feeAmount", "feeNote", "extraFee");
+    /** 分期币种变动时审批人必须能核对换算前后两项金额。 */
+    private static final List<String> CURRENCY_FIELDS = List.of("installmentCurrencyId", "installmentRate", "installmentForeignAmount");
+    /** 费用组与付款组独立使用动态字段快照。 */
+    private static final String FEES = "adjustmentFees";
+    /** 与加工单金额精度一致，外币分期不参与本位币汇总。 */
+    private static final int SCALE = 8;
     private static final String CRAFTS = "adjustmentCrafts", TERMS = "adjustmentTerms";
 
     /** 只有原单已审时允许申请，只有待审申请允许决策。 */
@@ -119,6 +136,10 @@ public class CooperationAdjustmentService {
                     // 已取消采购由共用 DAO 排除。
                     used.merge(order.getProcessingLineId(), order.getQuantity(), BigDecimal::add);
                 }
+                // 同批已购原料转为已领或待领时只保留一份占用，避免调整下限重复累加。
+                for (var covered : documents.processingOverlap(keys, null)) {
+                    used.computeIfPresent(covered.id, (key, value) -> value.subtract(covered.quantity).max(ZERO));
+                }
             }
         }
         return used;
@@ -159,20 +180,31 @@ public class CooperationAdjustmentService {
             }
         }
         // 主单版本在申请和审批均递增，同秒提交也有确定顺序。
-        var history = adjustments.selectList(Wrappers.lambdaQuery(CooperationAdjustment.class)
+        var entries = adjustments.selectList(Wrappers.lambdaQuery(CooperationAdjustment.class)
                         .eq(CooperationAdjustment::getDocumentId, id)
-                        .orderByDesc(CooperationAdjustment::getDocumentVersion))
-                .stream().map(row -> project(kind, row)).toList();
+                        .orderByDesc(CooperationAdjustment::getDocumentVersion));
+        // 仅加载字段有权的文件，历史重复引用只解析一次，避免逐行查询。
+        var authorizedFiles = orders.authorized(kind, "contractFiles")
+                ? fileIndex(entries.stream().flatMap(row -> row.adjustmentData.contractFiles().stream()).distinct().toList())
+                : Map.<Long,FileVO>of();
+        // 统一按已核验的父单范围裁剪每一版快照。
+        var history = entries.stream().map(row -> project(kind, row, authorizedFiles)).toList();
         // 同一行在每次审批中的动态值独立。仅回填已授权的历史行，绝不从原单覆盖旧快照。
         var crafts = new LinkedHashMap<Long,List<Craft>>();
         var terms = new LinkedHashMap<Long,List<Installment>>();
+        // 各次审后调整的费用行使用独立的历史快照。
+        var fees = new LinkedHashMap<Long,List<Fee>>();
         for (var row : history) {
             var visible = row.lines().stream().flatMap(line -> line.crafts().stream()).toList();
             if (!visible.isEmpty()) crafts.put(row.id(), visible);
             if (!row.installments().isEmpty()) terms.put(row.id(), row.installments());
+            // 无费用名称查看权不额外加载明细扩展。
+            if (orders.authorized(kind, "feeName") && !row.fees().isEmpty()) fees.put(row.id(), row.fees());
         }
         design.fillSnapshots(kind.resource, CRAFTS, crafts, Craft::id);
         design.fillSnapshots(kind.resource, TERMS, terms, Installment::id);
+        // 项目名称作为动态列的权限锚点，只有可见行才会加载。
+        design.fillSnapshots(kind.resource, FEES, fees, Fee::id);
         // 合同模板仅作为可选初值，实际合同始终取已审批记录。
         return new CooperationAdjustmentVO(doc.version, template(kind, doc), limits, history);
     }
@@ -182,13 +214,15 @@ public class CooperationAdjustmentService {
         // 提交操作已冻结本次涉及的字段，授权则在查看与审核当下分别校验。
         if (!PENDING.equals(entry.status) || !CooperationService.granted(kind.permission + "approveAdjustment")) return false;
         var changed = entry.adjustmentData.changedFields();
+        // 无权核对外币汇率时不能审批币种变更。
+        if (changed.contains("installmentCurrencyId") && !currencyAccess(kind)) return false;
         var extra = changed.stream().filter(key -> key.startsWith("ext_")).collect(Collectors.toSet());
         return changed.stream().filter(key -> !extra.contains(key)).allMatch(field -> orders.authorized(kind, field))
                 && (extra.isEmpty() || design.snapshotVisible(kind.resource, entry.id, entry.documentId, extra));
     }
 
     /** 根据原单字段权限逐项裁剪 -> 保护工序合计和分期反推路径 -> 构造历史投影。 */
-    private History project(CooperationKind kind, CooperationAdjustment entry) {
+    private History project(CooperationKind kind, CooperationAdjustment entry, Map<Long,FileVO> fileIndex) {
         // 合同、费用、总额、明细权限分别判断。
         var data = entry.adjustmentData;
         // 缺单价查看权时连同可还原单价的工序单价一并隐藏。
@@ -215,17 +249,39 @@ public class CooperationAdjustmentService {
         boolean amount = total && orders.authorized(kind, "installmentAmount");
         // 文本备注不能随其他列自动放开。
         boolean note = orders.authorized(kind, "installmentNote");
+        // 原币金额能反推出本位币金额与汇率，读取时须对两者及来源分别验权。
+        boolean currency = currencyLabel(kind);
+        // 仅能看币种时不显示换算依据。
+        boolean rate = currency && fields.canView("basicCurrency", "exchangeRate") && orders.authorized(kind, "installmentRate");
+        // 原币折算还依赖分期金额本身可见。
+        boolean converted = amount && rate && orders.authorized(kind, "installmentForeignAmount");
         // 没有任何可见列时不返回全空记录。
-        List<Installment> payments = !date && !amount && !note ? List.of() : data.installments().stream()
+        List<Installment> payments = !date && !amount && !note && !currency ? List.of() : data.installments().stream()
                 .map(item -> new Installment(date ? item.date() : null, amount ? item.amount() : null,
-                        note ? item.note() : null, item.id(), null)).toList();
+                        note ? item.note() : null, item.id(), null, currency ? item.currencyId() : null,
+                        currency ? item.currencyName() : null, rate ? item.rate() : null, converted ? item.foreignAmount() : null)).toList();
+        // 各列独立投影，拆分金额还须可看整单费用。
+        boolean feeName = orders.authorized(kind, "feeName");
+        // 隐藏整单费用时同步收紧反推入口。
+        boolean feeAmount = fee && orders.authorized(kind, "feeAmount");
+        // 备注不随名称授权。
+        boolean feeNote = orders.authorized(kind, "feeNote");
+        // 不返回原始快照对象，避免旧版扩展字段随响应外发。
+        var fees = !feeName && !feeAmount && !feeNote ? List.<Fee>of() : data.fees().stream()
+                .map(row -> new Fee(feeName ? row.name() : null, feeAmount ? row.amount() : null,
+                        feeNote ? row.note() : null, row.id(), null)).toList();
+        // 文件只返回本单已绑定的公共附件展示信息，不回传上传人或其他单据键。
+        var attachments = orders.authorized(kind, "contractFiles")
+                ? data.contractFiles().stream().map(fileIndex::get).filter(Objects::nonNull)
+                        .filter(file -> file.getBusinessId() == null || Objects.equals(entry.documentId, file.getBusinessId()))
+                        .map(this::preview).toList() : null;
         // 不暴露服务端用于再次审批的内部字段集合。
         return new History(entry.id, entry.status, canApprove(kind, entry),
                 orders.authorized(kind, "adjustmentReason") ? entry.reason : null,
                 time ? entry.getCreateTime() : null, time ? entry.getUpdateTime() : null,
                 orders.authorized(kind, "contractText") ? data.contractText() : null,
                 fee ? data.oldExtraFee() : null, fee ? data.extraFee() : null,
-                total ? data.oldTotalAmount() : null, total ? data.totalAmount() : null, payments, changed);
+                total ? data.oldTotalAmount() : null, total ? data.totalAmount() : null, payments, changed, fees, attachments);
     }
 
     /** 工序逐项去空格并校验重名 -> 累加单价 -> 检查是否与显式提交的行价一致。 */
@@ -318,6 +374,8 @@ public class CooperationAdjustmentService {
         saved.forEach(row -> row.rowExtensions().clear());
         // 仅回传相同动态值不构成调整，审批范围从规范化后的实际差量确定。
         if (CRAFTS.equals(group) && !modified.isEmpty()) changed.addAll(List.of("craftName", "craftPrice", "price"));
+        // 费用明细仅在固定列或扩展值真正改变时才要求审批。
+        if (FEES.equals(group) && (!modified.isEmpty() || !before.equals(rows))) changed.addAll(FEE_FIELDS);
         if (TERMS.equals(group) && (!modified.isEmpty() || !before.equals(rows))) {
             changed.addAll(PAYMENT_FIELDS);
             changed.add("totalAmount");
@@ -449,7 +507,7 @@ public class CooperationAdjustmentService {
         var doc = adjustmentSource(kind, id);
         orders.require(kind, writing ? "import" : "export");
         check(APPROVED.equals(doc.status), "请先审核加工单");
-        check(CRAFTS.equals(group) || TERMS.equals(group), "未知调整分组");
+        check(CRAFTS.equals(group) || TERMS.equals(group) || FEES.equals(group), "未知调整分组");
         if (writing) {
             orders.require(kind, "adjust");
             editable(kind, "adjustmentReason");
@@ -459,6 +517,10 @@ public class CooperationAdjustmentService {
             if (CRAFTS.equals(group)) {
                 orders.require(kind, "price");
                 editable(kind, "lines", "price", "craftName", "craftPrice");
+            } else if (FEES.equals(group)) {
+                // 导入也须逐一复核费用字段和调价动作。
+                orders.require(kind, "price");
+                editable(kind, FEE_FIELDS.toArray(String[]::new));
             } else {
                 editable(kind, PAYMENT_FIELDS.toArray(String[]::new));
                 require(orders.authorized(kind, "totalAmount"));
@@ -478,6 +540,13 @@ public class CooperationAdjustmentService {
                     .flatMap(row -> index.getOrDefault(row.id, List.of()).stream())
                     .map(row -> new Craft(null, null, row.id(), null)).toList();
             design.fillRows(kind.resource, id, CRAFTS, doc.adjustmentCrafts, Craft::id);
+        } else if (FEES.equals(group)) {
+            // 工作簿只可访问已生效的稳定行，不导出合同内容或费用金额。
+            require(orders.authorized(kind, "feeName"));
+            // 以原单组内顺序关联扩展值。
+            doc.adjustmentFees = data.fees().stream().map(row -> new Fee(null, null, null, row.id(), null)).toList();
+            // 与调整表格使用同一组键和授权。
+            design.fillRows(kind.resource, id, FEES, doc.adjustmentFees, Fee::id);
         } else {
             require(orders.authorized(kind, "installmentDate"));
             doc.adjustmentTerms = data.installments().stream()
@@ -508,6 +577,16 @@ public class CooperationAdjustmentService {
             design.fillRows(kind.resource, id, CRAFTS, rows, Craft::id);
             result.put(CRAFTS, rows);
         }
+        if (paths.contains(FEES) || paths.stream().anyMatch(path -> path.startsWith(FEES + "."))) {
+            // 受控外发只装载费用动态列。
+            require(orders.authorized(kind, "feeName"));
+            // 只使用生效行，排除待审和驳回。
+            var rows = data == null ? List.<Fee>of() : data.fees().stream()
+                    .map(row -> new Fee(null, null, null, row.id(), null)).toList();
+            // 过滤动态列后按指定组返回。
+            design.fillRows(kind.resource, id, FEES, rows, Fee::id);
+            result.put(FEES, rows);
+        }
         if (paths.contains(TERMS) || paths.stream().anyMatch(path -> path.startsWith(TERMS + "."))) {
             require(orders.authorized(kind, "installmentDate"));
             var rows = data == null ? List.<Installment>of() : data.installments().stream().filter(row -> row.id() != null)
@@ -529,6 +608,104 @@ public class CooperationAdjustmentService {
         return index;
     }
 
+    /** 核对公共文件夹 -> 建立主键索引，受保护业务资料不能借合同引用。 */
+    private Map<Long, FileVO> fileIndex(List<Long> ids) {
+        if (ids.isEmpty()) return Map.of();
+        // 文件服务已排除逻辑删除，额外排除专属目录与受保护键。
+        return files.getFileListByIds(ids).stream()
+                .filter(file -> FileFolderTypeEnum.COMMON.equalsValue(file.getFolderType())
+                        && !FileFolderTypeEnum.isProtectedKey(file.getFileKey()))
+                .collect(Collectors.toMap(FileVO::getId, Function.identity()));
+    }
+
+    /** 仅复制预览必需属性 -> 阻止上传人、关联业务和内部目录回显。 */
+    private FileVO preview(FileVO file) {
+        // 全新输出对象不共享原始文件服务的其他属性。
+        var result = new FileVO();
+        // 已授权预览的定位、文件名及展示类型。
+        result.setId(file.getId());
+        result.setFileName(file.getFileName());
+        result.setFileType(file.getFileType());
+        result.setFileUrl(file.getFileUrl());
+        result.setFileKey(file.getFileKey());
+        return result;
+    }
+
+    /** 核对文件归属 -> 仅新增的附件要求上传权限，已存关联在审批时重新验有效性。 */
+    private void verifyFiles(Long parent, List<Long> keys, Collection<Long> previous) {
+        // 同一份文件在一版合同中只出现一次。
+        var index = fileIndex(keys);
+        // 新文件必须来自本人上传或已有文件管理查询授权。
+        boolean manager = CooperationService.granted("support:file:query");
+        // 上传人只用于当前会话复核，不能随响应输出。
+        var user = RequestUtil.getRequestUserId();
+        // 已绑定其他业务主键的文件不能跨单引用。
+        require(index.size() == keys.size() && index.values().stream().allMatch(file ->
+                (file.getBusinessId() == null || parent.equals(file.getBusinessId()))
+                        && (previous.contains(file.getId()) || CooperationService.granted("support:file:upload")
+                        && (manager || user != null && user.equals(file.getCreateBy())))));
+    }
+
+    /** 币种标签必须与币种档案的选项授权一致。 */
+    private boolean currencyLabel(CooperationKind kind) {
+        // 当前快照只显示当时的名称，不查实时汇率。
+        return orders.authorized(kind, "installmentCurrencyId") && CooperationService.granted("basic:currency:query")
+                && fields.canView("basicCurrency", "code") && fields.canView("basicCurrency", "name");
+    }
+
+    /** 计算外币金额前复核来源汇率、币别以及目标只读列。 */
+    private boolean currencyAccess(CooperationKind kind) {
+        // 即使调用者能查看分期原币金额，也不能反推无权汇率。
+        return currencyLabel(kind) && fields.canView("basicCurrency", "exchangeRate")
+                && fields.canView("basicCurrency", "baseFlag")
+                && CURRENCY_FIELDS.stream().allMatch(key -> orders.authorized(kind, key));
+    }
+
+    /** 以当前有效币种为准 -> 锁定来源 -> 冻结分期原币额，审批时复算比较，不回刷已生效汇率。 */
+    private List<Installment> convert(CooperationKind kind, List<Installment> terms) {
+        // 同币别多期合并锁定，确保一张申请的换算来源一致。
+        var keys = terms.stream().map(Installment::currencyId).filter(Objects::nonNull).distinct().sorted().toList();
+        if (keys.isEmpty()) return terms;
+        // 先核对来源权限，再按主键顺序检查有效期和加共享锁。
+        require(currencyAccess(kind));
+        keys.forEach(currencies::verifyReference);
+        // 币种档案为公司共享，按已锁主键批量读取。
+        var rates = currencies.listByIds(keys).stream().collect(Collectors.toMap(BasicCurrencyEntity::getId, Function.identity()));
+        // 原单按本位币计价，仅在分期内进行换算，未指定币别沿用原规则。
+        return terms.stream().map(term -> {
+            if (term.currencyId() == null) return term;
+            // 本位币恒等换算，外币按币种档案汇率折算。
+            var currency = rates.get(term.currencyId());
+            // 原币乘以汇率得到本位币，故此处按本位币除以汇率反算。
+            var rate = Boolean.TRUE.equals(currency.getBaseFlag()) ? BigDecimal.ONE : currency.getExchangeRate();
+            check(rate != null && rate.signum() > 0, "分期币种没有有效汇率");
+            // 原币保留八位小数，过小值禁止被舍入为零。
+            var foreign = term.amount().divide(rate, SCALE, RoundingMode.HALF_UP);
+            check(foreign.signum() > 0 && foreign.precision() <= 26, "分期原币金额超出范围");
+            // 固化名称和数值，后续档案更新不能改写已审批价格。
+            return new Installment(term.date(), term.amount(), term.note(), term.id(), term.rowExtensions(),
+                    currency.getId(), currency.getCode() + " · " + currency.getName(), rate, foreign);
+        }).toList();
+    }
+
+    /** 合同费用、分期或工价变动 -> 锁住收货来源 -> 查全量结算占用，历史结算不回刷。 */
+    private void guardSettlement(CooperationKind kind, Long parent, Set<String> changed) {
+        // 单纯补附件、正文或其他不改变结算的申请不影响入库单。
+        if (kind != CooperationKind.process || Collections.disjoint(changed, FEE_FIELDS)
+                && Collections.disjoint(changed, PAYMENT_FIELDS) && !changed.contains("price")) return;
+        // 与下游结算开单共用来源行锁，避免审批期间新增占用。
+        adjustments.lockReceipts(parent);
+        check(!adjustments.hasSettlement(parent), "已有有效外协结算，不能调整工价、费用或分期");
+    }
+
+    /** 汇总拆分金额 -> 复核单头费用，不允许保留相互矛盾的两套金额。 */
+    static BigDecimal feeTotal(List<Fee> fees) {
+        // 保留八位精度，不将各行提前舍入。
+        var total = fees.stream().map(Fee::amount).reduce(ZERO, BigDecimal::add);
+        check(total.precision() - total.scale() <= 18, "费用合计超出金额范围");
+        return total;
+    }
+
     /** 合同与费用逐项验权 -> 合并行差量 -> 在原单副本上复核 -> 冻结本次申请内容。 */
     private CooperationAdjustmentBO prepare(CooperationKind kind, CooperationDocument original,
                                              CooperationAdjustmentDTO input, Long request) {
@@ -540,6 +717,15 @@ public class CooperationAdjustmentService {
         List<Installment> payments = previous == null ? List.of() : previous.installments();
         // 只保存审批时需复核的真实变动列。
         var changed = new LinkedHashSet<String>();
+        // 省略沿用，空数组仅解除当前合同关联，历史版本不改动。
+        List<Long> attachments = previous == null ? List.of() : previous.contractFiles();
+        if (input.contractFiles() != null) {
+            // 不借正文编辑权替换文件。
+            editable(kind, "contractFiles");
+            verifyFiles(original.id, input.contractFiles(), attachments);
+            if (!attachments.equals(input.contractFiles())) changed.add("contractFiles");
+            attachments = input.contractFiles();
+        }
         if (input.contractText() != null) {
             // 已审合同正文走原单修改字段权限。
             editable(kind, "contractText");
@@ -550,9 +736,17 @@ public class CooperationAdjustmentService {
             // 分期是整组替换，不可修改无权金额和备注。
             editable(kind, PAYMENT_FIELDS.toArray(String[]::new));
             require(orders.authorized(kind, "totalAmount"));
+            // 原币分期整组替换与删除也须拥有对应币种权限，禁止借空数组清除隐藏值。
+            boolean currency = payments.stream().anyMatch(term -> term.currencyId() != null)
+                    || input.installments().stream().anyMatch(term -> term.currencyId() != null);
+            if (currency) {
+                editable(kind, "installmentCurrencyId");
+                require(currencyAccess(kind));
+            }
+            // 只绑定本单已有行，客户端不能覆盖汇率和原币金额。
             var owned = keys(payments);
-            payments = input.installments().stream().map(term -> new Installment(term.date(), term.amount(),
-                    term.note(), bind(term, owned), term.rowExtensions())).toList();
+            payments = convert(kind, input.installments().stream().map(term -> new Installment(term.date(), term.amount(),
+                    term.note(), bind(term, owned), term.rowExtensions(), term.currencyId(), null, null, null)).toList());
         }
         // 新的单头只用于试算，申请阶段不允许把费用或数价写回原单。
         var target = new CooperationDocument();
@@ -563,6 +757,26 @@ public class CooperationAdjustmentService {
             editable(kind, "extraFee");
             if (!equal(original.extraFee, input.extraFee())) changed.add("extraFee");
             target.extraFee = input.extraFee();
+        }
+        // 单头仍允许保留无拆分的历史费用，新增拆分后按明细合计定价。
+        List<Fee> priorFees = previous == null ? List.of() : previous.fees();
+        // 没有权限或未提交时保留上一版，不以空值覆盖。
+        var fees = priorFees;
+        if (input.fees() != null) {
+            // 仅具备调价权的操作人可以调整费用构成。
+            orders.require(kind, "price");
+            editable(kind, FEE_FIELDS.toArray(String[]::new));
+            // 防止伪造、重复引用或跨单挪用费用行。
+            var owned = keys(priorFees);
+            fees = input.fees().stream().map(row -> new Fee(row.name().strip(), row.amount(),
+                    row.note(), bind(row, owned), row.rowExtensions())).toList();
+            // 清空拆分时若未指定新费用则归零，禁止同时提交矛盾的单头费用。
+            if (!fees.isEmpty() || !priorFees.isEmpty() && input.extraFee() == null) target.extraFee = feeTotal(fees);
+        }
+        // 沿用旧拆分时，禁止仅改单头绕过明细权限。
+        if (!fees.isEmpty()) {
+            check(equal(target.extraFee, feeTotal(fees)) && (input.extraFee() == null || equal(input.extraFee(), target.extraFee)),
+                    "费用明细合计必须与单头费用一致");
         }
         // 原单锁定后查询工作副本，提交阶段不持久化这些行。
         var rows = orders.children(original.id);
@@ -575,7 +789,15 @@ public class CooperationAdjustmentService {
         var crafts = current.values().stream().flatMap(List::stream).toList();
         freeze(kind, original.id, request, CRAFTS, oldCrafts, crafts, changed);
         freeze(kind, original.id, request, TERMS, previous == null ? List.of() : previous.installments(), payments, changed);
+        // 原币分期变更与删除均需在审批时复核币种权限。
+        if (changed.contains("installmentAmount") && (payments.stream().anyMatch(row -> row.currencyId() != null)
+                || previous != null && previous.installments().stream().anyMatch(row -> row.currencyId() != null))) {
+            changed.addAll(CURRENCY_FIELDS);
+        }
+        // 动态费用列使用同一审批快照，未通过前不写原单。
+        freeze(kind, original.id, request, FEES, priorFees, fees, changed);
         check(!changed.isEmpty(), "请至少调整一项加工内容");
+        guardSettlement(kind, original.id, changed);
         // 原因本身没有业务效果，但所有审批人均需可见。
         changed.add("adjustmentReason");
         // 必须对调整后的整单试算，不能只检查发生变动的行。
@@ -583,7 +805,7 @@ public class CooperationAdjustmentService {
         // 当前生效工序需覆盖未变动行，下一轮申请可直接沿用。
         var breakdowns = current.entrySet().stream().map(e -> new Breakdown(e.getKey(), e.getValue())).toList();
         return new CooperationAdjustmentBO(text, payments, deltas, original.extraFee, target.extraFee,
-                original.totalAmount, target.totalAmount, changed, breakdowns);
+                original.totalAmount, target.totalAmount, changed, breakdowns, fees, attachments);
     }
 
     /**
@@ -628,6 +850,29 @@ public class CooperationAdjustmentService {
         // 拒绝把旧方案套用到其他金额版本的原单。
         check(equal(doc.extraFee, data.oldExtraFee()) && equal(doc.totalAmount, data.oldTotalAmount()),
                 "加工单金额已变化，请驳回并重新申请");
+        // 申请之后才产生的结算也要占用，审批不能回刷旧工价或分期。
+        guardSettlement(kind, doc.id, data.changedFields());
+        if (data.changedFields().contains("contractFiles")) {
+            // 审批人无须担任申请文件的上传人，文件必须仍有效且归属原单。
+            verifyFiles(doc.id, data.contractFiles(), data.contractFiles());
+        }
+        if (data.changedFields().contains("installmentCurrencyId")) {
+            // 币种或汇率在待审期间变化必须重新申请。
+            var current = convert(kind, data.installments());
+            // 数据库小数末尾零变化不视为改价。
+            for (int i = 0; i < current.size(); i++) {
+                // 同一份已冻结分期按原顺序重算，行标识不变。
+                var before = data.installments().get(i);
+                // 同币别同汇率同金额才允许执行。
+                var after = current.get(i);
+                check(Objects.equals(before.currencyName(), after.currencyName()) && equal(before.rate(), after.rate())
+                        && equal(before.foreignAmount(), after.foreignAmount()), "分期币种或汇率已变化，请驳回并重新申请");
+            }
+        }
+        if (!data.fees().isEmpty()) {
+            // 只有已审批明细与待写回单头相符才进入原单复算。
+            check(equal(feeTotal(data.fees()), data.extraFee()), "费用明细与其他费用不一致");
+        }
         // 待审期间仍允许正常收发和办理采购，本次以审批时点重新汇总。
         var rows = orders.children(doc.id);
         // 原单主键与明细主键联合约束。

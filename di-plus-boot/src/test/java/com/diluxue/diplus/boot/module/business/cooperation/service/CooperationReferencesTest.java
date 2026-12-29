@@ -18,6 +18,8 @@ import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
 import com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
+import com.diluxue.diplus.boot.module.business.process.outsource.dao.ProcessOutsourceDao;
+import com.diluxue.diplus.boot.module.business.process.outsource.domain.entity.ProcessOutsourceEntity;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
@@ -56,8 +58,10 @@ class CooperationReferencesTest {
     private final UserDao users = mock(UserDao.class);
     /** 其他依赖留空，若失权后仍进入数据库查询会直接失败。 */
     private final BasicLocationDao bins = mock(BasicLocationDao.class);
+    /** 入库过账用到的外发工序。 */
+    private final ProcessOutsourceDao processes = mock(ProcessOutsourceDao.class);
     private final CooperationReferences references = new CooperationReferences(fields, null, resolver,
-            null, null, null, null, null, null, null, null, null, null, users, null, null, bins);
+            null, null, null, null, null, null, null, processes, null, null, users, null, null, bins);
 
     /** 开放菜单 -> 模拟字段独立授权 -> 用例按需撤回字段。 */
     @BeforeEach
@@ -67,6 +71,24 @@ class CooperationReferencesTest {
         when(user.getAdministratorFlag()).thenReturn(true);
         RequestUtil.setRequestUser(user);
         when(fields.canView(anyString(), anyString())).thenReturn(true);
+    }
+
+    /** 外协入库整件判断只取加工单工序锁定行，缺失工序与非整件标志均不计入。 */
+    @Test
+    void postingReadsOnlyTheLockedProcessFlag() {
+        // 档案查询已过滤逻辑删除，缺失不使用上次查到的值。
+        var process = new ProcessOutsourceEntity();
+        when(processes.selectForUpdate(9L)).thenReturn(process);
+        assertFalse(references.wholeOutsourceAtPost(null));
+        assertFalse(references.wholeOutsourceAtPost(8L));
+        assertFalse(references.wholeOutsourceAtPost(9L));
+        process.setIsWholeOutsource(1);
+        assertTrue(references.wholeOutsourceAtPost(9L));
+        process.setIsWholeOutsource(0);
+        assertFalse(references.wholeOutsourceAtPost(9L));
+        verify(processes, times(3)).selectForUpdate(9L);
+        verify(processes).selectForUpdate(8L);
+        verifyNoMoreInteractions(processes);
     }
 
     /** 每例完成 -> 移除当前线程的测试账户。 */

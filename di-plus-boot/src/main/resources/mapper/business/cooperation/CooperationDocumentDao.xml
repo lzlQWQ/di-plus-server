@@ -31,6 +31,38 @@
           <if test="except != null">AND l.order_id != #{except}</if>
         GROUP BY l.processing_line_id, l.order_id
     </select>
+    <!-- 历史采购无加工行关联时不推定，不按名称或日期反配。 -->
+    <select id="boundPurchases" flushCache="true" useCache="false"
+            resultType="com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity">
+        SELECT l.id, l.processing_line_id AS processingLineId
+        FROM trade_order_line l JOIN trade_order h ON h.id=l.order_id
+        WHERE h.deleted=0 AND l.deleted=0 AND h.status!='CANCELLED'
+          AND l.requisition_line_id IS NULL AND l.processing_line_id IS NOT NULL AND l.id IN
+          <foreach collection="ids" item="key" open="(" separator="," close=")">#{key}</foreach>
+    </select>
+    <!-- 先按同一加工用料、采购明细计算净领用，再以该采购行数量为限。避免跨采购批次错抵。 -->
+    <select id="processingOverlap" flushCache="true" useCache="false"
+            resultType="com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine">
+        SELECT covered.processing_line_id AS id, SUM(covered.qty) AS quantity
+        FROM (
+            SELECT p.processing_line_id, p.id,
+                   LEAST(p.quantity, SUM(GREATEST(0, l.quantity - COALESCE((
+                        SELECT SUM(r.quantity)
+                        FROM cooperation_line r JOIN cooperation_document t ON t.id=r.document_id
+                        WHERE r.source_line_id=l.id AND r.deleted=0 AND t.deleted=0
+                          AND t.source_id=d.id AND t.kind='refund' AND t.status='POSTED'
+                   ), 0)))) AS qty
+            FROM trade_order_line p JOIN trade_order h ON h.id=p.order_id AND h.deleted=0 AND h.status!='CANCELLED'
+            JOIN cooperation_line l ON l.source_line_id=p.processing_line_id AND l.deleted=0
+            JOIN cooperation_document d ON d.id=l.document_id AND d.deleted=0
+              AND d.kind IN ('fabricissue','accessoryissue') AND d.status IN ('DRAFT','APPROVED','POSTED')
+            JOIN supply_record b ON b.id=l.stock_id AND b.deleted=0 AND b.status='POSTED' AND b.purchase_id=p.id
+            WHERE p.deleted=0 AND p.requisition_line_id IS NULL AND p.processing_line_id IN
+                <foreach collection="ids" item="key" open="(" separator="," close=")">#{key}</foreach>
+            <if test="except != null">AND p.order_id != #{except}</if>
+            GROUP BY p.processing_line_id, p.id, p.quantity
+        ) covered GROUP BY covered.processing_line_id
+    </select>
     <!-- 反审后仍需保留原料行，避免作废采购的追溯关系失效。 -->
     <select id="processingHistory" useCache="false" flushCache="true"
             resultType="com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine">
@@ -54,7 +86,7 @@
     <select id="inventoryHistory" flushCache="true" useCache="false"
             resultType="com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine">
         SELECT l.id, l.biz_seq AS seq, l.line_type, l.source_line_id, l.style_id, l.po, l.color,
-               l.biz_size AS size, l.material_id, l.spec, l.stock_id, l.bin_id
+               l.biz_size AS size, l.material_id, l.spec, l.stock_id, l.bin_id, l.sku_id, l.price, l.roll_count
         FROM cooperation_line l
         WHERE l.document_id = #{id} AND l.deleted = 0
           AND (EXISTS (SELECT 1 FROM supply_event e WHERE e.record_id = l.id)

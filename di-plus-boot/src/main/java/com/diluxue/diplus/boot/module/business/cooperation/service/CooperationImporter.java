@@ -76,6 +76,10 @@ public class CooperationImporter extends AbstractExcelImporter<CooperationImport
 
     /** 执行流程：检查查看及来源 -> 检查新增填写。 */
     private boolean writable(String key) {
+        // 附图只从详情选择本人有权文件，禁止将文件主键放入通用模板。
+        if ("receiptImage".equals(key)) return false;
+        // 旧模板没有能唯一定位冻结用料的业务键，禁止按名称反查或生成断开的订单引用。
+        if (kind == CooperationKind.material && ("productionId".equals(key) || "sourceBomId".equals(key))) return false;
         // 手开加工单无须生产转单权，但生产关联列必须单独授权。
         if (Set.of("productionId", "productionLineId", "mpsId").contains(key)
                 && !CooperationService.granted(kind.permission + "transfer")) return false;
@@ -263,6 +267,7 @@ public class CooperationImporter extends AbstractExcelImporter<CooperationImport
             throw new IllegalArgumentException();
         }
         if ("date".equals(key) || "dueDate".equals(key)) return CooperationService.parse(LocalDate.class, text, key).toString();
+        if ("rollCount".equals(key)) return CooperationService.parse(Long.class, text, key).toString();
         if (Set.of("quantity", "lossQuantity", "price", "extraFee").contains(key)) {
             // 只接受十进制文本，避免指数展开、舍入或浮点丢失精度。
             BigDecimal decimal = (BigDecimal) CooperationService.parse(BigDecimal.class, text, key);
@@ -283,6 +288,8 @@ public class CooperationImporter extends AbstractExcelImporter<CooperationImport
         }
         // 先把原始文字解到单头，再查询其明细；人员仅接受完整姓名。
         Long parent = switch (key) {
+            case "stockId" -> (kind == CooperationKind.fabricissue || kind == CooperationKind.accessoryissue)
+                    && line.containsKey("sourceLineId") ? Long.valueOf(line.get("sourceLineId")) : null;
             case "sourceLineId" -> Long.valueOf(header.get("sourceId"));
             case "skuId" -> Long.valueOf(line.get("styleId"));
             case "productionLineId", "mpsId" -> Long.valueOf(header.get("productionId"));

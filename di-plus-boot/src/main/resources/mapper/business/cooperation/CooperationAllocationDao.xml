@@ -28,6 +28,17 @@
         ) movement
         GROUP BY movement.source_line_id
     </select>
+    <!-- 生产单锁内按来源 BOM 记已审核产出。撤审、作废释放，调整排除自身原占用。 -->
+    <select id="processed" useCache="false" flushCache="true"
+            resultType="com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine">
+        SELECT l.source_bom_id AS id, SUM(l.quantity) AS quantity
+        FROM cooperation_document h
+        JOIN cooperation_line l ON l.document_id=h.id AND l.deleted=0 AND l.line_type='OUTPUT'
+        WHERE h.deleted=0 AND h.kind='material' AND h.production_id=#{orderId}
+          AND h.status='APPROVED' AND l.source_bom_id IS NOT NULL
+        <if test="exclude != null">AND h.id != #{exclude}</if>
+        GROUP BY l.source_bom_id
+    </select>
     <!-- 单头先由业务服务以生产单权限校验并加锁。空工序与明确指定工序均只计算同一组。 -->
     <select id="productionAvailable" useCache="false" flushCache="true"
             resultType="com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine">

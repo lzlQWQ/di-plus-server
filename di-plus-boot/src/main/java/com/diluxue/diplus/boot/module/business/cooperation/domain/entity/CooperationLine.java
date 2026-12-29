@@ -42,6 +42,9 @@ public class CooperationLine extends BaseEntity implements DetailColumn {
     /** 生产订单行。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long productionLineId;
+    /** 物料加工产出引用生产订单冻结用料，手工开单和原料行不填写。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long sourceBomId;
     /** 单头制单内唯一匹配的生产行，由服务端推导。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long mpsLineId;
@@ -77,6 +80,9 @@ public class CooperationLine extends BaseEntity implements DetailColumn {
     public BigDecimal lossQuantity;
     /** 本行数量，核销单表示实耗。 */
     public BigDecimal quantity;
+    /** 入库实收匹数，按正整数登记，与件数分别保存。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long rollCount;
     /** 本行单价。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public BigDecimal price;

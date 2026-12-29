@@ -22,6 +22,7 @@ import org.apache.commons.lang3.StringUtils;
  */
 @PageParam.Headers({"number", "status", "date", "dueDate", "totalQuantity", "extraFee", "totalAmount",
         "sourceName", "supplierName", "factoryName", "warehouseName", "employeeName", "productionName",
+        "financeApproved",
         "mpsName", "processName", "contractName", "remark", "createByName", "createTime", "updateByName", "updateTime",
         "materialName", "batch", "unit", "balance", "reserved", "available", "quantity", "returned",
         "consumed", "lossQuantity", "spec", "kind", "sourceNumber"})

@@ -9,6 +9,8 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.dto.CooperationUpdateDTO;
+import com.diluxue.diplus.boot.module.business.material.conversion.service.MaterialConversionService.Ratio;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
@@ -21,6 +23,44 @@ import static org.mockito.Mockito.*;
 
 /** 外协单据跨入口的状态、金额和字段联动约束。 */
 class CooperationServiceTest {
+    /** 复用实际请求键 -> 比较跨订单及多厂排序 -> 拒绝前导零等价的重复组及缺失工序。 */
+    @Test
+    void groupAssignmentsByDocumentProcessAndFactory() {
+        // 同生产单可分配到不同加工厂。
+        var first = new CooperationUpdateDTO();
+        first.put("productionId", "2");
+        first.put("processId", "3");
+        first.put("factoryId", "5");
+        var second = new CooperationUpdateDTO();
+        second.put("productionId", "2");
+        second.put("processId", "3");
+        second.put("factoryId", "4");
+        assertEquals(List.of(1, 0), List.copyOf(CooperationService.allocationOrder(List.of(first, second))));
+        // 同组用带前导零的字符串重复提交仍不能重复发单。
+        second.put("factoryId", "005");
+        assertThrows(BusinessException.class, () -> CooperationService.allocationOrder(List.of(first, second)));
+        // 不同制单可独立占量。
+        second.put("mpsId", "8");
+        assertEquals(List.of(0, 1), List.copyOf(CooperationService.allocationOrder(List.of(first, second))));
+        second.put("processId", "");
+        assertThrows(BusinessException.class, () -> CooperationService.allocationOrder(List.of(first, second)));
+    }
+
+    /** 汇总后按百分比四舍五入 -> 固定量、比例仅一项正时取大，两项均正取小。 */
+    @Test
+    void materialOutputAllowanceUsesRoundedDemand() {
+        // 临界点要保留四舍五入后的万分位，不能按行分别舍入。
+        var demand = new BigDecimal("1.005");
+        var fixed = new BigDecimal("0.0090");
+        // 采购单位和工艺单位非一比一时，先对订单工艺量算出上限，再整体换算为采购量。
+        assertEquals(new BigDecimal("0.33500000"), CooperationAllocation.toPurchase(demand,
+                new Ratio(BigDecimal.ONE, BigDecimal.valueOf(3))));
+        assertEquals(new BigDecimal("1.0151"), CooperationAllocation.outputLimit(demand, BigDecimal.ONE, BigDecimal.ZERO));
+        assertEquals(new BigDecimal("1.0140"), CooperationAllocation.outputLimit(demand, BigDecimal.ONE, fixed));
+        assertEquals(new BigDecimal("1.0140"), CooperationAllocation.outputLimit(demand, BigDecimal.ZERO, fixed));
+        assertEquals(0, CooperationAllocation.outputLimit(demand, BigDecimal.ZERO, BigDecimal.ZERO).compareTo(demand));
+    }
+
     /** 领料通知转外协 -> 仅改备注可通过 -> 换仓、改量、换批次、增删行均拒绝。 */
     @Test
     void transferredNoticeCannotBeDetachedFromItsLot() {
@@ -119,6 +159,7 @@ class CooperationServiceTest {
         added.seq=2;
         var history=List.of(prior);
         var rows=List.of(row,added);
+        old.kind=doc.kind="processin";
         CooperationService.protectHistory(old,doc,history,rows);
         doc.warehouseId=11L;
         assertThrows(BusinessException.class,()->CooperationService.protectHistory(old,doc,history,rows));

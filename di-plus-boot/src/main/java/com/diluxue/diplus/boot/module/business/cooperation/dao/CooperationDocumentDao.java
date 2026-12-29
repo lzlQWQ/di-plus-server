@@ -36,6 +36,21 @@ public interface CooperationDocumentDao extends BaseMapper<CooperationDocument> 
     List<OrderLineEntity> processingPurchases(@Param("ids") Collection<Long> ids, @Param("except") Long except);
 
     /**
+     * 按原采购行去重累计已转采购又从该批次领出的数量，只用于调整下限与采购可用量。
+     * @param ids 已授权的加工用料行
+     * @param except 当前编辑的采购单，不参与抵减
+     * @return 原料行主键和同源重复占用，空集不抵减，异常由外层事务回滚
+     */
+    List<CooperationLine> processingOverlap(@Param("ids") Collection<Long> ids, @Param("except") Long except);
+
+    /**
+     * 入库批次原采购行对应的加工用料键，仅核验完整性，禁止返回前端。
+     * @param ids 已校验仓库和物料的采购明细键
+     * @return 有效采购中明确约束加工来源的采购行和用料键，失败回滚
+     */
+    List<OrderLineEntity> boundPurchases(@Param("ids") Collection<Long> ids);
+
+    /**
      * 反审和作废校验有效采购。删除时同时保护作废单的历史来源。
      * @param id 原加工单主键
      * @param deleting 是否删除原单

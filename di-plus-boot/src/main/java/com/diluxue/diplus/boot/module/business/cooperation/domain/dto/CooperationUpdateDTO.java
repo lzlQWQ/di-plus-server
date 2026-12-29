@@ -57,6 +57,11 @@ public class CooperationUpdateDTO {
         }
     }
 
+    /** 每张草稿保留独立的主从扩展值，批量分配整笔校验和提交。 */
+    public record Allocations(@NotNull @Size(min = 1, max = 30)
+                              @AuditField(policy = AuditFieldPolicy.IGNORE)
+                              List<@NotNull @Valid CooperationUpdateDTO> drafts) {}
+
     /** 加工审核时选择的实际用料，仅传加工原料行、批次、仓库和数量。 */
     public record RawPick(@Positive @NotNull Long sourceLineId, @Positive @NotNull Long warehouseId,
                           @Positive @NotNull Long stockId,
@@ -67,7 +72,13 @@ public class CooperationUpdateDTO {
                              @Positive Long inWarehouseId,
                              @AuditField(policy = AuditFieldPolicy.IGNORE)
                              @Size(min = 1, max = 500) List<@Valid @NotNull RawPick> rawPicks,
-                             @AuditField(policy = AuditFieldPolicy.IGNORE) Boolean noNeedIn) {
+                             @AuditField(policy = AuditFieldPolicy.IGNORE) Boolean noNeedIn,
+                             @AuditField(policy = AuditFieldPolicy.IGNORE)
+                             @Pattern(regexp = "[0-9a-f]{64}") String planFingerprint) {
+        /** 保留普通流转的调用约定 -> 有自动动作时仍由服务校验计划指纹。 */
+        public Transition(Long id, Integer version, Long warehouse, List<RawPick> picks, Boolean noNeedIn) {
+            this(id, version, warehouse, picks, noNeedIn, null);
+        }
         /** 下游自动流转 -> 不继承上级单据的免入库选择。 */
         public Transition(Long id, Integer version, Long warehouse, List<RawPick> picks) {
             this(id, version, warehouse, picks, null);

@@ -37,9 +37,22 @@ class CooperationRegistrationTest {
             assertTrue(writable.containsAll(kind.required), kind.title);
             // 新增资源只能包含表单可写项。
             var expected = writable.stream().collect(Collectors.toMap(key -> key, key -> true));
+            if (kind == CooperationKind.settle) {
+                // 结算原单的附属动作单独校验新增与修改填写权。
+                expected.put("settlementConsumption", true);
+                expected.put("settlementDelta", true);
+            }
             assertEquals(expected, catalog.get(kind.resource + "Create"), kind.title);
             // 查询和修改共用主资源，计算列不得授权修改。
             readonly.forEach(key -> expected.put(key, false));
+            // 外购和外协入库沿用独立财审动作，普通新增及修改均不允许直接写入财审标志。
+            if (kind == CooperationKind.buyin || kind == CooperationKind.processin) {
+                expected.put("financeApproved", false);
+            }
+            if (kind == CooperationKind.settle) {
+                Set.of("settlementStatus", "settlementAmount", "settlementFee", "settlementPayment")
+                        .forEach(key -> expected.put(key, false));
+            }
             if (kind == CooperationKind.material) {
                 expected.put("noNeedIn", true);
                 Set.of("issuedQty", "reservedQty", "returnedQty", "receivedQty", "purchasedQty", "availablePurchaseQty")
@@ -49,6 +62,10 @@ class CooperationRegistrationTest {
                 // 已审后才能提交调整，这些列不得借原单新增通道写入。
                 Set.of("adjustmentReason", "contractText", "craftName", "craftPrice", "installmentDate",
                         "installmentAmount", "installmentNote").forEach(key -> expected.put(key, true));
+                Set.of("contractFiles", "feeName", "feeAmount", "feeNote", "installmentCurrencyId")
+                        .forEach(key -> expected.put(key, true));
+                expected.put("installmentRate", false);
+                expected.put("installmentForeignAmount", false);
                 expected.put("adjustmentStatus", false);
                 expected.put("adjustmentTime", false);
             }

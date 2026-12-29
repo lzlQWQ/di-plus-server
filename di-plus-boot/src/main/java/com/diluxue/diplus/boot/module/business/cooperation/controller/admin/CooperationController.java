@@ -79,6 +79,16 @@ public class CooperationController {
         return ResponseDTO.ok(service.save(kind,input,true));
     }
 
+    /** 复用单张结构 -> 按生产订单顺序占用 -> 原顺序返回新草稿键。 */
+    @PostMapping("/allocations")
+    @RepeatSubmit
+    @Operation(summary = "按厂、制单和工序批量分配外协加工草稿")
+    public ResponseDTO<List<String>> createAllocations(@PathVariable CooperationKind kind,
+            @Valid @RequestBody CooperationUpdateDTO.Allocations input) {
+        // 仅接受外协加工单，任一来源或数量失效时整批回滚。
+        return ResponseDTO.ok(service.allocate(kind, input));
+    }
+
     /** 在同一事务内锁定草稿并保存头、行和动态字段。 */
     @PutMapping
     @RepeatSubmit

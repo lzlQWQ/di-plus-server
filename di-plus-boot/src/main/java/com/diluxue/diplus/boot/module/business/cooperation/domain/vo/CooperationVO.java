@@ -18,5 +18,5 @@ public record CooperationVO(@JsonValue Map<String,Object> fields) {
 
     /** 本次审核实际需要的输入和后续动作，不能由客户端回传为策略。 */
     public record ApprovalPlan(String inKind, List<Raw> raws, boolean approveIn, boolean postIn,
-                               boolean approveOut, boolean postOut, boolean rawFromIn) {}
+                               boolean approveOut, boolean postOut, boolean rawFromIn, String planFingerprint) {}
 }

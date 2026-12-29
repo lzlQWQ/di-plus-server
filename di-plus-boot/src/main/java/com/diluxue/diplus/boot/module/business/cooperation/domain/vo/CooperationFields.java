@@ -336,6 +336,15 @@ public final class CooperationFields {
     /** 外购入库单新增填写字段。 */
     @FieldResource(value = "cooperationBuyinCreate", name = "外购入库单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class BuyinCreate extends GoodsMovementCreate {
+        /** 入库凭图依原单独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库凭图", editable = true, order = 351)
+        private Boolean receiptImage;
+        /** 出库客户依原单独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "出库客户", editable = true, order = 352)
+        private Boolean customerId;
+        /** 实收匹数依原单独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实收匹数", editable = true, order = 353)
+        private Boolean rollCount;
         /** 货品规格。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = true, order = 113)
         private Boolean skuId;
@@ -347,6 +356,18 @@ public final class CooperationFields {
     /** 外购入库单查看及修改字段。 */
     @FieldResource(value = "cooperationBuyin", name = "外购入库单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Buyin extends GoodsMovement {
+        /** 入库凭图依原单独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库凭图", editable = true, order = 351)
+        private Boolean receiptImage;
+        /** 出库客户依原单独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "出库客户", editable = true, order = 352)
+        private Boolean customerId;
+        /** 实收匹数依原单独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实收匹数", editable = true, order = 353)
+        private Boolean rollCount;
+        /** 财审状态依原单独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "财审状态", editable = false, order = 354)
+        private Boolean financeApproved;
         /** 货品规格。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = true, order = 113)
         private Boolean skuId;
@@ -458,6 +479,27 @@ public final class CooperationFields {
         /** 分期付款备注。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分期付款备注", editable = true, order = 56)
         private Boolean installmentNote;
+        /** 合同附件，已审调整专用。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合同附件", editable = true, order = 59)
+        private Boolean contractFiles;
+        /** 费用名称，已审调整专用。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "费用名称", editable = true, order = 60)
+        private Boolean feeName;
+        /** 费用金额，已审调整专用。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "费用金额", editable = true, order = 61)
+        private Boolean feeAmount;
+        /** 费用备注，已审调整专用。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "费用备注", editable = true, order = 62)
+        private Boolean feeNote;
+        /** 分期币种，已审调整专用。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分期币种", editable = true, order = 63)
+        private Boolean installmentCurrencyId;
+        /** 分期汇率，已审调整专用。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分期汇率", editable = false, order = 64)
+        private Boolean installmentRate;
+        /** 分期原币金额，已审调整专用。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分期原币金额", editable = false, order = 65)
+        private Boolean installmentForeignAmount;
         /** 调整状态。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "调整状态", editable = false, order = 57)
         private Boolean adjustmentStatus;
@@ -515,6 +557,15 @@ public final class CooperationFields {
     /** 外协入库单新增填写字段。 */
     @FieldResource(value = "cooperationProcessinCreate", name = "外协入库单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class ProcessinCreate extends GoodsMovementCreate {
+        /** 入库凭图依原单独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库凭图", editable = true, order = 351)
+        private Boolean receiptImage;
+        /** 出库客户依原单独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "出库客户", editable = true, order = 352)
+        private Boolean customerId;
+        /** 实收匹数依原单独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实收匹数", editable = true, order = 353)
+        private Boolean rollCount;
         /** 货品规格。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = true, order = 113)
         private Boolean skuId;
@@ -526,6 +577,18 @@ public final class CooperationFields {
     /** 外协入库单查看及修改字段。 */
     @FieldResource(value = "cooperationProcessin", name = "外协入库单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Processin extends GoodsMovement {
+        /** 入库凭图依原单独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "入库凭图", editable = true, order = 351)
+        private Boolean receiptImage;
+        /** 出库客户依原单独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "出库客户", editable = true, order = 352)
+        private Boolean customerId;
+        /** 实收匹数依原单独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实收匹数", editable = true, order = 353)
+        private Boolean rollCount;
+        /** 财审状态依原单独立授权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "财审状态", editable = false, order = 354)
+        private Boolean financeApproved;
         /** 货品规格。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", editable = true, order = 113)
         private Boolean skuId;
@@ -545,6 +608,12 @@ public final class CooperationFields {
     /** 外协结算单新增填写字段。 */
     @FieldResource(value = "cooperationSettleCreate", name = "外协结算单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class SettleCreate {
+        /** 结算调整额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "结算调整额", editable = true, order = 971)
+        private Boolean settlementDelta;
+        /** 扣费核销单。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "扣费核销单", editable = true, order = 972)
+        private Boolean settlementConsumption;
         /** 业务日期的独立填写权限。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 11)
         private Boolean date;
@@ -589,6 +658,18 @@ public final class CooperationFields {
     /** 外协结算单查看及修改字段。 */
     @FieldResource(value = "cooperationSettle", name = "外协结算单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Settle extends SettleCreate {
+        /** 结算复核状态。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "结算复核状态", editable = false, order = 981)
+        private Boolean settlementStatus;
+        /** 结算净额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "结算净额", editable = false, order = 982)
+        private Boolean settlementAmount;
+        /** 实耗扣费。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "实耗扣费", editable = false, order = 983)
+        private Boolean settlementFee;
+        /** 内部支付登记额。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "内部支付登记额", editable = false, order = 984)
+        private Boolean settlementPayment;
         /** 单号只读。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
         private Boolean number;
@@ -624,6 +705,12 @@ public final class CooperationFields {
     /** 物料加工单新增填写字段。 */
     @FieldResource(value = "cooperationMaterialCreate", name = "物料加工单·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class MaterialCreate {
+        /** 生产订单的独立填写权限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产订单", editable = true, order = 26)
+        private Boolean productionId;
+        /** 产出来源的独立填写权限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产订单用料", editable = true, order = 27)
+        private Boolean sourceBomId;
         /** 业务日期的独立填写权限。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 11)
         private Boolean date;
@@ -716,6 +803,27 @@ public final class CooperationFields {
         /** 分期付款备注。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分期付款备注", editable = true, order = 56)
         private Boolean installmentNote;
+        /** 合同附件，已审调整专用。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合同附件", editable = true, order = 59)
+        private Boolean contractFiles;
+        /** 费用名称，已审调整专用。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "费用名称", editable = true, order = 60)
+        private Boolean feeName;
+        /** 费用金额，已审调整专用。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "费用金额", editable = true, order = 61)
+        private Boolean feeAmount;
+        /** 费用备注，已审调整专用。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "费用备注", editable = true, order = 62)
+        private Boolean feeNote;
+        /** 分期币种，已审调整专用。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分期币种", editable = true, order = 63)
+        private Boolean installmentCurrencyId;
+        /** 分期汇率，已审调整专用。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分期汇率", editable = false, order = 64)
+        private Boolean installmentRate;
+        /** 分期原币金额，已审调整专用。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分期原币金额", editable = false, order = 65)
+        private Boolean installmentForeignAmount;
         /** 调整状态。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "调整状态", editable = false, order = 57)
         private Boolean adjustmentStatus;

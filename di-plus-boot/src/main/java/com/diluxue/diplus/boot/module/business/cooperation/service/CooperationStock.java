@@ -9,6 +9,10 @@ import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import jakarta.annotation.Resource;
+import java.util.Collection;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
@@ -47,6 +51,8 @@ public class CooperationStock {
     /** 供货库存规格最大可存字符数。 */
     private static final int SPEC_LIMIT = 200;
 
+    @Resource
+    private CooperationDocumentDao documents;
     private final SupplyService supply;
     private final SupplyDao dao;
     private final FieldAccess fields;
@@ -56,13 +62,22 @@ public class CooperationStock {
 
     /** 检查本单主从字段 -> 按仓库和物料筛选库存 -> 只返回有权读取的标签和可用量。 */
     public List<Map<String,Object>> options(CooperationKind k, String keyword, Long warehouseId, Long materialId) {
+        // 无明确加工用料的旧调用只可选择普通批次。
+        return options(k, keyword, warehouseId, materialId, null);
+    }
+
+    /** 取授权批次 -> 一次核对全部采购行 -> 只放行普通库存或属于当前用料的专用批次。 */
+    public List<Map<String,Object>> options(CooperationKind k, String keyword, Long warehouseId, Long materialId, Long rawId) {
         // 非领料入口和被隐藏的关联字段都不能反查库存批次。
         if (!k.pick() || !visible(k) || warehouseId == null || materialId == null) return List.of();
         // 可用量须同时具备库存和外协单据的查看授权。
         boolean quantities = fields.canView(k.resource,"quantity") && fields.canView(k.resource,"available")
                 && fields.canView(SupplyKind.Inbound.resource,"available");
         // 保留已耗尽的历史批次，便于编辑已经占满库存的领料草稿。
-        return supply.cooperationLots(archive(k),warehouseId,materialId,keyword).stream().map(lot -> {
+        var lots = supply.cooperationLots(archive(k),warehouseId,materialId,keyword);
+        // 先按批次追溯真实采购行，不按相同物料、规格或文本批号推定。
+        var owners = bound(lots);
+        return lots.stream().filter(lot -> belongs(k, lot, rawId, owners)).map(lot -> {
             // 标签独立于可用数，避免占用变化导致导入的批次名称失效。
             Map<String,Object> option = new LinkedHashMap<>();
             // 批次主键按字符串输出，避免浏览器精度丢失。
@@ -72,6 +87,22 @@ public class CooperationStock {
             if (quantities) option.put("available",supply.cooperationAvailable(lot,null).stripTrailingZeros().toPlainString());
             return option;
         }).toList();
+    }
+
+    /** 从已授权批次提取采购键 -> 批量查询实际加工来源，仅用于匹配，禁止回显。 */
+    private Map<Long, Long> bound(Collection<SupplyRecord> lots) {
+        // 采购入库或保留原采购键的批次可追溯，未挂采购的原有库存不推定归属。
+        var purchases = lots.stream().map(lot -> lot.purchaseId).filter(Objects::nonNull).collect(Collectors.toSet());
+        if (purchases.isEmpty()) return Map.of();
+        return documents.boundPurchases(purchases).stream()
+                .collect(Collectors.toMap(OrderLineEntity::getId, OrderLineEntity::getProcessingLineId));
+    }
+
+    /** 无加工绑定时保留原授权 -> 已绑定则限对应加工面辅料原料行，外协成衣不能借用。 */
+    static boolean belongs(CooperationKind kind, SupplyRecord lot, Long rawId, Map<Long, Long> owners) {
+        if (lot.purchaseId == null || !owners.containsKey(lot.purchaseId)) return true;
+        return (kind == CooperationKind.fabricissue || kind == CooperationKind.accessoryissue)
+                && Objects.equals(owners.get(lot.purchaseId), rawId);
     }
 
     /** 检查本单权限 -> 回查库存和仓库权限 -> 无授权或跨品类时裁剪关联。 */
@@ -177,6 +208,8 @@ public class CooperationStock {
         check(visible(k) && lines.stream().allMatch(line -> line.stockId != null),"请选择有权使用的库存批次");
         // 多批次并发按相同顺序加锁，避免 A、B 两单逆序交叉领取。
         var batches = lines.stream().collect(Collectors.groupingBy(line -> line.stockId, TreeMap::new, Collectors.toList()));
+        // 锁后再批量核验所有正向领料。冲销按原流水退回，不能因后续绑定变化而丢失退出路径。
+        var lockedLots = new TreeMap<Long, SupplyRecord>();
         for (var entry : batches.entrySet()) {
             // 与供货领料、采购退货、库存抵扣及批次冲销共用同一行锁。
             check(dao.lock(entry.getKey()) != null,"批次不可用");
@@ -184,6 +217,8 @@ public class CooperationStock {
             var lot = dao.selectById(entry.getKey());
             check(supply.canUseLot(lot,k.outside() ? null : archive(k),true) && Objects.equals(lot.warehouseId,doc.warehouseId),
                     "请重新选择有权操作的本仓批次");
+            // 仅已通过授权的批次进入之后的来源核对。
+            if (k.pick() && !reverse) lockedLots.put(lot.id, lot);
             // 领料未提供换算参数，禁止按其他计量单位直接扣数。
             if (!reverse && k.pick()) check(lot.unit != null && lot.unit.equals(dao.cooperationUnit(lot.materialId)),
                     "本批次与当前物料的采购单位不一致，请核对计量单位");
@@ -200,6 +235,12 @@ public class CooperationStock {
             // 退料冲销等同出库，须复核已扣除其他业务预占的剩余量。
             if (k.pick() && !reverse || k == CooperationKind.refund && reverse) check(supply.cooperationAvailable(lot,doc.id).compareTo(required) >= 0,
                     "批次可用量不足，已扣除其他领料、退货、预留及草稿");
+        }
+        if (!lockedLots.isEmpty()) {
+            // 每个批次下的每条原料行均须属于该采购，不能只校验批次第一行。
+            var owners = bound(lockedLots.values());
+            check(lines.stream().allMatch(row -> belongs(k, lockedLots.get(row.stockId), row.sourceLineId, owners)),
+                    "批次与加工用料来源不匹配，请重新选择");
         }
         // 实耗和损耗只记在外流水，不能再次扣减实存。
         if (k != CooperationKind.consume && (reverse || "post".equals(action))) {

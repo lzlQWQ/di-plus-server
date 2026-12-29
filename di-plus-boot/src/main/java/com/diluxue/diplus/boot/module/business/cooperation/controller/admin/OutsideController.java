@@ -9,6 +9,10 @@ import com.diluxue.diplus.base.common.util.ResponseUtil;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
+import com.diluxue.diplus.boot.module.business.reportnote.domain.dto.ReportNoteDTO;
+import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.OutsideExcelVO;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.OutsideVO;
 import com.diluxue.diplus.boot.module.business.cooperation.service.OutsideService;
@@ -44,6 +48,17 @@ import org.springframework.web.bind.annotation.RestController;
 @OperateLog(recordResponseData = false)
 public class OutsideController {
     private final OutsideService service;
+
+    /** 核验领料行归属与备注版本 -> 仅保存已授权的独立动态备注。 */
+    @PutMapping("/notes")
+    @Operation(summary = "保存在外库存扩展备注")
+    @SaCheckPermission(value = "cooperation:outside:query", type = "admin")
+    @RepeatSubmit
+    public ResponseDTO<Void> updateNote(@RequestBody @Valid ReportNoteDTO body) {
+        service.saveNote(body);
+        return ResponseDTO.ok();
+    }
+
     private final ResponseUtil responses;
 
     /** 领料业务日期含首尾。选择单一领料类型后，可指定对应的来源动态字段。 */
@@ -53,11 +68,22 @@ public class OutsideController {
                         Boolean hideZero, LocalDate dateStart, LocalDate dateEnd,
                         @AuditField(policy = AuditFieldPolicy.IGNORE) String extensionFilter,
                         @AuditField(policy = AuditFieldPolicy.IGNORE) @Valid @Size(max=64)
-                        List<@NotNull HeaderFilter> headerFilters, @Valid PageParam.HeaderSort headerSort) {
+                        List<@NotNull HeaderFilter> headerFilters, @Valid PageParam.HeaderSort headerSort,
+                        @AuditField(policy = AuditFieldPolicy.IGNORE) @Size(max = 64) String sourceSort, Boolean sourceAsc,
+                        @AuditField(policy = AuditFieldPolicy.IGNORE) @Size(max = 6000) String noteFilter,
+                        @AuditField(policy = AuditFieldPolicy.IGNORE) @Size(max = 64) String noteSort, Boolean noteAsc) {
+        /** 不附加报表备注条件时沿用原领料筛选口径。 */
+        public Query(int pageNum, int pageSize, String keyword, String factory, String warehouse, String kind,
+                     Boolean hideZero, LocalDate dateStart, LocalDate dateEnd, String extensionFilter,
+                     List<HeaderFilter> headerFilters, PageParam.HeaderSort headerSort, String sourceSort, Boolean sourceAsc) {
+            this(pageNum, pageSize, keyword, factory, warehouse, kind, hideZero, dateStart, dateEnd,
+                    extensionFilter, headerFilters, headerSort, sourceSort, sourceAsc, null, null, null);
+        }
         /** 流水定位复用台账范围，不附加外层列表条件。 */
         public Query(int pageNum, int pageSize, String keyword, String factory, String warehouse, String kind,
                      Boolean hideZero, LocalDate dateStart, LocalDate dateEnd, String extensionFilter) {
-            this(pageNum, pageSize, keyword, factory, warehouse, kind, hideZero, dateStart, dateEnd, extensionFilter, null, null);
+            this(pageNum, pageSize, keyword, factory, warehouse, kind, hideZero, dateStart, dateEnd, extensionFilter,
+                    null, null, null, null);
         }
     }
 

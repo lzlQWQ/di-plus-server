@@ -5,6 +5,7 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.bo.CooperationAdjustmentBO.Craft;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.bo.CooperationAdjustmentBO.Installment;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.bo.CooperationAdjustmentBO.Fee;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
@@ -22,7 +23,9 @@ public record CooperationAdjustmentDTO(@NotNull @Positive @SerializeAsString Lon
         @AuditField(policy = AuditFieldPolicy.IGNORE) @Size(max = 20000) String contractText,
         @AuditField(policy = AuditFieldPolicy.IGNORE) @PositiveOrZero @Digits(integer = 18, fraction = 8) BigDecimal extraFee,
         @AuditField(policy = AuditFieldPolicy.IGNORE) @Size(max = 60) List<@NotNull @Valid Installment> installments,
-        @AuditField(policy = AuditFieldPolicy.IGNORE) @Size(max = 500) List<@NotNull @Valid Item> lines) {
+        @AuditField(policy = AuditFieldPolicy.IGNORE) @Size(max = 500) List<@NotNull @Valid Item> lines,
+        @AuditField(policy = AuditFieldPolicy.IGNORE) @Size(max = 60) List<@NotNull @Valid Fee> fees,
+        @AuditField(policy = AuditFieldPolicy.IGNORE) @Size(max = 20) List<@NotNull @Positive Long> contractFiles) {
 
     /** 差量行只收目标数价，不允许用申请换厂、换料、重置占用或替换来源。 */
     public record Item(@NotNull @Positive @SerializeAsString Long lineId,

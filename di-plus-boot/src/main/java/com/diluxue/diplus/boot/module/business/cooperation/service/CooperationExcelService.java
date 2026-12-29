@@ -103,6 +103,7 @@ public class CooperationExcelService {
         var titles = new LinkedHashMap<String, String>();
         var keys = new ArrayList<>(List.of("number", "status"));
         keys.addAll(kind.headers);
+        if (kind == CooperationKind.buyin || kind == CooperationKind.processin) keys.add("financeApproved");
         keys.addAll(List.of("totalQuantity", "totalAmount", "createByName", "createTime", "updateByName", "updateTime"));
         if (showLines) {
             keys.addAll(kind.columns);
@@ -145,6 +146,8 @@ public class CooperationExcelService {
         if (value == null) return "";
         String text = value.toString();
         return switch (key) {
+            case "receiptImage" -> text.isBlank() ? "" : "是";
+            case "financeApproved" -> Boolean.parseBoolean(text) ? "是" : "否";
             case "status" -> switch (text) {
                 case "DRAFT" -> "草稿";
                 case "APPROVED" -> "已审核";

@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.cooperation.domain.entity;
 
 import com.baomidou.mybatisplus.annotation.FieldStrategy;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.bo.CooperationAdjustmentBO.Fee;
 import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableLogic;
@@ -28,6 +29,21 @@ import lombok.Setter;
 @Setter
 @TableName("cooperation_document")
 public class CooperationDocument extends BaseEntity implements PageDesignService.Row {
+    /** 业务审核时复核本单凭图，有权详情显示预览。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long receiptImage;
+    /** 成品入库指定联动销售客户。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long customerId;
+    /** 财审后须先独立撤销财审才能冲销。 */
+    public Boolean financeApproved;
+    /** 本轮过账预分配的销售单主键，冲销后释放关联。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Long receiptSaleId;
+    /** 自动流程结束时的版本，人工改动后禁止静默撤单。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public Integer receiptSaleVersion;
     /** 主键。 */
     @TableId
     public Long id;
@@ -48,6 +64,9 @@ public class CooperationDocument extends BaseEntity implements PageDesignService
     /** 来源单据。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long sourceId;
+    /** 外协入库过账时的整件外发标志。旧单未记录，冲销须保留原值供反结案核对。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public Boolean wholeOutsourceAtPost;
     /** 自动转单的审核触发单，仅用于业务追踪与撤销保护。来源额度仍由 sourceId 控制。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     public Long autoTriggerId;
@@ -101,6 +120,10 @@ public class CooperationDocument extends BaseEntity implements PageDesignService
     @TableField(exist = false)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     public List<com.diluxue.diplus.boot.module.business.cooperation.domain.bo.CooperationAdjustmentBO.Craft> adjustmentCrafts;
+    /** 合同费用明细工作簿只装载已授权的稳定行键。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public List<Fee> adjustmentFees;
     /** 付款分期的稳定行键，与原单明细隔离。 */
     @TableField(exist = false)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

@@ -16,6 +16,12 @@ import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.business.order.service.impl.MaterialPlanService;
+import com.diluxue.diplus.boot.module.business.order.domain.vo.MaterialPlanVO;
+import com.diluxue.diplus.boot.module.business.order.domain.vo.MaterialPlanLineVO;
+import com.diluxue.diplus.boot.module.business.material.conversion.service.MaterialConversionService.Ratio;
+import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
+import org.springframework.test.util.ReflectionTestUtils;
 import java.math.BigDecimal;
 import java.util.HashMap;
 import java.util.List;
@@ -48,6 +54,36 @@ class CooperationAllocationTest {
     private final CooperationDocument parent = new CooperationDocument();
     /** 模拟编辑中的结算或退货单。 */
     private final CooperationDocument doc = new CooperationDocument();
+
+    /** 触发单跨仓和跨品类 -> 同页仅查一次授权来源 -> 手工单和直接触发单保留，错挂、越权均排除。 */
+    @Test
+    void onlyRowsWhoseReceiptBelongsToTheSameProcessSurvive() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), CooperationDocument.class);
+        when(fields.canView(fabricin.resource, "number")).thenReturn(false);
+        var receipt = new CooperationDocument();
+        receipt.id = 22L;
+        receipt.sourceId = 3L;
+        receipt.warehouseId = 1L;
+        when(docs.selectList(any())).thenReturn(List.of(receipt));
+        var manual = new CooperationDocument();
+        manual.sourceId = 3L;
+        var direct = new CooperationDocument();
+        direct.sourceId = direct.autoTriggerId = 3L;
+        var valid = new CooperationDocument();
+        valid.sourceId = 3L;
+        valid.autoTriggerId = receipt.id;
+        var hidden = new CooperationDocument();
+        hidden.sourceId = 3L;
+        hidden.autoTriggerId = 23L;
+        var wrong = new CooperationDocument();
+        wrong.sourceId = 50L;
+        wrong.autoTriggerId = receipt.id;
+        var rows = List.of(manual, valid, hidden, direct, wrong);
+        assertEquals(List.of(manual, valid, direct), service.readableIssues(fabricissue, rows));
+        when(fields.canView(accessoryin.resource, "warehouseId")).thenReturn(false);
+        assertEquals(List.of(manual, direct), service.readableIssues(accessoryissue, rows));
+        verify(docs, times(1)).selectList(any());
+    }
 
     /** 设置已过账来源和其他部门的合计占用 -> 单行可用 6。 */
     @BeforeEach void prepare() {
@@ -92,6 +128,60 @@ class CooperationAllocationTest {
         when(supply.balance(11L)).thenReturn(BigDecimal.TEN);
         when(supply.stockPending(11L, null)).thenReturn(BigDecimal.ZERO);
         when(supply.finishedReturnPending(eq(11L), any())).thenReturn(BigDecimal.ZERO);
+    }
+
+    /** 订单锁内复核冻结用料 -> 跨配码累计订单毛需求 -> 跨加工行校验超量，授权不足直接拒绝。 */
+    @Test
+    void checkOutputByFrozenBomAndUnits() {
+        // 同一用料覆盖两组色码，分别占用 1 和 4 工艺单位，换算后一共 10 米。
+        var plans = mock(MaterialPlanService.class);
+        var settings = mock(AutomationService.class);
+        ReflectionTestUtils.setField(service, "materialPlans", plans);
+        ReflectionTestUtils.setField(service, "automation", settings);
+        var plan = new MaterialPlanVO();
+        var part = new MaterialPlanLineVO();
+        part.setSourceBomId(120L);
+        part.setItemId(9L);
+        part.setSpec("150cm");
+        part.setAccessoryFlag(false);
+        part.setUnitName("码");
+        part.setPlannedQty(BigDecimal.ONE);
+        var other = new MaterialPlanLineVO();
+        other.setSourceBomId(120L);
+        other.setPlannedQty(BigDecimal.valueOf(4));
+        plan.setLines(List.of(part, other));
+        when(plans.assertProcessingAllowed(10L, Set.of(120L))).thenReturn(plan);
+        when(supply.lockOrder(10L)).thenReturn(10L);
+        when(references.outputRatio(any(), eq(9L), eq("码"))).thenReturn(new Ratio(BigDecimal.valueOf(2), BigDecimal.ONE));
+        when(settings.get(ProcessingPolicies.LIMIT)).thenReturn(true);
+        when(settings.get(ProcessingPolicies.FABRIC_PERCENT)).thenReturn(BigDecimal.TEN);
+        when(settings.get(ProcessingPolicies.FABRIC_LIMIT)).thenReturn(BigDecimal.ONE);
+        // 同 BOM 已审核 6 米，本次两行合计最多可再加工 5 米。
+        var used = row("6");
+        used.id = 120L;
+        when(quota.processed(10L, doc.id)).thenReturn(List.of(used));
+        doc.sourceId = null;
+        doc.productionId = 10L;
+        var output = row("3");
+        var second = row("2");
+        var rows = List.of(output, second);
+        rows.forEach(line -> {
+            line.sourceLineId = null;
+            line.materialId = 9L;
+            line.lineType = "OUTPUT";
+            line.sourceBomId = 120L;
+            line.spec = "150cm";
+        });
+        service.verify(material, doc, rows, "approve");
+        second.quantity = new BigDecimal("2.00000001");
+        assertThrows(BusinessException.class, () -> service.verify(material, doc, rows, "approve"));
+        // 关闭超量限制仅取消上限，仍须校验实际来源。
+        when(settings.get(ProcessingPolicies.LIMIT)).thenReturn(false);
+        service.verify(material, doc, rows, "approve");
+        second.spec = "150cm-改";
+        assertThrows(BusinessException.class, () -> service.verify(material, doc, rows, "approve"));
+        when(fields.canView("materialPlanLine", "spec")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.verify(material, doc, rows, "approve"));
     }
 
     /** 清除测试账号，避免线程复用污染下一测试。 */
@@ -236,6 +326,28 @@ class CooperationAllocationTest {
         verify(docs).lock(3L);
         when(quota.reserved(3L, 1L)).thenReturn(List.of(row("10")));
         service.verify(processreturn, doc, List.of(row("1")), "reverse");
+    }
+
+    /** 外协入库过账取锁定加工单工序，冲销仍保留原判定，再次过账才按当前工序更新。 */
+    @Test void wholeOutsourceIsCapturedOnlyOnReceiptPost() {
+        // 由加工单指定工序，外协入库不接受客户端传来的整件判定。
+        parent.status = "APPROVED";
+        parent.sourceId = null;
+        parent.warehouseId = null;
+        parent.processId = 88L;
+        var original = row("10");
+        original.sourceLineId = null;
+        when(lines.selectList(any())).thenReturn(List.of(original));
+        when(references.wholeOutsourceAtPost(88L)).thenReturn(true, false);
+        service.verify(processin, doc, List.of(row("1")), "approve");
+        assertNull(doc.wholeOutsourceAtPost);
+        service.verify(processin, doc, List.of(row("1")), "post");
+        assertEquals(Boolean.TRUE, doc.wholeOutsourceAtPost);
+        service.verify(processin, doc, List.of(row("1")), "reverse");
+        assertEquals(Boolean.TRUE, doc.wholeOutsourceAtPost);
+        verify(references).wholeOutsourceAtPost(88L);
+        service.verify(processin, doc, List.of(row("1")), "post");
+        assertEquals(Boolean.FALSE, doc.wholeOutsourceAtPost);
     }
 
     /** 只要有下游，即使不可见也不可撤销上游。 */

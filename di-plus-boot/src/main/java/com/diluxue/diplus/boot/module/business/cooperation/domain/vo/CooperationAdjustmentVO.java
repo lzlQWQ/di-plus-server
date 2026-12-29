@@ -3,6 +3,8 @@ package com.diluxue.diplus.boot.module.business.cooperation.domain.vo;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.bo.CooperationAdjustmentBO.Installment;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.bo.CooperationAdjustmentBO.Line;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.bo.CooperationAdjustmentBO.Fee;
+import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import java.math.BigDecimal;
@@ -28,5 +30,5 @@ public record CooperationAdjustmentVO(Integer version, String contractTemplate, 
             @JsonFormat(shape = JsonFormat.Shape.STRING) BigDecimal extraFee,
             @JsonFormat(shape = JsonFormat.Shape.STRING) BigDecimal oldTotalAmount,
             @JsonFormat(shape = JsonFormat.Shape.STRING) BigDecimal totalAmount,
-            List<Installment> installments, List<Line> lines) {}
+            List<Installment> installments, List<Line> lines, List<Fee> fees, List<FileVO> contractFiles) {}
 }

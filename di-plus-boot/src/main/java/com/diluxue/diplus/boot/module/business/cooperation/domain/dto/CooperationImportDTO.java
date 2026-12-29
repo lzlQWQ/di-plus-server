@@ -128,6 +128,14 @@ public class CooperationImportDTO {
     @Size(max = 1000, message = "数量过长")
     private String quantity;
 
+    /** 实收匹数独立于件数，空值不推测。 */
+    @Size(max = 19, message = "实收匹数过长")
+    private String rollCount;
+
+    /** 联动销售出库客户。 */
+    @Size(max = 1000, message = "关联名称过长")
+    private String customerId;
+
     /** 单价。 */
     @Size(max = 1000, message = "单价过长")
     private String price;

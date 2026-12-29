@@ -18,6 +18,11 @@ import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceLine
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.diluxue.diplus.base.module.support.file.service.FileService;
+import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
+import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import com.diluxue.diplus.boot.module.business.basic.currency.domain.entity.BasicCurrencyEntity;
+import com.diluxue.diplus.boot.module.business.basic.currency.service.BasicCurrencyService;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
@@ -60,9 +65,11 @@ class CooperationAdjustmentServiceTest {
     /** 申请、审批提交共用同一实例。 */
     private final PageDesignService design = mock(PageDesignService.class);
     private final SnowflakeIdGenerator ids = mock(SnowflakeIdGenerator.class);
+    private final FileService files = mock(FileService.class);
+    private final BasicCurrencyService currencies = mock(BasicCurrencyService.class);
     private final CooperationAdjustmentService service = new CooperationAdjustmentService(orders, documents, lines,
             adjustments, allocations, finance, mock(BasicCovenantDao.class), mock(CooperationReferences.class),
-            processing, mock(CooperationAudit.class), fields, ids, design);
+            processing, mock(CooperationAudit.class), fields, ids, design, files, currencies);
     /** 已审原单的基准价格与版本。 */
     private final CooperationDocument doc = new CooperationDocument();
 
@@ -117,7 +124,7 @@ class CooperationAdjustmentServiceTest {
     /** 提供只调整数量的申请 -> 保留原行价与合同。 */
     private static CooperationAdjustmentDTO request(Long lineId, BigDecimal quantity) {
         return new CooperationAdjustmentDTO(11L, 4, "按实际排产", null, null, null,
-                List.of(new CooperationAdjustmentDTO.Item(lineId, quantity, null, null)));
+                List.of(new CooperationAdjustmentDTO.Item(lineId, quantity, null, null)), null, null);
     }
 
     /** 提交差量 -> 取得真实持久化对象 -> 配置后续审批对同一申请的查询。 */
@@ -277,7 +284,7 @@ class CooperationAdjustmentServiceTest {
         entry.reason = "改价";
         entry.adjustmentData = new CooperationAdjustmentBO("合同内容", List.of(new Installment("2027-01-01", TEN, "尾款")),
                 List.of(new Line(22L, ONE, ONE, ONE, TEN, List.of(new Craft("缝制", TEN)))),
-                ONE, ONE, ONE, TEN, Set.of("price"), List.of());
+                ONE, ONE, ONE, TEN, Set.of("price"), List.of(), null, null);
         when(adjustments.selectList(any())).thenReturn(List.of(entry));
         // 保留工序名和日期，隐藏所有可用于推导原单价的金额列。
         for (var field : List.of("price", "totalAmount", "extraFee", "contractText", "adjustmentReason")) {
@@ -302,7 +309,7 @@ class CooperationAdjustmentServiceTest {
         var craft = new Craft("整烫", ONE, 9007199254740993L, null);
         var previous = new CooperationAdjustment();
         previous.adjustmentData = new CooperationAdjustmentBO(null, List.of(), List.of(), null, null, TEN, TEN,
-                Set.of("price"), List.of(new Breakdown(22L, List.of(craft))));
+                Set.of("price"), List.of(new Breakdown(22L, List.of(craft))), null, null);
         var page = new Page<CooperationAdjustment>();
         page.setRecords(List.of(previous));
         when(adjustments.selectPage(any(Page.class), any())).thenReturn(page);
@@ -310,11 +317,11 @@ class CooperationAdjustmentServiceTest {
         var patch = Map.of("ext_112", List.of("按样衣复核"));
         var alien = new Craft("整烫", ONE, 88L, patch);
         assertThrows(BusinessException.class, () -> service.create(process, new CooperationAdjustmentDTO(
-                11L, 4, "调整", null, null, null, List.of(new CooperationAdjustmentDTO.Item(22L, null, null, List.of(alien))))));
+                11L, 4, "调整", null, null, null, List.of(new CooperationAdjustmentDTO.Item(22L, null, null, List.of(alien))), null, null)));
         // 仅回传已有动态值没有真实差量，不能产生待审申请。
         var same = new Craft("整烫", ONE, craft.id(), patch);
         assertThrows(BusinessException.class, () -> service.create(process, new CooperationAdjustmentDTO(
-                11L, 4, "原值", null, null, null, List.of(new CooperationAdjustmentDTO.Item(22L, null, null, List.of(same))))));
+                11L, 4, "原值", null, null, null, List.of(new CooperationAdjustmentDTO.Item(22L, null, null, List.of(same))), null, null)));
         when(design.saveRowSnapshot(eq(process.resource), eq(11L), eq(71L), eq("adjustmentCrafts"), anyList(),
                 eq(List.of(craft.id())), eq(List.of(craft.id())))).thenAnswer(call -> {
             List<Craft> rows = call.getArgument(4);
@@ -323,7 +330,7 @@ class CooperationAdjustmentServiceTest {
         });
         var update = new Craft("整烫", ONE, craft.id(), patch);
         service.create(process, new CooperationAdjustmentDTO(11L, 4, "调整", null, null, null,
-                List.of(new CooperationAdjustmentDTO.Item(22L, null, null, List.of(update)))));
+                List.of(new CooperationAdjustmentDTO.Item(22L, null, null, List.of(update))), null, null));
         var capture = ArgumentCaptor.forClass(CooperationAdjustment.class);
         verify(adjustments).insert(capture.capture());
         var entry = capture.getValue();
@@ -380,6 +387,120 @@ class CooperationAdjustmentServiceTest {
         verify(dao).insertDetails(eq(process.resource), eq(71L), argThat(rows -> rows.getFirst().storedValue().equals("未动")), any());
     }
 
+    /** 费用申请 -> 单头与明细不符、缺权及结算占用拒绝 -> 审批重新核对结算。 */
+    @Test
+    void feeApprovalRespectsBothLocksAndPermissions() {
+        // 费用分拆后，原十元加工费加两笔附加费用。
+        var fees = List.of(new Fee("包装", ONE, "纸箱", null, null), new Fee("运费", TEN, null, null, null));
+        var input = new CooperationAdjustmentDTO(11L, 4, "拆费用", null, null, null, null, fees, null);
+        when(ids.nextLongId()).thenReturn(71L, 72L, 73L, 74L, 75L, 76L, 77L, 78L, 79L, 80L);
+        when(fields.canEdit(process.resource, "feeAmount")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.create(process, input));
+        when(fields.canEdit(process.resource, "feeAmount")).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.create(process,
+                new CooperationAdjustmentDTO(11L, 4, "不符", null, TEN, null, null, fees, null)));
+        when(adjustments.hasSettlement(11L)).thenReturn(true, false, true, false);
+        assertThrows(BusinessException.class, () -> service.create(process, input));
+        service.create(process, input);
+        assertNull(doc.extraFee);
+        var capture = ArgumentCaptor.forClass(CooperationAdjustment.class);
+        verify(adjustments).insert(capture.capture());
+        var entry = capture.getValue();
+        assertEquals(new BigDecimal("11"), entry.adjustmentData.extraFee());
+        assertEquals(2, entry.adjustmentData.fees().size());
+        when(adjustments.selectOne(any())).thenReturn(entry);
+        var decision = new CooperationAdjustmentDTO.Decision(11L, 5, entry.id);
+        try (var permission = mockStatic(CooperationService.class, CALLS_REAL_METHODS)) {
+            permission.when(() -> CooperationService.granted("cooperation:process:approveAdjustment")).thenReturn(true);
+            assertThrows(BusinessException.class, () -> service.decide(process, decision, true));
+            assertNull(doc.extraFee);
+            service.decide(process, decision, true);
+            assertEquals(0, doc.totalAmount.compareTo(new BigDecimal("21")));
+        }
+        verify(adjustments, times(4)).lockReceipts(11L);
+    }
+
+    /** 分期汇率由来源确定 -> 审批复算防止期间变化 -> 历史仅返回授权的换算列。 */
+    @Test
+    void foreignCurrencyIsFrozenAndRechecked() {
+        // 本位币十元，档案汇率二，折合原币五。
+        var currency = new BasicCurrencyEntity();
+        currency.setId(5L);
+        currency.setCode("USD");
+        currency.setName("美元");
+        currency.setExchangeRate(new BigDecimal("2.00"));
+        when(currencies.listByIds(anyList())).thenReturn(List.of(currency));
+        when(ids.nextLongId()).thenReturn(71L, 72L);
+        var terms = List.of(new Installment("2027-01-01", TEN, null, null, null, 5L, null, null, null));
+        var input = new CooperationAdjustmentDTO(11L, 4, "外币计划", null, null, terms, null, null, null);
+        try (var permission = mockStatic(CooperationService.class, CALLS_REAL_METHODS)) {
+            permission.when(() -> CooperationService.granted("cooperation:process:approveAdjustment")).thenReturn(true);
+            permission.when(() -> CooperationService.granted("basic:currency:query")).thenReturn(true);
+            assertThrows(BusinessException.class, () -> service.create(process, input));
+            when(fields.canView(eq("basicCurrency"), anyString())).thenReturn(true);
+            service.create(process, input);
+            var capture = ArgumentCaptor.forClass(CooperationAdjustment.class);
+            verify(adjustments).insert(capture.capture());
+            var entry = capture.getValue();
+            assertEquals(new BigDecimal("5.00000000"), entry.adjustmentData.installments().getFirst().foreignAmount());
+            currency.setExchangeRate(TEN);
+            when(adjustments.selectOne(any())).thenReturn(entry);
+            var decision = new CooperationAdjustmentDTO.Decision(11L, 5, entry.id);
+            assertThrows(BusinessException.class, () -> service.decide(process, decision, true));
+            when(adjustments.selectList(any())).thenReturn(List.of(entry));
+            when(fields.canView("basicCurrency", "exchangeRate")).thenReturn(false);
+            var record = service.history(process, 11L).history().getFirst();
+            assertFalse(record.canApprove());
+            assertNull(record.installments().getFirst().foreignAmount());
+            assertNull(record.installments().getFirst().rate());
+        }
+    }
+
+    /** 跨单引用、重复主键及无上传人授权拒绝 -> 仅绑定本单授权附件 -> 隐藏时不返回。 */
+    @Test
+    void attachmentsCannotCrossDocumentScope() {
+        var file = new FileVO();
+        file.setId(801L);
+        file.setBusinessId(999L);
+        file.setFolderType(FileFolderTypeEnum.COMMON.getValue());
+        file.setFileKey("private/common/demo.pdf");
+        file.setCreatorName("不可外发");
+        when(files.getFileListByIds(anyList())).thenReturn(List.of(file));
+        when(ids.nextLongId()).thenReturn(71L);
+        var input = new CooperationAdjustmentDTO(11L, 4, "补合同", null, null, null, null, null, List.of(801L));
+        try (var permission = mockStatic(CooperationService.class, CALLS_REAL_METHODS)) {
+            permission.when(() -> CooperationService.granted("support:file:upload")).thenReturn(true);
+            assertThrows(BusinessException.class, () -> service.create(process, input));
+            permission.when(() -> CooperationService.granted("support:file:query")).thenReturn(true);
+            assertThrows(BusinessException.class, () -> service.create(process, input));
+            file.setBusinessId(11L);
+            assertThrows(BusinessException.class, () -> service.create(process,
+                    new CooperationAdjustmentDTO(11L, 4, "重复", null, null, null, null, null, List.of(801L, 801L))));
+            service.create(process, input);
+            var capture = ArgumentCaptor.forClass(CooperationAdjustment.class);
+            verify(adjustments).insert(capture.capture());
+            when(adjustments.selectList(any())).thenReturn(List.of(capture.getValue()));
+            var result = service.history(process, 11L).history().getFirst().contractFiles();
+            assertNull(result.getFirst().getCreatorName());
+            assertEquals(801L, result.getFirst().getId());
+            when(orders.authorized(process, "contractFiles")).thenReturn(false);
+            assertNull(service.history(process, 11L).history().getFirst().contractFiles());
+        }
+    }
+
+    /** 旧快照缺少新增键 -> 仍返回空集合并允许按原币种规则读取。 */
+    @Test
+    void legacyJsonRetainsBaseCurrency() {
+        // 模拟早期没有币种与费用明细的申请。
+        var handler = new JacksonTypeHandler(CooperationAdjustmentBO.class);
+        var old = (CooperationAdjustmentBO) handler.parse("""
+                {"installments":[{"date":"2027-01-01","amount":"10"}],"breakdowns":[],"changedFields":[],"lines":[]}
+                """);
+        assertTrue(old.contractFiles().isEmpty() && old.fees().isEmpty());
+        assertNull(old.installments().getFirst().rate());
+        assertEquals(TEN, old.installments().getFirst().amount());
+    }
+
     /** 执行实际 JSON 类型处理器往返 -> 保留超出 JavaScript 安全范围的主键及十八位整数八位小数。 */
     @Test
     void storedAgreementKeepsExactDecimalAndKeys() {
@@ -388,7 +509,7 @@ class CooperationAdjustmentServiceTest {
         // 完整合同包含分期、工序和调整行。
         var data = new CooperationAdjustmentBO("约定正文", List.of(new Installment("2027-01-01", price, "尾款")),
                 List.of(new Line(Long.MAX_VALUE, ONE, ONE, TEN, price, List.of(new Craft("缝制", price)))),
-                null, null, TEN, price, Set.of("price"), List.of());
+                null, null, TEN, price, Set.of("price"), List.of(), null, null);
         // JSON 字段必须以定点字符串存储，且能无损还原具体类型。
         var handler = new JacksonTypeHandler(CooperationAdjustmentBO.class);
         var encoded = handler.toJson(data);

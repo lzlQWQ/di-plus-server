@@ -14,6 +14,7 @@ import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
 import java.math.BigDecimal;
+import java.util.Map;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -28,6 +29,20 @@ import static org.mockito.Mockito.*;
  * @since 2026/12/28
  */
 class CooperationStockTest {
+    /** 采购专用批次只允许原加工行领用 -> 同物料其他加工、成品外协不许代领 -> 普通批继续可用。 */
+    @Test
+    void respectProcessingPurchaseOwner() {
+        // 同物料仅靠批号不能跨用料行领用。
+        lot.purchaseId = 91L;
+        var bound = Map.of(91L, 25L);
+        assertTrue(CooperationStock.belongs(CooperationKind.fabricissue, lot, 25L, bound));
+        assertFalse(CooperationStock.belongs(CooperationKind.fabricissue, lot, 26L, bound));
+        assertFalse(CooperationStock.belongs(CooperationKind.fabricissue, lot, null, bound));
+        assertFalse(CooperationStock.belongs(CooperationKind.fabricpick, lot, 25L, bound));
+        // 历史未绑定批次不按物料反推归属。
+        assertTrue(CooperationStock.belongs(CooperationKind.fabricpick, lot, null, Map.of()));
+    }
+
     /** 仓储读写及跨业务占用。 */
     private final SupplyDao dao = mock(SupplyDao.class);
     /** 供货预留逻辑。 */

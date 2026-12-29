@@ -2,6 +2,9 @@ package com.diluxue.diplus.boot.module.business.cooperation.domain.vo;
 
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
+import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.List;
 import java.util.Map;
@@ -18,6 +21,11 @@ import lombok.Getter;
 @FieldResource(value = "cooperationOutside", name = "外协在外库存台账", purpose = FieldResource.Purpose.OUTPUT,
         plain = {"id", "documentId", "extensions"})
 public class OutsideVO {
+    /** 扩展备注继承领料行范围，动态列由统一服务按当前查看权裁剪。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public ReportNotes.Value note;
+
     /** 领料行主键，作为退料、核销和流水的共同定位键。 */
     public String id;
     /** 所属领料单主键，只有已验证的来源才能进入台账。 */

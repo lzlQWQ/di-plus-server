@@ -1,5 +1,14 @@
 package com.diluxue.diplus.boot.module.business.cooperation.service;
 
+import com.diluxue.diplus.boot.module.business.stock.service.ReceiptService;
+import com.diluxue.diplus.boot.module.business.supply.service.DeliverySignatureGuard;
+import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
+
+import com.diluxue.diplus.boot.module.business.basic.contract.service.BasicAgreementService;
+import com.diluxue.diplus.boot.module.business.order.service.impl.ProductionCloseService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.diluxue.diplus.base.common.domain.PageParam;
@@ -48,6 +57,40 @@ import static java.math.BigDecimal.ZERO;
 @RequiredArgsConstructor
 @Slf4j
 public class CooperationService {
+    @Resource
+    private DeliverySignatureGuard deliverySignatures;
+    @Autowired
+    private ReceiptService receipts;
+
+    /** 按主键顺序锁定整批 -> 校验仓库、上游及件价 -> 依已过账原版本独立财审或撤销。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public List<String> reviewReceipt(CooperationKind k, StockUpdateDTO.ReceiptBatch batch, boolean approve) {
+        require(k == buyin || k == processin);
+        // 独立操作不应用普通编辑权替代财审，来源仍需可见。
+        var action = approve ? "financeApprove" : "financeReverse";
+        require(k, action);
+        require(List.of("status", "financeApproved", "sourceId", "sourceLineId", "warehouseId", "quantity", "price", "totalAmount")
+                .stream().allMatch(key -> authorized(k, key)));
+        for (var entry : ReceiptService.versions(batch).entrySet()) {
+            var doc = read(k, entry.getKey(), true, false);
+            warehouse(doc.warehouseId);
+            ReceiptService.review(doc.version, entry.getValue(), doc.status, doc.financeApproved, approve);
+            // 按来源原单核验，不再调用过账或重新计算历史价。
+            var rows = children(doc.id);
+            allocation.verify(k, doc, rows, action);
+            check(!approve || doc.totalAmount != null && rows.stream().allMatch(row -> row.price != null),
+                    "入库价格不完整，不能执行财审");
+            doc.financeApproved = approve;
+            persist(k, doc, doc.status);
+            audit.record(doc, action, doc.status);
+        }
+        return batch.records().stream().map(row -> row.id().toString()).toList();
+    }
+
+    @jakarta.annotation.Resource
+    private BasicAgreementService agreements;
+    @Autowired
+    private ObjectProvider<ProductionCloseService> productionClosing;
     @Resource
     private NoticeClaimDao noticeClaims;
     @Resource
@@ -126,9 +169,10 @@ public class CooperationService {
             case "po" -> authorized(k,"styleId");
             case "spec" -> authorized(k,"materialId");
             case "sourceId","sourceLineId" -> allocation.visible(k,key);
+            case "customerId" -> (k == buyin || k == processin) && receipts.customerVisible();
             case "stockId" -> stock.visible(k);
             case "styleId","skuId","materialId","warehouseId","binId","factoryId","supplierId","employeeId","processId",
-                    "productionId","productionLineId","mpsId","contractId","color","size" -> references.visible(k,key);
+                    "productionId","sourceBomId","productionLineId","mpsId","contractId","color","size" -> references.visible(k,key);
             case "totalQuantity", "available" -> authorized(k,"quantity");
             case "amount" -> authorized(k,"quantity") && authorized(k,"price");
             case "totalAmount" -> authorized(k,"amount") && (k.posting || authorized(k,"extraFee"));
@@ -166,7 +210,54 @@ public class CooperationService {
         }
         var doc=documents.selectOne(scoped(k,criteria(k).eq(CooperationDocument::getId,id),display));
         require(doc!=null);
+        // 详情、历史和外发也要复核真实触发单。加锁写入由 verifyTrigger 再核对原仓操作权。
+        // 原订单被移出范围时，不得通过换来源继续编辑原加工草稿。
+        if (lock && k == material && doc.productionId != null) require(!readableIssues(k, List.of(doc)).isEmpty());
+        if (!lock) require(!readableIssues(k, List.of(doc)).isEmpty());
         return doc;
+    }
+
+    /**
+     * 复用转单来源权限 -> 对照入库触发关系 -> 按原顺序返回可访问的记录。
+     * @param kind 当前类别
+     * @param docs 已核对单头权限的记录
+     * @return 有权参与进度、列表和导出的单据
+     */
+    List<CooperationDocument> readableIssues(CooperationKind kind, List<CooperationDocument> docs) {
+        // 只有加工领面料、领辅料可能由入库触发，其他单据的分页和详情不得进入领料权限分支。
+        // 有订单来源的加工产出须在列表、历史与工作簿中同时满足来源范围。
+        if (kind == material && docs.stream().anyMatch(doc -> doc.productionId != null)) {
+            return allocation.readableIssues(kind, docs);
+        }
+        if (kind != fabricissue && kind != accessoryissue) return docs;
+        return allocation.readableIssues(kind, docs);
+    }
+
+    /**
+     * 对动态列工作区、模板与导出求授权交集 -> 按领料单范围分段读取 -> 批量核对真实入库来源。
+     * @param kind 物料加工、加工领面料或领辅料
+     * @param requested 限定主键，空列表表示无匹配
+     * @param linkedRead 仅业务只读页面允许人员关联
+     * @return 允许继续参与动态列筛选计数的主键
+     */
+    public List<Long> extensionIssueIds(CooperationKind kind, List<Long> requested, boolean linkedRead) {
+        // 物料加工按原生产单范围裁剪，领料仍核实触发单及实际仓库。
+        require(kind == material || kind == fabricissue || kind == accessoryissue);
+        require(kind, "query");
+        if (requested != null && requested.isEmpty()) return List.of();
+        // 只取本次交集需要的主键。实际单号、动态列值及编辑状态仍使用工作区自己的裁剪。
+        var query = criteria(kind).select(CooperationDocument::getId, CooperationDocument::getSourceId,
+                        CooperationDocument::getAutoTriggerId, CooperationDocument::getProductionId)
+                .in(requested != null, CooperationDocument::getId, requested)
+                .orderByDesc(CooperationDocument::getCreateTime, CooperationDocument::getId);
+        var scope = scoped(kind, query, linkedRead);
+        var result = new ArrayList<Long>();
+        for (long batch = 1; ; batch++) {
+            // 必须以过滤前的行数决定是否读取下一批。
+            var rows = documents.selectPage(new Page<>(batch, 500, false), scope).getRecords();
+            readableIssues(kind, rows).forEach(row -> result.add(row.id));
+            if (rows.size() < 500) return result;
+        }
     }
 
     /** 子行只由已校验的单头主键读取。 */
@@ -192,6 +283,8 @@ public class CooperationService {
                                             Long warehouseId,Long materialId,Long processId,Long editingId,Long mpsId) {
         require(k,"query");
         if (mpsId!=null) require(k==process && "productionLineId".equals(field) && parent!=null && authorized(k,"mpsId"));
+        // 用料经有分页和权限裁剪的物料计划选择器带入，不允许直接按行键查询。
+        check(!"sourceBomId".equals(field), "请通过物料计划带入生产订单用料");
         require((k.headers.contains(field) || k.columns.contains(field)) && authorized(k,field));
         if (Set.of("sourceLineId","productionId","productionLineId","mpsId").contains(field)) require(k,"transfer");
         if (editingId!=null && k==process) {
@@ -220,7 +313,15 @@ public class CooperationService {
         }
         return switch (field) {
             case "sourceId","sourceLineId" -> allocation.options(k,field,keyword,parent);
-            case "stockId" -> stock.options(k,keyword,warehouseId,materialId);
+            case "customerId" -> receipts.customers(keyword);
+            case "stockId" -> {
+                // 选单与保存共同限制加工采购专用批次，不能借其他部门的原料键查批。
+                if (parent != null) {
+                    require(k, "transfer");
+                    require((k == fabricissue || k == accessoryissue) && allocation.label(k, "sourceLineId", parent) != null);
+                }
+                yield stock.options(k, keyword, warehouseId, materialId, parent);
+            }
             default -> {
                 // 行库位只能在本次入库的主仓下选择。
                 // 制单配码先按来源授权过滤，再带入实际子件；无制单时沿用普通选单。
@@ -242,6 +343,7 @@ public class CooperationService {
     private String label(CooperationKind k,String key,Long id) {
         return switch (key) {
             case "sourceId","sourceLineId" -> allocation.label(k,key,id);
+            case "customerId" -> receipts.customer(id);
             case "stockId" -> stock.label(k,id);
             default -> references.label(k,key,id);
         };
@@ -305,6 +407,7 @@ public class CooperationService {
                 : Set.of();
         var headers=new ArrayList<>(k.headers);
         headers.addAll(READ_ONLY);
+        if (k == buyin || k == processin) headers.add("financeApproved");
         var columns=new ArrayList<>(k.columns);
         // 本次退料和核销没有单价金额，批次是从原领料继承的只读列。
         columns.add(k.outside() ? "stockId" : "amount");
@@ -312,6 +415,7 @@ public class CooperationService {
         var result=new ArrayList<CooperationVO>();
         for (var doc:docs) {
             var out=visible(k,doc,headers,strict);
+            if (detail && !strict && doc.receiptImage != null) receipts.preview(out, doc.receiptImage);
             if (doc.mpsId!=null && !out.containsKey("mpsId") && strict && authorized(k,"mpsId")) require(false);
             out.put("version",doc.version);
             // 仅待审原单出现操作提示，用户可直接定位审批入口。
@@ -422,15 +526,47 @@ public class CooperationService {
         if (input.extensionFilter()!=null && !input.extensionFilter().isBlank()) design.restrict(q,k.resource,input.extensionFilter());
         // 客户端只传页面列名。档案、人员和来源按原关联字段复核，过滤先于限定范围和分页。
         var headers=new CooperationHeaders(input.headerFilters(),input.headerSort(),key -> headerVisible(k,key)).apply(q);
+        // 无展示值过滤时优先沿用数据库分页。筛选时在已有的分段投影中复核。
+        boolean checkReceipts = headers == null && restrictReceipts(k, q);
         q.orderByDesc(CooperationDocument::getCreateTime,CooperationDocument::getId);
         var scoped=scoped(k,q,true);
-        if (headers!=null) return displayedPage(k,input,export,scoped,headers);
+        if (headers!=null || checkReceipts) return displayedPage(k,input,export,scoped,headers);
         var page=documents.selectPage(new Page<>(input.pageNum(),input.pageSize()),scoped);
         return new CooperationVO.Listing(page.getTotal(),project(k,page.getRecords(),export,false));
     }
 
+    /**
+     * 取本次可见的订单加工、自动领料关联键 -> 小批量排除无权键 -> 大批量按本次筛选条件分段核对。
+     * @param kind 单据类别
+     * @param query 尚未追加用户范围的业务查询
+     * @return 关联单据达到一整批时为真，调用方须切换到分段授权分页
+     */
+    boolean restrictReceipts(CooperationKind kind, LambdaQueryWrapper<CooperationDocument> query) {
+        // 仅需按关联来源复核的单据使用二次范围判断，手工单继续使用原分页。
+        if (kind != material && kind != fabricissue && kind != accessoryissue) return false;
+        var linked = criteria(kind);
+        if (kind == material) {
+            linked.select(CooperationDocument::getId, CooperationDocument::getProductionId)
+                    .isNotNull(CooperationDocument::getProductionId);
+        } else {
+            linked.select(CooperationDocument::getId, CooperationDocument::getSourceId, CooperationDocument::getAutoTriggerId)
+                    .isNotNull(CooperationDocument::getAutoTriggerId);
+        }
+        linked.orderByDesc(CooperationDocument::getCreateTime, CooperationDocument::getId);
+        var batch = documents.selectPage(new Page<>(1, 500, false), scoped(kind, linked, true)).getRecords();
+        // 平台分段上限也是 500。达到上限不能用不完整集合放行其他记录。
+        if (batch.size() >= 500) return true;
+        if (batch.isEmpty()) return false;
+        // 在同一个可重复读事务中排除无权记录，避免计数或跨页读取越过授权边界。
+        var hidden = batch.stream().map(CooperationDocument::getId).collect(Collectors.toSet());
+        readableIssues(kind, batch).forEach(row -> hidden.remove(row.id));
+        if (!hidden.isEmpty()) query.notIn(CooperationDocument::getId, hidden);
+        return false;
+    }
+
     /** 只允许当前单据实际显示的单头列，关联名称映射为原来源权限。 */
     boolean headerVisible(CooperationKind k,String key) {
+        if ("financeApproved".equals(key)) return (k == buyin || k == processin) && authorized(k, key);
         String field=key.endsWith("Name") && !READ_ONLY.contains(key) ? key.substring(0,key.length()-4)+"Id" : key;
         return (READ_ONLY.contains(field) || k.headers.contains(field)) && authorized(k,field);
     }
@@ -438,6 +574,7 @@ public class CooperationService {
     /** 直接取已裁剪的展示值，不借用 ID。状态与表格及导出保持相同的中文名称。 */
     static String headerValue(Map<String,Object> fields,String key) {
         var value=fields.get(key);
+        if ("financeApproved".equals(key)) return CooperationExcelService.display(key, value);
         if (value==null) return null;
         if ("status".equals(key)) {
             return CooperationExcelService.display(key,value)
@@ -454,22 +591,24 @@ public class CooperationService {
             LambdaQueryWrapper<CooperationDocument> scoped,CooperationHeaders headers) {
         long offset=(long)(input.pageNum()-1)*input.pageSize();
         long total=0;
-        var sort=headers.getHeaderSort();
+        var sort=headers==null ? null : headers.getHeaderSort();
         var values=new HashMap<Long,String>();
         List<CooperationDocument> rows=new ArrayList<>();
         // 分段大小与导出一致，不按候选总量截断，最终总数只统计已鉴权且命中的单据。
         for (long batch=1; ; batch++) {
-            var docs=documents.selectPage(new Page<>(batch,500,false),scoped).getRecords();
-            var view=project(k,docs,false,false);
+            var candidates=documents.selectPage(new Page<>(batch,500,false),scoped).getRecords();
+            // 在总数、排序、表头过滤和导出之前过滤无权触发来源；无表头筛选无需先投影整批。
+            var docs=readableIssues(k,candidates);
+            var view=headers==null ? List.<CooperationVO>of() : project(k,docs,false,false);
             for (int i=0;i<docs.size();i++) {
-                var fields=view.get(i).fields();
-                if (!headers.matches(key -> headerValue(fields,key))) continue;
+                var fields=headers==null ? Map.<String,Object>of() : view.get(i).fields();
+                if (headers!=null && !headers.matches(key -> headerValue(fields,key))) continue;
                 var doc=docs.get(i);
                 if (sort!=null) values.put(doc.id,headerValue(fields,sort.getField()));
                 if (sort!=null || total>=offset && rows.size()<input.pageSize()) rows.add(doc);
                 total++;
             }
-            if (docs.size()<500) break;
+            if (candidates.size()<500) break;
         }
         if (sort!=null) {
             // 空标签最后，同名时保持单据创建时间和主键的稳定次序。
@@ -486,6 +625,7 @@ public class CooperationService {
     }
 
     /** 导出二次核对操作权。 */
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public CooperationVO.Listing exportPage(CooperationKind k,Query input) {
         return list(k,input,true);
     }
@@ -692,6 +832,8 @@ public class CooperationService {
     void verify(CooperationKind k,CooperationDocument doc,List<CooperationLine> rows,String action) {
         warehouse(doc.warehouseId);
         boolean forward=Set.of("create","update","approve","post").contains(action);
+        // 出库客户是入库自行指定的销售对象，绝不从供应商或加工厂推定。
+        if (doc.customerId != null) require(authorized(k, "customerId") && receipts.customer(doc.customerId) != null);
         if (forward) calculate(k,doc,rows);
         // 入库触发领料时，加工单是额度来源，入库单是另一项必须独立复核的授权来源。
         processingAutomation.verifyTrigger(this, k, doc, action);
@@ -717,6 +859,14 @@ public class CooperationService {
                 "单据状态、版本或授权已变更，请刷新重试");
     }
 
+
+    /** 附属结算事务持有原单锁，按相同部门、人员、版本和状态推进原单修订并记录审计。 */
+    public void recordSettlement(CooperationDocument doc, String action) {
+        check(CooperationKind.settle.name().equals(doc.kind) && POSTED.equals(doc.status), "仅已过账原单可办理结算");
+        doc.setUpdateTime(null);
+        persist(CooperationKind.settle, doc, doc.status);
+        audit.record(doc, action, doc.status);
+    }
 
     /** 先前没有行键的明细按新增处理，删除、插入和动态列写入同一个事务。 */
     private void persistLines(CooperationKind k,CooperationDocument doc,List<CooperationLine> stored,
@@ -760,13 +910,18 @@ public class CooperationService {
     static void protectHistory(CooperationDocument old, CooperationDocument doc, List<CooperationLine> historical,
                                List<CooperationLine> rows) {
         if (historical.isEmpty()) return;
-        check(Objects.equals(old.warehouseId,doc.warehouseId) && Objects.equals(old.sourceId,doc.sourceId),
+        check(Objects.equals(old.warehouseId,doc.warehouseId) && Objects.equals(old.sourceId,doc.sourceId)
+                && Objects.equals(old.customerId, doc.customerId),
                 "已有库存流水，不能更换仓库或来源单据，请保留原单并另开新单");
         // 同一批次号由单号和行序组成。即使已经冲销，行序和款色码也不能被重排、替换或删除。
         var current=rows.stream().collect(Collectors.toMap(CooperationLine::getId,row -> row));
         for (var prior:historical) {
             var row=current.get(prior.id);
             check(row!=null && Objects.equals(prior.seq,row.seq) && Objects.equals(prior.lineType,row.lineType)
+                    && Objects.equals(prior.rollCount, row.rollCount)
+                    && (doc.kind == null || !Set.of(buyin.name(), processin.name(), buyreturn.name(), processreturn.name()).contains(doc.kind)
+                        || Objects.equals(prior.price, row.price)
+                        || prior.price != null && row.price != null && prior.price.compareTo(row.price) == 0)
                     && Objects.equals(prior.sourceLineId,row.sourceLineId) && Objects.equals(prior.stockId,row.stockId)
                     && Objects.equals(prior.binId,row.binId) && Objects.equals(prior.styleId,row.styleId) && Objects.equals(prior.skuId,row.skuId) && Objects.equals(prior.po,row.po)
                     && Objects.equals(prior.color,row.color) && Objects.equals(prior.size,row.size)
@@ -805,6 +960,46 @@ public class CooperationService {
         }
     }
 
+    /** 按订单、制单、工序及工厂规范化分组 -> 拦截同组重复及无来源草稿 -> 返回按锁定顺序排列的原下标。 */
+    static Collection<Integer> allocationOrder(List<CooperationUpdateDTO> drafts) {
+        // 以原始主键排序，不按可有前导零的输入文本分组。未指定制单的普通订单先占用。
+        var groups = new TreeMap<List<Long>, Integer>(Comparator.<List<Long>, Long>comparing(key -> key.get(0))
+                .thenComparing(key -> key.get(1)).thenComparing(key -> key.get(2)).thenComparing(key -> key.get(3)));
+        for (int i = 0; i < drafts.size(); i++) {
+            // 仅新建，不允许跨单更新。逐项复用单据的主键解析及正值校验。
+            var draft = drafts.get(i);
+            check(draft.getId() == null && draft.getVersion() == null, "批量分配仅可新建外协草稿");
+            // 原顺序为生产订单、制单、外发工序、工厂。
+            var group = new ArrayList<Long>();
+            for (var key : List.of("productionId", "mpsId", "processId", "factoryId")) {
+                // 允许未拆分的订单不选制单，其他三个维度必须明确。
+                var id = (Long) parse(Long.class, draft.getValues().get(key), key);
+                check(id != null || "mpsId".equals(key), "批量分配须选择生产订单、加工厂和外发工序");
+                group.add(id == null ? 0L : id);
+            }
+            // 同组行应在同一单内分配，避免复制草稿时漏换工厂导致重复下达。
+            check(groups.put(group, i) == null, "同订单、制单、工序和加工厂请合并为一张草稿");
+        }
+        // 下标只用于请求内顺序恢复，不参与来源行定位。
+        return groups.values();
+    }
+
+    /** 复核转单、新增权 -> 固定次序调用原整单保存 -> 返回草稿主键。异常由本事务回滚所有单据、占用和审计。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public List<String> allocate(CooperationKind kind, CooperationUpdateDTO.Allocations input) {
+        // 固定入口，不允许用该操作代替其他业务单据的保存。
+        check(kind == process, "仅外协加工单支持批量分配");
+        require(process, "transfer");
+        require(process, "add");
+        // 每张草稿完整校验授权和动态列，前一张已保存的数量会被后一张重新计算。
+        var result = new ArrayList<String>(Collections.nCopies(input.drafts().size(), null));
+        for (int index : allocationOrder(input.drafts())) {
+            // 按原下标返回生成的字符串主键。
+            result.set(index, save(process, input.drafts().get(index), true));
+        }
+        return result;
+    }
+
     /** 仅草稿允许修改，原单无权字段从数据库保留。 */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String save(CooperationKind k,CooperationUpdateDTO input,boolean add) {
@@ -829,6 +1024,7 @@ public class CooperationService {
             BeanUtils.copyProperties(previous,doc);
         }
         patch(k,doc,input.getValues(),add);
+        if (doc.receiptImage != null) receipts.bind(add ? null : previous.receiptImage, doc.receiptImage);
         if (previous!=null && !Objects.equals(doc.mpsId,previous.mpsId)) {
             // 切换制单需整组重核生产行，禁止只改头导致原行和新制单脱节。
             require(input.getLines()!=null && fields.canEdit(k.resource,"productionLineId"));
@@ -919,10 +1115,18 @@ public class CooperationService {
         check(Objects.equals(doc.version,input.version()),"单据版本已更新，请刷新");
         String previous=doc.status;
         String target=next(k,previous,action);
+        // 加工领料单已锁，作废可用于撤签，直接删除会丢失原目标。
+        if ((k == fabricissue || k == accessoryissue) && "delete".equals(action)) {
+            deliverySignatures.beforeIssueDelete(doc.id);
+        }
+        // 发单审核与撤审在同一事务约束框架协议，采购和加工按实际档案身份校验。
+        if (Set.of(buy, process, material).contains(k) && Set.of("approve", "unapprove", "void").contains(action)) {
+            agreements.cooperation(doc, k, "approve".equals(action));
+        }
         // 自动化参数不得用于其他单据或状态。普通审批保持原先的双字段报文。
         boolean processingApproval = ProcessingAutomation.supports(k) && "approve".equals(action);
         check(processingApproval || input.rawPicks() == null && input.inWarehouseId() == null
-                && input.noNeedIn() == null, "本操作不接收加工配库");
+                && input.noNeedIn() == null && input.planFingerprint() == null, "本操作不接收加工配库");
         if (k.bom() && Set.of("delete", "unapprove", "void").contains(action)) {
             // 调整待审不可撤单，生效后只允许再申请差量。即使已驳回也需为审计保留原单。
             var linked = Wrappers.lambdaQuery(CooperationAdjustment.class)
@@ -931,6 +1135,7 @@ public class CooperationService {
                     .in("unapprove".equals(action), CooperationAdjustment::getStatus, "PENDING", APPROVED);
             check(!adjustments.exists(linked), "存在关联调整申请，请先处理待审申请并保留已生效的调整历史");
         }
+        if (k == consume && "reverse".equals(action)) statements.guardConsumption(doc.id);
         if (k==settle && Set.of("post","approve","reverse").contains(action)) require(authorized(k,"totalAmount"));
         // 同一组受锁保护的行同时用于原仓过账与在外流水。
         var rows=children(doc.id);
@@ -950,6 +1155,15 @@ public class CooperationService {
             // 处理入库触发的领料。其业务来源仍是加工单，不能只依据直接来源判断。
             processingAutomation.beforeRelease(this, k, doc, action);
         }
+        if (k == buyin || k == processin) {
+            if ("approve".equals(action)) receipts.proof(doc.receiptImage, authorized(k, "receiptImage"), k.permission);
+            if ("reverse".equals(action)) {
+                check(!Boolean.TRUE.equals(doc.financeApproved), "请先撤销入库财审");
+                receipts.release(doc.id, doc.receiptSaleId, doc.receiptSaleVersion, k.permission);
+                doc.receiptSaleId = null;
+                doc.receiptSaleVersion = null;
+            }
+        }
         verify(k, doc, rows, action);
         if ("delete".equals(action)) {
             // 作废释放预占但保留原通知的下游追踪键。
@@ -964,7 +1178,17 @@ public class CooperationService {
                     "当前版本无法删除，请刷新重试");
         } else {
             doc.status=target;
+            // 先绑定目标键再持久化来源，关联销售使用本次实际库存，不传播加工价。
+            boolean receiptPost = (k == buyin || k == processin) && "post".equals(action);
+            if (receiptPost) receipts.prepare(k, doc,
+                    List.of("date", "warehouseId", "customerId", "sourceId", "sourceLineId", "quantity")
+                            .stream().allMatch(key -> authorized(k, key)));
             persist(k,doc,previous);
+            if (receiptPost) receipts.generate(doc, rows);
+            // 仅整件外协成品计入生产订单结案。库存、订单和同步制单共享本次过账或冲销事务。
+            if (("post".equals(action) || "reverse".equals(action)) && (k == processin || k == processreturn)) {
+                productionClosing.getObject().afterCooperation(k, doc.id, "reverse".equals(action));
+            }
             if (k.outside() && ("post".equals(action) || "reverse".equals(action))) {
                 // 单头乐观锁更新完成后以新版本追加不可变流水，失败随本次库存变化一起回滚。
                 outside.record(k,doc,rows,action);

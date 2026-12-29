@@ -20,10 +20,17 @@ import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehous
 import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
+import com.diluxue.diplus.base.module.support.dict.dao.DictDataDao;
+import com.diluxue.diplus.boot.module.business.material.conversion.service.MaterialConversionService;
+import com.diluxue.diplus.boot.module.business.material.conversion.service.MaterialConversionService.Ratio;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
 import com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao;
+import com.diluxue.diplus.boot.module.business.order.dao.ProductionBomDao;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.ProductionBomEntity;
+import java.math.BigDecimal;
+import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
@@ -97,12 +104,25 @@ public class CooperationReferences {
     private final BasicCovenantDao contracts;
     private final BasicWarehouseDao warehouses;
     private final UserDao users;
+    @Resource
+    private MaterialConversionService conversions;
+    @Resource
+    private DictDataDao unitLabels;
+    @Resource
+    private ProductionBomDao orderBoms;
     private final TradeOrderDao orders;
     private final OrderLineDao orderLines;
     private final BasicLocationDao locations;
     /** 来源按生产单和制单原范围取交集，不能借人员关联查看转单。 */
     @org.springframework.beans.factory.annotation.Autowired
     private MpsService mps;
+
+    /** 入库过账时锁定加工单所引用的工序。无工序或档案已删除的入库不计入整件达量结案。 */
+    boolean wholeOutsourceAtPost(Long processId) {
+        // 仅供收发结案计算，档案字段不通过入库单对外返回。
+        var process = processId == null ? null : processes.selectForUpdate(processId);
+        return process != null && Integer.valueOf(ProcessEnums.FLAG_YES).equals(process.getIsWholeOutsource());
+    }
 
     /** 历史制单文字筛选仅在有权访问的生产单、制单及款号范围内进行。 */
     List<Long> mpsIds(String keyword) {
@@ -190,6 +210,12 @@ public class CooperationReferences {
             case "mpsId" -> sourceAllowed(k, "productionId") && see(k.resource, "productionId")
                     && granted("mps:order:query") && see("mpsOrder", "number", "status", "productionId")
                     && mps.authorized("lines");
+            case "sourceBomId" -> k == CooperationKind.material && visible(k, "productionId")
+                    && granted("order:materialplan:query") && granted("product:item:query")
+                    && see("materialPlan", "orderNo", "lines")
+                    && see("materialPlanLine", "itemId", "plannedQty", "accessoryFlag", "unitName", "spec")
+                    && see("productionOrder", "lines", "productionBom")
+                    && see("productionOrderBom", "materialId", "accessoryFlag", "quantity", "lossRate", "specName", "unitName");
             case "productionId" -> granted("order:productionorder:query")
                     && see(OrderKind.PRODUCTION_ORDER.resource, "orderNo", "status", "adjustmentStatus");
             case "productionLineId" -> sourceAllowed(k, "productionId") && sourceAllowed(k, "styleId")
@@ -447,6 +473,18 @@ public class CooperationReferences {
                     if (labels.containsKey(src.productionId())) out.put(id, src.number());
                 });
             }
+            case "sourceBomId" -> {
+                // 只对已授权单据的已有来源回显行序，不能用按名搜索替代计划选择器。
+                if (!exact) return Map.of();
+                // 仅取定位用的行键、单头和稳定业务行号，标签不暴露内部主键。
+                var rows = orderBoms.selectList(Wrappers.lambdaQuery(ProductionBomEntity.class)
+                        .select(ProductionBomEntity::getId, ProductionBomEntity::getOrderId, ProductionBomEntity::getPositionNo)
+                        .in(ProductionBomEntity::getId, ids));
+                // 按生产订单原范围过滤，撤权后不再返回对应单号和行序。
+                var labels = lookup(k, "productionId", keys(rows, ProductionBomEntity::getOrderId), null, false);
+                rows.stream().filter(row -> labels.containsKey(row.getOrderId())).forEach(row ->
+                        out.put(row.getId(), labels.get(row.getOrderId()) + SEP + "用料行 " + row.getPositionNo()));
+            }
             case "productionId" -> {
                 // 类型与部门范围必须在分页前限定。
                 var q = Wrappers.lambdaQuery(TradeOrderEntity.class).select(TradeOrderEntity::getId, TradeOrderEntity::getOrderNo)
@@ -630,6 +668,7 @@ public class CooperationReferences {
         preload(k, "skuId", keys(lines, CooperationLine::getSkuId));
         preload(k, "materialId", keys(lines, CooperationLine::getMaterialId));
         preload(k, "binId", keys(lines, CooperationLine::getBinId));
+        preload(k, "sourceBomId", keys(lines, CooperationLine::getSourceBomId));
         preload(k, "productionLineId", keys(lines, CooperationLine::getProductionLineId));
     }
 
@@ -652,6 +691,31 @@ public class CooperationReferences {
         String value = lookup(k, field, Set.of(id), null, false).get(id);
         remember(key, id, Optional.ofNullable(value));
         return value;
+    }
+
+    /** 核定物料范围并锁定档案 -> 同单位直接返回 -> 否则仅按已授权工艺到采购的启用换算关系取值。 */
+    Ratio outputRatio(MaterialArchive archive, Long id, String unit) {
+        // 生产计划快照只保存单位名，不能在档案改名后按关键字近似匹配。
+        require(materialAllowed(CooperationKind.material, archive) && unit != null && !unit.isBlank());
+        require(materials.lockVersion(id, resolver.resolve(archive.scope)) != null);
+        // 重新按真实品类和数据范围读取锁定后的有效档案。
+        var query = Wrappers.lambdaQuery(MaterialItemEntity.class)
+                .select(MaterialItemEntity::getId, MaterialItemEntity::getPurchaseUnitId, MaterialItemEntity::getProcessUnitId,
+                        MaterialItemEntity::getGramWeight, MaterialItemEntity::getFabricWidth)
+                .eq(MaterialItemEntity::getId, id).eq(MaterialItemEntity::getDisabledFlag, false)
+                .eq(MaterialItemEntity::getAccessoryFlag, archive.accessory());
+        var item = materials.selectOne(scopes.query(query, archive.scope, MaterialItemEntity::getDepartmentId));
+        require(item != null && item.getPurchaseUnitId() != null);
+        // 同单位不读取换算参数。异单位须能明确匹配原单工艺单位。
+        var purchase = item.getPurchaseUnitId();
+        if (unit.equals(unitLabels.lockActiveLabel("product_unit", purchase))) return new Ratio(BigDecimal.ONE, BigDecimal.ONE);
+        var processUnit = item.getProcessUnitId();
+        require(processUnit != null && unit.equals(unitLabels.lockActiveLabel("product_unit", processUnit))
+                && granted("material:conversion:query"));
+        // 复用已锁定换算公式和方向，克重、幅宽未授权时不向公式提供真实参数。
+        return conversions.ratio(purchase, processUnit,
+                see(archive.resource, "gramWeight") ? item.getGramWeight() : null,
+                see(archive.resource, "fabricWidth") ? item.getFabricWidth() : null);
     }
 
     /** 使用已授权真实物料类别 -> 首次访问查询原档案范围 -> 缺失或越权均禁止分流。 */
@@ -749,6 +813,12 @@ public class CooperationReferences {
         if (doc.productionId == null) {
             // 手工外协不允许夹带生产行。
             require(lines.stream().noneMatch(row -> row.productionLineId != null));
+            return;
+        }
+        if (k == CooperationKind.material) {
+            // 冻结用料、规格及上限由占用服务在同一订单锁内核验。这里只允许生效且未调整中的生产单。
+            require(sourceAllowed(k, "sourceBomId") && lookup(k, "productionId", Set.of(doc.productionId), null, true)
+                    .containsKey(doc.productionId));
             return;
         }
         // 已由占用服务锁生产单及明细，此处按相同来源范围、类型、状态独立复核。

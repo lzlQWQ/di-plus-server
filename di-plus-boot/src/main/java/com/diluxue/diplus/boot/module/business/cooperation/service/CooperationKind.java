@@ -17,8 +17,8 @@ public enum CooperationKind {
             "lineType styleId po color size quantity price lineRemark",
             "date supplierId dueDate lineType quantity styleId"),
     /** 外购入库单。 */
-    buyin("外购入库单", "buy", "date sourceId warehouseId remark",
-            "lineType sourceLineId styleId skuId po color size binId quantity price lineRemark",
+    buyin("外购入库单", "buy", "date sourceId warehouseId customerId receiptImage remark",
+            "lineType sourceLineId styleId skuId po color size binId quantity rollCount price lineRemark",
             "date sourceId warehouseId lineType sourceLineId quantity styleId"),
     /** 外购退货单。 */
     buyreturn("外购退货单", "buyin", "date sourceId warehouseId remark",
@@ -37,8 +37,8 @@ public enum CooperationKind {
             "lineType sourceLineId materialId spec stockId quantity price lineRemark",
             "date sourceId warehouseId lineType sourceLineId quantity materialId stockId"),
     /** 外协入库单。 */
-    processin("外协入库单", "process", "date sourceId warehouseId remark",
-            "lineType sourceLineId styleId skuId po color size binId quantity price lineRemark",
+    processin("外协入库单", "process", "date sourceId warehouseId customerId receiptImage remark",
+            "lineType sourceLineId styleId skuId po color size binId quantity rollCount price lineRemark",
             "date sourceId warehouseId lineType sourceLineId quantity styleId"),
     /** 外协退货单。 */
     processreturn("外协退货单", "processin", "date sourceId warehouseId remark",
@@ -49,8 +49,8 @@ public enum CooperationKind {
             "lineType sourceLineId styleId po color size quantity price lineRemark",
             "date sourceId lineType sourceLineId quantity styleId price"),
     /** 物料加工单。 */
-    material("物料加工单", "", "date factoryId dueDate processId employeeId contractId extraFee remark",
-            "lineType materialId spec quantity price lineRemark",
+    material("物料加工单", "", "date factoryId dueDate productionId processId employeeId contractId extraFee remark",
+            "lineType sourceBomId materialId spec quantity price lineRemark",
             "date factoryId dueDate lineType quantity materialId"),
     /** 加工领面料单。 */
     fabricissue("加工领面料单", "material", "date sourceId warehouseId remark",

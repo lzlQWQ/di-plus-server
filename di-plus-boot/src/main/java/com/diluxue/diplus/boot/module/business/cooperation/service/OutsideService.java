@@ -27,6 +27,8 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperatio
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
+import com.diluxue.diplus.boot.module.business.reportnote.domain.dto.ReportNoteDTO;
+import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
 import java.math.BigDecimal;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -87,6 +89,9 @@ public class OutsideService {
     private final DataScopeOperations scopes;
     private final FieldAccess fields;
     private final PageDesignService design;
+    /** 备注使用单独的资源与版本，不得更新领料行。 */
+    private static final String NOTE = "cooperationOutsideNote";
+    private final ReportNotes notes;
 
     /** 整份授权投影的固定列与原领料单授权的动态列。 */
     public record Sheet(List<OutsideExcelVO> rows, List<DynamicColumn> columns) {}
@@ -152,9 +157,13 @@ public class OutsideService {
         // 日期区间按单据业务日包含两个端点。
         check(query.dateStart() == null || query.dateEnd() == null || !query.dateStart().isAfter(query.dateEnd()),
                 "领料开始日期不能晚于结束日期");
+        check(query.sourceSort() == null && query.sourceAsc() == null
+                || StringUtils.isNotBlank(query.sourceSort()) && query.sourceAsc() != null
+                && query.headerSort() == null, "请选择一种排序并指定方向");
         if (StringUtils.isBlank(query.kind())) {
             // 不允许同一动态键在多个资源间混用授权。
-            check(StringUtils.isBlank(query.extensionFilter()), "请先选择领料类型再筛选动态字段");
+            check(StringUtils.isBlank(query.extensionFilter()) && query.sourceSort() == null,
+                    "请先选择领料类型再筛选或排序动态字段");
             return null;
         }
         // 只接受根领料枚举，不能把普通加工或收货单当成领料。
@@ -179,7 +188,7 @@ public class OutsideService {
     }
 
     /** 过滤原发料仓及授权业务日期 -> 按类别分别叠加普通范围及人员只读范围 -> 附加来源动态条件。 */
-    private LambdaQueryWrapper<CooperationDocument> pickups(CooperationKind selected, Query query) {
+    private LambdaQueryWrapper<CooperationDocument> pickups(CooperationKind selected, Query query, boolean export) {
         // 混合台账排除不可读类型。明确指定无权领料类型时拒绝查询。
         var kinds = new ArrayList<CooperationKind>();
         for (var kind : CooperationKind.values()) {
@@ -205,7 +214,9 @@ public class OutsideService {
                 .le(query.dateEnd() != null, CooperationDocument::getDate, query.dateEnd())
                 .and(group -> kinds.forEach(kind -> group.or(branch -> {
                     branch.eq(CooperationDocument::getKind, kind.name());
-                    scopes.read(branch, kind.scope, CooperationDocument::getDepartmentId);
+                    // 人员关联只读权限不可用于导出。
+                    if (export) scopes.query(branch, kind.scope, CooperationDocument::getDepartmentId);
+                    else scopes.read(branch, kind.scope, CooperationDocument::getDepartmentId);
                 })));
         // 只允许单一来源的扩展条件，动态筛选权限仍由页面设计服务校验。
         if (selected != null && StringUtils.isNotBlank(query.extensionFilter())) {
@@ -365,8 +376,10 @@ public class OutsideService {
     private OutsideVO.Page results(Query query, CooperationKind selected, Long lineId, boolean export) {
         var criteria = new CooperationHeaders(query.headerFilters(), query.headerSort(), key -> headerVisible(key, selected));
         var sort = criteria.getHeaderSort();
+        boolean byNote = StringUtils.isNotBlank(query.noteFilter()) || query.noteSort() != null || query.noteAsc() != null;
+        check(query.noteSort() == null || sort == null && query.sourceSort() == null, "只能指定一种排序");
         // 同一条件用于列表、流水定位和导出，从第一段起就在数据库校验原仓及各领料类型的单头范围。
-        var scope = pickups(selected, query);
+        var scope = pickups(selected, query, export);
         if (scope == null) return new OutsideVO.Page(List.of(), 0);
         var rows = new ArrayList<OutsideVO>();
         long total = 0;
@@ -389,7 +402,8 @@ public class OutsideService {
                     if (!quantities(row, totals, Boolean.TRUE.equals(query.hideZero()))) continue;
                     // 可退量等计算列必须先完成全来源净额核对，再按有权展示的文字筛选。
                     if (!criteria.matches(key -> COLUMNS.get(key).apply(row))) continue;
-                    if (export || sort != null || total >= offset && rows.size() < query.pageSize()) rows.add(row);
+                    if (export || byNote || sort != null || query.sourceSort() != null
+                            || total >= offset && rows.size() < query.pageSize()) rows.add(row);
                     total++;
                 }
             }
@@ -403,9 +417,20 @@ public class OutsideService {
             }
             if (chunk.size() < CHUNK) break;
         }
-        if (sort != null) {
+        if (lineId == null && !rows.isEmpty()) {
+            // 关联真实领料行，不能把同一张领料单下多个物料的备注混用。
+            var values = notes.read(NOTE, rows.stream().map(row -> row.id).toList());
+            rows.forEach(row -> row.note = values.get(row.id));
+        }
+        if (byNote) {
+            notes.restrict(NOTE, rows, OutsideVO::getNote, query.noteFilter(), query.noteSort(), query.noteAsc());
+            total = rows.size();
+        }
+        if (sort != null || query.sourceSort() != null || byNote) {
             // 跨全部扫描段比较可见值。先确定完整顺序和总数，再按页截取；导出保留全部结果。
-            rows.sort(Comparator.comparing(COLUMNS.get(sort.getField()), criteria.order()));
+            if (sort != null) rows.sort(Comparator.comparing(COLUMNS.get(sort.getField()), criteria.order()));
+            else if (query.sourceSort() != null) PageWorkbook.sortRows(rows, design.schema(selected.resource), query.sourceSort(), query.sourceAsc(),
+                    row -> row.extensions);
             if (!export) return new OutsideVO.Page(rows.stream().skip(offset).limit(query.pageSize()).toList(), total);
         }
         return new OutsideVO.Page(rows, total);
@@ -424,20 +449,32 @@ public class OutsideService {
         // 导出与查询必须同时授权。
         require(granted("cooperation:outside:export"));
         var kind = validate(query);
+        // 单类领料同时导出授权动态值，需复核原单导出权。
+        if (kind != null) require(granted(kind.permission + "export"));
         var rows = results(query, kind, null, true).list();
         // 单一来源的单头字段才有明确语义，跨模块不拼接同名动态列。
         var columns = new ArrayList<DynamicColumn>();
         if (kind != null && !rows.isEmpty()) {
-            for (var visible : design.schema(kind.resource).fields()) {
+            for (var visible : PageWorkbook.reportColumns(design.schema(kind.resource))) {
                 // 明细动态字段不冒充单头属性，人员与字典只输出有权标签。
                 var field = visible.field();
-                if (field.detail()) continue;
                 var values = rows.stream().<Object>map(row -> row.extensions == null ? ""
-                        : PageWorkbook.display(visible, row.extensions.getOrDefault(field.code(), List.of()))).toList();
+                        : PageWorkbook.reportText(visible, row.extensions.getOrDefault(field.code(), List.of()))).toList();
                 columns.add(new DynamicColumn("领料单 · " + field.name() + " [" + field.code() + "]", values));
             }
         }
+        columns.addAll(notes.columns(NOTE, rows.stream().map(OutsideVO::getNote).toList()));
         return new Sheet(rows.stream().map(OutsideExcelVO::new).toList(), columns);
+    }
+
+    /** 按正式范围重查原领料行、仓库、加工单和授权档案 -> 保存独立备注。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void saveNote(ReportNoteDTO input) {
+        var query = new Query(1, 1, null, null, null, null, false, null, null, null);
+        // 使用与导出相同的正式范围，不能使用仅供人员关联浏览的权限。
+        var page = results(query, validate(query), input.getId(), true);
+        require(page.total() == 1 && input.getId().toString().equals(page.list().getFirst().id));
+        notes.save(NOTE, page.list().getFirst().id, input.getVersion(), input.getExtensions());
     }
 
     /** 先查各类单据的自身权限 -> 按原发料仓和单据范围批量读取单号 -> 无权只留台账动作。 */

@@ -43,12 +43,21 @@ public class CooperationAudit {
     @RequiredArgsConstructor
     private enum Operation {
         add("新建", DataChangeLogActionEnum.INSERT),
+        generateFee("生成核销扣费", DataChangeLogActionEnum.UPDATE),
+        adjustSettlement("结算调整", DataChangeLogActionEnum.UPDATE),
+        reviewSettlement("结算财审", DataChangeLogActionEnum.UPDATE),
+        unreviewSettlement("撤销结算财审", DataChangeLogActionEnum.UPDATE),
+        paySettlement("内部支付登记", DataChangeLogActionEnum.UPDATE),
+        reversePayment("冲销内部支付", DataChangeLogActionEnum.UPDATE),
+        cancelSettlement("取消结算调整", DataChangeLogActionEnum.UPDATE),
         update("修改", DataChangeLogActionEnum.UPDATE),
         adjust("申请调整", DataChangeLogActionEnum.UPDATE),
         approveAdjustment("通过调整", DataChangeLogActionEnum.UPDATE),
         rejectAdjustment("驳回调整", DataChangeLogActionEnum.UPDATE),
         approve("审核", DataChangeLogActionEnum.UPDATE),
         approveNoIn("免入库审核", DataChangeLogActionEnum.UPDATE),
+        financeApprove("入库财审", DataChangeLogActionEnum.UPDATE),
+        financeReverse("撤销入库财审", DataChangeLogActionEnum.UPDATE),
         unapprove("反审核", DataChangeLogActionEnum.UPDATE),
         post("过账", DataChangeLogActionEnum.UPDATE),
         reverse("冲销", DataChangeLogActionEnum.UPDATE),
@@ -102,8 +111,14 @@ public class CooperationAudit {
                 + CooperationKind.valueOf(doc.kind).title;
         // 删除时不传后值，以免把作废记录误记成再次流转。
         String after = op == Operation.delete ? null : doc.status;
-        // 仅记录两个系统字段，不构造完整单据快照。
+        // 只记录系统状态、财审标记和版本，不构造完整单据快照。
         var changes = new ArrayList<AuditFieldChange>();
+        if (op == Operation.financeApprove || op == Operation.financeReverse) {
+            // 正反动作在原版本上互斥，原值必定与本次结果相反。
+            changes.add(AuditFieldChange.builder().field("financeApproved").label("财审状态")
+                    .before(Boolean.TRUE.equals(doc.financeApproved) ? "否" : "是")
+                    .after(Boolean.TRUE.equals(doc.financeApproved) ? "是" : "否").build());
+        }
         if (!Objects.equals(previous, after)) {
             // 相同状态的草稿编辑只体现版本变化。
             changes.add(AuditFieldChange.builder().field("status").label("状态").before(previous).after(after).build());

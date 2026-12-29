@@ -6,6 +6,14 @@ import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
+import com.diluxue.diplus.boot.module.business.material.conversion.service.MaterialConversionService.Ratio;
+import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
+import com.diluxue.diplus.boot.module.business.order.domain.vo.MaterialPlanLineVO;
+import com.diluxue.diplus.boot.module.business.order.service.impl.MaterialPlanService;
+import jakarta.annotation.Resource;
+import org.springframework.context.annotation.Lazy;
+import java.math.RoundingMode;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationAllocationDao;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationLineDao;
@@ -46,6 +54,12 @@ import static com.diluxue.diplus.boot.module.business.cooperation.service.Cooper
 @RequiredArgsConstructor
 @Slf4j
 public class CooperationAllocation {
+    @Resource
+    @Lazy
+    private MaterialPlanService materialPlans;
+    @Resource
+    private AutomationService automation;
+
     /** 反向保护外协加工、物料加工通知的单头与需求行。 */
     @org.springframework.beans.factory.annotation.Autowired
     private com.diluxue.diplus.boot.module.business.notice.dao.NoticeDao noticeDocuments;
@@ -118,6 +132,47 @@ public class CooperationAllocation {
                 && fields.canView(from.resource, "lineType") && fields.canView(from.resource, "quantity");
     }
 
+    /**
+     * 筛出入库触发的领料 -> 分品类批量复核审批来源及原仓 -> 仅保留仍关联同一加工单的记录。
+     * @param kind 当前单据类别
+     * @param docs 已核对领料单范围的一批单头
+     * @return 保持原顺序的有权记录，手工单与加工单直接生成的领料不受入库权限影响
+     */
+    List<CooperationDocument> readableIssues(CooperationKind kind, List<CooperationDocument> docs) {
+        // 管理端和转单选择器都按生产订单原范围批量裁剪已关联的物料加工单。
+        if (kind == material && docs.stream().anyMatch(doc -> doc.productionId != null)) {
+            // 仅命中实际生产来源的单据需要额外的计划和生产订单查看权。
+            references.preload(kind, docs, List.of());
+            return docs.stream().filter(doc -> doc.productionId == null || references.visible(kind, "sourceBomId")
+                    && references.label(kind, "productionId", doc.productionId) != null).toList();
+        }
+        // 仅两个加工领料入口存在此类间接来源。
+        if (kind != fabricissue && kind != accessoryissue) return docs;
+        // 同一批次可有多仓领料引用同一入库单，按触发主键去重。
+        var ids = docs.stream().filter(doc -> doc.autoTriggerId != null && !doc.autoTriggerId.equals(doc.sourceId))
+                .map(CooperationDocument::getAutoTriggerId).collect(Collectors.toSet());
+        if (ids.isEmpty()) return docs;
+        // 使用入库原始操作范围，不允许人员关联查看扩大。
+        var sources = new HashMap<Long, Long>();
+        for (var origin : List.of(fabricin, accessoryin)) {
+            if (!visible(origin, "sourceId") || !fields.canView(origin.resource, "number")
+                    || !fields.canView(origin.resource, "status") || !references.visible(origin, "warehouseId")) continue;
+            // 只取校验所需来源键，不读取跨仓入库数量、价格或单号。
+            var query = Wrappers.lambdaQuery(CooperationDocument.class)
+                    .select(CooperationDocument::getId, CooperationDocument::getSourceId, CooperationDocument::getWarehouseId)
+                    .eq(CooperationDocument::getKind, origin.name())
+                    .in(CooperationDocument::getId, ids).isNotNull(CooperationDocument::getWarehouseId);
+            // 复用来源单据的仓库查询授权，批次内共享本次请求范围。
+            for (var receipt : documents.selectList(scopes.query(query, origin.scope,
+                    CooperationDocument::getDepartmentId, CooperationDocument::getCreateBy))) {
+                if (references.canSeeWarehouse(receipt.warehouseId)) sources.put(receipt.id, receipt.sourceId);
+            }
+        }
+        // 逐单核对，防止同一触发号关联到另一张加工单或因双空值放行。
+        return docs.stream().filter(doc -> doc.autoTriggerId == null || doc.autoTriggerId.equals(doc.sourceId)
+                || doc.sourceId != null && doc.sourceId.equals(sources.get(doc.autoTriggerId))).toList();
+    }
+
     /** 查询指定类别的来源 -> 限建档部门和创建人 -> 仓库不可见时一律忽略。 */
     private CooperationDocument source(CooperationKind from, Long id) {
         if (id == null) return null;
@@ -127,7 +182,8 @@ public class CooperationAllocation {
         // 单头同时限定类别，防止以其他同表记录冒充本模块。
         var doc = documents.selectOne(scopes.query(query, from.scope, CooperationDocument::getDepartmentId));
         // 单据范围与仓库权限取交集。
-        return doc != null && (doc.warehouseId == null || references.canSeeWarehouse(doc.warehouseId)) ? doc : null;
+        return doc != null && (doc.warehouseId == null || references.canSeeWarehouse(doc.warehouseId))
+                && !readableIssues(from, List.of(doc)).isEmpty() ? doc : null;
     }
 
     /** 由受控记录反查真实领料类别 -> 严格按该来源的范围和字段鉴权。 */
@@ -203,10 +259,12 @@ public class CooperationAllocation {
     private void preloadKind(CooperationKind k, CooperationKind from, Set<Long> ids, Set<Long> keys, RequestAttributes request) {
         var query = Wrappers.lambdaQuery(CooperationDocument.class)
                 .select(CooperationDocument::getId, CooperationDocument::getNumber, CooperationDocument::getWarehouseId,
-                        CooperationDocument::getSourceId, CooperationDocument::getProductionId, CooperationDocument::getMpsId)
+                        CooperationDocument::getSourceId, CooperationDocument::getProductionId, CooperationDocument::getMpsId,
+                        CooperationDocument::getAutoTriggerId)
                 .eq(CooperationDocument::getKind, from.name()).in(CooperationDocument::getId, ids);
         // 上游依然有独立的建档范围，入库记录还须校验仓库。
-        var parents = documents.selectList(scopes.query(query, from.scope, CooperationDocument::getDepartmentId)).stream()
+        var candidates = documents.selectList(scopes.query(query, from.scope, CooperationDocument::getDepartmentId));
+        var parents = readableIssues(from, candidates).stream()
                 .filter(d -> d.warehouseId == null || references.canSeeWarehouse(d.warehouseId))
                 .collect(Collectors.toMap(CooperationDocument::getId, d -> d));
         // 同一主键只能属于一个来源类别，本次回显只复用通过记录范围的类别。
@@ -380,14 +438,17 @@ public class CooperationAllocation {
     private List<Map<String, Object>> headers(CooperationKind k, CooperationKind from, String filter) {
         // 不取价格、费用和备注等与选单无关的字段。
         var query = Wrappers.lambdaQuery(CooperationDocument.class)
-                .select(CooperationDocument::getId, CooperationDocument::getNumber, CooperationDocument::getWarehouseId)
+                .select(CooperationDocument::getId, CooperationDocument::getNumber, CooperationDocument::getWarehouseId,
+                        CooperationDocument::getSourceId, CooperationDocument::getAutoTriggerId)
                 .eq(CooperationDocument::getKind, from.name())
                 .eq(CooperationDocument::getStatus, from.posting ? POSTED : APPROVED)
                 .like(!filter.isEmpty(), CooperationDocument::getNumber, filter)
                 .orderByDesc(CooperationDocument::getCreateTime, CooperationDocument::getId);
         // 限制候选量，不返回其他部门的单据数量。
-        var docs = documents.selectPage(new Page<>(1, DOCUMENT_LIMIT, false),
+        var candidates = documents.selectPage(new Page<>(1, DOCUMENT_LIMIT, false),
                 scopes.query(query, from.scope, CooperationDocument::getDepartmentId)).getRecords();
+        // 退料与核销选单也需要原触发入库单可读。
+        var docs = readableIssues(from, candidates);
         // 预取选单所需的仓库授权与名称，按当前入口裁剪。
         references.preload(k, docs, List.of());
         // 仓库为另一层权限，不能通过跨部门来源选择绕过。
@@ -430,6 +491,11 @@ public class CooperationAllocation {
 
     /** 与来源详情的裁剪一致 -> 生产单或上游单头、明细不可见时，不得借转单重建受限快照。 */
     private boolean readableOrigin(CooperationKind from, CooperationDocument doc, CooperationLine row) {
+        if (from == material && doc.productionId != null) {
+            // 挂原单的产出与其用料均须复核原单范围，产出还要有冻结用料的可见标签。
+            return references.label(from, "productionId", doc.productionId) != null
+                    && (BOM.equals(row.lineType) || references.label(from, "sourceBomId", row.sourceBomId) != null);
+        }
         // 工单的手工用料没有生产行，不按整张工单一刀切。
         if (doc.mpsId != null && references.label(from, "mpsId", doc.mpsId) == null) return false;
         if (row.productionLineId != null) {
@@ -568,6 +634,16 @@ public class CooperationAllocation {
         if (k.source.isEmpty()) {
             // 三种根单没有外协来源，外协加工单可按生产明细和工序分批加工。
             check(doc.sourceId == null && rows.stream().noneMatch(r -> r.sourceLineId != null), "根单不能引用外协来源");
+            if (k == material) {
+                // 手工单与生产来源不可混用。用料是加工投入，不得占用订单的产出额度。
+                check(rows.stream().allMatch(row -> (doc.productionId != null && OUTPUT.equals(row.lineType))
+                        == (row.sourceBomId != null)), "请按同一生产订单带入全部产出行，投入用料不能绑定产出来源");
+                if (doc.productionId != null) {
+                    // 正向锁定需求，反向只复核原单和权限，不用最新限额阻止撤销。
+                    verifyOutput(doc, rows, action);
+                    return Map.of();
+                }
+            }
             if (k == process && doc.productionId != null) {
                 if (doc.mpsId != null && INVALIDATING.contains(action)) {
                     // 生产订单结案或调整中仍允许撤审、释放，不用可执行状态阻断旧单退出。
@@ -639,6 +715,10 @@ public class CooperationAllocation {
             Set<Long> children = new HashSet<>();
             var batches = verifyMpsReceipts(k, doc, rows, parent, byId, children);
             ProductionReceiptLimit.verify(supply, k, doc, rows, action, children);
+            // 工序来自已锁定的加工单。退货、冲销均沿用入库时记录，不再引用现行档案。
+            if (k == processin && "post".equals(action)) {
+                doc.wholeOutsourceAtPost = references.wholeOutsourceAtPost(parent.processId);
+            }
             return batches;
         } else if (k == processin && "reverse".equals(action)
                 || k == processreturn && "post".equals(action)
@@ -692,6 +772,78 @@ public class CooperationAllocation {
         for (var used : allocations.reserved(receipt.sourceId, returnId)) {
             check(capacity.containsKey(used.id) && capacity.get(used.id).compareTo(used.quantity) >= 0,
                     "退回额度已被再次使用，请先处理补入或重新领料单据");
+        }
+    }
+
+    /** 工艺量乘采购基数 -> 除工艺基数 -> 与物料档案试算一致只在最终结果四舍五入。 */
+    static BigDecimal toPurchase(BigDecimal amount, Ratio ratio) {
+        // 避免提前四舍五入换算率导致数量累计超限。
+        return amount.multiply(ratio.purchase()).divide(ratio.process(), 8, RoundingMode.HALF_UP);
+    }
+
+    /** 汇总需求乘百分比 -> 四舍五入至四位 -> 与固定量均正取小，否则取大 -> 加回原需求。 */
+    static BigDecimal outputLimit(BigDecimal demand, BigDecimal percent, BigDecimal fixed) {
+        // 必须先按订单用料汇总，再做舍入，避免分拆色码扩大额度。
+        var ratio = demand.multiply(percent).movePointLeft(2).setScale(4, RoundingMode.HALF_UP);
+        return demand.add(ratio.signum() > 0 && fixed.signum() > 0 ? ratio.min(fixed) : ratio.max(fixed));
+    }
+
+    /** 校验同一订单、冻结用料、物料与规格 -> 复核单位 -> 选择面辅参数并按已审累计判定。 */
+    private void verifyOutput(CooperationDocument doc, List<CooperationLine> rows, String action) {
+        // 生产单锁与撤回、变更共用，来源必须在当前用户原数据范围。
+        require(references.visible(material, "sourceBomId")
+                && references.label(material, "productionId", doc.productionId) != null);
+        require(supply.lockOrder(doc.productionId) != null);
+        if (INVALIDATING.contains(action)) return;
+        if (EDITING.contains(action)) {
+            // 计划与生产订单的转出权限不能以目标加工单的新增、修改权代替。
+            require(allowed("order:materialplan:transfer") && allowed("order:productionorder:transfer"));
+        }
+        // 每个冻结用料覆盖所有适用配码。计划入口复核范围、路由和审核状态，不能凭部分审批放大额度。
+        var selected = rows.stream().filter(row -> OUTPUT.equals(row.lineType))
+                .map(CooperationLine::getSourceBomId).collect(Collectors.toSet());
+        var plan = materialPlans.assertProcessingAllowed(doc.productionId, selected);
+        require(plan != null && fields.canView(material.resource, "quantity") && fields.canView(material.resource, "spec"));
+        // 明细视图与汇总视图都按冻结用料主键汇总，不按同名物料跨规格取数。
+        var demand = plan.getLines().stream().collect(Collectors.groupingBy(MaterialPlanLineVO::getSourceBomId));
+        // 同一 BOM 可以分多行交货，须合计本次全部产出。
+        var requested = new HashMap<Long, BigDecimal>();
+        // 原批次按采购单位计，缺字段、单位或换算依据时一律不按一比一放行。
+        var units = new HashMap<Long, Ratio>();
+        for (var row : rows) {
+            if (!OUTPUT.equals(row.lineType)) continue;
+            // 来源行必须属于单头订单且仍适用于当前订单款色码。
+            var parts = demand.get(row.sourceBomId);
+            check(parts != null, "订单用料已变化或不属于本单，请重新带入产出");
+            // 同一冻结用料只有一组物料和规格，生产行仅影响数量。
+            var first = parts.getFirst();
+            require(first.getAccessoryFlag() != null);
+            // 规格和单位被隐藏时不允许以空规格冒充真实值。
+            var archive = MaterialArchive.of(first.getAccessoryFlag());
+            require(allowed(archive.permission + "query") && fields.canView(archive.resource, "specifications")
+                    && fields.canView(archive.resource, "processUnitId") && fields.canView(archive.resource, "purchaseUnitId"));
+            check(Objects.equals(first.getItemId(), row.materialId) && Objects.equals(first.getSpec(), row.spec),
+                    "产出物料或规格与原生产订单用料不匹配");
+            // 每个冻结用料独立核对单位，避免同物料不同历史单位使用同一换算关系。
+            units.computeIfAbsent(row.sourceBomId, key -> references.outputRatio(archive, row.materialId, first.getUnitName()));
+            // 本次相同用料的多行必须一并判断，不能逐行绕过限额。
+            requested.merge(row.sourceBomId, row.quantity, BigDecimal::add);
+        }
+        // 与旧系统一致，草稿只校验来源，不提前消耗审核额度。审后调整也复用 approve。
+        if (!"approve".equals(action) || !automation.get(ProcessingPolicies.LIMIT)) return;
+        // 已持有原单锁，仅聚合金额以外的全公司已审占用，避免分部门越限。
+        var used = quantities(allocations.processed(doc.productionId, doc.id));
+        for (var entry : requested.entrySet()) {
+            // 合并所有适用色码的毛需求，再选择该物料类型的两项配置。
+            var parts = demand.get(entry.getKey());
+            var gross = parts.stream().map(MaterialPlanLineVO::getPlannedQty).reduce(BigDecimal.ZERO, BigDecimal::add);
+            var accessory = parts.getFirst().getAccessoryFlag();
+            var percent = automation.get(accessory ? ProcessingPolicies.ACCESS_PERCENT : ProcessingPolicies.FABRIC_PERCENT);
+            var fixed = automation.get(accessory ? ProcessingPolicies.ACCESS_LIMIT : ProcessingPolicies.FABRIC_LIMIT);
+            // 固定超量使用订单的工艺单位，求得总上限后才折算为加工入库用的采购单位。
+            var limit = toPurchase(outputLimit(gross, percent, fixed), units.get(entry.getKey()));
+            check(used.getOrDefault(entry.getKey(), BigDecimal.ZERO).add(entry.getValue())
+                    .compareTo(limit) <= 0, "加工产出合计超过订单用料允许量，请核对已审数量及公司超量设置");
         }
     }
 
