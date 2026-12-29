@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.material.development.dao.DevelopmentDao">
+    <!-- 仅原单写范围，不使用关联人员额外查看权限。 -->
+    <select id="lock" resultType="com.diluxue.diplus.boot.module.business.material.development.domain.entity.DevelopmentEntity" flushCache="true" useCache="false">
+        SELECT id, number, department_id, name, fill_date, material_id, composition, spec, yarn_count, density,
+               weight, technique, demand, remark, status, version, create_by, create_time, update_by, update_time
+        FROM material_development WHERE id=#{id}
+        <choose>
+            <when test="scope.kind.name() == 'ALL'"/>
+            <when test="scope.kind.name() == 'SELF'">AND create_by=#{scope.userId}</when>
+            <when test="(scope.kind.name() == 'DEPARTMENTS' or scope.kind.name() == 'SELF_OR_DEPARTMENTS') and !scope.departmentIds.isEmpty()">
+                AND (<if test="scope.kind.name() == 'SELF_OR_DEPARTMENTS'">create_by=#{scope.userId} OR</if>
+                    department_id IN
+                    <foreach collection="scope.departmentIds" item="dept" open="(" separator="," close=")">#{dept}</foreach>)
+            </when>
+            <otherwise>AND 1=0</otherwise>
+        </choose>
+        FOR UPDATE
+    </select>
+</mapper>
