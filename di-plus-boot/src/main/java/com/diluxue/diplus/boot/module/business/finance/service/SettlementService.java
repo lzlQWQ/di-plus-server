@@ -325,7 +325,8 @@ public class SettlementService {
         String type = shipping ? SALE : COOP;
         check(finance.allocations(type, input.lineIds(), null).isEmpty(), "明细已被对账占用，请先撤销对账");
         var old = current(type, input.lineIds());
-        var number = TRANSFER.equals(action) ? numbers.generateOrderNo(BizOrderTypeEnum.FINANCE_DISPATCH_SETTLE) : view.number();
+        // 外协沿用原单号，成品批转在全部行校验通过后才占用新号。
+        var number = view.number();
         if (shipping && !SHIPPING.contains(action)) {
             // 同一张结算单必须整体流转，不能只申请其中一部分或跨结算单混审。
             var batch = selected.getFirst().number();
@@ -351,11 +352,21 @@ public class SettlementService {
                 fee = new BigDecimal(source.fee());
             }
         }
+        // 整批核对状态、金额和支付条件。末行不合格时不应发号或提前替换前行快照。
+        var changes = new ArrayList<SettlementLine>(selected.size());
         for (var item : selected) {
-            var prior = old.get(item.lineId());
-            var next = transition(shipping, action, item, input, fee);
+            // 逐行生成新快照，未写库前共同持有原单锁。
+            changes.add(transition(shipping, action, item, input, fee));
+        }
+        if (TRANSFER.equals(action)) {
+            // 全部有效的出货行共用一个结算号，后续财审按该号整批流转。
+            number = numbers.generateOrderNo(BizOrderTypeEnum.FINANCE_DISPATCH_SETTLE);
+        }
+        for (var next : changes) {
+            // 释放或关闭待结时退出原批次，保留旧快照用于追溯。
             next.number = OPEN.equals(next.status) || CLOSED.equals(next.status) ? null : number;
-            save(prior, next);
+            // 按同一个稳定来源行键切换当前快照，任何一次写入失败回滚整批。
+            save(old.get(next.lineId), next);
         }
         if (shipping) stock.recordSettlement(shipment, action);
         else cooperation.recordSettlement(outsourcing, action);
@@ -430,8 +441,10 @@ public class SettlementService {
     private void save(SettlementLine prior, SettlementLine next) {
         if (prior != null) {
             if (next.fee.signum() > 0 && next.consumptionId == null) next.consumptionId = prior.consumptionId;
+            // 状态与来源必须符合刚刚复核的记录，版本由乐观锁插件校验。
             var where = Wrappers.lambdaUpdate(SettlementLine.class).eq(SettlementLine::getDocumentId, next.documentId)
                     .eq(SettlementLine::getLineId, next.lineId).eq(SettlementLine::getId, prior.id)
+                    .eq(SettlementLine::getSourceType, next.sourceType).eq(SettlementLine::getStatus, prior.status)
                     .eq(SettlementLine::getCurrentFlag, true).set(SettlementLine::getCurrentFlag, null);
             var revision = new SettlementLine();
             revision.version = prior.version;
