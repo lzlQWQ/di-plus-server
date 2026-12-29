@@ -87,6 +87,8 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
     private static final String COMPANY = "COMPANY";
     /** 规范主分类限定范围，其他分类不自动匹配。 */
     private static final Set<String> CATEGORIES = Set.of("面料", "辅料", "加工厂");
+    /** 公司审批节点由有权管理员维护，提示不包含人员信息。 */
+    private static final String APPROVAL_SETTINGS = "，请联系管理员在「供应商配置 → 组织与周期」中设置";
 
     private final SrmSettingsDao settings;
     private final PageDesignService design;
@@ -935,41 +937,60 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         if (department == null) {
             throw approvalError("申请人所属部门无效");
         }
-        return reviewer(department.getManagerId(), applicantId);
+        // 评分和合作申请按实际部门路由，不能引导至供应商的总监设置。
+        return reviewer(department.getManagerId(), applicantId, "部门负责人", "，请联系管理员核对部门设置");
     }
 
-    /** 校验两位总监 -> 按配置顺序返回。 */
+    /** 读取同版总监配置 -> 区分缺失和重复 -> 按审批顺序核验自审及账号状态。 */
     @Override
     public List<Long> directors(Long applicantId) {
-        // 不允许同一人代替两个不同审批节点。
+        // 尚未保存过组织配置时两个节点均为空，不能将其视为同一人。
         SrmCenterBO c = latest(false).getCenters();
-        if (Objects.equals(c.getFirstDirectorId(), c.getSecondDirectorId())) {
-            throw approvalError("请配置两位不同的总监");
+        if (c.getFirstDirectorId() == null && c.getSecondDirectorId() == null) {
+            throw approvalError("尚未配置第一总监和第二总监" + APPROVAL_SETTINGS);
         }
-        return List.of(reviewer(c.getFirstDirectorId(), applicantId), reviewer(c.getSecondDirectorId(), applicantId));
+        // 仅在有实际人员关联时检查节点冲突。
+        if (Objects.equals(c.getFirstDirectorId(), c.getSecondDirectorId())) {
+            throw approvalError("第一总监和第二总监不能是同一人" + APPROVAL_SETTINGS);
+        }
+        // 历史配置缺少单个节点时指出具体角色，保留先后审批顺序。
+        return List.of(reviewer(c.getFirstDirectorId(), applicantId, "第一总监", APPROVAL_SETTINGS),
+                reviewer(c.getSecondDirectorId(), applicantId, "第二总监", APPROVAL_SETTINGS));
     }
 
     /** 查询当前财务节点 -> 复核是否可审批。 */
     @Override
     public Long finance(Long applicantId) {
-        // 未配置时阻止继续流转。
-        return reviewer(latest(false).getCenters().getFinanceId(), applicantId);
+        // 资料变更只需要财务节点，不依赖两位总监。
+        return reviewer(latest(false).getCenters().getFinanceId(), applicantId, "财务审核人", APPROVAL_SETTINGS);
     }
 
-    /** 排除自审 -> 核验人员有效性。 */
-    private Long reviewer(Long id, Long applicantId) {
-        if (applicantId == null || applicantId.equals(id)) {
-            throw approvalError("申请人与审批人必须为不同人员");
+    /** 排除未指定节点 -> 排除无申请人或自审 -> 核验当前人员有效性。 */
+    private Long reviewer(Long id, Long applicantId, String role, String hint) {
+        if (id == null) {
+            throw approvalError("尚未配置" + role + hint);
         }
-        return active(id).getId();
+        if (applicantId == null) {
+            throw approvalError("未能确认申请人，请重新登录后再试");
+        }
+        if (applicantId.equals(id)) {
+            throw approvalError("申请人不能同时担任" + role + "，请由其他有权人员发起申请");
+        }
+        // 只提示失效节点，避免泄露人员姓名和主键。
+        return active(id, role + "的账号已停用或不存在" + hint).getId();
     }
 
-    /** 只查当前在用人员 -> 节点已失效则阻断操作。 */
+    /** 评分或组织维护不对应固定审批角色 -> 沿用通用人员提示。 */
     private UserEntity active(Long id) {
+        return active(id, "评分人或审批节点未配置、已失效");
+    }
+
+    /** 只查当前在用人员 -> 节点已失效则按调用场景提示。 */
+    private UserEntity active(Long id, String failure) {
         // 按账号状态实时拦截离职、删除和空节点。
         UserEntity user = id == null ? null : users.getById(id);
         if (user == null || !Boolean.FALSE.equals(user.getDisabledFlag())) {
-            throw approvalError("评分人或审批节点未配置、已失效");
+            throw approvalError(failure);
         }
         return user;
     }

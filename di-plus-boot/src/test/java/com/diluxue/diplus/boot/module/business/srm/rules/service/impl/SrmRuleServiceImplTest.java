@@ -236,10 +236,62 @@ class SrmRuleServiceImplTest {
         // 空配置下，准入和财审都必须返回可处理的审批配置错误。
         var directors = assertThrows(BusinessException.class, () -> service.directors(9L));
         assertEquals(UserErrorCode.PARAM_ERROR, directors.getErrorCode());
-        assertEquals("请配置两位不同的总监", directors.getMessage());
+        assertTrue(directors.getMessage().startsWith("尚未配置第一总监和第二总监"));
+        assertTrue(directors.getMessage().contains("供应商配置 → 组织与周期"));
+        // 独立资料变更缺少财务审核人时指出具体角色。
         var finance = assertThrows(BusinessException.class, () -> service.finance(9L));
         assertEquals(UserErrorCode.PARAM_ERROR, finance.getErrorCode());
-        assertEquals("评分人或审批节点未配置、已失效", finance.getMessage());
+        assertTrue(finance.getMessage().startsWith("尚未配置财务审核人"));
+        assertTrue(finance.getMessage().contains("供应商配置 → 组织与周期"));
+    }
+
+    /** 仅读财务节点 -> 核对缺少单个总监及重复总监 -> 核对有效路由、自审和失效节点。 */
+    @Test
+    void identifiesInvalidReviewersWithoutExposingTheirIds() {
+        // 使用同一版组织设置覆盖不完整的历史数据和修正后的完整配置。
+        var config = mock(SrmSettingsDao.class);
+        // 用户状态可在配置保存后发生变化。
+        var users = mock(UserService.class);
+        // 单测只读取设置及人员，无需表单权限或审批动作。
+        var service = new SrmRuleServiceImpl(config, null, null, null, users, null);
+        // 每次读取均检查当前配置。
+        var row = new SrmSettingsEntity();
+        // 首先只配置财务，确保资料变更不依赖总监。
+        var centers = new SrmCenterBO();
+        row.setCenters(centers);
+        when(config.selectOne(any())).thenReturn(row);
+        // 为三个角色提供可独立停用的账号。
+        for (Long id : List.of(11L, 12L, 13L)) {
+            // 返回与配置一致的有效用户主键。
+            var person = new UserEntity();
+            person.setId(id);
+            person.setDisabledFlag(false);
+            when(users.getById(id)).thenReturn(person);
+        }
+        centers.setFinanceId(13L);
+        assertEquals(13L, service.finance(9L));
+        // 只有第二总监或两人重复时，分别返回可识别的业务提示。
+        centers.setSecondDirectorId(12L);
+        assertTrue(assertThrows(BusinessException.class, () -> service.directors(9L)).getMessage().startsWith("尚未配置第一总监"));
+        centers.setFirstDirectorId(12L);
+        assertTrue(assertThrows(BusinessException.class, () -> service.directors(9L)).getMessage().contains("不能是同一人"));
+        // 补齐之前缺少第二总监，补齐后保持审批顺序。
+        centers.setSecondDirectorId(null);
+        assertTrue(assertThrows(BusinessException.class, () -> service.directors(9L)).getMessage().startsWith("尚未配置第二总监"));
+        centers.setSecondDirectorId(11L);
+        assertEquals(List.of(12L, 11L), service.directors(9L));
+        // 自审不能通过切换申请类型绕过。
+        assertTrue(assertThrows(BusinessException.class, () -> service.directors(12L)).getMessage().contains("申请人不能同时担任第一总监"));
+        assertTrue(assertThrows(BusinessException.class, () -> service.directors(11L)).getMessage().contains("申请人不能同时担任第二总监"));
+        assertTrue(assertThrows(BusinessException.class, () -> service.finance(13L)).getMessage().contains("申请人不能同时担任财务审核人"));
+        // 已停用和不存在的账号仅展示节点名称，不展示人员主键。
+        users.getById(11L).setDisabledFlag(true);
+        assertTrue(assertThrows(BusinessException.class, () -> service.directors(9L)).getMessage().startsWith("第二总监的账号已停用"));
+        centers.setFinanceId(13579L);
+        // 缺失账号不能直接作为业务响应返回。
+        String missing = assertThrows(BusinessException.class, () -> service.finance(9L)).getMessage();
+        assertTrue(missing.startsWith("财务审核人的账号已停用或不存在"));
+        assertFalse(missing.contains("13579"));
     }
 
     /** 开发含下级 -> 实际子部门负责人审批 -> 自审及停用后节点立即失效。 */
