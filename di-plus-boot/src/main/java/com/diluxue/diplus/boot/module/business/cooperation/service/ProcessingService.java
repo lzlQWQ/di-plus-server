@@ -106,7 +106,10 @@ public class ProcessingService {
         if (heads.isEmpty()) return new Movements(true);
         // 校验仓库及单据范围的交集，范围不完整时隐藏整个指标。
         var query = cooperation.criteria(kind).in(CooperationDocument::getId, heads.keySet());
-        if (documents.selectCount(cooperation.scoped(kind, query, display)) != heads.size()) {
+        // 避免通过进度、配库预览或可采购量反推出当前无权访问的触发入库单占用。
+        query.select(CooperationDocument::getId, CooperationDocument::getSourceId, CooperationDocument::getAutoTriggerId);
+        var visible = documents.selectList(cooperation.scoped(kind, query, display));
+        if (visible.size() != heads.size() || cooperation.readableIssues(kind, visible).size() != heads.size()) {
             return new Movements(false);
         }
         // 领料草稿和已审未过账单独占用，尚未实际领出，不能提前冲退。
@@ -140,12 +143,12 @@ public class ProcessingService {
 
     /** 同一类原料的领、退、购三种占用。未获授权的维度以空值表示，杜绝从差额推算。 */
     private record Usage(Map<Long, BigDecimal> issued, Map<Long, BigDecimal> reserved,
-                         Map<Long, BigDecimal> returned, Map<Long, BigDecimal> purchased) {
+                         Map<Long, BigDecimal> returned, Map<Long, BigDecimal> purchased, Map<Long, BigDecimal> overlap) {
         /** 检查权限完整性 -> 任一指标被隐藏时拒绝计算 -> 否则按加工原料行取数。 */
         BigDecimal remaining(Long key, BigDecimal plan) {
-            if (issued == null || reserved == null || returned == null || purchased == null || plan == null) return null;
+            if (issued == null || reserved == null || returned == null || purchased == null || overlap == null || plan == null) return null;
             return available(plan, issued.getOrDefault(key, ZERO), reserved.getOrDefault(key, ZERO),
-                    returned.getOrDefault(key, ZERO), purchased.getOrDefault(key, ZERO));
+                    returned.getOrDefault(key, ZERO), purchased.getOrDefault(key, ZERO).subtract(overlap.getOrDefault(key, ZERO)));
         }
     }
 
@@ -181,9 +184,20 @@ public class ProcessingService {
         boolean purchasesVisible = canPurchaseTotals(kind, linked, display);
         // 领料通知转出前独立占用，转出后由领料行接管，隐藏任一来源则不提供差额。
         var active = notices.processingReservations(kind.accessory() ? NoticeKind.accessory : NoticeKind.fabric, keys, display);
+        // 已购总量独立保留，仅对可采购量去重。批次及采购来源不可见时不通过差额泄露二者关系。
+        var overlap = new HashMap<Long, BigDecimal>();
+        if (purchasesVisible && issue.visible && returns.visible && !linked.isEmpty()) {
+            // 只核对本次授权的采购行，按同一原料行计算重复的占用部分。
+            for (var line : documents.processingOverlap(keys, except)) {
+                if (line.quantity.signum() > 0) overlap.put(line.id, line.quantity);
+            }
+        }
+        // 只有明确存在同批抵扣时，才要求能够查看领料的批次及采购来源。
+        boolean canTrace = overlap.isEmpty() || fields.canView("supplyInbound", "purchaseId")
+                && cooperation.authorized(kind.accessory() ? accessoryissue : fabricissue, "stockId");
         return new Usage(issue.visible ? issue.totals(null) : null, reservations(issue.reserved, active),
                 issue.visible && returns.visible ? returns.totals(parents) : null,
-                purchasesVisible ? totals(linked) : null);
+                purchasesVisible ? totals(linked) : null, canTrace ? overlap : null);
     }
 
     /** 检查两端可见性 -> 按原料行合并未转出通知与待过账领料，绝不把隐藏数按零处理。 */
@@ -302,6 +316,10 @@ public class ProcessingService {
                 result.put(key, net.max(ZERO).add(new BigDecimal(row.get("reservedQty").toString()))
                         .add(new BigDecimal(row.get("purchasedQty").toString())));
             }
+        }
+        // 与调整页完整校验按原料行去重，已裁剪行不得借抵扣推算其他人的批次占用。
+        if (!result.isEmpty()) for (var covered : documents.processingOverlap(result.keySet(), null)) {
+            result.computeIfPresent(covered.id, (key, value) -> value.subtract(covered.quantity).max(ZERO));
         }
         return result;
     }
@@ -481,10 +499,12 @@ public class ProcessingService {
                     .eq(CooperationLine::getLineType, "BOM"));
             if (!sources.isEmpty()) {
                 // 单头只取授权回显需要的单号。
-                var query = cooperation.criteria(material).select(CooperationDocument::getId, CooperationDocument::getNumber)
+                var query = cooperation.criteria(material).select(CooperationDocument::getId, CooperationDocument::getNumber,
+                                CooperationDocument::getProductionId)
                         .in(CooperationDocument::getId, sources.stream().map(CooperationLine::getDocumentId).collect(Collectors.toSet()));
                 // 档案关联按原始范围，不能将关联查看权扩大至采购来源。
-                var numbers = documents.selectList(cooperation.scoped(material, query, false)).stream()
+                var candidates = documents.selectList(cooperation.scoped(material, query, false));
+                var numbers = cooperation.readableIssues(material, candidates).stream()
                         .collect(Collectors.toMap(CooperationDocument::getId, CooperationDocument::getNumber));
                 sources.forEach(row -> labels.put(row.id, numbers.get(row.documentId)));
             }

@@ -3,7 +3,9 @@ package com.diluxue.diplus.boot.module.business.cooperation.service;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationAllocationDao;
@@ -15,6 +17,7 @@ import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.Coopera
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.CooperationVO.Raw;
 import java.math.BigDecimal;
+import java.util.Collections;
 import java.util.List;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
@@ -51,6 +54,7 @@ class ProcessingAutomationTest {
     @BeforeEach
     void setup() {
         process.id = 10L;
+        process.version = 1;
         process.status = "APPROVED";
         output.id = 11L;
         output.materialId = 101L;
@@ -75,8 +79,8 @@ class ProcessingAutomationTest {
     @Test
     void disabledDoesNotTouchBusinessOrAcceptPicks() {
         var policies = new ProcessingPolicies().keys();
-        assertEquals(7, policies.size());
-        assertTrue(policies.stream().allMatch(key -> "false".equals(key.defaultValue())));
+        assertEquals(12, policies.size());
+        assertTrue(policies.stream().allMatch(key -> List.of("false", "0").contains(key.defaultValue())));
         assertEquals(List.of(APPROVE_IN), POST_IN.dependencies());
         assertEquals(List.of(APPROVE_OUT), POST_OUT.dependencies());
         processor.generate(service, material, process, new Transition(process.id, 1));
@@ -117,22 +121,24 @@ class ProcessingAutomationTest {
         assertEquals("深蓝", row.get("spec"));
         when(automation.get(RECEIVE)).thenReturn(true);
         when(service.save(eq(fabricin), any(), eq(true), eq(10L))).thenReturn("22");
-        processor.generate(service, material, process, new Transition(10L, 1, 5L, null));
-        verify(service).require(material, "generate");
-        verify(service).require(fabricin, "transfer");
-        verify(service).require(fabricin, "add");
+        var fingerprint = processor.plan(service, material, process).planFingerprint();
+        processor.generate(service, material, process, new Transition(10L, 1, 5L, null, null, fingerprint));
+        verify(service, times(2)).require(material, "generate");
+        verify(service, times(2)).require(fabricin, "transfer");
+        verify(service, times(2)).require(fabricin, "add");
         verify(service, never()).transition(any(), anyString(), any());
     }
 
     /** 仅本次免入库 -> 下游入库审批不触发 -> 不得以此绕过加工审核的直接领料。 */
     @Test
     void exemptionNeedsFieldPermissionAndSkipsOnlyReceiptChain() {
-        var skip = new Transition(10L, 1, null, null, true);
-        assertThrows(BusinessException.class, () -> processor.generate(service, material, process, skip));
+        assertThrows(BusinessException.class, () -> processor.generate(service, material, process,
+                new Transition(10L, 1, null, null, true)));
         when(automation.get(RECEIVE)).thenReturn(true);
         when(automation.get(APPROVE_IN)).thenReturn(true);
         when(automation.get(ISSUE_ON_IN)).thenReturn(true);
         when(fields.canEdit(material.resource, "noNeedIn")).thenReturn(false);
+        var skip = new Transition(10L, 1, null, null, true, processor.plan(service, material, process).planFingerprint());
         assertThrows(BusinessException.class, () -> processor.generate(service, material, process, skip));
         when(fields.canEdit(material.resource, "noNeedIn")).thenReturn(true);
         processor.generate(service, material, process, skip);
@@ -140,9 +146,29 @@ class ProcessingAutomationTest {
         when(automation.get(ISSUE)).thenReturn(true);
         assertThrows(BusinessException.class, () -> processor.generate(service, material, process, skip));
         when(service.save(eq(fabricissue), any(), eq(true), eq(10L))).thenReturn("22");
-        processor.generate(service, material, process, new Transition(10L, 1, null, List.of(first), true));
+        processor.generate(service, material, process, new Transition(10L, 1, null, List.of(first), true,
+                processor.plan(service, material, process).planFingerprint()));
         verify(service).save(eq(fabricissue), any(), eq(true), eq(10L));
         verify(service, never()).save(eq(fabricin), any(), anyBoolean(), anyLong());
+    }
+
+    /** 同一原单预览后管理员开启自动过账，旧计划或漏传指纹均须重新确认，关闭生成同样拒绝旧计划。 */
+    @Test
+    void changedReceiptPostingOrGenerationRequiresFreshConfirmation() {
+        when(automation.get(RECEIVE)).thenReturn(true);
+        when(automation.get(APPROVE_IN)).thenReturn(true);
+        var plan = processor.plan(service, material, process);
+        assertTrue(plan.planFingerprint().matches("[0-9a-f]{64}"));
+        var old = new Transition(10L, 1, 5L, null, null, plan.planFingerprint());
+        when(automation.get(POST_IN)).thenReturn(true);
+        for (var input : List.of(old, new Transition(10L, 1, 5L, null))) {
+            var ex = assertThrows(BusinessException.class, () -> processor.generate(service, material, process, input));
+            assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, ex.getErrorCode());
+        }
+        when(automation.get(RECEIVE)).thenReturn(false);
+        var ex = assertThrows(BusinessException.class, () -> processor.generate(service, material, process, old));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, ex.getErrorCode());
+        verify(service, never()).save(any(), any(), anyBoolean(), anyLong());
     }
 
     /** 缺字段权或不同品类产出 -> 不允许自动入库。 */
@@ -196,7 +222,12 @@ class ProcessingAutomationTest {
         var issue = new CooperationDocument();
         issue.version = 3;
         when(service.read(fabricissue, 22L, false, false)).thenReturn(issue);
-        processor.generate(service, material, process, new Transition(10L, 1, null, List.of(first)));
+        var stale = new Transition(10L, 1, null, List.of(first), null, plan.planFingerprint());
+        var conflict = assertThrows(BusinessException.class, () -> processor.generate(service, material, process, stale));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, conflict.getErrorCode());
+        verify(service, never()).save(any(), any(), anyBoolean(), anyLong());
+        processor.generate(service, material, process, new Transition(10L, 1, null, List.of(first), null,
+                processor.plan(service, material, process).planFingerprint()));
         var order = inOrder(service);
         order.verify(service).transition(fabricissue, "approve", new Transition(22L, 3));
         order.verify(service).transition(fabricissue, "post", new Transition(22L, 3));
@@ -227,9 +258,75 @@ class ProcessingAutomationTest {
         receipt.sourceId = process.id;
         when(service.read(material, process.id, false, false)).thenReturn(process);
         when(service.save(eq(fabricissue), any(), eq(true), eq(22L))).thenReturn("33");
-        processor.generate(service, fabricin, receipt, new Transition(22L, 1, null, List.of(first)));
-        verify(service).require(fabricin, "generate");
+        receipt.version = 1;
+        processor.generate(service, fabricin, receipt, new Transition(22L, 1, null, List.of(first), null,
+                processor.plan(service, fabricin, receipt).planFingerprint()));
+        verify(service, times(2)).require(fabricin, "generate");
         verify(service).save(eq(fabricissue), argThat(input -> "10".equals(input.getValues().get("sourceId"))), eq(true), eq(22L));
+    }
+
+    /** 入库触发实际领料 -> 缺触发单号权限时预览和提交一起拒绝，内部空集合也无法跳过配库。 */
+    @Test
+    void receiptRequiresNumberAndRealPicksBeforeGeneration() {
+        when(automation.get(ISSUE_ON_IN)).thenReturn(true);
+        when(automation.get(RECEIVE)).thenReturn(true);
+        when(automation.get(APPROVE_IN)).thenReturn(true);
+        when(service.authorized(fabricin, "number")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> processor.plan(service, material, process));
+        assertThrows(BusinessException.class, () -> processor.plan(service, fabricin, process));
+        when(service.authorized(fabricin, "number")).thenReturn(true);
+        assertThrows(BusinessException.class, () ->
+                processor.generate(service, material, process, new Transition(10L, 1, 5L, List.of(), null,
+                        processor.plan(service, material, process).planFingerprint())));
+        verify(service, never()).save(any(), any(), anyBoolean(), anyLong());
+    }
+
+    /** 任一后续处理失败 -> 传播原始异常给外层事务 -> 不可继续自动过账或自动生成入库单。 */
+    @Test
+    void failedIssueApprovalStopsWholeChain() {
+        when(automation.get(ISSUE)).thenReturn(true);
+        when(automation.get(APPROVE_OUT)).thenReturn(true);
+        when(automation.get(POST_OUT)).thenReturn(true);
+        when(automation.get(RECEIVE)).thenReturn(true);
+        when(service.save(eq(fabricissue), any(), eq(true), eq(10L))).thenReturn("33");
+        var issue = new CooperationDocument();
+        issue.version = 2;
+        when(service.read(fabricissue, 33L, false, false)).thenReturn(issue);
+        var failure = new IllegalStateException("目标审批失败");
+        doThrow(failure).when(service).transition(eq(fabricissue), eq("approve"), any());
+        assertSame(failure, assertThrows(IllegalStateException.class, () ->
+                processor.generate(service, material, process, new Transition(10L, 1, 5L, List.of(first), null,
+                        processor.plan(service, material, process).planFingerprint()))));
+        verify(service, never()).transition(any(), eq("post"), any());
+        verify(service, never()).save(eq(fabricin), any(), anyBoolean(), anyLong());
+    }
+
+    /** 少量自动领料在数据库分页前排除越权键 -> 达到一批时不可使用局部集合放行其余记录。 */
+    @Test
+    void issuePaginationFallsBackAtTheBatchLimit() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), CooperationDocument.class);
+        var allocation = mock(CooperationAllocation.class);
+        var owner = spy(new CooperationService(documents, null, null, fields, null, null, null, null,
+                refs, allocation, null, null, null, null, null, processor));
+        var linked = Wrappers.lambdaQuery(CooperationDocument.class);
+        doReturn(linked).when(owner).criteria(fabricissue);
+        doReturn(linked).when(owner).scoped(fabricissue, linked, true);
+        var kept = new CooperationDocument();
+        kept.id = 100L;
+        var denied = new CooperationDocument();
+        denied.id = 101L;
+        var firstPage = new Page<CooperationDocument>(1, 500, false);
+        firstPage.setRecords(List.of(kept, denied));
+        when(documents.selectPage(any(), eq(linked))).thenReturn(firstPage);
+        when(allocation.readableIssues(fabricissue, firstPage.getRecords())).thenReturn(List.of(kept));
+        var query = Wrappers.lambdaQuery(CooperationDocument.class);
+        assertFalse(owner.restrictReceipts(fabricissue, query));
+        assertTrue(query.getSqlSegment().contains("NOT IN"));
+        assertTrue(query.getParamNameValuePairs().containsValue(denied.id));
+        assertFalse(query.getParamNameValuePairs().containsValue(kept.id));
+        firstPage.setRecords(Collections.nCopies(500, kept));
+        assertTrue(owner.restrictReceipts(fabricissue, Wrappers.lambdaQuery(CooperationDocument.class)));
+        verify(allocation, times(1)).readableIssues(eq(fabricissue), any());
     }
 
     /** 自动入库后联动领料 -> 配库参数只向下传递一次 -> 子单错误不吞掉。 */
@@ -241,11 +338,14 @@ class ProcessingAutomationTest {
         when(service.save(eq(fabricin), any(), eq(true), eq(10L))).thenReturn("22");
         var receipt = new CooperationDocument();
         receipt.version = 2;
+        receipt.id = 22L;
+        receipt.sourceId = process.id;
+        when(service.read(material, process.id, false, false)).thenReturn(process);
         when(service.read(fabricin, 22L, false, false)).thenReturn(receipt);
-        var args = new Transition(22L, 2, null, List.of(first));
+        var args = new Transition(22L, 2, null, List.of(first), null, processor.plan(service, fabricin, receipt).planFingerprint());
         when(service.transition(fabricin, "approve", args)).thenThrow(new IllegalStateException("库存不足"));
         assertThrows(IllegalStateException.class, () -> processor.generate(service, material, process,
-                new Transition(10L, 1, 9L, List.of(first))));
+                new Transition(10L, 1, 9L, List.of(first), null, processor.plan(service, material, process).planFingerprint())));
         verify(service, never()).save(eq(fabricissue), any(CooperationUpdateDTO.class), anyBoolean(), anyLong());
         verify(service, never()).transition(any(), eq("post"), any());
     }
@@ -292,6 +392,7 @@ class ProcessingAutomationTest {
         var child = new CooperationDocument();
         child.id = 33L;
         child.autoTriggerId = process.id;
+        child.sourceId = process.id;
         child.kind = "fabricissue";
         child.status = "POSTED";
         child.version = 5;
@@ -303,6 +404,10 @@ class ProcessingAutomationTest {
         when(automation.get(ISSUE)).thenReturn(true);
         assertThrows(BusinessException.class, () -> processor.beforeRelease(service, material, process, "void"));
         when(automation.get(POST_OUT)).thenReturn(true);
+        child.sourceId = 65L;
+        assertThrows(BusinessException.class, () -> processor.beforeRelease(service, material, process, "void"));
+        verify(service, never()).transition(any(), anyString(), any());
+        child.sourceId = process.id;
         processor.beforeRelease(service, material, process, "void");
         var order = inOrder(service);
         order.verify(service).transition(eq(fabricissue), eq("reverse"), any());

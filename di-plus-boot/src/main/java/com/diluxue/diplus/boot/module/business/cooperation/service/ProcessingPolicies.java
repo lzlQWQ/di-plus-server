@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.cooperation.service;
 
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService.Key;
+import java.math.BigDecimal;
 import java.util.List;
 import org.springframework.stereotype.Component;
 
@@ -13,6 +14,21 @@ import org.springframework.stereotype.Component;
 @Component
 public final class ProcessingPolicies implements AutomationService.Policies {
     private static final String GROUP = "物料加工";
+    /** 启用后只对挂订单的物料加工产出校验超量。 */
+    static final Key<Boolean> LIMIT = Key.flag("mateProcessQtyIsOver", GROUP, "按订单限制加工产出",
+            "按原订单用料累计已审核加工量。比例和固定量均正时取小值，均为零时不得超量。");
+    /** 面料百分比在换算为超量后四舍五入至四位。 */
+    static final Key<BigDecimal> FABRIC_PERCENT = Key.decimal("mateProcessQtyIsOverFabricPercent", GROUP,
+            "面料加工超量比例（%）", "按订单用料毛需求计算。", BigDecimal.ZERO).range("0", "10000", "0");
+    /** 辅料超量百分比。 */
+    static final Key<BigDecimal> ACCESS_PERCENT = Key.decimal("mateProcessQtyIsOverAccessPercent", GROUP,
+            "辅料加工超量比例（%）", "按订单用料毛需求计算。", BigDecimal.ZERO).range("0", "10000", "0");
+    /** 面料固定超量按订单用料单位。 */
+    static final Key<BigDecimal> FABRIC_LIMIT = Key.decimal("mateProcessQtyIsOverFabricLimit", GROUP,
+            "面料加工固定超量", "单位与订单用料一致。", BigDecimal.ZERO).range("0", "999999999999999999", "8");
+    /** 辅料固定超量按订单用料单位。 */
+    static final Key<BigDecimal> ACCESS_LIMIT = Key.decimal("mateProcessQtyIsOverAccessLimit", GROUP,
+            "辅料加工固定超量", "单位与订单用料一致。", BigDecimal.ZERO).range("0", "999999999999999999", "8");
     /** 按加工单产出生成对应类别的入库单。 */
     static final Key<Boolean> RECEIVE = Key.flag("wmsProcessAutoGenIn", GROUP, "加工审核生成入库单",
             "审核时选择入库仓。面料和辅料产出须分开开单。");
@@ -38,7 +54,8 @@ public final class ProcessingPolicies implements AutomationService.Policies {
     /** 按业务流程排列 -> 交给公司策略目录逐字段授权。 */
     @Override
     public List<Key<?>> keys() {
-        return List.of(RECEIVE, APPROVE_IN, POST_IN, ISSUE, ISSUE_ON_IN, APPROVE_OUT, POST_OUT);
+        return List.of(RECEIVE, APPROVE_IN, POST_IN, ISSUE, ISSUE_ON_IN, APPROVE_OUT, POST_OUT,
+                LIMIT, FABRIC_PERCENT, FABRIC_LIMIT, ACCESS_PERCENT, ACCESS_LIMIT);
     }
 
     /** 核对合并后的配置 -> 关闭最后一个领料入口时同步要求停止相关审核和过账。 */
