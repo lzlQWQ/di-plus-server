@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.stock.transport.dao.TransportLineDao">
+    <!-- 按唯一来源键定位，不读取已删除的业务值。 -->
+    <select id="previous" resultType="com.diluxue.diplus.boot.module.business.stock.transport.domain.entity.TransportLine">
+        SELECT id, version, deleted
+        FROM stock_transport_line
+        WHERE transport_id = #{row.transportId}
+          AND source_type = #{row.sourceType}
+          AND source_id = #{row.sourceId}
+        FOR UPDATE
+    </select>
+
+    <!-- 恢复同一来源，全部可空业务值按本次输入重置，避免残留原明细内容。 -->
+    <update id="restore">
+        UPDATE stock_transport_line
+        SET deleted = 0,
+            quantity = #{row.quantity},
+            source_parent_id = #{row.sourceParentId},
+            capacity = #{row.capacity},
+            boxes = #{row.boxes},
+            line_remark = #{row.lineRemark},
+            version = version + 1,
+            update_by = #{actor},
+            update_time = #{time}
+        WHERE id = #{row.id}
+          AND transport_id = #{row.transportId}
+          AND source_type = #{row.sourceType}
+          AND source_id = #{row.sourceId}
+          AND version = #{row.version}
+          AND deleted = 1
+    </update>
+</mapper>

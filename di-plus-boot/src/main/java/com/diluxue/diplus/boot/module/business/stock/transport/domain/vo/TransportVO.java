@@ -1,0 +1,93 @@
+package com.diluxue.diplus.boot.module.business.stock.transport.domain.vo;
+
+import com.diluxue.diplus.base.common.permission.FieldProperty;
+import com.diluxue.diplus.base.common.permission.FieldResource;
+import com.fasterxml.jackson.annotation.JsonValue;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 预约与装运字段目录。只读计算字段不进入新增目录。
+ * @author DiPlus
+ * @since 2026/12/29
+ */
+@FieldResource(value = "stockTransport", name = "预约与装运", purpose = FieldResource.Purpose.OUTPUT)
+public class TransportVO extends TransportVOBase {
+    /** 新增与修改分开授权。 */
+    @FieldResource(value = "stockTransportCreate", name = "预约与装运·新增", purpose = FieldResource.Purpose.OUTPUT)
+    public static class Create extends TransportVOBase {}
+
+    /** 多来源单据的逐项授权投影。 */
+    public record Record(@JsonValue Map<String, Object> fields) {}
+
+    /** 按已授权条件分页。 */
+    public record Listing(long total, List<Record> list) {}
+
+    /** 当前有效来源，数量以十进制字符串返回。 */
+    public record Source(String value, String label, String available) {}
+
+    /** 调运单号。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "调运单号", editable = false, order = 10)
+    private Boolean number;
+    /** 流程状态。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "流程状态", editable = false, order = 30)
+    private Boolean status;
+    /** 已转入库单。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已转入库单", editable = false, order = 110)
+    private Boolean stockDocumentId;
+    /** 预计箱数。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "预计箱数", editable = false, order = 160)
+    private Boolean boxes;
+    /** 创建时间。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "创建时间", editable = false, order = 190)
+    private Boolean createTime;
+    /** 更新时间。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新时间", editable = false, order = 200)
+    private Boolean updateTime;
+}
+
+/** 同字段独立登记新增和修改。 */
+abstract class TransportVOBase {
+    /** 任务类型。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "任务类型", editable = true, order = 20)
+    private Boolean kind;
+    /** 计划日期。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "计划日期", editable = true, order = 40)
+    private Boolean date;
+    /** 成品仓库。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "成品仓库", editable = true, order = 50)
+    private Boolean warehouseId;
+    /** 作业地点或目的地。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "作业地点或目的地", editable = true, order = 60)
+    private Boolean destination;
+    /** 预约号、柜号或航班。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "预约号、柜号或航班", editable = true, order = 70)
+    private Boolean reference;
+    /** 作业班次与设备。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "作业班次与设备", editable = true, order = 80)
+    private Boolean crew;
+    /** 空运附件。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "空运附件", editable = true, order = 90)
+    private Boolean fileId;
+    /** 作业说明。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "作业说明", editable = true, order = 100)
+    private Boolean remark;
+    /** 来源类型。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源类型", editable = true, order = 120)
+    private Boolean sourceType;
+    /** 来源单据或行。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源单据或行", editable = true, order = 130)
+    private Boolean sourceId;
+    /** 本次数量。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "本次数量", editable = true, order = 140)
+    private Boolean quantity;
+    /** 整箱件数。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "整箱件数", editable = true, order = 150)
+    private Boolean capacity;
+    /** 明细备注。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "明细备注", editable = true, order = 170)
+    private Boolean lineRemark;
+    /** 装运货品。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "装运货品", editable = true, order = 180)
+    private Boolean lines;
+}
