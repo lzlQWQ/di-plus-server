@@ -6,7 +6,9 @@ import cn.hutool.core.util.IdUtil;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
 import com.diluxue.diplus.base.common.code.SystemErrorCode;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.StringUtil;
 import com.diluxue.diplus.base.config.FileConfig;
 import com.diluxue.diplus.base.constant.RedisKeyConst;
@@ -17,7 +19,6 @@ import com.diluxue.diplus.base.module.support.file.domain.vo.FileMetadataVO;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileUploadVO;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.base.module.support.redis.RedisService;
-import org.apache.commons.collections4.MapUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.io.IOUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -251,9 +252,9 @@ public class FileStorageCloudServiceImpl implements IFileStorageService {
 
     /**
      * 下载文件并恢复原文件元数据。
-     * 执行流程：读取配置桶内对象元数据 -> 还原文件信息 -> 下载对象字节 -> 返回文件内容。
+     * 执行流程：按配置桶一次读取对象和元数据 -> 区分缺键与存储故障 -> 按实收字节还原下载信息。
      * @param key 待下载对象键
-     * @return 文件内容及元数据；对象存储异常交由上层处理
+     * @return 文件内容及元数据，明确缺键时返回业务错误，其余存储异常交由上层处理
      */
     @Override
     public ResponseDTO<FileDownloadVO> download(String key) {
@@ -262,26 +263,27 @@ public class FileStorageCloudServiceImpl implements IFileStorageService {
             return ResponseDTO.userErrorParam("请从对应业务入口读取受保护附件");
         }
 
-        // 获取文件 meta
-        HeadObjectRequest objectRequest = HeadObjectRequest.builder().bucket(this.cloudConfig.getBucketName()).key(key).build();
-        HeadObjectResponse headObjectResponse = s3Client.headObject(objectRequest);
-        Map<String, String> userMetadata = headObjectResponse.metadata();
-        FileMetadataVO metadataDTO = null;
-        if (MapUtils.isNotEmpty(userMetadata)) {
-            metadataDTO = new FileMetadataVO();
-            metadataDTO.setFileFormat(userMetadata.get(USER_METADATA_FILE_FORMAT));
-            metadataDTO.setFileName(userMetadata.get(USER_METADATA_FILE_NAME));
-            String fileSizeStr = userMetadata.get(USER_METADATA_FILE_SIZE);
-            Long fileSize = StringUtils.isBlank(fileSizeStr) ? null : Long.valueOf(fileSizeStr);
-            metadataDTO.setFileSize(fileSize);
+        // GET 同时携带对象元数据和内容，避免 HEAD 模糊的 404 以及两次请求间对象变更。
+        GetObjectRequest getObjectRequest = GetObjectRequest.builder().bucket(cloudConfig.getBucketName()).key(key).build();
+        // 仅读取配置中的存储，缺键时不切换数据源，也不将拒绝、桶不存在或网络异常解释为缺图。
+        ResponseBytes<GetObjectResponse> s3ClientObject;
+        try {
+            s3ClientObject = s3Client.getObject(getObjectRequest, ResponseTransformer.toBytes());
+        } catch (NoSuchKeyException missing) {
+            // 稳定业务码由下载入口登记失败摘要，不回传 SDK 消息、桶名或对象键。
+            return ResponseDTO.error(UserErrorCode.DATA_NOT_EXIST, "文件不存在");
         }
 
-        //获取oss对象
-        GetObjectRequest getObjectRequest = GetObjectRequest.builder().bucket(cloudConfig.getBucketName()).key(key).build();
-        ResponseBytes<GetObjectResponse> s3ClientObject = s3Client.getObject(getObjectRequest, ResponseTransformer.toBytes());
-
-        // 输入流转换为字节流
+        // 迁移对象可能没有自定义元数据，下载名称由上层使用已鉴权的文件记录覆盖。
         byte[] buffer = s3ClientObject.asByteArray();
+        // 不依赖历史自定义文件大小，避免损坏的元数据截断响应。
+        Map<String, String> userMetadata = s3ClientObject.response().metadata();
+        // 始终构建下载元数据，兼容仅有文件记录和原始字节的对象。
+        FileMetadataVO metadataDTO = new FileMetadataVO();
+        metadataDTO.setFileFormat(userMetadata.get(USER_METADATA_FILE_FORMAT));
+        metadataDTO.setFileName(userMetadata.get(USER_METADATA_FILE_NAME));
+        metadataDTO.setFileSize((long) buffer.length);
+        // 在写下载头之前将数据和元信息一起返回。
         FileDownloadVO fileDownloadVO = new FileDownloadVO();
         fileDownloadVO.setData(buffer);
         fileDownloadVO.setMetadata(metadataDTO);
@@ -325,13 +327,21 @@ public class FileStorageCloudServiceImpl implements IFileStorageService {
     }
 
     /** 打开业务已授权对象，不产生可传播的签名地址。
-     * 执行流程：固定配置桶 -> SDK读取流 -> 交给调用方关闭。
+     * 执行流程：固定配置桶 -> SDK 读取流，明确缺键时交由统一异常处理 -> 成功则交给调用方关闭。
      * @param fileKey 可信对象键
      * @return 对象内容流
+     * @throws BusinessException 授权后发现对象不存在
      */
     @Override
     public InputStream openStream(String fileKey) {
-        // SDK使用服务端凭据读取，浏览器永远不接触存储地址。
-        return s3Client.getObject(GetObjectRequest.builder().bucket(cloudConfig.getBucketName()).key(fileKey).build());
+        try {
+            // 业务层在成功打开流后才设置响应头，浏览器不接触存储地址。
+            return s3Client.getObject(GetObjectRequest.builder().bucket(cloudConfig.getBucketName()).key(fileKey).build());
+        } catch (NoSuchKeyException missing) {
+            // 原始异常可能携带桶名与存储路径，仅记录业务拒绝。
+            BusinessException rejected = new BusinessException(UserErrorCode.DATA_NOT_EXIST, "文件不存在");
+            log.error("云存储读取附件失败，已授权对象不存在", rejected);
+            throw rejected;
+        }
     }
 }

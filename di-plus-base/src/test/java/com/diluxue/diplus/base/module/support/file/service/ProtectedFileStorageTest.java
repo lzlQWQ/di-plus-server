@@ -2,9 +2,11 @@ package com.diluxue.diplus.base.module.support.file.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
+import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
 import com.diluxue.diplus.base.module.support.file.dao.FileDao;
 import com.diluxue.diplus.base.module.support.file.domain.dto.FileUploadDTO;
@@ -78,6 +80,48 @@ class ProtectedFileStorageTest {
         serverProperties.setPort(18080);
         localStorage = new FileStorageLocalServiceImpl(uploadRoot.toString(), "http://localhost:18080/upload/", serverProperties);
         localStorage.initUrlPrefix();
+    }
+
+    /** 执行流程：在空临时目录下载不存在的历史对象 -> 核验仅返回缺失提示。 */
+    @Test
+    void missingLocalObjectIsRejectedWithoutSubstituteContent() {
+        // 已选本地存储时，普通目录缺件与云端同样拒绝。
+        var response = localStorage.download("private/common/sample_legacy.png");
+        assertFalse(response.getOk());
+        assertEquals(UserErrorCode.DATA_NOT_EXIST.getCode(), response.getCode());
+        assertNull(response.getData());
+    }
+
+    /** 执行流程：模拟授权后的隔离附件缺失 -> 确认拒绝且不输出存储路径。 */
+    @Test
+    void missingLocalStreamReturnsBusinessError() {
+        // 受保护目录只允许已授权的内容流入口。
+        var missing = assertThrows(BusinessException.class, () -> localStorage.openStream("private/product/tech-archive/sample.jpg"));
+        assertEquals(UserErrorCode.DATA_NOT_EXIST, missing.getErrorCode());
+        assertEquals("文件不存在", missing.getMessage());
+    }
+
+    /** 执行流程：无末尾斜杠的上传根目录和相邻目录各存一件 -> 只允许准确命中根目录内文件。 */
+    @Test
+    void localDownloadUsesSameRootAsUpload() throws IOException {
+        // 相邻目录有同名文件时也不得拼接成错误路径读取它。
+        String key = "private/common/sample_legacy.jpg";
+        // 在测试临时目录内创建独立样本。
+        Path actual = uploadRoot.resolve(key);
+        Path other = tempDir.resolve("uploadprivate/common/sample_legacy.jpg");
+        Files.createDirectories(actual.getParent());
+        Files.createDirectories(other.getParent());
+        Files.write(other, new byte[]{0});
+        // 正确位置尚无文件时应拒绝读取。
+        assertFalse(localStorage.download(key).getOk());
+        assertFalse(localStorage.download("../uploadprivate/common/sample_legacy.jpg").getOk());
+        // 正确位置有文件时只返回该文件的字节和元信息。
+        byte[] payload = {1, 2};
+        Files.write(actual, payload);
+        var response = localStorage.download(key);
+        assertTrue(response.getOk());
+        assertArrayEquals(payload, response.getData().getData());
+        assertEquals("jpg", response.getData().getMetadata().getFileFormat());
     }
 
     /**

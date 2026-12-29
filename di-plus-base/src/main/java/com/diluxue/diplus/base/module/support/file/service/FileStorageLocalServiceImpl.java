@@ -6,6 +6,7 @@ import cn.hutool.core.net.NetUtil;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import com.diluxue.diplus.base.common.code.SystemErrorCode;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.util.StringUtil;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileDownloadVO;
@@ -15,6 +16,7 @@ import org.apache.commons.io.FileUtils;
 import org.apache.commons.io.FilenameUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.util.FileCopyUtils;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -22,6 +24,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -178,10 +181,10 @@ public class FileStorageLocalServiceImpl implements IFileStorageService {
     }
 
     /**
-     * 文件下载
-     *
-     * @param fileKey
-     * @return
+     * 文件下载。执行流程：拒绝受保护目录和越界路径 -> 在配置根目录读取，缺件时返回业务拒绝 ->
+     * 以实际字节和元数据完成下载，其他 I/O 失败仍按存储故障处理。
+     * @param fileKey 通用入口已核验的文件键
+     * @return 下载内容或不含文件数据的错误
      */
     @Override
     public ResponseDTO<FileDownloadVO> download(String fileKey) {
@@ -189,15 +192,26 @@ public class FileStorageLocalServiceImpl implements IFileStorageService {
         if (FileFolderTypeEnum.isProtectedKey(fileKey)) {
             return ResponseDTO.userErrorParam("请从对应业务入口读取受保护附件");
         }
-        String filePath = uploadPath + fileKey;
-        File localFile = new File(filePath);
+        // 与上传、删除共用根目录解析，配置末尾缺少斜杠时也只读该根目录下的对象。
+        Path root = storageRoot(fileKey);
+        // 拒绝依赖目录回退才能定位的键，避免规范化后指向其他业务目录。
+        Path target = root.resolve(normalizeRelativeKey(fileKey));
+        if (!target.startsWith(root) || !target.equals(target.normalize())) {
+            return ResponseDTO.userErrorParam("文件路径不合法");
+        }
+        // 仅在校验通过后打开输入流。
         InputStream in = null;
         try {
             // 演示文件与真实附件共用文件记录和下载接口，仅在本地存储中提供固定样本。
-            if (!localFile.exists() && fileKey.matches("private/common/di-plus-demo/([1-6]\\.png|care\\.txt)")) {
-                in = new org.springframework.core.io.ClassPathResource("demo-files/" + fileKey).getInputStream();
+            if (Files.notExists(target) && fileKey.matches("private/common/di-plus-demo/([1-6]\\.png|care\\.txt)")) {
+                in = new ClassPathResource("demo-files/" + fileKey).getInputStream();
             } else {
-                in = Files.newInputStream(localFile.toPath());
+                // 链接不能把读取指向上传根目录以外的文件。
+                Path actual = target.toRealPath();
+                if (!actual.startsWith(root.toRealPath())) {
+                    return ResponseDTO.userErrorParam("文件路径不合法");
+                }
+                in = Files.newInputStream(actual);
             }
             // 输入流转换为字节流
             byte[] buffer = FileCopyUtils.copyToByteArray(in);
@@ -205,12 +219,15 @@ public class FileStorageLocalServiceImpl implements IFileStorageService {
             fileDownloadVO.setData(buffer);
 
             FileMetadataVO fileMetadataDTO = new FileMetadataVO();
-            fileMetadataDTO.setFileName(localFile.getName());
+            fileMetadataDTO.setFileName(target.getFileName().toString());
             fileMetadataDTO.setFileSize((long) buffer.length);
-            fileMetadataDTO.setFileFormat(FilenameUtils.getExtension(localFile.getName()));
+            fileMetadataDTO.setFileFormat(FilenameUtils.getExtension(target.getFileName().toString()));
             fileDownloadVO.setMetadata(fileMetadataDTO);
 
             return ResponseDTO.ok(fileDownloadVO);
+        } catch (NoSuchFileException missing) {
+            // 仅当配置的本地存储确实缺少对象时返回与云存储相同的业务错误。
+            return ResponseDTO.error(UserErrorCode.DATA_NOT_EXIST, "文件不存在");
         } catch (IOException e) {
             log.error("文件下载-发生异常：", e);
             return ResponseDTO.error(SystemErrorCode.SYSTEM_ERROR, "文件下载失败");
@@ -286,11 +303,12 @@ public class FileStorageLocalServiceImpl implements IFileStorageService {
      * 打开已授权对象内容流，统一从对应普通目录或隔离目录读取。
      *
      * <p>执行流程：步骤一 -> 校验对象键非空并选择对应存储根目录 ->
-     * 步骤二 -> 规范化相对路径并校验未逃离根目录 -> 步骤三 -> 打开只读输入流返回。</p>
+     * 步骤二 -> 规范化相对路径并复核实际路径未逃离根目录 -> 步骤三 -> 打开只读输入流，缺件则业务拒绝。</p>
      *
      * @param fileKey 业务授权后的存储键
      * @return 内容流
-     * @throws IOException 内容不存在或路径不合法时抛出
+     * @throws BusinessException 授权后发现对象不存在
+     * @throws IOException 路径不合法或其他读取失败
      */
     @Override
     public InputStream openStream(String fileKey) throws IOException {
@@ -299,13 +317,25 @@ public class FileStorageLocalServiceImpl implements IFileStorageService {
         }
         // 路径仅来自已保存的可信文件记录，仍保证不能逃离配置根目录
         Path root = storageRoot(fileKey);
-        // 统一剥离前导斜杠并规范化，核对真实读取边界
-        Path target = root.resolve(normalizeRelativeKey(fileKey)).normalize();
-        if (!target.startsWith(root)) {
+        // 先拒绝含目录回退的非规范路径，再检查文件是否存在，避免将路径错误误报为缺件。
+        Path target = root.resolve(normalizeRelativeKey(fileKey));
+        if (!target.startsWith(root) || !target.equals(target.normalize())) {
             throw new IOException("文件路径不合法");
         }
-        // 输出流由 HTTP 读取方在发送完成后关闭
-        return Files.newInputStream(target);
+        try {
+            // 按业务目录校验真实路径，防止链接跨越隔离边界。
+            Path actual = target.toRealPath();
+            if (!actual.startsWith(root.toRealPath())) {
+                throw new IOException("文件路径不合法");
+            }
+            // 成功打开后的流由 HTTP 读取方在发送完成后关闭。
+            return Files.newInputStream(actual);
+        } catch (NoSuchFileException missing) {
+            // 在写响应头之前拒绝，避免把存储路径写入业务提示。
+            BusinessException rejected = new BusinessException(UserErrorCode.DATA_NOT_EXIST, "文件不存在");
+            log.error("本地存储读取附件失败，已授权对象不存在", rejected);
+            throw rejected;
+        }
     }
 
     /**

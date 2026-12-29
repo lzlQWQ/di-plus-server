@@ -2,6 +2,11 @@ package com.diluxue.diplus.boot.module.system.support;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.util.ResponseUtil;
+import com.diluxue.diplus.base.module.support.audit.web.AuditErrorMarker;
+import com.diluxue.diplus.base.module.support.audit.web.AuditRequestState;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
@@ -17,6 +22,7 @@ import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerAr
 import com.diluxue.diplus.boot.module.support.file.controller.admin.FileController;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
 import com.diluxue.diplus.boot.module.business.product.item.service.impl.ProductItemServiceImpl;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemTechService;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
@@ -82,6 +88,38 @@ class FileContentRouteTest {
         verifyNoInteractions(storage);
     }
 
+    /** 执行流程：已有文件记录但存储缺键 -> 按原权限顺序读取 -> 检查失败审计且响应不带下载头。 */
+    @Test void authorizedMissingObjectReturnsSafeAuditedRejection() throws Exception {
+        // 合成已登记的历史图片，不使用演示图白名单。
+        String key = "private/common/sample_legacy.png";
+        when(dao.getByFileKey(key)).thenReturn(new FileVO());
+        when(storage.download(key)).thenReturn(ResponseDTO.error(UserErrorCode.DATA_NOT_EXIST, "文件不存在"));
+        // 使用真实 JSON 写出器和请求审计状态。
+        var mapper = new ObjectMapper();
+        ReflectionTestUtils.setField(controller,"responseUtil",new ResponseUtil(mapper));
+        // 真实下载端点在填充文件头前写出拒绝。
+        var state = new AuditRequestState("check","127.0.0.1","",false,"test",null,null,"isolated");
+        var response = MockMvcBuilders.standaloneSetup(controller).build()
+                .perform(get("/admin/support/file/content/"+key).requestAttr(AuditRequestState.ATTRIBUTE,state))
+                .andReturn().getResponse();
+        // 失败也必须先执行所有来源权限验证。
+        var order = inOrder(partners,customers,items,dao,storage);
+        order.verify(partners).checkFileAccess(key);
+        order.verify(customers).checkFileAccess(key);
+        order.verify(items).checkImageAccess(key);
+        order.verify(dao).getByFileKey(key);
+        order.verify(storage).download(key);
+        // 返回既有 JSON 协议且审计只保留业务码和摘要。
+        assertNull(response.getHeader("Content-Disposition"));
+        assertTrue(response.getContentType().startsWith("application/json"));
+        assertFalse(response.getContentAsString().contains(key));
+        assertEquals(30002, mapper.readTree(response.getContentAsByteArray()).get("code").asInt());
+        assertEquals(AuditErrorMarker.BUSINESS_REJECTION,state.getErrorType());
+        assertFalse(state.getResponseSummary().ok());
+        assertEquals(30002,state.getResponseSummary().code());
+        assertNull(state.getResponseSummary().dataSummary());
+    }
+
     @Test void productionAndUnlistedFilesStayOnOriginalStorage() {
         when(dao.getByFileKey(anyString())).thenReturn(new FileVO());
         when(storage.download(anyString())).thenReturn(ResponseDTO.userErrorParam("未找到"));
@@ -112,15 +150,27 @@ class FileContentRouteTest {
         ReflectionTestUtils.setField(product,"resolver",resolver);
         ReflectionTestUtils.setField(product,"fields",fields);
         ReflectionTestUtils.setField(product,"baseMapper",itemDao);
+        // 通用下载仍要检查按技术组管理的文件来源。
+        var technical = mock(ProductItemTechService.class);
+        ReflectionTestUtils.setField(product,"itemTech",technical);
         try (var admin = mockStatic(StpAdminUtil.class)) {
-            when(itemDao.imageAccess(KEY,self,false,false,false)).thenReturn(1);
+            // 主档无原始图片关联时，撤回纸样字段也应拦截文件。
+            doThrow(new BusinessException("纸样不可见")).when(technical).checkFileAccess("private/common/paper.pdf");
+            assertThrows(BusinessException.class,()->product.checkImageAccess("private/common/paper.pdf"));
+            when(itemDao.imageAccess(KEY,self,false,false,false,false)).thenReturn(1);
             assertThrows(BusinessException.class,()->product.checkImageAccess(KEY));
             assertDoesNotThrow(()->product.checkImageAccess("private/common/unbound.png"));
             admin.when(()->StpAdminUtil.hasPermission("product:item:query")).thenReturn(true);
-            when(itemDao.imageAccess(KEY,self,false,true,false)).thenReturn(1,2);
+            when(itemDao.imageAccess(KEY,self,false,true,false,false)).thenReturn(1,2);
             assertThrows(BusinessException.class,()->product.checkImageAccess(KEY));
             assertDoesNotThrow(()->product.checkImageAccess(KEY));
-            verify(itemDao,times(2)).imageAccess(KEY,self,false,true,false);
+            verify(itemDao,times(2)).imageAccess(KEY,self,false,true,false,false);
+            when(fields.canView("productItem","attachments")).thenReturn(true);
+            when(itemDao.imageAccess(KEY,self,false,true,false,true)).thenReturn(1);
+            assertThrows(BusinessException.class,()->product.checkImageAccess(KEY));
+            when(fields.canView("productItem","parts")).thenReturn(true);
+            when(itemDao.imageAccess(KEY,self,false,true,true,true)).thenReturn(2);
+            assertDoesNotThrow(()->product.checkImageAccess(KEY));
         }
     }
 

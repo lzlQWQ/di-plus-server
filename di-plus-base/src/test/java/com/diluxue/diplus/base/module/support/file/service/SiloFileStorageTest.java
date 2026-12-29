@@ -1,5 +1,7 @@
 package com.diluxue.diplus.base.module.support.file.service;
 
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.config.FileConfig;
 import com.diluxue.diplus.base.module.support.file.dao.FileDao;
 import com.diluxue.diplus.base.module.support.redis.RedisService;
@@ -9,12 +11,20 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
+import software.amazon.awssdk.core.ResponseBytes;
 import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.core.sync.ResponseTransformer;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectResponse;
+import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
+import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.ObjectCannedACL;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
+import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
 import java.net.URI;
@@ -105,6 +115,63 @@ class SiloFileStorageTest {
     void tearDown() {
         // 关闭真实签名器，避免测试间资源残留。
         presigner.close();
+    }
+
+    /** 执行流程：模拟缺键、拒绝及缺桶 -> 只将对象缺失转为无数据的业务拒绝。 */
+    @Test
+    void distinguishesMissingObjectFromAccessAndBucketFailures() {
+        // 使用合成对象键，SDK 客户端不发起网络请求。
+        String key = "private/common/sample_legacy.png";
+        // 拒绝和缺桶的异常仍应交给统一异常处理。
+        when(client.getObject(any(GetObjectRequest.class),
+                ArgumentMatchers.<ResponseTransformer<GetObjectResponse, ResponseBytes<GetObjectResponse>>>any()))
+                .thenThrow(NoSuchKeyException.builder().statusCode(404).message("sensitive").build())
+                .thenThrow(S3Exception.builder().statusCode(403).build())
+                .thenThrow(NoSuchBucketException.builder().statusCode(404).build());
+        // 确认业务键缺失不泄漏 SDK 消息，不返回假图片或读签名缓存。
+        var missing = storage.download(key);
+        assertFalse(missing.getOk());
+        assertEquals(UserErrorCode.DATA_NOT_EXIST.getCode(), missing.getCode());
+        assertEquals("文件不存在", missing.getMsg());
+        assertNull(missing.getData());
+        assertEquals(403, assertThrows(S3Exception.class, () -> storage.download(key)).statusCode());
+        assertThrows(NoSuchBucketException.class, () -> storage.download(key));
+        verifyNoInteractions(fileDao, redis);
+    }
+
+    /** 执行流程：读取无自定义元数据的对象 -> 按实收字节恢复大小并核验只调用一次 GET。 */
+    @Test
+    void historicObjectWithoutUploadMetadataRemainsDownloadable() {
+        // 使用固定字节构造模拟 SDK 响应。
+        byte[] payload = {1, 2, 3};
+        // 下载时必须复用传入的同一对象键和已配置的桶。
+        String key = "private/common/sample_legacy.jpg";
+        // 历史对象没有附加上传字段。
+        GetObjectRequest request = GetObjectRequest.builder().bucket(config.getBucketName()).key(key).build();
+        when(client.getObject(eq(request),
+                ArgumentMatchers.<ResponseTransformer<GetObjectResponse, ResponseBytes<GetObjectResponse>>>any()))
+                .thenReturn(ResponseBytes.fromByteArray(GetObjectResponse.builder().build(), payload));
+        // 元信息允许文件服务继续回填记录名，下载内容必须原样返回。
+        var result = storage.download(key);
+        assertTrue(result.getOk());
+        assertArrayEquals(payload, result.getData().getData());
+        assertEquals(3L, result.getData().getMetadata().getFileSize());
+        verify(client).getObject(eq(request),
+                ArgumentMatchers.<ResponseTransformer<GetObjectResponse, ResponseBytes<GetObjectResponse>>>any());
+        verifyNoMoreInteractions(client);
+    }
+
+    /** 执行流程：模拟业务已授权附件缺失 -> 仅转为不含底层路径的明确业务异常。 */
+    @Test
+    void controlledStreamRejectsMissingObjectBeforeWritingHeaders() {
+        // 客户端仅返回模拟的对象缺失，不触发真实连接。
+        when(client.getObject(any(GetObjectRequest.class)))
+                .thenThrow(NoSuchKeyException.builder().statusCode(404).message("sensitive").build());
+        // 已授权入口不得生成普通链接或返回空流。
+        var missing = assertThrows(BusinessException.class, () -> storage.openStream("private/product/tech-archive/sample.jpg"));
+        assertEquals(UserErrorCode.DATA_NOT_EXIST, missing.getErrorCode());
+        assertEquals("文件不存在", missing.getMessage());
+        verifyNoInteractions(fileDao, redis);
     }
 
     /**

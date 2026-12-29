@@ -4,6 +4,7 @@ import java.io.InputStream;
 import java.io.IOException;
 
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileDownloadVO;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileUploadVO;
 import org.springframework.web.multipart.MultipartFile;
@@ -18,7 +19,8 @@ public interface IFileStorageService {
     /** 打开已获业务授权的对象内容，由调用方关闭流。
      * @param fileKey 可信存储键
      * @return 原始内容流；读取失败向上抛出
-     * @throws IOException 本地读取失败
+     * @throws BusinessException 已授权对象不存在，尚未写入下载头
+     * @throws IOException 本地路径不合法或其他读取失败
      */
     InputStream openStream(String fileKey) throws IOException;
 
