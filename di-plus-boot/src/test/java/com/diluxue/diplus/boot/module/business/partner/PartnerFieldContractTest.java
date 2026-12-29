@@ -26,6 +26,9 @@ import com.diluxue.diplus.boot.module.business.partner.account.constant.PartnerA
 import com.diluxue.diplus.boot.module.business.partner.account.domain.dto.PartnerAccountAddDTO;
 import com.diluxue.diplus.boot.module.business.partner.account.domain.dto.PartnerAccountUpdateDTO;
 import com.diluxue.diplus.boot.module.business.partner.account.domain.vo.PartnerAccountVO;
+import com.diluxue.diplus.boot.module.business.partner.accountchange.domain.dto.PartnerAccountChangeAddDTO;
+import com.diluxue.diplus.boot.module.business.partner.accountchange.domain.dto.PartnerAccountChangeUpdateDTO;
+import com.diluxue.diplus.boot.module.business.partner.accountchange.domain.vo.PartnerAccountChangeVO;
 import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.vo.PartnerLogVO;
 import com.diluxue.diplus.boot.module.business.partner.bank.domain.dto.PartnerBankAddDTO;
@@ -112,7 +115,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 往来单位领域字段级权限生产契约测试。
  *
  * <p>直接复用生产 {@link MvcConfig#fieldAccess()}、主 {@link ObjectMapper}、{@link FieldRequestAdvice}
- * 与 {@link ExcelUtil} 验证全部 39 个受控模型注册完整性、12 个业务资源目录与未开放字段绝对排除、
+ * 与 {@link ExcelUtil} 验证全部受控模型注册完整性、业务资源目录与未开放字段绝对排除、
  * 只读系统字段写保护、JSON 序列化省略与跨端字符串契约、请求绑定过滤与双树隔离，以及授权叠加/撤销实时联动。</p>
  *
  * @author lzl
@@ -171,16 +174,16 @@ class PartnerFieldContractTest {
     }
 
     /**
-     * 验证 MvcConfig.fieldAccess() 启动无冲突，39 个受控模型与 14 个往来单位资源目录完整，
+     * 验证 MvcConfig.fieldAccess() 启动无冲突，受控模型与往来单位资源目录完整，
      * 未标注公共基类未误注册，且绝对不包含证书、跟单人及备用 4-15/数字/日期未开放字段。
      *
-     * <p>执行流程：步骤一 -> 校验 39 个受控模型全部已注册且 3 个分类基类未注册 ->
-     * 步骤二 -> 校验全部 14 个往来单位资源的资源名称、字段总数及可写/只读分类准确 ->
+     * <p>执行流程：步骤一 -> 校验受控模型全部已注册且 3 个分类基类未注册 ->
+     * 步骤二 -> 校验全部往来单位资源的资源名称、字段总数及可写/只读分类准确 ->
      * 步骤三 -> 断言整个目录绝不包含已明确排除的证书资源及未开放字段。</p>
      */
     @Test
-    void registersAllThirtyNineControlledModelsAndExcludesUnopenedPartnerFields() {
-        // 核对往来单位领域全部 39 个实际受控模型均已纳入生产注册表
+    void registersAllControlledModelsAndExcludesUnopenedPartnerFields() {
+        // 核对往来单位领域实际受控模型均已纳入生产注册表
         List<Class<?>> expectedControlledTypes = List.of(
                 PartnerLogVO.class,
                 PartnerFactoryCategoryVO.class,
@@ -198,6 +201,10 @@ class PartnerFieldContractTest {
                 PartnerAccountVO.class,
                 PartnerAccountAddDTO.class,
                 PartnerAccountUpdateDTO.class,
+                PartnerAccountChangeVO.class,
+                PartnerAccountChangeVO.Creation.class,
+                PartnerAccountChangeAddDTO.class,
+                PartnerAccountChangeUpdateDTO.class,
                 PartnerFactoryVO.class,
                 PartnerFactoryVO.CreateFields.class,
                 PartnerFactoryAddDTO.class,
@@ -224,7 +231,7 @@ class PartnerFieldContractTest {
                 com.diluxue.diplus.boot.module.business.partner.supplieraddress.domain.dto.PartnerSupplierAddressAddDTO.class,
                 com.diluxue.diplus.boot.module.business.partner.supplieraddress.domain.dto.PartnerSupplierAddressUpdateDTO.class
         );
-        assertEquals(41, expectedControlledTypes.size());
+        assertEquals(45, expectedControlledTypes.size());
         for (Class<?> type : expectedControlledTypes) {
             assertTrue(fieldAccess.isRegistered(type), "缺少受控模型注册：" + type.getSimpleName());
         }
@@ -234,7 +241,7 @@ class PartnerFieldContractTest {
         assertFalse(fieldAccess.isRegistered(PartnerCategoryAddDTO.class));
         assertFalse(fieldAccess.isRegistered(PartnerCategoryUpdateDTO.class));
 
-        // 读取全量字段目录并按资源分组，核对 14 个往来单位资源名称与字段规模
+        // 读取全量字段目录并按资源分组，核对往来单位资源名称与字段规模
         List<FieldAccess.Definition> allCatalog = fieldAccess.catalog();
         Map<String, List<FieldAccess.Definition>> byResource = allCatalog.stream()
                 .collect(Collectors.groupingBy(FieldAccess.Definition::resourceCode, LinkedHashMap::new, Collectors.toList()));
@@ -245,6 +252,8 @@ class PartnerFieldContractTest {
         expectedResourceNames.put(RESOURCE_FACTORY_TYPE, "加工类型");
         expectedResourceNames.put(RESOURCE_BANK, "银行目录");
         expectedResourceNames.put(RESOURCE_ACCOUNT, "收款账户");
+        expectedResourceNames.put("partnerAccountChange", "收款账户变更");
+        expectedResourceNames.put("partnerAccountChangeCreate", "收款账户变更·新增");
         expectedResourceNames.put(RESOURCE_FACTORY, "加工厂档案");
         expectedResourceNames.put(RESOURCE_FACTORY_LINE, "加工厂生产线");
         expectedResourceNames.put(RESOURCE_SUPPLIER, "供应商档案");
@@ -253,10 +262,10 @@ class PartnerFieldContractTest {
         expectedResourceNames.put("partnerSupplierAddress", "供应商地址档案");
         expectedResourceNames.put(RESOURCE_SUPPLIER_ATTACHMENT, "供应商附件列表");
 
-        // 校验全部 14 个资源均存在、资源名一致，且工厂分类与供应商分类字段列表结构对称但独立归属
+        // 校验全部资源均存在、资源名一致，且工厂分类与供应商分类字段列表结构对称但独立归属
         expectedResourceNames.put("partnerFactoryCreate", "加工厂档案·新增");
         expectedResourceNames.put("partnerSupplierCreate", "供应商档案·新增");
-        assertEquals(14, expectedResourceNames.size());
+        assertEquals(16, expectedResourceNames.size());
         for (String code : List.of(RESOURCE_FACTORY, RESOURCE_SUPPLIER, "partnerFactoryCreate", "partnerSupplierCreate")) {
             assertTrue(byResource.get(code).stream().anyMatch(def -> "covenantId".equals(def.fieldCode()) && def.editable()));
         }
@@ -279,6 +288,15 @@ class PartnerFieldContractTest {
         assertEquals(7, byResource.get(RESOURCE_FACTORY_TYPE).size());
         assertEquals(7, byResource.get(RESOURCE_BANK).size());
         assertEquals(20, byResource.get(RESOURCE_ACCOUNT).size());
+        // 变更单更新时不可替换来源，原户名账号、单号及审批信息由服务端生成。
+        assertEquals(17, byResource.get("partnerAccountChange").size());
+        assertEquals(Set.of("payee", "bankAccount", "imageId", "remark"),
+                byResource.get("partnerAccountChange").stream().filter(FieldAccess.Definition::editable)
+                        .map(FieldAccess.Definition::fieldCode).collect(Collectors.toSet()));
+        assertEquals(7, byResource.get("partnerAccountChangeCreate").size());
+        assertEquals(Set.of("supplier", "archiveId", "accountId", "payee", "bankAccount", "imageId", "remark"),
+                byResource.get("partnerAccountChangeCreate").stream().filter(FieldAccess.Definition::editable)
+                        .map(FieldAccess.Definition::fieldCode).collect(Collectors.toSet()));
         assertEquals(85, byResource.get(RESOURCE_FACTORY).size());
         assertEquals(13, byResource.get(RESOURCE_FACTORY_LINE).size());
         assertTrue(fieldAccess.definition(RESOURCE_FACTORY, "isGenCustomer").editable());
@@ -290,7 +308,7 @@ class PartnerFieldContractTest {
         assertEquals(6, byResource.get(RESOURCE_SUPPLIER_PAY_TYPE).size());
         assertEquals(10, byResource.get(RESOURCE_SUPPLIER_ATTACHMENT).size());
 
-        // 核对往来单位资源集合严格限定为上述 10 项，绝不包含已取消的证书资源
+        // 核对往来单位资源集合严格限定为上述资源，绝不包含已取消的证书资源
         Set<String> partnerResources = byResource.keySet().stream()
                 .filter(code -> code.startsWith("partner"))
                 .collect(Collectors.toCollection(LinkedHashSet::new));
