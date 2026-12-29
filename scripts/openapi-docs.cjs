@@ -11,7 +11,9 @@ async function publish(query, directory) {
   const files = new Map();
   const index = ['# 开放平台分组接口手册', '',
     '从[接入指南](../开放平台接入指南.md)了解认证、授权和错误处理。所有示例只使用合成值，实际调用时请替换主键、版本和业务字段，按单据状态及关联权限准备数据。每次请求都要使用新的 X-Request-Id。', '',
-    '在「系统管理 → 开放平台 → 接入文档」选择模块和操作可查看参数、必填项、字段模型、错误响应和下载单接口 OpenAPI 文件。', ''];
+    '在「系统管理 → 开放平台 → 接入文档」选择模块和操作可查看参数、必填项、字段模型、错误响应和下载单接口 OpenAPI 文件。', '',
+    '显式指定 X-Act-As 时必须先授权该代办人，否则返回 403 DELEGATE_DENIED。示例中的来源标识按资源绑定，X-Source-Version 与本地业务版本分别维护。外部已办记录使用正文中的来源标识和版本。', '',
+    '业务操作通知仅在明确订阅、允许开放触发、具备发送权并传入 X-Webhook-Notify 时可入队。回调只含元数据，回写请传 X-Webhook-Origin 并省略通知头。', ''];
   let category;
   for(const group of groups) {
     if(category !== group.category) {
@@ -47,8 +49,31 @@ async function publish(query, directory) {
       assert(input.headers['X-App-Id'] && input.headers['X-App-Key'] && input.headers['X-Request-Id'],key);
       assert(op.responses['200'] && output && op.description && op.summary,key);
       if (op.requestBody?.required) assert(input.body && Object.keys(input.body).length,key);
+      const headers=new Map(op.parameters.filter(p=>p.in==='header').map(p=>[p.name,p]));
+      assert(headers.get('X-Act-As')?.description?.includes('403 DELEGATE_DENIED'),key);
       for (const p of op.parameters) {
         if(p.in==='query' && p.required) assert(Object.hasOwn(input.query,p.name),key);
+        if(p.in==='header' && p.required) assert(input.headers[p.name],key+' 缺少请求头示例 '+p.name);
+      }
+      const lookup=op['x-source-lookup-example'];
+      if(headers.has('X-Source-Id')) {
+        assert(input.headers['X-Source-Id'] && input.headers['X-Source-Version'] && input.body,key);
+        assert.equal(Boolean(lookup),verb==='POST',key);
+        assert(!path.startsWith('/openapi/external-record/'),key);
+      }
+      if(lookup) {
+        assert.equal(lookup.request.method,'POST',key);
+        assert.equal(lookup.request.url,path,key);
+        assert.equal(lookup.request.headers['X-Source-Lookup'],'true',key);
+        assert.equal(lookup.request.headers['X-Source-Id'],input.headers['X-Source-Id'],key);
+        assert(!Object.hasOwn(lookup.request,'body') && !Object.hasOwn(lookup.request.headers,'X-Source-Version'),key);
+        assert(lookup.response.data.id && lookup.response.data.version && op.responses[404],key);
+      }
+      const event=op['x-webhook-example'];
+      if(event) {
+        assert(headers.has('X-Webhook-Notify') && headers.has('X-Webhook-Origin'),key);
+        assert.equal(event.operation,key);
+        assert.deepEqual(Object.keys(event).sort(),['ids','occurredAt','operation','requestId'],key);
       }
       for(const m of JSON.stringify(doc).matchAll(/"#\/components\/schemas\/([^"]+)"/g)) {
         assert(doc.components.schemas[m[1]],key+' 缺失模型 '+m[1]);
@@ -56,10 +81,13 @@ async function publish(query, directory) {
       const example=v=>JSON.stringify(v,(k,x)=>x && typeof x==='object' && !Array.isArray(x)?
           Object.fromEntries(Object.entries(x).sort(([a],[b])=>a<b?-1:a>b?1:0)):x,2);
       lines.push('## '+item.title,'','`'+key+'`','',op.description,'');
-      const params=op.parameters.filter(p=>p.in!=='header');
-      if(params.length)lines.push(params.map(p=>'`'+p.name+'`（'+(p.in==='path'?'路径':'查询')+'，'+(p.required?'必填':'选填')+'）').join('、'),'');
+      const params=op.parameters.filter(p=>p.in!=='header' || p.name.startsWith('X-Source-') || p.name.startsWith('X-Webhook-'));
+      if(params.length)lines.push(params.map(p=>'`'+p.name+'`（'+({path:'路径',query:'查询',header:'请求头'})[p.in]+'，'
+        +(p.required?'必填':p.name==='X-Source-Version'?'来源写入必填':'选填')+'）').join('、'),'');
       const resultTitle = op.deprecated && output.ok === false ? '### 停用后的拒绝示例' : '### 成功返回';
       lines.push('### 请求示例','','```json',example(input),'```','',resultTitle,'','```json',example(output),'```','');
+      if(lookup) lines.push('### 按来源回查','','```json',example(lookup),'```','');
+      if(event) lines.push('### 业务操作通知','','```json',example(event),'```','');
     }
     files.set(file,lines.join('\n'));
   }

@@ -8,7 +8,7 @@
 
 `GET /openapi/pageFields/supplyBom/export`
 
-允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query 和 supply:bom:export
+允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query 和 supply:bom:export。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。
 
 `keyword`（查询，选填）、`extensionFilter`（查询，选填）、`template`（查询，选填）
 
@@ -36,7 +36,7 @@
 
 `GET /openapi/pageFields/supplyBom/extensions`
 
-允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query
+允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。
 
 ### 请求示例
 
@@ -97,7 +97,7 @@
 
 `GET /openapi/pageFields/supplyBom/page`
 
-允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query
+允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。
 
 `keyword`（查询，选填）、`extensionFilter`（查询，选填）、`page`（查询，选填）、`size`（查询，选填）、`ids`（查询，选填）
 
@@ -143,7 +143,7 @@
 
 `GET /openapi/pageFields/supplyBom/print-preview`
 
-允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query 和 supply:bom:print。ids 传 1 至 20 个不同的已保存记录主键。仅返回有权查看的打印列，任一越权整批拒绝。
+允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query 和 supply:bom:print。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。。ids 传 1 至 20 个不同的已保存记录主键。仅返回有权查看的打印列，任一越权整批拒绝。
 
 `ids`（查询，必填）
 
@@ -193,7 +193,7 @@
 
 `GET /openapi/supply/Bom/options/{field}`
 
-允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query
+允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。
 
 `field`（路径，必填）、`parent`（查询，选填）、`keyword`（查询，选填）
 
@@ -234,7 +234,7 @@
 
 `GET /openapi/supply/Bom/page`
 
-允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query
+允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。
 
 `pageNum`（查询，必填）、`pageSize`（查询，必填）、`headerFilters[0].field`（查询，选填）、`headerFilters[0].value`（查询，选填）、`headerSort.field`（查询，选填）、`headerSort.asc`（查询，选填）、`extensionFilter`（查询，选填）、`keyword`（查询，选填）、`status`（查询，选填）
 
@@ -288,7 +288,7 @@
 
 `GET /openapi/supply/Bom/versions`
 
-允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:transfer 和 supply:bom:query 和 order:productionorder:query 和 product:item:query
+允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:transfer 和 supply:bom:query 和 order:productionorder:query 和 product:item:query。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。
 
 `styleId`（查询，必填）
 
@@ -332,7 +332,7 @@
 
 `GET /openapi/supply/Bom/{id}`
 
-允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query
+允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。
 
 `id`（路径，必填）
 
@@ -373,7 +373,7 @@
 
 `GET /openapi/supply/Bom/{id}/snapshot`
 
-允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:transfer 和 supply:bom:query 和 order:productionorder:query 和 product:item:query
+允许只读或读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:transfer 和 supply:bom:query 和 order:productionorder:query 和 product:item:query。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。
 
 `id`（路径，必填）、`styleId`（查询，必填）、`substitute`（查询，选填）
 
@@ -416,7 +416,9 @@
 
 `POST /openapi/pageFields/supplyBom/import`
 
-仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query 和 supply:bom:update 和 supply:bom:import
+仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query 和 supply:bom:update 和 supply:bom:import。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。需在 Webhook 中订阅本操作并允许开放调用，另授 system:webhook:send，显式传 X-Webhook-Notify: 1 才可入队。接收方按独立授权回查，ids 可能为空。回写时不传 Notify，使用 X-Webhook-Origin 传原事件 requestId。
+
+`X-Webhook-Notify`（请求头，选填）、`X-Webhook-Origin`（请求头，选填）
 
 ### 请求示例
 
@@ -448,11 +450,24 @@
 }
 ```
 
+### 业务操作通知
+
+```json
+{
+  "ids": [
+    "10001"
+  ],
+  "occurredAt": "2026-12-30T00:00:00Z",
+  "operation": "POST /openapi/pageFields/supplyBom/import",
+  "requestId": "demo-event-01"
+}
+```
+
 ## BOM 版本按钮通知
 
 `POST /openapi/pageFields/supplyBom/webhook-events`
 
-仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query 和 design:supplyBom:webhook 和 system:webhook:send
+仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query 和 design:supplyBom:webhook 和 system:webhook:send。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。
 
 ### 请求示例
 
@@ -493,7 +508,9 @@
 
 `POST /openapi/supply/Bom`
 
-仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:add 和 supply:bom:query
+仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:add 和 supply:bom:query。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。绑定来源时须同时传 X-Source-Id 和 X-Source-Version（递增正整数），正文不超过 4 MiB。限同应用、账号、执行人和已绑定的业务记录。最新版本同方法同原文重试仍须使用新的 X-Request-Id，命中重放时返回 X-Source-Replayed: true。旧版本、内容冲突或更正目标不符返回 409 SOURCE_CONFLICT。回查须使用首次创建时的 POST 路径，更正另验修改权、原单状态和本地主键及版本。创建时必须提交正文。仅回查时传 X-Source-Id 和 X-Source-Lookup: true，不传正文或来源版本。返回本地主键和最新来源版本，无匹配返回 404 SOURCE_NOT_FOUND。需在 Webhook 中订阅本操作并允许开放调用，另授 system:webhook:send，显式传 X-Webhook-Notify: 1 才可入队。接收方按独立授权回查，ids 可能为空。回写时不传 Notify，使用 X-Webhook-Origin 传原事件 requestId。
+
+`X-Source-Id`（请求头，选填）、`X-Source-Version`（请求头，来源写入必填）、`X-Source-Lookup`（请求头，选填）、`X-Webhook-Notify`（请求头，选填）、`X-Webhook-Origin`（请求头，选填）
 
 ### 请求示例
 
@@ -510,7 +527,9 @@
   "headers": {
     "X-App-Id": "<APP_ID>",
     "X-App-Key": "<APP_KEY>",
-    "X-Request-Id": "<UNIQUE_REQUEST_ID>"
+    "X-Request-Id": "<UNIQUE_REQUEST_ID>",
+    "X-Source-Id": "OA-2026-001",
+    "X-Source-Version": "1"
   },
   "method": "POST",
   "url": "/openapi/supply/Bom"
@@ -529,11 +548,52 @@
 }
 ```
 
+### 按来源回查
+
+```json
+{
+  "request": {
+    "headers": {
+      "X-App-Id": "<APP_ID>",
+      "X-App-Key": "<APP_KEY>",
+      "X-Request-Id": "<UNIQUE_REQUEST_ID>",
+      "X-Source-Id": "OA-2026-001",
+      "X-Source-Lookup": "true"
+    },
+    "method": "POST",
+    "url": "/openapi/supply/Bom"
+  },
+  "response": {
+    "code": 0,
+    "data": {
+      "id": "10001",
+      "version": "2"
+    },
+    "ok": true
+  }
+}
+```
+
+### 业务操作通知
+
+```json
+{
+  "ids": [
+    "10001"
+  ],
+  "occurredAt": "2026-12-30T00:00:00Z",
+  "operation": "POST /openapi/supply/Bom",
+  "requestId": "demo-event-01"
+}
+```
+
 ## 审核
 
 `POST /openapi/supply/Bom/transitions/approve`
 
-仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:approve 和 supply:bom:query
+仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:approve 和 supply:bom:query。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。需在 Webhook 中订阅本操作并允许开放调用，另授 system:webhook:send，显式传 X-Webhook-Notify: 1 才可入队。接收方按独立授权回查，ids 可能为空。回写时不传 Notify，使用 X-Webhook-Origin 传原事件 requestId。
+
+`X-Webhook-Notify`（请求头，选填）、`X-Webhook-Origin`（请求头，选填）
 
 ### 请求示例
 
@@ -566,11 +626,26 @@
 }
 ```
 
+### 业务操作通知
+
+```json
+{
+  "ids": [
+    "10001"
+  ],
+  "occurredAt": "2026-12-30T00:00:00Z",
+  "operation": "POST /openapi/supply/Bom/transitions/approve",
+  "requestId": "demo-event-01"
+}
+```
+
 ## 冲销
 
 `POST /openapi/supply/Bom/transitions/reverse`
 
-仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:reverse 和 supply:bom:query
+仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:reverse 和 supply:bom:query。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。需在 Webhook 中订阅本操作并允许开放调用，另授 system:webhook:send，显式传 X-Webhook-Notify: 1 才可入队。接收方按独立授权回查，ids 可能为空。回写时不传 Notify，使用 X-Webhook-Origin 传原事件 requestId。
+
+`X-Webhook-Notify`（请求头，选填）、`X-Webhook-Origin`（请求头，选填）
 
 ### 请求示例
 
@@ -603,11 +678,26 @@
 }
 ```
 
+### 业务操作通知
+
+```json
+{
+  "ids": [
+    "10001"
+  ],
+  "occurredAt": "2026-12-30T00:00:00Z",
+  "operation": "POST /openapi/supply/Bom/transitions/reverse",
+  "requestId": "demo-event-01"
+}
+```
+
 ## 作废
 
 `POST /openapi/supply/Bom/transitions/void`
 
-仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:void 和 supply:bom:query
+仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:void 和 supply:bom:query。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。需在 Webhook 中订阅本操作并允许开放调用，另授 system:webhook:send，显式传 X-Webhook-Notify: 1 才可入队。接收方按独立授权回查，ids 可能为空。回写时不传 Notify，使用 X-Webhook-Origin 传原事件 requestId。
+
+`X-Webhook-Notify`（请求头，选填）、`X-Webhook-Origin`（请求头，选填）
 
 ### 请求示例
 
@@ -640,11 +730,26 @@
 }
 ```
 
+### 业务操作通知
+
+```json
+{
+  "ids": [
+    "10001"
+  ],
+  "occurredAt": "2026-12-30T00:00:00Z",
+  "operation": "POST /openapi/supply/Bom/transitions/void",
+  "requestId": "demo-event-01"
+}
+```
+
 ## 修改记录动态字段
 
 `PUT /openapi/pageFields/supplyBom/values`
 
-仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query 和 supply:bom:update
+仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:query 和 supply:bom:update。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。需在 Webhook 中订阅本操作并允许开放调用，另授 system:webhook:send，显式传 X-Webhook-Notify: 1 才可入队。接收方按独立授权回查，ids 可能为空。回写时不传 Notify，使用 X-Webhook-Origin 传原事件 requestId。
+
+`X-Webhook-Notify`（请求头，选填）、`X-Webhook-Origin`（请求头，选填）
 
 ### 请求示例
 
@@ -679,11 +784,26 @@
 }
 ```
 
+### 业务操作通知
+
+```json
+{
+  "ids": [
+    "10001"
+  ],
+  "occurredAt": "2026-12-30T00:00:00Z",
+  "operation": "PUT /openapi/pageFields/supplyBom/values",
+  "requestId": "demo-event-01"
+}
+```
+
 ## 修改
 
 `PUT /openapi/supply/Bom`
 
-仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:update 和 supply:bom:query
+仅允许读写应用。需单独授权该接口，账号仍受字段及记录范围限制。业务权限为 supply:bom:update 和 supply:bom:query。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。绑定来源时须同时传 X-Source-Id 和 X-Source-Version（递增正整数），正文不超过 4 MiB。限同应用、账号、执行人和已绑定的业务记录。最新版本同方法同原文重试仍须使用新的 X-Request-Id，命中重放时返回 X-Source-Replayed: true。旧版本、内容冲突或更正目标不符返回 409 SOURCE_CONFLICT。回查须使用首次创建时的 POST 路径，更正另验修改权、原单状态和本地主键及版本。需在 Webhook 中订阅本操作并允许开放调用，另授 system:webhook:send，显式传 X-Webhook-Notify: 1 才可入队。接收方按独立授权回查，ids 可能为空。回写时不传 Notify，使用 X-Webhook-Origin 传原事件 requestId。
+
+`X-Source-Id`（请求头，选填）、`X-Source-Version`（请求头，来源写入必填）、`X-Webhook-Notify`（请求头，选填）、`X-Webhook-Origin`（请求头，选填）
 
 ### 请求示例
 
@@ -702,7 +822,9 @@
   "headers": {
     "X-App-Id": "<APP_ID>",
     "X-App-Key": "<APP_KEY>",
-    "X-Request-Id": "<UNIQUE_REQUEST_ID>"
+    "X-Request-Id": "<UNIQUE_REQUEST_ID>",
+    "X-Source-Id": "OA-2026-001",
+    "X-Source-Version": "2"
   },
   "method": "PUT",
   "url": "/openapi/supply/Bom"
@@ -718,5 +840,18 @@
   "dataType": 1,
   "msg": "操作成功",
   "ok": true
+}
+```
+
+### 业务操作通知
+
+```json
+{
+  "ids": [
+    "10001"
+  ],
+  "occurredAt": "2026-12-30T00:00:00Z",
+  "operation": "PUT /openapi/supply/Bom",
+  "requestId": "demo-event-01"
 }
 ```
