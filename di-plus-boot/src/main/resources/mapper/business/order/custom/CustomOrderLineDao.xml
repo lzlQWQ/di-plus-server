@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.order.custom.dao.CustomOrderLineDao">
+    <!-- 仅撤转复核使用，包含已删原目标防止误把越权目标当作已解除。条件含类型、原主键、操作范围及行锁。 -->
+    <select id="lockTargetsIncludingDeleted" resultType="com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity"
+            flushCache="true" useCache="false">
+        SELECT id, status, deleted FROM trade_order ${ew.customSqlSegment}
+    </select>
+</mapper>
