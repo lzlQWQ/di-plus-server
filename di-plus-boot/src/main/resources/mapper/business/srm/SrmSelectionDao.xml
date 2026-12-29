@@ -1,0 +1,249 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.srm.selection.dao.SrmSelectionDao">
+    <!-- 物料节点只能命中一个规范类，严禁按名称或首选节点加入。 -->
+    <select id="nodes" resultType="com.diluxue.diplus.boot.module.business.srm.selection.domain.vo.SrmCandidateVO$Line">
+        SELECT n.material_category_id AS node_id, c.id AS category_id, c.main_name, c.first_name, c.name AS category_name
+        FROM partner_srm_category_node n
+        JOIN partner_srm_category c ON n.category_id=c.id AND c.enabled=1 AND c.main_name IN ('面料','辅料')
+        WHERE n.material_category_id IN
+        <foreach collection="nodes" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        ORDER BY n.material_category_id
+        <if test="lock">FOR SHARE</if>
+    </select>
+
+    <!-- 与原档案引用相同，排除双重身份。无有效评分不等同默认 C。 -->
+    <sql id="partners">
+        FROM partner_srm_relation r
+        JOIN partner_srm_category c ON c.id=r.category_id AND c.enabled=1
+        JOIN partner_archive a ON a.id=r.archive_id AND a.deleted=0
+        LEFT JOIN partner_supplier s ON s.id=a.id AND s.deleted=0
+        LEFT JOIN partner_factory f ON f.id=a.id AND f.deleted=0
+        LEFT JOIN partner_srm_score g ON g.relation_id=r.id
+    </sql>
+    <sql id="identity">
+        WHERE r.enabled=1 AND a.archive_type IN
+        <foreach collection="types" item="t" open="(" close=")" separator=",">#{t}</foreach>
+        AND ((c.main_name IN ('面料','辅料') AND a.archive_type=1 AND s.id IS NOT NULL AND f.id IS NULL)
+          OR (c.main_name='加工厂' AND a.archive_type=2 AND f.id IS NOT NULL AND s.id IS NULL))
+    </sql>
+    <sql id="grade">
+        CASE WHEN g.effective_grade IN ('S','A','B','C','D','E') THEN g.effective_grade ELSE 'UNRATED' END
+    </sql>
+
+    <select id="eligible" resultType="com.diluxue.diplus.boot.module.business.srm.selection.domain.vo.SrmCandidateVO$Line">
+        SELECT a.id AS archive_id,a.code,a.name,p.website,c.id AS category_id,c.main_name,c.first_name,c.name AS category_name,
+               r.cooperation_state AS state,r.state_time,r.version AS relation_version,g.version AS score_version,
+               <if test="reasonScope != null">
+                   CASE WHEN r.cooperation_state='LIMITED' THEN (
+                       SELECT CASE WHEN
+                           <choose>
+                               <when test="reasonScope.kind.name() == 'ALL'">1=1</when>
+                               <when test="reasonScope.kind.name() == 'SELF'">ch.create_by=#{reasonScope.userId}</when>
+                               <when test="!reasonScope.departmentIds.isEmpty()">
+                                   (ch.department_id IN
+                                   <foreach collection="reasonScope.departmentIds" item="dept" open="(" close=")" separator=",">#{dept}</foreach>
+                                   <if test="reasonScope.kind.name() == 'SELF_OR_DEPARTMENTS'">OR ch.create_by=#{reasonScope.userId}</if>)
+                               </when>
+                               <otherwise>1=0</otherwise>
+                           </choose>
+                           THEN ch.reason END
+                       FROM partner_srm_relation_change ch
+                       WHERE ch.relation_id=r.id AND ch.status='APPROVED' AND ch.action='STATE' AND ch.target_state='LIMITED'
+                       ORDER BY ch.relation_version DESC,ch.id DESC LIMIT 1
+                   ) END AS restriction_reason,
+               </if>
+               g.rule_id,<include refid="grade"/> AS grade,g.grade_reason AS explanation
+        <include refid="partners"/>
+        LEFT JOIN partner_srm_profile p ON p.archive_id=a.id
+        <include refid="identity"/>
+        AND a.status=1 AND COALESCE(p.exited,0)=0
+        AND (p.supply_type IS NULL OR p.supply_type='BOTH' OR (p.supply_type='FABRIC' AND c.main_name='面料')
+             OR (p.supply_type='TRIM' AND c.main_name='辅料') OR (p.supply_type='FACTORY' AND c.main_name='加工厂'))
+        AND r.cooperation_state IN ('OBSERVING','SAMPLING','TRIAL','FORMAL','LIMITED')
+        <if test="categories != null and !categories.isEmpty()">
+            AND c.id IN <foreach collection="categories" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        </if>
+        <if test="archiveId != null">AND a.id=#{archiveId}</if>
+        ORDER BY a.id, c.id
+        <if test="lock">FOR SHARE</if>
+    </select>
+
+    <select id="materialNodes" resultType="long">
+        SELECT material_category_id FROM partner_srm_category_node
+        WHERE material_category_id IS NOT NULL AND category_id IN
+        <foreach collection="categories" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        ORDER BY material_category_id
+    </select>
+
+    <!-- 任何时间、状态和筛选均在确定稳定行首次有效事实后应用，不能让撤审重提落入新月份。 -->
+    <sql id="facts">
+        SELECT e.id,e.scene,e.event,e.source_id,e.source_no,e.line_id,e.item_id,e.item_code,e.item_name,e.accessory_flag,
+               e.archive_id,e.archive_code,e.archive_name,e.category_id,e.main_name,e.first_name,e.category_name,
+               e.grade,e.state,e.occur_time,e.department_name,e.reason,e.confirmed,e.quality_count,
+               e.exception,e.rule_id,e.score_version,
+               CASE WHEN EXISTS (SELECT 1 FROM `user` u WHERE u.id=e.operator_id AND u.deleted=0 AND
+                <choose>
+                    <when test="scopes[2] != null and scopes[2].kind.name() == 'ALL'">1=1</when>
+                    <when test="scopes[2] != null and scopes[2].kind.name() == 'SELF'">u.id = #{scopes[2].userId}</when>
+                    <when test="scopes[2] != null and !scopes[2].departmentIds.isEmpty() and (scopes[2].kind.name() == 'DEPARTMENTS' or scopes[2].kind.name() == 'SELF_OR_DEPARTMENTS')">
+                        (u.department_id IN
+                        <foreach collection="scopes[2].departmentIds" item="dept" open="(" close=")" separator=",">#{dept}</foreach>
+                        <if test="scopes[2].kind.name() == 'SELF_OR_DEPARTMENTS'">OR u.id = #{scopes[2].userId}</if>)
+                    </when>
+                    <otherwise>1=0</otherwise>
+                </choose>)
+                THEN e.operator_name END AS operator_name
+        FROM partner_srm_selection e
+        WHERE e.scene=#{q.scene}
+          AND ((e.accessory_flag=0 AND
+                <choose>
+                    <when test="scopes[0] != null and scopes[0].kind.name() == 'ALL'">1=1</when>
+                    <when test="scopes[0] != null and scopes[0].kind.name() == 'SELF'">e.source_creator_id = #{scopes[0].userId}</when>
+                    <when test="scopes[0] != null and !scopes[0].departmentIds.isEmpty() and (scopes[0].kind.name() == 'DEPARTMENTS' or scopes[0].kind.name() == 'SELF_OR_DEPARTMENTS')">
+                        (e.source_department_id IN
+                        <foreach collection="scopes[0].departmentIds" item="dept" open="(" close=")" separator=",">#{dept}</foreach>
+                        <if test="scopes[0].kind.name() == 'SELF_OR_DEPARTMENTS'">OR e.source_creator_id = #{scopes[0].userId}</if>)
+                    </when>
+                    <otherwise>1=0</otherwise>
+                </choose>)
+            OR (e.accessory_flag=1 AND
+                <choose>
+                    <when test="scopes[1] != null and scopes[1].kind.name() == 'ALL'">1=1</when>
+                    <when test="scopes[1] != null and scopes[1].kind.name() == 'SELF'">e.source_creator_id = #{scopes[1].userId}</when>
+                    <when test="scopes[1] != null and !scopes[1].departmentIds.isEmpty() and (scopes[1].kind.name() == 'DEPARTMENTS' or scopes[1].kind.name() == 'SELF_OR_DEPARTMENTS')">
+                        (e.source_department_id IN
+                        <foreach collection="scopes[1].departmentIds" item="dept" open="(" close=")" separator=",">#{dept}</foreach>
+                        <if test="scopes[1].kind.name() == 'SELF_OR_DEPARTMENTS'">OR e.source_creator_id = #{scopes[1].userId}</if>)
+                    </when>
+                    <otherwise>1=0</otherwise>
+                </choose>))
+        <choose>
+            <when test="q.report == 'HISTORY'">AND e.source_id=#{q.sourceId}</when>
+            <otherwise>
+                <choose>
+                    <when test="q.scene == 'MATERIAL'">AND e.event='FIRST'</when>
+                    <otherwise>
+                        AND e.event='EFFECTIVE'
+                        AND NOT EXISTS (SELECT 1 FROM partner_srm_selection o WHERE o.scene=e.scene
+                            AND o.line_id=e.line_id AND o.event='EFFECTIVE' AND o.source_version &lt; e.source_version)
+                        AND (SELECT b.event FROM partner_srm_selection b WHERE b.scene=e.scene
+                            AND b.line_id=e.line_id AND b.event IN ('EFFECTIVE','REVERSE')
+                            ORDER BY b.source_version DESC,b.id DESC LIMIT 1)='EFFECTIVE'
+                    </otherwise>
+                </choose>
+                <choose>
+                    <when test="q.report == 'EXCEPTION'">AND e.exception IS NOT NULL</when>
+                    <otherwise>AND e.exception IS NULL AND e.archive_id IS NOT NULL AND e.category_id IS NOT NULL</otherwise>
+                </choose>
+                <if test="q.report == 'DETAIL'">AND e.grade NOT IN ('S','A')</if>
+            </otherwise>
+        </choose>
+        <if test="q.sourceId != null">AND e.source_id=#{q.sourceId}</if>
+        <if test="q.lineId != null">AND e.line_id=#{q.lineId}</if>
+        <if test="q.departmentId != null">AND e.department_id=#{q.departmentId}</if>
+        <if test="q.startDate != null">AND e.occur_time &gt;= #{q.startDate}</if>
+        <if test="q.endDate != null">AND e.occur_time &lt; DATE_ADD(#{q.endDate},INTERVAL 1 DAY)</if>
+    </sql>
+
+    <!-- 现状允许联查暂停与淘汰，主档停用不折算成组合状态。 -->
+    <sql id="current">
+        SELECT r.id,c.id AS category_id,c.main_name,c.first_name,c.name AS category_name,c.importance,
+               a.id AS archive_id,a.code AS archive_code,a.name AS archive_name,
+               r.cooperation_state AS state,<include refid="grade"/> AS grade
+        <include refid="partners"/>
+        <include refid="identity"/>
+        <if test="q.importance != null">AND c.importance=#{q.importance}</if>
+    </sql>
+
+    <sql id="filter">
+        WHERE 1=1
+        <if test="q.mainName != null">AND x.main_name=#{q.mainName}</if>
+        <if test="q.firstName != null">AND x.first_name=#{q.firstName}</if>
+        <if test="q.categoryId != null">AND x.category_id=#{q.categoryId}</if>
+        <if test="q.archiveId != null">AND x.archive_id=#{q.archiveId}</if>
+        <if test="q.grade != null">AND x.grade=#{q.grade}</if>
+        <if test="q.state != null">AND x.state=#{q.state}</if>
+        <foreach collection="q.headerFilters" item="h" nullable="true">
+            AND LOCATE(#{h.value}, <choose>
+                    <when test="h.field == 'archiveCode'">x.archive_code</when>
+                    <when test="h.field == 'archiveName'">x.archive_name</when>
+                    <when test="h.field == 'itemCode'">x.item_code</when>
+                    <when test="h.field == 'itemName'">x.item_name</when>
+                    <when test="h.field == 'sourceNo'">x.source_no</when>
+                    <when test="h.field == 'mainName'">x.main_name</when>
+                    <when test="h.field == 'firstName'">x.first_name</when>
+                    <when test="h.field == 'categoryName'">x.category_name</when>
+                    <when test="h.field == 'grade'">x.grade</when>
+                    <when test="h.field == 'state'">x.state</when>
+                    <otherwise>NULL</otherwise>
+                </choose>) &gt; 0
+        </foreach>
+    </sql>
+
+    <select id="report" resultType="com.diluxue.diplus.boot.module.business.srm.selection.domain.vo.SrmSelectionVO">
+        WITH filtered AS (
+            SELECT x.* FROM (
+                <choose>
+                    <when test="q.report == 'DISTRIBUTION' or q.report == 'PARTNERS'"><include refid="current"/></when>
+                    <otherwise><include refid="facts"/></otherwise>
+                </choose>
+            ) x
+            <include refid="filter"/>
+        )
+        <choose>
+            <when test="q.report == 'RATIO'">
+                SELECT
+                <if test="q.groupBy != 'TOTAL'">main_name,first_name,</if>
+                <if test="q.groupBy == 'CATEGORY'">category_id,category_name,</if>
+                COUNT(*) AS total_count,
+                COUNT(CASE WHEN grade NOT IN ('S','A') THEN 1 END) AS missed_count,
+                COUNT(CASE WHEN grade NOT IN ('S','A') AND quality_count &gt; 0 THEN 1 END) AS improvable_count,
+                COUNT(CASE WHEN grade='UNRATED' THEN 1 END) AS unrated_count
+                FROM filtered
+                <if test="q.groupBy != 'TOTAL'">
+                    GROUP BY main_name,first_name
+                    <if test="q.groupBy == 'CATEGORY'">,category_id,category_name</if>
+                </if>
+            </when>
+            <when test="q.report == 'DISTRIBUTION'">
+                SELECT main_name,first_name,category_id,category_name,importance,grade,
+                       COUNT(DISTINCT archive_id) AS supplier_count,
+                       (SELECT COUNT(DISTINCT archive_id) FROM filtered) AS unique_count
+                FROM filtered
+                GROUP BY main_name,first_name,category_id,category_name,importance,grade
+            </when>
+            <otherwise>SELECT * FROM filtered</otherwise>
+        </choose>
+        <if test="q.report != 'RATIO' or q.groupBy != 'TOTAL'">
+            ORDER BY
+            <if test="q.headerSort != null">
+                <choose>
+                    <when test="q.headerSort.field == 'archiveCode'">archive_code</when>
+                    <when test="q.headerSort.field == 'archiveName'">archive_name</when>
+                    <when test="q.headerSort.field == 'itemCode'">item_code</when>
+                    <when test="q.headerSort.field == 'itemName'">item_name</when>
+                    <when test="q.headerSort.field == 'sourceNo'">source_no</when>
+                    <when test="q.headerSort.field == 'mainName'">main_name</when>
+                    <when test="q.headerSort.field == 'firstName'">first_name</when>
+                    <when test="q.headerSort.field == 'categoryName'">category_name</when>
+                    <when test="q.headerSort.field == 'grade'">grade</when>
+                    <when test="q.headerSort.field == 'state'">state</when>
+                    <otherwise>NULL</otherwise>
+                </choose>
+                <if test="!q.headerSort.asc">DESC</if>,
+            </if>
+            <choose>
+                <when test="q.report == 'RATIO'">
+                    main_name,first_name
+                    <if test="q.groupBy == 'CATEGORY'">,category_name,category_id</if>
+                </when>
+                <when test="q.report == 'DISTRIBUTION'">
+                    main_name,first_name,category_name,category_id,FIELD(grade,'S','A','B','C','D','E','UNRATED')
+                </when>
+                <when test="q.report == 'PARTNERS'">archive_code,id</when>
+                <otherwise>occur_time DESC,id DESC</otherwise>
+            </choose>
+        </if>
+    </select>
+</mapper>
