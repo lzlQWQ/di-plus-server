@@ -7,5 +7,7 @@
     <!-- 删除校验只返回是否占用，覆盖所有未删除单据，不返回跨范围的单号。 -->
     <select id="usedByOrder" resultType="boolean">
         SELECT EXISTS(SELECT 1 FROM trade_order WHERE deleted = 0 AND transport_id = #{id} FOR SHARE)
+            OR EXISTS(SELECT 1 FROM basic_freight WHERE transport_id = #{id} AND deleted = 0 FOR SHARE)
+            OR EXISTS(SELECT 1 FROM basic_trade WHERE transport_id = #{id} AND deleted = 0 FOR SHARE)
     </select>
 </mapper>

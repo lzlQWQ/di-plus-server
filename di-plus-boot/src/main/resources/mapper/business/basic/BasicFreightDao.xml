@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.basic.freight.dao.BasicFreightDao">
+    <select id="lockVersion" resultType="java.lang.Integer">
+        SELECT t.version FROM basic_freight t WHERE t.id=#{id} AND t.deleted=0 FOR UPDATE
+    </select>
+
+    <select id="overlaps" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM basic_freight f
+        WHERE f.deleted=0 AND f.approved_flag=1 AND f.disabled_flag=0 AND f.id != #{row.id}
+          AND f.supplier_id=#{row.supplierId} AND f.transport_id=#{row.transportId}
+          AND f.depart=#{row.depart} AND f.destination=#{row.destination} AND f.unit=#{row.unit}
+          AND f.min_qty &lt;= #{row.maxQty} AND f.max_qty &gt;= #{row.minQty}
+          AND f.begin_date &lt;= #{row.endDate} AND f.end_date &gt;= #{row.beginDate}
+        FOR UPDATE)
+    </select>
+    <insert id="freeze">
+        INSERT INTO basic_freight_history (id, name, supplier_id, transport_id, depart, destination, begin_date, end_date, min_qty, max_qty, unit, price, arrival_days, remark, approved_flag, disabled_flag, version, deleted, create_by, create_time, update_by, update_time)
+        SELECT id, name, supplier_id, transport_id, depart, destination, begin_date, end_date, min_qty, max_qty, unit, price, arrival_days, remark, approved_flag, disabled_flag, version, deleted, create_by, create_time, update_by, update_time FROM basic_freight WHERE deleted=0 AND approved_flag=1 AND id=#{id}
+    </insert>
+    <select id="history" resultType="com.diluxue.diplus.boot.module.business.basic.freight.domain.entity.BasicFreightEntity">
+        SELECT id, name, supplier_id, transport_id, depart, destination, begin_date, end_date, min_qty, max_qty, unit, price, arrival_days, remark, approved_flag, disabled_flag, version, deleted, create_by, create_time, update_by, update_time FROM basic_freight_history WHERE deleted=0 AND id=#{id} ORDER BY version DESC
+    </select>
+    <select id="suppliers" resultType="com.diluxue.diplus.base.common.domain.SelectOptionVO">
+        SELECT a.id AS value, <choose><when test="code">a.code</when><otherwise>a.name</otherwise></choose> AS label
+        FROM partner_archive a JOIN partner_supplier s ON s.id=a.id AND s.deleted=0
+        WHERE a.deleted=0 AND a.archive_type=1
+            AND NOT EXISTS (SELECT 1 FROM partner_factory f WHERE f.id=a.id AND f.deleted=0)
+        <if test="active">AND a.status=1</if>
+        <if test="ids != null">AND a.id IN
+            <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        </if>
+        ORDER BY a.name,a.id
+    </select>
+</mapper>

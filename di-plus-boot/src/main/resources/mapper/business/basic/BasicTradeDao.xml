@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.basic.trade.dao.BasicTradeDao">
+    <select id="lockVersion" resultType="java.lang.Integer">
+        SELECT t.version FROM basic_trade t WHERE t.id=#{id} AND t.deleted=0 FOR UPDATE
+    </select>
+
+    <select id="hasChildren" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM basic_trade t WHERE t.deleted=0 AND t.parent_id=#{id} FOR UPDATE)
+    </select>
+    <select id="referenced" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM finance_trade_fee f
+            WHERE f.fee_id=#{id} AND f.deleted=0 AND f.status &lt;&gt; '已作废' FOR SHARE)
+    </select>
+</mapper>
