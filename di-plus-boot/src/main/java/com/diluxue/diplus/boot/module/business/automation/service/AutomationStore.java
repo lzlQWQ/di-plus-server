@@ -9,8 +9,10 @@ import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeL
 import com.diluxue.diplus.boot.module.business.automation.dao.AutomationDao;
 import com.diluxue.diplus.boot.module.business.automation.domain.entity.AutomationEntity;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService.Key;
+import com.diluxue.diplus.boot.module.business.automation.service.AutomationService.Type;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.math.BigDecimal;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
@@ -35,6 +37,22 @@ public class AutomationStore implements DataChangeLogSnapshotProvider {
     public record State(Integer version, Map<String, String> values) {
         /** 未显式保存时使用声明的默认值。 */
         public String value(Key<?> key) { return values.getOrDefault(key.code(), key.defaultValue()); }
+
+        /** 数值只改小数尾零不写入，保留原始格式和审计快照。精度仍按提交原文校验。 */
+        public boolean assign(Key<?> key, String raw) {
+            String previous = value(key);
+            if (previous.equals(raw)) return false;
+            if (key.type() == Type.DECIMAL) {
+                try {
+                    var number = (BigDecimal) key.parse(raw);
+                    if (number.compareTo(new BigDecimal(previous)) == 0) return false;
+                } catch (IllegalArgumentException ex) {
+                    throw invalid("自动化配置值不符合类型、范围或精度要求");
+                }
+            }
+            values.put(key.code(), raw);
+            return true;
+        }
     }
 
     /** 读取唯一行 -> 检查 JSON 类型 -> 保留低版本服务未知的键，避免覆盖新版本参数。 */

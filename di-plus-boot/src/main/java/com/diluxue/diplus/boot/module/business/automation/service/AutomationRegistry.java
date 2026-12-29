@@ -7,6 +7,7 @@ import com.diluxue.diplus.boot.module.business.automation.service.AutomationServ
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService.Values;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -24,6 +25,7 @@ public final class AutomationRegistry {
     private final Map<String, Key<?>> entries;
     private final List<FieldAccess.Definition> definitions;
     private final Map<Key<?>, Policies> owners;
+    private final Map<Key<?>, List<Key<?>>> references = new LinkedHashMap<>();
 
     /** 收集策略 -> 验证唯一性及引用完整性 -> 生成只读字段目录。 */
     public AutomationRegistry(List<Policies> policies) {
@@ -45,6 +47,9 @@ public final class AutomationRegistry {
         for (var key : entries.values()) {
             key.dependencies().forEach(this::requireRegistered);
             if (key.parent() != null) requireRegistered(key.parent());
+            var required = new LinkedHashSet<Key<?>>();
+            collectReferences(key, required);
+            references.put(key, List.copyOf(required));
         }
         definitions = entries.values().stream().map(key -> new FieldAccess.Definition(RESOURCE, "公司自动化配置",
                 key.field(), key.group() + " · " + key.title(), true)).toList();
@@ -60,6 +65,15 @@ public final class AutomationRegistry {
 
     /** 不可修改的配置白名单。 */
     public Map<String, Key<?>> entries() { return entries; }
+
+    /** 审核、过账等下游开关同样依赖生成环节的仓库或库位。库位校验已包含所属仓库。 */
+    private void collectReferences(Key<?> key, Set<Key<?>> required) {
+        if (key.type() == Type.REFERENCE) required.add(key);
+        key.dependencies().forEach(dependency -> collectReferences(dependency, required));
+    }
+
+    /** 本项及启用链路上需要复核的全部引用。 */
+    public List<Key<?>> referencesOf(Key<?> key) { return references.get(key); }
 
     /** 同一组只校验一次。参数校验不访问其他模块的值。 */
     public void validate(Set<Key<?>> touched, AutomationStore.State state) {

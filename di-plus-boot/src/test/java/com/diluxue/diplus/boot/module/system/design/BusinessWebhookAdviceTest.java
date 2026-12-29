@@ -103,6 +103,76 @@ class BusinessWebhookAdviceTest {
         }
     }
 
+    /** 核对样衣撤审 -> 仅借样允许归还 -> 销售按行与批量验货不得跨单据触发。 */
+    @Test void selectionActionsStayWithTheirDocuments() throws ReflectiveOperationException {
+        // 每个样衣入口都可撤审，仅借样允许归还。
+        for (var kind:SampleKind.values()) {
+            assertEquals("revoke",BusinessWebhookAdvice.action("executeTransition",null,new Object[]{kind,"revoke",null}));
+            assertEquals(kind==SampleKind.loan ? "return" : null,
+                    BusinessWebhookAdvice.action("executeTransition",null,new Object[]{kind,"return",null}));
+        }
+        // 对照销售选中明细动作，其他入口存在同名方法也不得触发。
+        for (String action:List.of("approveStyle","unapproveStyle","financeStyle","unfinanceStyle","closeLine","reopenLine","produce")) {
+            String method="execute"+Character.toUpperCase(action.charAt(0))+action.substring(1);
+            assertEquals(action,BusinessWebhookAdvice.documentAction(PageModule.salesOrder,method));
+            assertNull(BusinessWebhookAdvice.documentAction(PageModule.orderTask,method));
+        }
+        // 批量检验与批量审核使用独立配置。
+        for (var kind:List.of(SupplyKind.FabricQuality,SupplyKind.AccessoryQuality)) {
+            assertEquals("inspectionApprovalBatch",BusinessWebhookAdvice.action("updateInspectionApproval",null,new Object[]{kind,null}));
+            assertEquals("unsubmit",BusinessWebhookAdvice.action("executeTransition",null,new Object[]{kind,"unsubmit",null}));
+        }
+        assertNull(BusinessWebhookAdvice.action("updateInspectionApproval",null,new Object[]{SupplyKind.Receipt,null}));
+        // 外协只能从加工单批量分配，品质批量换版不冒充普通档案复制。
+        assertEquals("allocationBatch",BusinessWebhookAdvice.action("createAllocations",null,new Object[]{CooperationKind.process,null}));
+        assertNull(BusinessWebhookAdvice.action("createAllocations",null,new Object[]{CooperationKind.material,null}));
+        assertEquals("copyBatch",BusinessWebhookAdvice.documentAction(PageModule.qualityPlan,"createCopies"));
+        assertEquals("purchaseRecheck",BusinessWebhookAdvice.documentAction(PageModule.fabricPurchase,"updateRecheck"));
+        assertEquals("reprice",BusinessWebhookAdvice.documentAction(PageModule.accessoryPurchase,"updatePrices"));
+        assertNull(BusinessWebhookAdvice.documentAction(PageModule.productionOrder,"updatePrices"));
+        // 只允许抵扣类型的三个批量状态动作，内部暂存不生成通知。
+        for (var kind:List.of(SupplyKind.Hold,SupplyKind.Transit)) {
+            assertEquals("reservationBatch",BusinessWebhookAdvice.action("createBatch",null,new Object[]{kind,null}));
+            for (String action:List.of("approve","void","reverse")) {
+                String expected="reservation"+Character.toUpperCase(action.charAt(0))+action.substring(1);
+                assertEquals(expected,BusinessWebhookAdvice.action("executeReservationTransition",null,new Object[]{kind,action,null}));
+            }
+            assertNull(BusinessWebhookAdvice.action("executeReservationTransition",null,new Object[]{kind,"post",null}));
+        }
+        assertNull(BusinessWebhookAdvice.action("executeReservationTransition",null,new Object[]{SupplyKind.Receipt,"approve",null}));
+    }
+
+    /** 批办提交 -> 沿用单笔动作并按已保存任务通知 -> 空结果与其他单据同名操作不通知。 */
+    @Test void taskBatchUsesSavedIdsAndExistingActions() {
+        // 授权当前用户发送业务事件。
+        var user=mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            // 请求中的主键与实际保存的主键不同，用以排除从请求错误取值。
+            var design=mock(PageDesignService.class);
+            var advice=new BusinessWebhookAdvice(design);
+            var point=mock(org.aspectj.lang.JoinPoint.class);
+            var signature=mock(org.aspectj.lang.Signature.class);
+            when(point.getSignature()).thenReturn(signature);
+            when(point.getTarget()).thenReturn(mock(com.diluxue.diplus.boot.module.business.task.controller.admin.OrderTaskController.class));
+            when(point.getArgs()).thenReturn(new Object[]{new Target(7L)});
+            // 批量接收、完成、催办复用单笔动作与原配置。
+            for (String action:List.of("receive","complete","remind","warehouse")) {
+                String method=action.equals("warehouse") ? "updateWarehouses" : "batch"+Character.toUpperCase(action.charAt(0))+action.substring(1);
+                when(signature.getName()).thenReturn(method);
+                advice.success(point,ResponseDTO.ok(List.of("31","39")));
+                verify(design).notifySuccess("orderTask",action,List.of(31L,39L));
+                advice.success(point,ResponseDTO.ok(List.of()));
+                assertNull(BusinessWebhookAdvice.documentAction(PageModule.finishedInspection,method));
+            }
+            verifyNoMoreInteractions(design);
+        } finally {
+            // 不保留当前测试的登录身份。
+            RequestUtil.remove();
+        }
+    }
+
     /** 预警、调整和空修改分别验证采购新单、加工原单以及不投递。 */
     @Test void purchaseAndAdjustmentNeverSendTheSourceOrApplicationId() {
         var user=mock(RequestUser.class);
@@ -185,7 +255,7 @@ class BusinessWebhookAdviceTest {
             assertNull(BusinessWebhookAdvice.action("createBatch",null,new Object[]{kind,null}));
             assertEquals("reverse",BusinessWebhookAdvice.action("executeTransition",null,new Object[]{kind,"reverse",null}));
             assertNull(BusinessWebhookAdvice.action("executeTransition",null,new Object[]{kind,"post",null}));
-            assertEquals(Set.of("supplierNo","dueDate","grossWeight","netWeight","rollNumber","remark"),
+            assertEquals(Set.of("supplierNo","dueDate","grossWeight","netWeight","rollNumber","remark","giftQuantity","deliveryImages"),
                     PageDesignService.configurable(kind.resource));
         }
         assertNull(BusinessWebhookAdvice.action("createDeliveries",null,new Object[]{SupplyKind.FabricQuality,null}));
@@ -320,7 +390,7 @@ class BusinessWebhookAdviceTest {
                 assertTrue(fields.definition(kind.resource,key).editable(),kind.resource+"."+key);
                 assertTrue(fields.definition(kind.resource+"Create",key).editable(),kind.resource+"Create."+key);
             }
-            assertEquals("单据明细",DetailColumn.sections(kind.resource).get("lines"));
+            assertEquals(kind==StockKind.frame ? "辅料唯一码明细" : "单据明细",DetailColumn.sections(kind.resource).get("lines"));
             assertTrue(PageDesignService.protectedFields(kind.resource).containsAll(List.of("number","lines")));
             for (String key:kind.headers) {
                 assertEquals(kind.required.contains(key),PageDesignService.protectedFields(kind.resource).contains(key));

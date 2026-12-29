@@ -65,7 +65,7 @@ public class WebhookService {
     static void permit(String op){require(granted("system:webhook:"+op));}
     private boolean view(String key){return access.canView("systemWebhook","ext_"+key);}
     private boolean write(String key,boolean add){return view(key) && access.canEdit("systemWebhook","ext_"+key+(add?"_new":""));}
-    private static void resource(String key){require(key!=null && allowed(key,"query"));}
+    private static void resource(String key){require(key!=null && allowed(key,"query") && !PageModule.valueOf(key).extensionOnly());}
     private WebhookDao.Config read(long id){
         var config=dao.get(id);
         check(config!=null,"配置不可用");
@@ -197,24 +197,37 @@ public class WebhookService {
                     && flow.hook()!=null && flow.hook().matches("[1-9][0-9]{0,18}") && flow.trigger()!=null &&
                     !"delete".equals(flow.trigger()) && (Set.of("click","saved","save","enable","disable","copy","create","manual","approve").contains(flow.trigger())
                     || cooperation!=null && cooperation.transitions().contains(flow.trigger())
+                    || module==PageModule.cooperationProcess && "allocationBatch".equals(flow.trigger())
+                    || (module==PageModule.fabricPurchase || module==PageModule.accessoryPurchase)
+                            && BusinessWebhookAdvice.PURCHASE_ACTIONS.containsKey(flow.trigger())
+                    || (module==PageModule.fabricRequisition || module==PageModule.accessoryRequisition)
+                            && Set.of("submit","withdraw","finance","unfinance").contains(flow.trigger())
                     || (module==PageModule.cooperationProcess || module==PageModule.cooperationMaterial)
                         && BusinessWebhookAdvice.ADJUSTMENT_ACTIONS.containsKey(flow.trigger())
                     || stock!=null && stock.transitions().contains(flow.trigger())
                     || finance!=null && finance.transitions().contains(flow.trigger())
-                    || module==PageModule.salesOrder && SalesService.TRANSITIONS.contains(flow.trigger())
+                    || module==PageModule.salesOrder && (SalesService.TRANSITIONS.contains(flow.trigger())
+                            || BusinessWebhookAdvice.SALES_SELECTION.containsKey(flow.trigger()))
                     || BusinessWebhookAdvice.DOCUMENT_ACTIONS.getOrDefault(module,Map.of()).containsKey(flow.trigger())
                     || module==PageModule.mpsOrder && MpsService.TRANSITIONS.contains(flow.trigger())
                     || module==PageModule.supplySchedule && (BusinessWebhookAdvice.SCHEDULE_ACTIONS.containsKey(flow.trigger())
                             || Set.of("void","reverse").contains(flow.trigger()))
                     || module.notice()!=null && module.notice().transitions().contains(flow.trigger())
                     || module.supply()!=null && module.supply().delivery() && Set.of("void","reverse","deliveryBatch").contains(flow.trigger())
-                    || module.supply()!=null && module.supply().inspection() && Set.of("void","reverse","inspectionBatch").contains(flow.trigger())
-                    || resource.startsWith("sample") && flow.trigger().equals("void")
-                    || resource.equals("sampleLoan") && flow.trigger().equals("return")
+                    || module.supply()!=null && module.supply().inspection()
+                            && Set.of("submit","unsubmit","void","reverse","inspectionBatch","inspectionApprovalBatch").contains(flow.trigger())
+                    || (module==PageModule.supplyHold || module==PageModule.supplyTransit)
+                            && (Set.of("void","reverse").contains(flow.trigger()) || BusinessWebhookAdvice.RESERVATION_BATCH.containsKey(flow.trigger()))
+                    || "sample_document".equals(module.table) && com.diluxue.diplus.boot.module.business.sample.service.SampleKind
+                            .valueOf(module.kind).transitions().contains(flow.trigger())
                     || resource.equals("productItem") && Set.of("skuEnable","skuDisable","approvePrice","revokePrice").contains(flow.trigger())
                     || "productItem".equals(resource) && allowed(resource,"techQuery") && switch (flow.trigger()) {
                         case "techPackApprove" -> allowed(resource,"packApprove");
                         case "techPackRevoke" -> allowed(resource,"packRevoke");
+                        case "techPaperApprove" -> allowed(resource,"paperApprove");
+                        case "techPaperRevoke" -> allowed(resource,"paperRevoke");
+                        case "techCustomerApprove" -> allowed(resource,"customerApprove");
+                        case "techCustomerRevoke" -> allowed(resource,"customerRevoke");
                         case "techFeeApprove" -> allowed(resource,"feeApprove");
                         case "techGradeApprove" -> allowed(resource,"gradeApprove");
                         case "techFillApprove" -> allowed(resource,"fillApprove");
@@ -243,15 +256,33 @@ public class WebhookService {
                 case "enable" -> "启用";
                 case "void" -> "作废";
                 case "return" -> "归还";
+                case "revoke" -> "撤审";
+                case "reconsider" -> "复议";
+                case "sign" -> "报价签名";
+                case "unsign" -> "撤销签名";
+                case "sendFactory" -> "登记送厂";
+                case "cancelFactory" -> "撤销送厂";
+                case "submit" -> "提交";
+                case "withdraw","unsubmit" -> "撤回";
+                case "purchaseRecheck","unrecheck","factoryFinance","unfactoryFinance","reprice" ->
+                        BusinessWebhookAdvice.PURCHASE_ACTIONS.get(flow.trigger());
+                case "finance" -> "财审";
+                case "unfinance" -> "撤销财审";
+                case "approveStyle","unapproveStyle","financeStyle","unfinanceStyle","closeLine","reopenLine","produce" ->
+                        BusinessWebhookAdvice.SALES_SELECTION.get(flow.trigger());
                 case "inspectionBatch" -> "批量检验";
+                case "inspectionApprovalBatch" -> "批量审核";
+                case "reservationBatch","reservationApprove","reservationVoid","reservationReverse" ->
+                        BusinessWebhookAdvice.RESERVATION_BATCH.get(flow.trigger());
                 case "deliveryBatch" -> "批量送货";
+                case "allocationBatch" -> "批量保存草稿";
                 case "allocate" -> "配库";
                 case "release" -> "取消配库";
                 case "transfer" -> "转领料";
                 case "settle" -> "结算";
                 case "unsettle" -> "撤销结算";
-                case "close" -> "关闭余量";
-                case "reopen" -> "恢复余量";
+                case "close" -> module==PageModule.sampleProgress ? "关闭" : "关闭余量";
+                case "reopen" -> module==PageModule.sampleProgress ? "重开" : "恢复余量";
                 case "approve" -> "审核";
                 case "unapprove" -> "反审核";
                 case "post" -> "过账";
@@ -267,7 +298,12 @@ public class WebhookService {
                 case "updatePrices" -> "详情·更新未审核价格";
                 case "updateMappings" -> "详情·套装对照";
                 case "updatePictures" -> "批量导图";
-                case "techConsumption","techPack","techWash","techFee","techGrade","techFitting","techFill","techBox" -> "详情·"+DetailColumn.sections(resource).get(flow.trigger())+"·保存";
+                case "techConsumption","techPack","techWash","techFee","techGrade","techFitting","techFill","techBox",
+                     "techStandard","techCustoms","techPaper","techPattern","techCustomer" -> "详情·"+DetailColumn.sections(resource).get(flow.trigger())+"·保存";
+                case "techPaperApprove" -> "详情·纸样·审核";
+                case "techPaperRevoke" -> "详情·纸样·撤审";
+                case "techCustomerApprove" -> "详情·客户尺寸·审核";
+                case "techCustomerRevoke" -> "详情·客户尺寸·撤审";
                 case "techPackApprove" -> "详情·包装·审核";
                 case "techPackRevoke" -> "详情·包装·撤审";
                 case "techFeeApprove" -> "详情·其他费用·审核";
@@ -322,7 +358,8 @@ public class WebhookService {
     /** 原业务成功后通知 -> 仅处理当前已发布并且未隐藏的服务端动作。 */
     void afterSuccess(String resource,Publication page,String trigger,List<Long> records){
         if(!granted("system:webhook:send"))return;
-        boolean saving=Set.of("create","update","inspectionBatch","deliveryBatch","recheck").contains(trigger);
+        boolean saving=Set.of("create","update","inspectionBatch","deliveryBatch","recheck",
+                "reservationBatch","allocationBatch","copyBatch").contains(trigger);
         var context=saving?saveContext(page):null;
         String action=context!=null && context.copy() && trigger.equals("create")?"copy":trigger;
         var seen=new HashSet<String>();
@@ -337,7 +374,7 @@ public class WebhookService {
     }
 
     /** 核对已保存主键 -> 按资源分派 -> 在来源服务中复核实际映射的字段范围。 */
-    private Object loaded(String resource,long id,Set<String> paths) {
+    Object loaded(String resource,long id,Set<String> paths) {
         check(id>0,"请先保存记录");
         Object value=switch(resource) {
             case "productItem" -> business.withTechnicalRows(products.queryDetail(id,null),id,paths);

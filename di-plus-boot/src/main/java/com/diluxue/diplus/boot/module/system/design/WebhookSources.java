@@ -227,6 +227,11 @@ public class WebhookSources {
             Map<String,Class<?>> groups = new java.util.LinkedHashMap<>();
             groups.put("techConsumption", ProductItemTechFields.Consumption.class);
             groups.put("techPack", ProductItemTechFields.Pack.class);
+            groups.put("techStandard", ProductItemTechFields.Standard.class);
+            groups.put("techCustoms", ProductItemTechFields.Customs.class);
+            groups.put("techPaper", ProductItemTechFields.Paper.class);
+            groups.put("techPattern", ProductItemTechFields.Pattern.class);
+            groups.put("techCustomer", ProductItemTechFields.Customer.class);
             groups.put("techWash", ProductItemTechFields.Wash.class);
             groups.put("techFee", ProductItemTechFields.Fee.class);
             groups.put("techGrade", ProductItemTechFields.Grade.class);
@@ -374,7 +379,12 @@ public class WebhookSources {
             return task;
         }
         if (module==PageModule.finishedInspection) return beans.getBean(FinishedInspectionService.class).webhook(id,paths);
-        if (module==PageModule.materialPricing) return beans.getBean(MaterialPricingService.class).queryDetail(id);
+        if (module==PageModule.materialPricing) {
+            var pricing=beans.getBean(MaterialPricingService.class);
+            // 仅按已映射分组加载报价分项，普通定价单不要求分项权限。
+            return paths.stream().anyMatch(key -> key.equals("parts") || key.startsWith("parts."))
+                    ? pricing.partDocument(id,"parts",false) : pricing.queryDetail(id);
+        }
         if (module==PageModule.qualityPlan) return beans.getBean(QualityPlanService.class).detail(id);
         // 使用授权裁剪的真实业务详情，禁止凭客户端来源键拼装外发内容。
         if (module==PageModule.mpsOrder) return beans.getBean(MpsService.class).webhook(id,paths);
@@ -391,8 +401,8 @@ public class WebhookSources {
         if (module.cooperation() != null) {
             // 使用业务授权快照，复核来源、仓库及关联记录，禁止直接发送前端传值。
             var data = beans.getBean(CooperationService.class).webhook(module.cooperation(), id);
-            if (module.cooperation().bom() && paths.stream().anyMatch(key -> key.startsWith("adjustmentCrafts")
-                    || key.startsWith("adjustmentTerms"))) {
+            if (module.cooperation().bom() && paths.stream().anyMatch(key ->
+                    DetailColumn.adjustment(key.contains(".") ? key.substring(0,key.indexOf('.')) : key))) {
                 var output = new java.util.LinkedHashMap<>(data);
                 output.putAll(beans.getBean(CooperationAdjustmentService.class).webhook(module.cooperation(), id, paths));
                 return output;

@@ -7,6 +7,7 @@ import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.business.mps.domain.dto.MpsUpdateDTO;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.notice.service.NoticeKind;
+import com.diluxue.diplus.boot.module.business.sample.service.SampleKind;
 import com.diluxue.diplus.boot.module.business.schedule.controller.admin.ScheduleController;
 import com.diluxue.diplus.boot.module.business.workday.domain.dto.WorkdayDTO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
@@ -31,31 +32,49 @@ public class BusinessWebhookAdvice {
     private static final Map<String,PageModule> HANDLERS=handlers();
     /** 排产专用控制器和页面发布共用原按钮标识。试排、查询、产能设置均不触发单据通知。 */
     static final Map<String,String> SCHEDULE_ACTIONS=Map.of(
-            "split","拆分排期", "lock","锁排", "unlock","解锁", "shift","顺延");
+            "split","拆分排期", "lock","锁排", "unlock","解锁", "shift","顺延",
+            "move","排产甘特","releaseGroup","分组下达","reverseGroup","分组冲销");
     /** 将控制器方法映射到稳定的按钮标识，避免方法命名影响已发布的动作。 */
     private static final Map<String,String> SCHEDULE_METHODS=Map.of(
-            "executeSplit","split", "executeLock","lock", "executeUnlock","unlock", "executeShift","shift");
+            "executeSplit","split", "executeLock","lock", "executeUnlock","unlock", "executeShift","shift",
+            "executeCross","split","executeMove","move","executeReleaseGroup","releaseGroup","executeReverseGroup","reverseGroup");
 
     /** 调整面板与原单使用相同的资源和主键，申请号不能用作原单主键。 */
     static final Map<String,String> ADJUSTMENT_ACTIONS=Map.of(
             "adjust","提交调整","approveAdjustment","审核通过","rejectAdjustment","驳回");
 
+    /** 销售单按款和按行操作以执行入口识别，回调仍取成功返回的单头主键。 */
+    static final Map<String,String> SALES_SELECTION=Map.of(
+            "approveStyle","按款审核","unapproveStyle","按款撤审","financeStyle","按款财审",
+            "unfinanceStyle","按款撤销财审","closeLine","关闭明细","reopenLine","恢复明细","produce","手工转生产");
+
+    /** 抵扣批量处理独立绑定，单笔按钮不重复通知。 */
+    static final Map<String,String> RESERVATION_BATCH=Map.of(
+            "reservationBatch","批量保存","reservationApprove","批量审核","reservationVoid","批量作废","reservationReverse","批量冲销");
+
+    /** 采购复审与成品复检分别绑定，防止复审触发成品复检的新建行为。 */
+    static final Map<String,String> PURCHASE_ACTIONS=Map.of(
+            "submit","提交","withdraw","撤回","purchaseRecheck","复审","unrecheck","撤销复审",
+            "factoryFinance","工厂财审","unfactoryFinance","撤销工厂财审","reprice","审后调价");
+
     /** 同名动作仅在各自控制器内生效。复检成功后取返回的新单主键，不能取命令中的原单主键。 */
     static final Map<PageModule,Map<String,String>> DOCUMENT_ACTIONS=Map.of(
-            PageModule.orderTask, Map.of("assign","改派","receive","接收","complete","完成","cancel","撤销","remind","催办"),
+            PageModule.orderTask, Map.of("assign","改派","receive","接收","complete","完成","cancel","撤销","remind","催办",
+                    "warehouse","设置办理仓库"),
             PageModule.finishedInspection, Map.of("recheck","复检","approve","审核","unapprove","反审核","void","作废"),
             PageModule.materialPricing, Map.of("approve","审核","disable","停用"),
-            PageModule.qualityPlan, Map.of("publish","发布"));
+            PageModule.qualityPlan, Map.of("publish","发布","copyBatch","批量换版"));
 
     /** 核对资源及方法名 -> 返回该单据确实支持的独立操作。 */
     static String documentAction(PageModule module,String method) {
         if (module==null) return null;
         String action=switch (method) {
             case "updateAssign" -> "assign";
-            case "receive" -> "receive";
-            case "updateComplete" -> "complete";
+            case "updateWarehouses" -> "warehouse";
+            case "receive", "batchReceive" -> "receive";
+            case "updateComplete", "batchComplete" -> "complete";
             case "updateCancel" -> "cancel";
-            case "sendReminder" -> "remind";
+            case "sendReminder", "batchRemind" -> "remind";
             case "createRecheck" -> "recheck";
             case "updateApproveRecord" -> module==PageModule.finishedInspection ? "approve" : "";
             case "updateRevokeRecord" -> "unapprove";
@@ -63,8 +82,29 @@ public class BusinessWebhookAdvice {
             case "updateApprove" -> module==PageModule.materialPricing ? "approve" : "";
             case "updateDisable" -> "disable";
             case "updatePublish" -> "publish";
+            case "createCopies" -> "copyBatch";
+            case "updateSubmit" -> "submit";
+            case "updateWithdraw" -> "withdraw";
+            case "updateRecheck" -> "purchaseRecheck";
+            case "updateUnrecheck" -> "unrecheck";
+            case "updateFactoryFinance" -> "factoryFinance";
+            case "updateUnfactoryFinance" -> "unfactoryFinance";
+            case "updatePrices" -> "reprice";
+            case "updateFinance" -> "finance";
+            case "updateUnfinance" -> "unfinance";
+            case "executeApproveStyle" -> "approveStyle";
+            case "executeProduce" -> "produce";
+            case "executeUnapproveStyle" -> "unapproveStyle";
+            case "executeFinanceStyle" -> "financeStyle";
+            case "executeUnfinanceStyle" -> "unfinanceStyle";
+            case "executeCloseLine" -> "closeLine";
+            case "executeReopenLine" -> "reopenLine";
             default -> "";
         };
+        if (module==PageModule.salesOrder && SALES_SELECTION.containsKey(action)) return action;
+        if ((module==PageModule.fabricPurchase || module==PageModule.accessoryPurchase) && PURCHASE_ACTIONS.containsKey(action)) return action;
+        if ((module==PageModule.fabricRequisition || module==PageModule.accessoryRequisition)
+                && Set.of("submit","withdraw","finance","unfinance").contains(action)) return action;
         return DOCUMENT_ACTIONS.getOrDefault(module,Map.of()).containsKey(action) ? action : null;
     }
 
@@ -73,7 +113,7 @@ public class BusinessWebhookAdvice {
         var result=new HashMap<String,PageModule>();
         for(var module:PageModule.values()) {
             // 多种单据共享同一控制器，必须依据请求已绑定的枚举确定实际业务。
-            if(module.original() || module.projection() || module.supply()!=null || module.cooperation()!=null
+            if(module.original() || module.projection() || module.extensionOnly() || module.supply()!=null || module.cooperation()!=null
                     || module.stock()!=null || module.finance()!=null || module.notice()!=null) continue;
             String name=switch(module) {
                 case salesOrder -> "Sales";
@@ -106,7 +146,9 @@ public class BusinessWebhookAdvice {
         }
         boolean warning=method.equals("createFromWarning")
                 && (controller.equals("FabricPurchaseController") || controller.equals("AccessoryPurchaseController"));
-        if (document==null && !schedule && !method.startsWith("update") && !method.startsWith("create") && !method.startsWith("batch")
+        // 检验、抵扣的批量操作只匹配供应业务入口。
+        boolean supplyBatch=controller.equals("SupplyController") && (method.equals("updateInspectionApproval") || method.equals("executeReservationTransition"));
+        if (document==null && !schedule && !supplyBatch && !method.startsWith("update") && !method.startsWith("create") && !method.startsWith("batch")
                 && !method.equals("executeTransition")) return;
         try {
             var args=point.getArgs();
@@ -140,11 +182,16 @@ public class BusinessWebhookAdvice {
                     : schedule ? SCHEDULE_METHODS.get(method) : action(method,command,args);
             if(action==null)return;
             List<Long> ids;
-            if (action.equals("inspectionBatch") || action.equals("deliveryBatch") || action.equals("split")) {
-                // 仅从拆分排期、批量检验或送货成功响应取真实主键，禁止使用请求中的来源键。
+            if (supplyBatch || action.equals("inspectionBatch") || action.equals("deliveryBatch") || action.equals("split")
+                    || action.equals("allocationBatch") || action.equals("copyBatch")
+                    || RESERVATION_BATCH.containsKey(action)
+                    || module==PageModule.orderTask && document!=null && (method.startsWith("batch") || action.equals("warehouse"))) {
+                // 排期、检验、送货及任务批办只认成功响应中的真实主键，禁止使用请求中的来源键。
                 if (!(result.getData() instanceof List<?> saved)) return;
                 ids=saved.stream().map(BusinessWebhookAdvice::id).toList();
-            } else if (document!=null && module.cooperation()!=null) {
+            } else if (document!=null && (module.cooperation()!=null || module==PageModule.fabricPurchase || module==PageModule.accessoryPurchase
+                    || module==PageModule.fabricRequisition || module==PageModule.accessoryRequisition)) {
+                // 采购审后调价携带行键，通知仍按采购单头读取。
                 ids=List.of(id(get(command,"id")));
             } else if (warning || document!=null && module!=PageModule.materialPricing
                     || DOCUMENT_ACTIONS.containsKey(module) && method.equals("update")
@@ -170,7 +217,22 @@ public class BusinessWebhookAdvice {
         return switch(method) {
             case "create","createRecord" -> "create";
             case "createDeliveries" -> args.length == 2 && args[0] instanceof SupplyKind kind && kind.delivery() ? "deliveryBatch" : null;
-            case "createBatch" -> args.length == 2 && args[0] instanceof SupplyKind kind && kind.inspection() ? "inspectionBatch" : null;
+            case "createAllocations" -> args.length == 2 && args[0]==CooperationKind.process ? "allocationBatch" : null;
+            case "createBatch" -> {
+                if (args.length!=2 || !(args[0] instanceof SupplyKind kind)) yield null;
+                if (kind.inspection()) yield "inspectionBatch";
+                yield kind==SupplyKind.Hold || kind==SupplyKind.Transit ? "reservationBatch" : null;
+            }
+            case "executeReservationTransition" -> {
+                if (args.length!=3 || args[0]!=SupplyKind.Hold && args[0]!=SupplyKind.Transit || !(args[1] instanceof String transition)) yield null;
+                yield switch (transition) {
+                    case "approve" -> "reservationApprove";
+                    case "void" -> "reservationVoid";
+                    case "reverse" -> "reservationReverse";
+                    default -> null;
+                };
+            }
+            case "updateInspectionApproval" -> args.length == 2 && args[0] instanceof SupplyKind kind && kind.inspection() ? "inspectionApprovalBatch" : null;
             case "update","updateValues","updateRecord","batchSave" -> "update";
             case "batchEnable","updateEnable" -> "enable";
             case "batchDisable","updateDisable" -> "disable";
@@ -190,8 +252,12 @@ public class BusinessWebhookAdvice {
                 if (args[0] instanceof NoticeKind kind) yield !"delete".equals(transition) && kind.transitions().contains(transition) ? transition : null;
                 // 财务过账、反审核和冲销只能在原操作成功后通知。
                 if (args[0] instanceof FinanceKind kind) yield kind.transitions().contains(transition) ? transition : null;
+                if (args[0] instanceof SampleKind kind) yield kind.transitions().contains(transition) ? transition : null;
                 // 这些单据可由已审核直接冲销，不经过库存过账步骤。
-                if (args[0] instanceof SupplyKind kind && (kind.inspection() || kind.delivery() || kind==SupplyKind.Schedule))
+                if (args[0] instanceof SupplyKind kind && kind.inspection() && Set.of("submit","unsubmit").contains(transition))
+                    yield transition;
+                if (args[0] instanceof SupplyKind kind && (kind.inspection() || kind.delivery() || kind==SupplyKind.Schedule
+                        || kind==SupplyKind.Hold || kind==SupplyKind.Transit))
                     yield Set.of("approve","void","reverse").contains(transition) ? transition : null;
                 yield Set.of("enable","disable","approve","void","return").contains(transition) ? transition : null;
             }

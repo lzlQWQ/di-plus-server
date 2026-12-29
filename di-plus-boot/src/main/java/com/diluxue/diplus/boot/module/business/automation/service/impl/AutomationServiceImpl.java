@@ -66,9 +66,8 @@ public class AutomationServiceImpl implements AutomationService {
     public AutomationVO update(AutomationUpdateDTO input) {
         requireQuery();
         // 档案变更也先锁仓库根，再检查公司引用。仅在本次可能核验引用时参与该锁序。
-        if (input.changes().stream().map(change -> registry.entries().get(change.code())).anyMatch(key ->
-                key != null && (key.type() == Type.REFERENCE
-                        || key.dependencies().stream().anyMatch(dependency -> dependency.type() == Type.REFERENCE)))) {
+        if (input.changes().stream().map(change -> registry.entries().get(change.code()))
+                .anyMatch(key -> key != null && !registry.referencesOf(key).isEmpty())) {
             references.lockRoot();
         }
         var state = store.read(true);
@@ -81,13 +80,12 @@ public class AutomationServiceImpl implements AutomationService {
         boolean changed = false;
         for (var item : input.changes()) {
             var key = registry.entries().get(item.code());
-            if (key == null || !visible.contains(key) || !editable(key)) throw denied();
+            if (key == null || !visible.contains(key) || !editable(key, state, visible)) throw denied();
             if (!touched.add(key)) throw AutomationStore.invalid("同一自动化参数不能重复提交");
-            changed |= !state.value(key).equals(item.value());
-            state.values().put(key.code(), item.value());
+            changed |= state.assign(key, item.value());
         }
         if (!changed) throw AutomationStore.invalid("未修改自动化参数");
-        validate(state, choices, touched);
+        validate(state, choices, visible, touched);
         registry.validate(touched, state);
         RequestUtil.verifyCurrentSession();
         var saved = store.save(state);
@@ -96,19 +94,21 @@ public class AutomationServiceImpl implements AutomationService {
     }
 
     /** 合并后统一判断，避免字段顺序改变结果。隐藏项也不能因其父项被修改而失效。 */
-    private void validate(State state, Choices choices, Set<Key<?>> touched) {
+    private void validate(State state, Choices choices, Set<Key<?>> visible, Set<Key<?>> touched) {
+        var required = new LinkedHashSet<Key<?>>();
         for (var key : registry.entries().values()) {
             var value = store.parse(state, key);
             if (key.type() == Type.REFERENCE && (touched.contains(key)
                     || key.parent() != null && touched.contains(key.parent()))) {
-                references.validate(key, state, choices);
+                required.add(key);
             }
             if (Boolean.TRUE.equals(value) && touched.contains(key)) {
-                for (var dependency : key.dependencies()) {
-                    if (dependency.type() == Type.REFERENCE) references.validate(dependency, state, choices);
-                }
+                var dependencies = registry.referencesOf(key);
+                if (!visible.containsAll(dependencies)) throw denied();
+                required.addAll(dependencies);
             }
         }
+        required.forEach(key -> references.validate(key, state, choices));
     }
 
     /** 业务账号可按授权执行原操作，不能通过开放平台操作配置。 */
@@ -124,8 +124,10 @@ public class AutomationServiceImpl implements AutomationService {
     }
 
     /** 纯开关要求启停，普通参数要求修改，兼作启停的参数同时要求两项操作权。 */
-    private boolean editable(Key<?> key) {
+    private boolean editable(Key<?> key, State state, Set<Key<?>> visible) {
+        // 失去仓库范围后仍允许停用已有开关，不允许重新启用。
         return fields.canEdit(RESOURCE, key.field())
+                && ("true".equals(state.value(key)) || visible.containsAll(registry.referencesOf(key)))
                 && (!key.toggleParameter() || StpAdminUtil.hasPermission("automation:toggle"))
                 && StpAdminUtil.hasPermission(key.type() == Type.BOOLEAN ? "automation:toggle" : "automation:update");
     }
@@ -162,7 +164,7 @@ public class AutomationServiceImpl implements AutomationService {
             var options = key.type() == Type.REFERENCE ? choices.options(key) : key.options();
             var dependencies = key.dependencies().stream().filter(visible::contains).map(Key::code).toList();
             items.add(new AutomationVO.Item(key.code(), key.group(), key.title(), key.description(), key.type(),
-                    state.value(key), key.defaultValue(), options, dependencies, editable(key), key.min(), key.max(),
+                    state.value(key), key.defaultValue(), options, dependencies, editable(key, state, visible), key.min(), key.max(),
                     key.scale(), key.parent() == null ? null : key.parent().code()));
         }
         RequestUtil.verifyCurrentSession();

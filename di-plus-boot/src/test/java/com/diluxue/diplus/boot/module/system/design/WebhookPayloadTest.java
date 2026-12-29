@@ -226,6 +226,13 @@ class WebhookPayloadTest {
             var payload=new WebhookPayload(json,access,null,null,provider,outsourcing,inventory,accounts,orders,production,picking,inspections);
             var inspected=payload.catalog("finishedInspection",schema);
             assertFalse(inspected.containsKey("defectImages"));
+            assertTrue(Collections.disjoint(inspected.keySet(),List.of("prenatalImages","lines.craftImages","lines.resultImages","lines.criterionId")));
+            for (var delivery:List.of("supplyFabricDelivery","supplyAccessoryDelivery")) {
+                assertFalse(payload.catalog(delivery,schema).containsKey("deliveryImages"));
+            }
+            when(access.canView("basicWarehouse","name")).thenReturn(false);
+            assertTrue(Collections.disjoint(payload.catalog("orderTask",schema).keySet(),List.of("warehouseId","warehouseName")));
+            when(access.canView("basicWarehouse","name")).thenReturn(true);
             assertFalse(inspected.containsKey("availableQty"));
             assertTrue(inspected.containsKey("batchQty"));
             assertTrue(Collections.disjoint(payload.catalog("materialPricing",schema).keySet(),List.of("orderNo","orderDate","quantity")));
@@ -244,16 +251,38 @@ class WebhookPayloadTest {
             assertFalse(payload.catalog("supplyFabricQuality",schema).containsKey("tests.testName"));
             when(access.canView("supplyFabricQuality","testValue")).thenReturn(true);
             when(access.canView("supplyFabricQuality","tests")).thenReturn(true);
+            // 等级和卷匹字段只进入对应数组，撤回等级值后不再外发计算结果。
+            assertTrue(fabricInspection.containsKey("rolls.supplierMeasured"));
+            assertTrue(fabricInspection.containsKey("tests.levelActual"));
+            assertFalse(fabricInspection.containsKey("supplierMeasured"));
+            when(access.canView("supplyFabricQuality","levelActual")).thenReturn(false);
+            assertFalse(payload.catalog("supplyFabricQuality",schema).containsKey("tests.testResult"));
+            when(access.canView("supplyFabricQuality","levelActual")).thenReturn(true);
             assertTrue(fabricInspection.containsKey("qualityPlanName"));
             when(access.canView("qualityPlan","name")).thenReturn(false);
             assertFalse(payload.catalog("supplyFabricQuality",schema).containsKey("qualityPlanName"));
             when(access.canView("qualityPlan","name")).thenReturn(true);
             assertFalse(inspected.containsKey("lines.actual"));
             assertTrue(inspected.containsKey("lines.qualified"));
+            assertTrue(inspected.containsKey("lines.washActual"));
+            assertTrue(inspected.containsKey("lines.minorDefects"));
+            assertFalse(inspected.containsKey("minorDefects"));
             assertFalse(inspected.containsKey("qualified"));
             assertTrue(payload.catalog("orderTask",schema).containsKey("title"));
             assertTrue(payload.catalog("materialPricing",schema).containsKey("price"));
             assertTrue(payload.catalog("qualityPlan",schema).containsKey("effectiveDate"));
+            // 档案名称的查看权同步限制引用主键，不能只删掉显示名称。
+            assertTrue(payload.catalog("qualityPlan",schema).containsKey("brandId"));
+            assertTrue(payload.catalog("materialPricing",schema).containsKey("categoryName"));
+            when(access.canView("productBrand","name")).thenReturn(false);
+            when(access.canView("productCategory","name")).thenReturn(false);
+            when(access.canView("materialCategory","parentId")).thenReturn(false);
+            assertTrue(Collections.disjoint(payload.catalog("qualityPlan",schema).keySet(),
+                    List.of("brandId","brandName","categoryId","categoryName")));
+            assertTrue(Collections.disjoint(payload.catalog("materialPricing",schema).keySet(),List.of("categoryId","categoryName")));
+            when(access.canView("productBrand","name")).thenReturn(true);
+            when(access.canView("productCategory","name")).thenReturn(true);
+            when(access.canView("materialCategory","parentId")).thenReturn(true);
             // 明细按原分组映射，不允许跨组发送被隐藏的价格和实时余额。
             var work=payload.catalog("mpsOrder",schema);
             // 已授权排产单公开制单行和锁排状态，产能维护的实时统计不在单据中。
@@ -282,6 +311,10 @@ class WebhookPayloadTest {
             when(notices.authorized(NoticeKind.accessory,"lines")).thenReturn(true);
             var salesFields=payload.catalog("salesOrder",schema);
             assertTrue(salesFields.containsKey("lines.skuLabel"));
+            assertTrue(salesFields.containsKey("financeApproved"));
+            assertTrue(salesFields.containsKey("lines.styleApproved"));
+            assertTrue(salesFields.containsKey("lines.lineClosed"));
+            assertFalse(salesFields.containsKey("lineClosed"));
             assertFalse(salesFields.containsKey("lines.price"));
             when(sales.authorized("lines")).thenReturn(false);
             assertFalse(payload.catalog("salesOrder",schema).containsKey("lines.skuId"));
@@ -334,12 +367,18 @@ class WebhookPayloadTest {
             assertFalse(process.containsKey("factoryId") || process.containsKey("factoryName"));
             assertTrue(process.containsKey("lines.materialName") && process.containsKey("employeeName"));
             assertFalse(payload.catalog("sampleWage",schema).containsKey("lines.price"));
+            assertTrue(payload.catalog("sampleReview",schema).keySet().stream()
+                    .noneMatch(key -> key.contains("reviewImage")));
             assertFalse(payload.catalog("sampleWage",schema).containsKey("lines.lineAmount"));
             assertTrue(payload.catalog("sampleQuote",schema).containsKey("lines.price"));
             assertTrue(payload.catalog("sampleQuote",schema).containsKey("lines.materialName"));
             for (PageModule module:PageModule.values()) {
                 if (module.projection()) continue;
                 var catalog=payload.catalog(module.name(),schema);
+                if (module.extensionOnly()) {
+                    assertTrue(catalog.isEmpty(),module.name());
+                    continue;
+                }
                 assertTrue(catalog.size()>2,module.name());
                 assertFalse(catalog.containsKey("createBy"),module.name());
                 assertFalse(catalog.containsKey("fileKey"),module.name());
@@ -445,7 +484,8 @@ class WebhookPayloadTest {
                         method,org.springframework.web.bind.annotation.RequestMapping.class);
                 if (mapping==null) continue;
                 boolean scoped=java.util.Arrays.stream(mapping.path()).anyMatch(path ->
-                        path.contains("/webhook-") || path.equals("/values") || path.equals("/{id}/history"));
+                        path.contains("/webhook-") || path.equals("/values") || path.equals("/{id}/history")
+                                || path.equals("/print-preview"));
                 request.setAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE,new HandlerMethod(controller,method));
                 for (var kind:OrderKind.values()) {
                     request.setAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE,Map.of("kind",kind.resource));

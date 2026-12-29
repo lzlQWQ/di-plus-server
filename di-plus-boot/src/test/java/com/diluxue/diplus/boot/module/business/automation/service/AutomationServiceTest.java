@@ -17,6 +17,7 @@ import com.diluxue.diplus.boot.module.business.basic.location.dao.BasicLocationD
 import com.diluxue.diplus.boot.module.business.basic.location.domain.entity.BasicLocationEntity;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.lang.reflect.Modifier;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,7 +28,10 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
+import org.springframework.context.annotation.Lazy;
+import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.core.type.filter.AssignableTypeFilter;
+import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -117,15 +121,95 @@ class AutomationServiceTest {
         var policies = new ArrayList<AutomationService.Policies>();
         for (var bean : scanner.findCandidateComponents("com.diluxue.diplus.boot.module.business")) {
             var type = Class.forName(bean.getBeanClassName()).asSubclass(AutomationService.Policies.class);
-            policies.add(type.getDeclaredConstructor().newInstance());
+            assertTrue(AnnotatedElementUtils.hasAnnotation(type, Component.class), type.getName());
+            policies.add(instantiatePolicy(type));
         }
         var all = new AutomationRegistry(policies);
         assertFalse(all.entries().isEmpty());
         assertEquals(all.entries().size(), all.definitions().size());
+        for (var policy : policies) {
+            var type = policy.getClass();
+            verifyConstants(all, type);
+            if (type.isMemberClass()) verifyConstants(all, type.getEnclosingClass());
+        }
+        fields.setExtensionDefinitions(all::definitions);
         for (var key : all.entries().values()) {
             if (key.type() == AutomationService.Type.BOOLEAN) assertEquals("false", key.defaultValue());
             assertTrue(key.field().length() <= 64);
+            var field = fields.definition(AutomationRegistry.RESOURCE, key.field());
+            assertNotNull(field, key.code());
+            assertTrue(field.editable(), key.code());
+            assertEquals(key.group() + " · " + key.title(), field.fieldName());
+            assertFalse(fields.canView(AutomationRegistry.RESOURCE, key.field()), key.code());
+            for (var parent : key.dependencies()) {
+                assertTrue(all.referencesOf(key).containsAll(all.referencesOf(parent)), key.code());
+                Object initial = parent.parse(parent.defaultValue());
+                if (initial == null || Boolean.FALSE.equals(initial) || "".equals(initial)) {
+                    var incomplete = new AutomationStore.State(1, Map.of(key.code(), "true"));
+                    assertThrows(BusinessException.class, () -> store.parse(incomplete, key), key.code());
+                }
+            }
         }
+    }
+
+    /** 允许保存时延迟复核业务资料。注册阶段不得构造或调用依赖配置目录的业务服务。 */
+    private AutomationService.Policies instantiatePolicy(Class<? extends AutomationService.Policies> type)
+            throws ReflectiveOperationException {
+        var constructors = type.getConstructors();
+        assertEquals(1, constructors.length, type.getName());
+        var constructor = constructors[0];
+        var parameters = constructor.getParameters();
+        var args = new Object[parameters.length];
+        for (int i = 0; i < parameters.length; i++) {
+            assertTrue(parameters[i].isAnnotationPresent(Lazy.class), type.getName());
+            args[i] = mock(parameters[i].getType());
+        }
+        var policy = type.cast(constructor.newInstance(args));
+        policy.keys();
+        if (args.length > 0) verifyNoInteractions(args);
+        return policy;
+    }
+
+    /** 业务新增常量却漏写 keys() 时也必须失败，覆盖分期比例、款名段等成组键。 */
+    private void verifyConstants(AutomationRegistry all, Class<?> type) throws IllegalAccessException {
+        for (var field : type.getDeclaredFields()) {
+            if (!Modifier.isStatic(field.getModifiers())) continue;
+            if (field.getType() != Key.class && !List.class.isAssignableFrom(field.getType())) continue;
+            assertTrue(field.trySetAccessible(), field::getName);
+            Object value = field.get(null);
+            if (value instanceof Key<?> key) all.requireRegistered(key);
+            if (value instanceof List<?> list) {
+                for (Object item : list) {
+                    if (item instanceof Key<?> key) all.requireRegistered(key);
+                }
+            }
+        }
+    }
+
+    @Test
+    void crossGroupSwitchRequiresItsWholeChainAndProtectsHiddenChildren() {
+        var automatic = Key.flag("confirmOnCreate", "用料", "自动确认", "仅新增").requires(APPROVE);
+        var catalog = new AutomationRegistry(List.of(() -> List.of(CREATE, APPROVE), () -> List.of(automatic)));
+        fields.setExtensionDefinitions(catalog::definitions);
+        var api = new AutomationServiceImpl(catalog, new AutomationStore(dao, catalog, json),
+                mock(AutomationReferences.class), fields);
+        grant(true, automatic, APPROVE, CREATE);
+        var top = new Change(automatic.code(), "true");
+        var middle = new Change(APPROVE.code(), "true");
+        assertThrows(BusinessException.class, () -> api.update(input(top, middle)));
+        var enabled = api.update(input(top, middle, new Change(CREATE.code(), "true")));
+        assertEquals(2, enabled.version());
+        var captured = ArgumentCaptor.forClass(AutomationEntity.class);
+        verify(dao).save(captured.capture());
+        row.setSettings(captured.getValue().getSettings());
+        grant(true, APPROVE, CREATE);
+        assertEquals(2, api.queryDetail().items().size());
+        assertThrows(BusinessException.class, () -> api.update(input(new Change(APPROVE.code(), "false"))));
+        verify(dao).save(any());
+        grant(true, automatic, APPROVE, CREATE);
+        var disabled = api.update(input(new Change(CREATE.code(), "false"), new Change(APPROVE.code(), "false"),
+                new Change(automatic.code(), "false")));
+        assertTrue(disabled.items().stream().allMatch(item -> "false".equals(item.value())));
     }
 
     @Test
@@ -179,6 +263,52 @@ class AutomationServiceTest {
         assertEquals(23L, captured.getValue().getUpdateBy());
         assertEquals("5", store.snapshot(1L).get("ext_chooseMode"));
         assertFalse(store.snapshot(1L).containsKey("futureKey"));
+    }
+
+    @Test
+    void downstreamEnableRechecksWarehouseAndDisablingRemainsPossibleAfterScopeLoss() {
+        var warehouse = Key.reference("receiveWarehouseId", "收货", "收货仓库", "选仓");
+        var receipt = Key.flag("receipt", "收货", "生成", "生成收货").requiredValue(warehouse);
+        var approve = Key.flag("checkReceipt", "收货", "审核", "审核收货").requires(receipt);
+        var post = Key.flag("postReceipt", "收货", "过账", "收货过账").requires(approve);
+        var catalog = new AutomationRegistry(List.of(() -> List.of(warehouse, receipt, approve, post)));
+        var reference = mock(AutomationReferences.class);
+        var choices = new AutomationReferences.Choices(List.of(new Option("1", "甲仓")), List.of());
+        when(reference.choices(false)).thenReturn(choices);
+        fields.setExtensionDefinitions(catalog::definitions);
+        var api = new AutomationServiceImpl(catalog, new AutomationStore(dao, catalog, json), reference, fields);
+        row.setSettings("{\"receiveWarehouseId\":\"1\",\"receipt\":\"true\",\"checkReceipt\":\"true\"}");
+        var enable = input(new Change("postReceipt", "true"));
+        grant(true, post);
+        assertFalse(api.queryDetail().items().getFirst().editable());
+        assertThrows(BusinessException.class, () -> api.update(enable));
+        verify(dao, never()).save(any());
+        verify(reference).lockRoot();
+
+        grant(true, warehouse, post);
+        assertEquals(2, api.update(enable).version());
+        verify(reference).validate(eq(warehouse), any(), eq(choices));
+        when(reference.choices(false)).thenReturn(new AutomationReferences.Choices(List.of(), List.of()));
+        assertThrows(BusinessException.class, () -> api.update(enable));
+        row.setSettings("{\"receiveWarehouseId\":\"1\",\"receipt\":\"true\",\"checkReceipt\":\"true\",\"postReceipt\":\"true\"}");
+        assertTrue(api.queryDetail().items().getFirst().editable());
+        var disabled = api.update(input(new Change("postReceipt", "false")));
+        assertFalse(disabled.items().getFirst().editable());
+        verify(dao, times(2)).save(any());
+    }
+
+    @Test
+    void decimalFormattingDoesNotCreateFalseChangesOrBypassScale() throws Exception {
+        grant(true, PRICE, CREATE);
+        actions.when(() -> StpAdminUtil.hasPermission("automation:update")).thenReturn(true);
+        var equivalent = new Change("maxRate", "0.00");
+        assertThrows(BusinessException.class, () -> service.update(input(equivalent)));
+        assertThrows(BusinessException.class, () -> service.update(input(new Change("maxRate", "0.000"))));
+        verify(dao, never()).save(any());
+        service.update(input(equivalent, new Change("generateDoc", "true")));
+        var captured = ArgumentCaptor.forClass(AutomationEntity.class);
+        verify(dao).save(captured.capture());
+        assertFalse(json.readTree(captured.getValue().getSettings()).has("maxRate"));
     }
 
     @Test
