@@ -343,13 +343,13 @@
                         AND a.bank_name_1 LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
                     </when>
                     <when test="filter.field == 'bankAccount1'">
-                        AND a.bank_account_1 LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                        AND IF(CHAR_LENGTH(a.bank_account_1) > 4, CONCAT('****', RIGHT(a.bank_account_1, 4)), '****') LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
                     </when>
                     <when test="filter.field == 'bankName2'">
                         AND f.bank_name_2 LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
                     </when>
                     <when test="filter.field == 'bankAccount2'">
-                        AND a.bank_account_2 LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
+                        AND IF(CHAR_LENGTH(a.bank_account_2) > 4, CONCAT('****', RIGHT(a.bank_account_2, 4)), '****') LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'
                     </when>
                     <when test="filter.field == 'taxNumber'">
                         AND f.tax_number LIKE CONCAT('%', #{filter.value}, '%') ESCAPE '\\'

@@ -215,13 +215,16 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
             throw businessError(UserErrorCode.PARAM_ERROR, "当前企业未启用多语言，禁止维护分类译名", "create", type.name());
         }
 
-        // 指定上级时锁定上级节点并核对同身份有效，与并发删除上级串行化
+        // 指定上级时锁定整条同身份路径，防止将新分类挂到历史断链或循环节点下。
         Long parentId = input.getParentId();
         if (parentId != null) {
-            List<PartnerCategoryEntity> lockedParents = super.baseMapper.lockNodes(type.getValue(), List.of(parentId));
+            // 直接上级与后续祖先使用同一份锁定索引。
+            var lockedParents = lockNodesAsMap(type, List.of(parentId));
             if (lockedParents.isEmpty()) {
                 throw businessError(UserErrorCode.DATA_NOT_EXIST, "上级分类不存在或不属于当前分类树", "create", String.valueOf(parentId));
             }
+            // 新建无待移动主键，仅检查已有祖先间的重复引用。
+            verifyAndLockAncestorChain(type, null, lockedParents.get(parentId), lockedParents);
         }
 
         // 校验同一分类身份整树有效编码唯一性（已逻辑删除节点的编码可重用）
@@ -910,7 +913,7 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
      * 步骤二 -> 顺着 parentId 向上逐级锁定未锁祖先节点，命中自身或重复节点报环错，缺失报上级不存在。</p>
      *
      * @param type          可信分类身份
-     * @param movingId      待移动分类主键
+     * @param movingId      待移动分类主键，新建时为空
      * @param targetParent  已锁定的目标上级节点
      * @param lockedMap     当前事务内已锁定的节点映射
      */
@@ -920,21 +923,25 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
                                             Map<Long, PartnerCategoryEntity> lockedMap) {
         // 访问集合预先纳入待移动节点自身与目标上级，统一拦截任意深度环路
         Set<Long> visited = new HashSet<>();
-        visited.add(movingId);
+        if (movingId != null) visited.add(movingId);
         visited.add(targetParent.getId());
 
+        // 区分新增与移动，定位异常时不泄露上级分类名称。
+        String action = movingId == null ? "create" : "move";
+        // 已经锁定目标上级，从其上一级继续检查。
         Long cursor = targetParent.getParentId();
         while (cursor != null) {
+            // 已访问的祖先意味着回到了本分类或已有路径中的其他节点。
             if (!visited.add(cursor)) {
-                throw businessError(UserErrorCode.PARAM_ERROR, "不能将分类移动到自身或其下级分类",
-                        "move", String.valueOf(movingId));
+                throw businessError(UserErrorCode.PARAM_ERROR, movingId == null ? "上级分类路径存在循环" : "不能将分类移动到自身或其下级分类",
+                        action, String.valueOf(cursor));
             }
             PartnerCategoryEntity ancestor = lockedMap.get(cursor);
             if (ancestor == null) {
                 List<PartnerCategoryEntity> newlyLocked = super.baseMapper.lockNodes(type.getValue(), List.of(cursor));
                 if (newlyLocked.isEmpty()) {
                     throw businessError(UserErrorCode.DATA_NOT_EXIST, "目标上级分类路径已失效，请刷新后重试",
-                            "move", String.valueOf(cursor));
+                            action, String.valueOf(cursor));
                 }
                 ancestor = newlyLocked.get(0);
                 lockedMap.put(ancestor.getId(), ancestor);

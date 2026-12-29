@@ -1,5 +1,9 @@
 package com.diluxue.diplus.boot.module.business.partner.archive.service.impl;
 
+import com.diluxue.diplus.boot.module.business.srm.profile.service.ProfileService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import com.diluxue.diplus.boot.module.business.partner.accountchange.service.PartnerAccountChangeService;
 import cn.hutool.core.util.StrUtil;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
@@ -163,6 +167,11 @@ public class PartnerArchiveServiceImpl extends ServiceImpl<PartnerArchiveDao, Pa
     private final FileDao fileDao;
     private final FieldAccess fieldAccess;
     private final AuditEventPublisher auditEventPublisher;
+    @Autowired
+    private ObjectProvider<PartnerAccountChangeService> accountReviews;
+
+    @Autowired
+    private ObjectProvider<ProfileService> profiles;
 
     @Override
     public boolean canReference(PartnerArchiveEnum type) {
@@ -398,6 +407,8 @@ public class PartnerArchiveServiceImpl extends ServiceImpl<PartnerArchiveDao, Pa
         delta.setArchiveType(before.getArchiveType());
         // 规范化目标字段并执行合并后的跨字段联动校验
         normalizeAndValidateArchive(delta);
+        // 已准入档案使用稳定编码，保留旧长码但禁止重新编码。
+        if (!Objects.equals(before.getCode(), delta.getCode())) requireUnmanaged(before.getId());
 
         // 对比主表变更，分别收集非空改动字段与需显式置 NULL 的可空字段
         PartnerArchiveEntity updateEntity = new PartnerArchiveEntity();
@@ -1077,6 +1088,10 @@ public class PartnerArchiveServiceImpl extends ServiceImpl<PartnerArchiveDao, Pa
             throw businessError(UserErrorCode.NO_PERMISSION, "无权访问该档案文件", "checkFileAccess", normalizedKey);
         }
         Long fileId = fileVO.getId();
+        // 变更单影像属于独立单据，不能凭档案查看权或原上传人身份读取。
+        if (accountReviews.getObject().checkEvidence(fileId)) return;
+        // 已绑定的准入证照依申请或当前档案授权，不再视为上传人临时文件。
+        if (profiles.getObject().checkFile(fileId)) return;
         // 按真实数据库关联反查有效档案归属，不信任 file.business_id
         List<PartnerArchiveEntity> owners = super.baseMapper.findFileOwners(fileId);
         if (owners == null || owners.isEmpty()) {
@@ -1667,5 +1682,13 @@ public class PartnerArchiveServiceImpl extends ServiceImpl<PartnerArchiveDao, Pa
         BusinessException exception = new BusinessException(code, message);
         log.error("往来单位档案 - {}, target: {}", action, targetKey, exception);
         return exception;
+    }
+    /** 先获得主档行锁 -> 以当前读确认尚未准入 -> 保护旧入口。 */
+    @Override
+    public void requireUnmanaged(Long archiveId) {
+        if (super.baseMapper.admitted(archiveId) != null) {
+            throw businessError(UserErrorCode.PARAM_ERROR, "已准入档案禁止改码或改变供货类型，启停请走供方准入与变更",
+                    "requireUnmanaged", String.valueOf(archiveId));
+        }
     }
 }

@@ -1,5 +1,8 @@
 package com.diluxue.diplus.boot.module.business.partner.archive;
 
+import org.springframework.beans.factory.ObjectProvider;
+import com.diluxue.diplus.boot.module.business.partner.accountchange.service.PartnerAccountChangeService;
+import com.diluxue.diplus.boot.module.business.srm.profile.service.ProfileService;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
@@ -188,6 +191,17 @@ class PartnerArchiveTest {
                 fieldAccess,
                 auditEventPublisher
         );
+        // 文件访问按业务归属分流，本组档案样本均未绑定变更凭据或准入证明。
+        @SuppressWarnings("unchecked")
+        ObjectProvider<PartnerAccountChangeService> reviews = mock(ObjectProvider.class);
+        var accountService = mock(PartnerAccountChangeService.class);
+        when(reviews.getObject()).thenReturn(accountService);
+        ReflectionTestUtils.setField(service, "accountReviews", reviews);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ProfileService> profiles = mock(ObjectProvider.class);
+        var profileService = mock(ProfileService.class);
+        when(profiles.getObject()).thenReturn(profileService);
+        ReflectionTestUtils.setField(service, "profiles", profiles);
         ReflectionTestUtils.setField(service, "baseMapper", partnerArchiveDao);
         ReflectionTestUtils.setField(service, "entityClass", PartnerArchiveEntity.class);
         ReflectionTestUtils.setField(service, "mapperClass", PartnerArchiveDao.class);

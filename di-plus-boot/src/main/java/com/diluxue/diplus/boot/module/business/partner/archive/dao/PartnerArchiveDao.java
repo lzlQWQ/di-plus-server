@@ -136,4 +136,6 @@ public interface PartnerArchiveDao extends BaseMapper<PartnerArchiveEntity> {
      * @return 存在任意绑定记录返回 {@code true}
      */
     boolean hasAnyFileBinding(@Param("fileId") Long fileId);
+    /** 主档加锁后判断 SRM 准入状态，禁止绕过整档审批或改码。 */
+    Long admitted(@Param("archiveId") Long archiveId);
 }

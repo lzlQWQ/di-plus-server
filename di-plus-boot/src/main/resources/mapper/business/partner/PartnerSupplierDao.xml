@@ -188,7 +188,7 @@
                         AND a.bank_name_1 LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
                     </when>
                     <when test="hf.field == 'bankAccount1'">
-                        AND a.bank_account_1 LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
+                        AND IF(CHAR_LENGTH(a.bank_account_1) > 4, CONCAT('****', RIGHT(a.bank_account_1, 4)), '****') LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
                     </when>
                     <when test="hf.field == 'enterpriseTaxNumber'">
                         AND s.enterprise_tax_number LIKE CONCAT('%', #{hf.term}, '%') ESCAPE '\\'
@@ -298,7 +298,7 @@
                 <when test="query.headerSort.field == 'address'">a.address</when>
                 <when test="query.headerSort.field == 'payee'">a.payee</when>
                 <when test="query.headerSort.field == 'bankName1'">a.bank_name_1</when>
-                <when test="query.headerSort.field == 'bankAccount1'">a.bank_account_1</when>
+                <when test="query.headerSort.field == 'bankAccount1'">IF(CHAR_LENGTH(a.bank_account_1) > 4, CONCAT('****', RIGHT(a.bank_account_1, 4)), '****')</when>
                 <when test="query.headerSort.field == 'enterpriseTaxNumber'">s.enterprise_tax_number</when>
                 <when test="query.headerSort.field == 'deliveryType'">s.delivery_type</when>
                 <when test="query.headerSort.field == 'extendStr1'">a.extend_str1</when>

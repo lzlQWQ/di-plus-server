@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.partner.supplier.service.impl;
 
+import com.diluxue.diplus.boot.module.business.partner.account.service.PartnerAccountService;
 import com.diluxue.diplus.boot.module.system.design.PartnerRows;
 
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
@@ -9,6 +10,7 @@ import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerBa
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.diluxue.diplus.boot.module.business.srm.profile.service.impl.ProfileServiceImpl;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -211,6 +213,12 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         if (records != null && !records.isEmpty()) {
             // 批量装配关联展示信息，避免逐行 N+1 查询
             assembleSupplierDetails(records);
+        // 主档旧账号无论页面、关联或导出均只允许尾号。
+        records.forEach(row -> {
+            row.setBankAccount1(PartnerAccountService.masked(row.getBankAccount1()));
+            row.setBankAccount2(PartnerAccountService.masked(row.getBankAccount2()));
+            row.setAlipayAccount(PartnerAccountService.masked(row.getAlipayAccount()));
+        });
         auditUsers.fillAuditNames(records, RESOURCE_SUPPLIER, false);
         records.forEach(row -> row.setCheckBy(null));
         }
@@ -300,6 +308,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                 PartnerArchiveEnum.SUPPLIER, List.of(), input.getOtherContacts(), true);
 
         // 留空编码时走平台统一编号（PS 前缀），手填编码去除首尾空白
+        ProfileServiceImpl.validateCode(input.getCode());
         String effectiveCode = StringUtils.trimToNull(input.getCode());
         if (effectiveCode == null) {
             effectiveCode = partnerArchiveService.generateCode(PartnerArchiveEnum.SUPPLIER);
@@ -484,6 +493,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
             if (hasExternalSource(archive)) {
                 throw businessError(UserErrorCode.PARAM_ERROR, "外企业下发供应商不允许启停", "changeStatus", String.valueOf(archive.getId()));
             }
+            // 已准入记录必须通过整档流程。
+            partnerArchiveService.requireUnmanaged(archive.getId());
             // 禁止重复同态启停，批内混入已处目标态整批拒绝
             if (Objects.equals(archive.getStatus(), targetStatus)) {
                 String msg = Objects.equals(targetStatus, PartnerArchiveEnum.STATUS_ENABLED)
@@ -1538,6 +1549,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                 supply.verify(SupplyKind.Subject, subject);
             }
             if (existingSummary == null) {
+                // 新档校验原始编码，编辑历史长码不截短。
+                ProfileServiceImpl.validateCode(row.getCode());
                 // 锁内重验新建操作权与本行实际触达字段修改权
                 requireOperationPermission(PERM_CREATE, "缺少供应商新建操作权限");
                 requireImportTouchedFields(row, true, hasCategoryPath);
@@ -1928,9 +1941,9 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         vo.setBankName1(archive.getBankName1());
         vo.setBankCode(extension.getBankCode());
         vo.setBankNumber(extension.getBankNumber());
-        vo.setBankAccount1(archive.getBankAccount1());
-        vo.setBankAccount2(archive.getBankAccount2());
-        vo.setAlipayAccount(archive.getAlipayAccount());
+        vo.setBankAccount1(PartnerAccountService.masked(archive.getBankAccount1()));
+        vo.setBankAccount2(PartnerAccountService.masked(archive.getBankAccount2()));
+        vo.setAlipayAccount(PartnerAccountService.masked(archive.getAlipayAccount()));
         vo.setPayUnit(extension.getPayUnit());
         vo.setVoucherSubjectId(extension.getVoucherSubjectId());
         vo.setPayTypeId(archive.getPayTypeId());
@@ -2272,12 +2285,11 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         basicReferences.apply(delta, merged.getCountryId(), merged.getCurrencyId(),
                 merged.getExchangeRate(), merged.getOrderCompanyIds());
         delta.setDiscountRate(merged.getDiscountRate());
+        // 历史账号只读，不能使用主档编辑绕过逐户复核。
+        PartnerAccountService.requireUnchanged(before, merged.getBankAccount1(), merged.getBankAccount2(), merged.getAlipayAccount());
         delta.setBankName1(StringUtils.trimToNull(merged.getBankName1()));
-        delta.setBankAccount1(StringUtils.trimToNull(merged.getBankAccount1()));
-        delta.setBankAccount2(StringUtils.trimToNull(merged.getBankAccount2()));
         delta.setInvoiceTypeId(merged.getInvoiceTypeId());
         delta.setInvoiceTax(merged.getInvoiceTax());
-        delta.setAlipayAccount(StringUtils.trimToNull(merged.getAlipayAccount()));
         delta.setTrade(StringUtils.trimToNull(merged.getTrade()));
         delta.setPayTaxType(StringUtils.trimToNull(merged.getPayTaxType()));
         delta.setVatRegNumber(StringUtils.trimToNull(merged.getVatRegNumber()));
@@ -2364,6 +2376,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         boolean changed = false;
 
         if (!Objects.equals(before.getSupplierType(), delta.getSupplierType())) {
+            // 防止准入后的分类与供货范围不一致。
+            partnerArchiveService.requireUnmanaged(before.getId());
             updateEntity.setSupplierType(delta.getSupplierType());
             changed = true;
         }
@@ -3626,9 +3640,10 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         if (StringUtils.isNotBlank(row.getBankName1())) {
             deltaArchive.setBankName1(row.getBankName1().trim());
         }
-        if (StringUtils.isNotBlank(row.getBankAccount1())) {
-            deltaArchive.setBankAccount1(row.getBankAccount1().trim());
-        }
+        // 旧档覆盖导入不允许重写账号，空列不参与更新。
+        PartnerAccountService.requireUnchanged(deltaArchive,
+                StringUtils.isBlank(row.getBankAccount1()) ? deltaArchive.getBankAccount1() : row.getBankAccount1().trim(),
+                deltaArchive.getBankAccount2(), deltaArchive.getAlipayAccount());
         if (StringUtils.isNotBlank(row.getPayee())) {
             deltaArchive.setPayee(row.getPayee().trim());
         }

@@ -1,0 +1,96 @@
+-- 公司独立库。仅新增空表，原档案不回填，不将旧 is_invoice=0 推断为不可开票。
+-- 执行前核对 .116 与备份。中断后核对建表结果和索引再续跑；回退先关闭入口并保留审批凭据。
+CREATE TABLE partner_srm_profile (
+    id bigint(20) unsigned NOT NULL COMMENT '原档案主键',
+    archive_id bigint(20) unsigned NOT NULL COMMENT '原供应商或加工厂档案',
+    `supply_type` varchar(12) DEFAULT NULL COMMENT '供货类型',
+    `process_type` varchar(120) DEFAULT NULL COMMENT '加工类型',
+    `process_craft` varchar(500) DEFAULT NULL COMMENT '加工工艺',
+    `invoice_ability` varchar(8) NOT NULL DEFAULT 'UNKNOWN' COMMENT '开票能力',
+    `invoice_kind` varchar(12) DEFAULT NULL COMMENT '票种',
+    `invoice_rate` decimal(7,4) unsigned DEFAULT NULL COMMENT '票面税率',
+    `actual_rate` decimal(7,4) unsigned DEFAULT NULL COMMENT '实收税点',
+    `website` varchar(512) DEFAULT NULL COMMENT '联系网址',
+    `license_file_id` bigint(20) unsigned DEFAULT NULL COMMENT '营业执照',
+    `invoice_file_id` bigint(20) unsigned DEFAULT NULL COMMENT '可开票确认截图',
+    `development` varchar(1000) DEFAULT NULL COMMENT '开发说明',
+    `source_process` varchar(120) DEFAULT NULL COMMENT '来源流程',
+    `external_id` varchar(120) DEFAULT NULL COMMENT '外部标识',
+    `enterprise_tax_number` varchar(64) DEFAULT NULL COMMENT '企业税号',
+    `introducer_id` bigint(20) unsigned DEFAULT NULL COMMENT '引入人',
+    `owner_id` bigint(20) unsigned DEFAULT NULL COMMENT '默认维护人',
+    exited tinyint unsigned NOT NULL DEFAULT 0 COMMENT '整档清退',
+    version int unsigned NOT NULL DEFAULT 1 COMMENT '档案版本',
+    create_by bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+    create_time datetime NOT NULL COMMENT '创建时间',
+    update_by bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+    update_time datetime DEFAULT NULL COMMENT '更新时间',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_archive (archive_id),
+    KEY idx_invoice (invoice_ability, archive_id),
+    KEY idx_owner (owner_id),
+    KEY idx_external (external_id),
+    CONSTRAINT chk_srm_profile_archive CHECK (id = archive_id),
+    CONSTRAINT chk_srm_invoice CHECK (invoice_ability IN ('YES','NO','UNKNOWN')),
+    CONSTRAINT chk_srm_rates CHECK ((invoice_rate IS NULL OR invoice_rate BETWEEN 0 AND 100) AND (actual_rate IS NULL OR actual_rate BETWEEN 0 AND 100))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='往来单位 SRM 准入档案扩展';
+-- supply_type FABRIC 面料 TRIM 辅料 BOTH 面辅料 FACTORY 加工厂。invoice_ability YES 可开票 NO 不可开票 UNKNOWN 待确认。
+-- invoice_kind SPECIAL 专票 NORMAL 普票 NONE 无。exited 0 正常 1 已清退。
+
+CREATE TABLE partner_srm_profile_change (
+    id bigint(20) unsigned NOT NULL COMMENT '申请主键',
+    archive_id bigint(20) unsigned DEFAULT NULL COMMENT '新建时审批完成后关联',
+    archive_type tinyint unsigned NOT NULL COMMENT '档案类型',
+    archive_version int unsigned DEFAULT NULL COMMENT '原档版本',
+    extension_version int unsigned DEFAULT NULL COMMENT '身份扩展版本',
+    profile_version int unsigned DEFAULT NULL COMMENT '准入扩展版本，0表示尚未准入',
+    department_id bigint(20) unsigned NOT NULL COMMENT '申请人所在部门',
+    action varchar(16) NOT NULL COMMENT '准入、变更、启停或清退',
+    status varchar(16) NOT NULL COMMENT '审批状态',
+    stage varchar(16) NOT NULL COMMENT '当前节点',
+    reason varchar(1000) NOT NULL COMMENT '发起原因',
+    attachment_id bigint(20) unsigned DEFAULT NULL COMMENT '申请附件',
+    license_file_id bigint(20) unsigned DEFAULT NULL COMMENT '本次绑定营业执照',
+    invoice_file_id bigint(20) unsigned DEFAULT NULL COMMENT '本次绑定开票凭证',
+    opinion varchar(1000) DEFAULT NULL COMMENT '最近审批意见',
+    approver_id bigint(20) unsigned DEFAULT NULL COMMENT '当前审批人',
+    first_director bigint(20) unsigned DEFAULT NULL COMMENT '第一位总监',
+    second_director bigint(20) unsigned DEFAULT NULL COMMENT '第二位总监',
+    finance_id bigint(20) unsigned DEFAULT NULL COMMENT '财务复核人',
+    previous json DEFAULT NULL COMMENT '原资料',
+    proposed json NOT NULL COMMENT '申请资料',
+    profile_extensions json DEFAULT NULL COMMENT '主档动态字段变更',
+    number varchar(18) NOT NULL COMMENT '申请单号',
+    pending_code varchar(60) DEFAULT NULL COMMENT '申请新建时填写的编码',
+    pending_archive bigint(20) unsigned GENERATED ALWAYS AS (IF(status='PENDING',archive_id,NULL)) STORED COMMENT '单档唯一在审',
+    active_code varchar(60) GENERATED ALWAYS AS (IF(status='PENDING',pending_code,NULL)) STORED COMMENT '同身份同编码仅一份在审',
+    version int unsigned NOT NULL DEFAULT 1 COMMENT '审批版本',
+    create_by bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+    create_time datetime NOT NULL COMMENT '创建时间',
+    update_by bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+    update_time datetime DEFAULT NULL COMMENT '更新时间',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_number (number),
+    UNIQUE KEY uk_pending_archive (pending_archive),
+    UNIQUE KEY uk_pending_code (archive_type,active_code),
+    KEY idx_archive (archive_id,create_time),
+    KEY idx_approver (approver_id,status,create_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='往来单位 SRM 档案准入及变更申请';
+-- archive_type 1 供应商 2 加工厂。action ADMIT 准入 CHANGE 资料变更 ENABLE 启用 DISABLE 停用 EXIT 清退。
+-- stage DIRECTOR1 第一总监 DIRECTOR2 第二总监 FINANCE 财务。status PENDING 在审 APPROVED 同意 REJECTED 驳回 RETURNED 退回 WITHDRAWN 撤回。
+
+CREATE TABLE partner_srm_profile_event (
+    id bigint(20) unsigned NOT NULL COMMENT '事件主键',
+    change_id bigint(20) unsigned NOT NULL COMMENT '档案申请',
+    stage varchar(16) NOT NULL COMMENT '本次处理节点',
+    decision varchar(16) NOT NULL COMMENT '处理结果',
+    opinion varchar(1000) DEFAULT NULL COMMENT '审批意见',
+    change_version int unsigned NOT NULL COMMENT '处理后的申请版本',
+    create_by bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '创建人',
+    create_time datetime NOT NULL COMMENT '创建时间',
+    update_by bigint(20) unsigned NOT NULL DEFAULT 0 COMMENT '更新人',
+    update_time datetime DEFAULT NULL COMMENT '更新时间',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_step (change_id,change_version)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_as_cs COMMENT='往来单位 SRM 档案审批历史';
+-- stage 同申请节点，decision 同申请状态。

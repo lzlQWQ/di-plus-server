@@ -242,6 +242,28 @@ class PartnerCategoryTest {
     }
 
     /**
+     * 新建选择有历史环的父级 -> 逐级锁定 -> 拒绝引用，不落库。
+     */
+    @Test
+    void rejectsNewCategoryUnderExistingCycle() {
+        // 两个节点均属当前身份，单独验证任一节点都不能发现问题。
+        var parent = entity(FACTORY_NODE_A, PartnerArchiveEnum.FACTORY, FACTORY_NODE_B, "A", "大类", 0, 1);
+        // 上级反向指回第一个节点。
+        var ancestor = entity(FACTORY_NODE_B, PartnerArchiveEnum.FACTORY, FACTORY_NODE_A, "B", "小类", 0, 1);
+        // 模拟每次沿父链锁到一个节点。
+        when(partnerCategoryDao.lockNodes(PartnerArchiveEnum.FACTORY.getValue(), List.of(FACTORY_NODE_A))).thenReturn(List.of(parent));
+        when(partnerCategoryDao.lockNodes(PartnerArchiveEnum.FACTORY.getValue(), List.of(FACTORY_NODE_B))).thenReturn(List.of(ancestor));
+        // 直接调用后端创建入口，模拟绕过下拉候选。
+        var input = new PartnerFactoryCategoryAddDTO();
+        // 分类编码本身合法，唯一异常为所选父链。
+        input.setParentId(FACTORY_NODE_A);
+        input.setCode("003");
+        input.setName("子分类");
+        // 须在插入前按参数异常拒绝。
+        assertTrue(assertThrows(BusinessException.class, () -> service.create(PartnerArchiveEnum.FACTORY, input)).getMessage().contains("循环"));
+    }
+
+    /**
      * 验证编辑不改上级、显式清空可空字段、无变化零写库、外部来源保护及过期版本冲突。
      *
      * <p>执行流程：步骤一 -> 外部下发分类拒改 ->

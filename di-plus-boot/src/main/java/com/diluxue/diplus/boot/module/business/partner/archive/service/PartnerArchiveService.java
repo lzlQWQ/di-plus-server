@@ -252,4 +252,6 @@ public interface PartnerArchiveService extends IService<PartnerArchiveEntity> {
                                 DataChangeLogActionEnum action,
                                 String operation,
                                 List<AuditFieldChange> fields);
+    /** 主档加锁后判断 SRM 准入状态，禁止绕过整档审批或改码。 */
+    void requireUnmanaged(Long archiveId);
 }

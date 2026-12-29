@@ -228,6 +228,10 @@
     </select>
 
     <!-- 检查文件是否曾被任意档案、供应商或附件记录引用（显式不限 deleted，用于区分未绑定临时文件与历史已删绑定文件） -->
+    <select id="admitted" resultType="long">
+        SELECT id FROM partner_srm_profile WHERE archive_id=#{archiveId} FOR UPDATE
+    </select>
+
     <select id="hasAnyFileBinding" resultType="boolean">
         SELECT CASE
             WHEN EXISTS (
@@ -247,6 +251,19 @@
                 FROM partner_attachment
                 WHERE file_id = #{fileId}
             )
+            <!-- 已撤销或删除的凭据也不能恢复成可任意绑定的临时文件。 -->
+            OR EXISTS (
+                SELECT 1
+                FROM partner_account_change
+                WHERE image_id = #{fileId}
+            )
+            OR EXISTS (
+                SELECT 1 FROM partner_srm_profile_change
+                WHERE license_file_id = #{fileId} OR invoice_file_id = #{fileId} OR attachment_id = #{fileId}
+            )
+              OR EXISTS (
+                  SELECT 1 FROM partner_srm_relation_change WHERE attachment_id = #{fileId}
+              )
             THEN 1
             ELSE 0
         END
