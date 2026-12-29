@@ -32,8 +32,31 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "materialConversion", value = {"id:", "name", "purchaseUnitId", "processUnitId", "byWeight", "purchaseQty", "processQty", "remark", "disabledFlag", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
+@PageParam.Headers(resource = "materialConversion", value = {"id:", "name", "purchaseUnitId", "processUnitId", "byWeight", "purchaseQty", "processQty", "remark", "disabledFlag", "sortOrder", "createByName:createBy", "createTime", "updateByName:updateBy", "updateTime"})
 public class MaterialConversionQueryDTO extends com.diluxue.diplus.boot.module.system.design.ExtensionQuery {
+
+    /** 单位换算表头与 DictLabel、布尔显示一致，固定表达式由服务端生成。 */
+    private static final Map<String, String> DISPLAY_COLUMNS = Map.of(
+            "purchaseUnitId", unitLabel("material_conversion.purchase_unit_id"),
+            "processUnitId", unitLabel("material_conversion.process_unit_id"),
+            "byWeight", "CASE material_conversion.by_weight WHEN 1 THEN '是' ELSE '否' END");
+
+    /** 面辅料档案共用相同单位字典，限定外层表名，避免主键与其他字典误配。 */
+    public static final Map<String, String> ITEM_UNIT_COLUMNS = Map.of(
+            "purchaseUnitId", unitLabel("material_item.purchase_unit_id"),
+            "processUnitId", unitLabel("material_item.process_unit_id"));
+
+    /**
+     * 步骤一 -> 仅关联计量单位字典未删除的项，停用项保留历史名称 -> 步骤二 -> 失效引用按界面占位显示。
+     *
+     * @param column 仅限本类预置的表名和列名
+     * @return 供授权后的筛选、排序共用的显示名称表达式
+     */
+    private static String unitLabel(String column) {
+        // 两个业务表的采购、工艺单位均非空，历史失效时不可回退为主键。
+        return "COALESCE((SELECT u.data_label FROM dict_data u JOIN dict d ON d.id=u.dict_id "
+                + "WHERE d.dict_code='product_unit' AND d.deleted=0 AND u.deleted=0 AND u.id=" + column + "), '已失效')";
+    }
 
     /** 档案资料模糊查询词。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -65,13 +88,11 @@ public class MaterialConversionQueryDTO extends com.diluxue.diplus.boot.module.s
         var columns = Map.<String, SFunction<MaterialConversionEntity, ?>>ofEntries(
                 Map.entry("id", MaterialConversionEntity::getId),
                 Map.entry("name", MaterialConversionEntity::getName),
-                Map.entry("purchaseUnitId", MaterialConversionEntity::getPurchaseUnitId),
-                Map.entry("processUnitId", MaterialConversionEntity::getProcessUnitId),
-                Map.entry("byWeight", MaterialConversionEntity::getByWeight),
                 Map.entry("purchaseQty", MaterialConversionEntity::getPurchaseQty),
                 Map.entry("processQty", MaterialConversionEntity::getProcessQty),
                 Map.entry("remark", MaterialConversionEntity::getRemark),
                 Map.entry("disabledFlag", MaterialConversionEntity::getDisabledFlag),
+                Map.entry("sortOrder", MaterialConversionEntity::getSortOrder),
                 Map.entry("createTime", MaterialConversionEntity::getCreateTime),
                 Map.entry("updateTime", MaterialConversionEntity::getUpdateTime));
         if (term != null) {
@@ -82,7 +103,8 @@ public class MaterialConversionQueryDTO extends com.diluxue.diplus.boot.module.s
             else wrapper.and(group -> visible.forEach(column -> group.or().like(column, term)));
         }
         // 仅允许页面公开列参与筛选和主排序，默认顺序继续参与同值排序。
-        return PageUtil.applyHeaders(this, wrapper, columns)
+        return PageUtil.applyHeaders(this, wrapper, columns, DISPLAY_COLUMNS)
+                .orderByAsc(fields.canView("materialConversion", "sortOrder"), MaterialConversionEntity::getSortOrder)
                 .orderByDesc(MaterialConversionEntity::getCreateTime, MaterialConversionEntity::getId);
     }
 

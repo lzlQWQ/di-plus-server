@@ -92,6 +92,22 @@ public class MaterialConversionUpdateDTO {
     @PositiveOrZero(message = "请检查版本号")
     private Integer version;
 
+    /** 独立顺序请求，目标行由服务端在完整规则集合中确定。 */
+    @Data
+    @Schema(name = "MaterialConversionPosition")
+    public static class Position {
+        /** 选中记录。 */
+        @SerializeAsString
+        @NotNull @Positive
+        private Long id;
+        /** 选中行的原版本。 */
+        @NotNull @PositiveOrZero
+        private Integer version;
+        /** 只允许相邻移动。 */
+        @NotNull @jakarta.validation.constraints.Pattern(regexp = "up|down")
+        private String direction;
+    }
+
     /**
      * 单位换算停用状态专用请求，禁止混入普通编辑字段。
      *

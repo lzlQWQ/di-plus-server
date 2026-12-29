@@ -51,6 +51,9 @@ public class MaterialConversionEntity extends BaseEntity {
     /** 停用。 */
     private Boolean disabledFlag;
 
+    /** 新增时排在末尾，上下移交换相邻记录的序号。 */
+    private Integer sortOrder;
+
     /** 版本号。 */
     @Version
     private Integer version;

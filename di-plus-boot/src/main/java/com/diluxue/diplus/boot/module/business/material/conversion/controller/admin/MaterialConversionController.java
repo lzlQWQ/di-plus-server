@@ -10,6 +10,9 @@ import com.diluxue.diplus.boot.module.business.material.conversion.domain.dto.Ma
 import com.diluxue.diplus.boot.module.business.material.conversion.domain.dto.query.MaterialConversionQueryDTO;
 import com.diluxue.diplus.boot.module.business.material.conversion.domain.vo.MaterialConversionVO;
 import com.diluxue.diplus.boot.module.business.material.conversion.service.MaterialConversionService;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
+import org.springframework.web.bind.annotation.RequestParam;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -39,6 +42,27 @@ import org.springframework.web.bind.annotation.RestController;
 public class MaterialConversionController {
 
     private final MaterialConversionService service;
+
+    /** 采购入库及生产领料只读取原单已授权的物料、单位和档案类别。 */
+    @jakarta.annotation.Resource
+    private SupplyService supplies;
+
+    /** 按已选入库方式复核检验、收货或退货来源，不向前端返回采购价及其他单据内容。 */
+    @GetMapping("/inbound-source")
+    @SaCheckPermission(value = {"material:conversion:query", "supply:inbound:query"}, type = "admin")
+    @Operation(summary = "读取采购入库换算来源")
+    public ResponseDTO<java.util.Map<String, String>> queryInboundSource(@RequestParam Long sourceId,
+                                                                   @RequestParam(required = false) String inboundMode) {
+        return ResponseDTO.ok(supplies.conversionSource(SupplyKind.Inbound, sourceId, inboundMode));
+    }
+
+    /** 领料查询按实际批次复核来源单据和仓库操作权。 */
+    @GetMapping("/issue-source")
+    @SaCheckPermission(value = {"material:conversion:query", "supply:issue:query"}, type = "admin")
+    @Operation(summary = "读取生产领料换算来源")
+    public ResponseDTO<java.util.Map<String, String>> queryIssueSource(@RequestParam Long sourceId) {
+        return ResponseDTO.ok(supplies.conversionSource(SupplyKind.Issue, sourceId, null));
+    }
 
     /**
      * 分页查询单位换算。
@@ -70,6 +94,14 @@ public class MaterialConversionController {
     public ResponseDTO<MaterialConversionVO> queryDetail(@PathVariable Long id) {
         // 服务层统一执行数据范围、关联和业务约束校验。
         return ResponseDTO.ok(service.queryDetail(id));
+    }
+
+    /** 原档案查询和历史独立授权，限定为当前换算的操作摘要。 */
+    @GetMapping("/{id}/history")
+    @SaCheckPermission(value = {"material:conversion:query", "material:conversion:history"}, type = "admin")
+    @Operation(summary = "查询单位换算变更历史")
+    public ResponseDTO<java.util.List<MaterialConversionVO.History>> queryHistory(@PathVariable Long id) {
+        return ResponseDTO.ok(service.history(id));
     }
 
     /**
@@ -105,6 +137,16 @@ public class MaterialConversionController {
         // 服务层统一执行数据范围、关联和业务约束校验。
         service.update(input);
         // 事务成功后统一返回空成功结果。
+        return ResponseDTO.ok();
+    }
+
+    /** 复核修改和移动操作权限后，按完整列表顺序调整相邻两行。 */
+    @PutMapping("/position")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"material:conversion:query", "material:conversion:update", "material:conversion:move"}, type = "admin")
+    @Operation(summary = "调整单位换算顺序")
+    public ResponseDTO<Void> updatePosition(@Valid @RequestBody MaterialConversionUpdateDTO.Position input) {
+        service.updatePosition(input);
         return ResponseDTO.ok();
     }
 

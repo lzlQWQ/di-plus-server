@@ -37,6 +37,9 @@ public interface MaterialConversionService extends IService<MaterialConversionEn
      */
     MaterialConversionVO queryDetail(Long id);
 
+    /** 按已授权规则返回最近的变更摘要。 */
+    java.util.List<MaterialConversionVO.History> history(Long id);
+
     /**
      * 新增单位换算。
      *
@@ -70,6 +73,12 @@ public interface MaterialConversionService extends IService<MaterialConversionEn
      */
     void updateStatus(MaterialConversionUpdateDTO.Status input);
 
+    /** 调整单位换算位置，原版本失效或越界时整笔拒绝。 */
+    void updatePosition(MaterialConversionUpdateDTO.Position input);
+
+    /** 只在上下移事务内逐行推进版本和审计，禁止直接暴露为接口。 */
+    void applyPosition(MaterialConversionEntity row, int position);
+
     /** 按已启用的换算关系计算。缺少换算参数或查看权时拒绝。
      * @param input 目标方向、数量及面料参数
      * @return 目标单位数量
@@ -88,4 +97,16 @@ public interface MaterialConversionService extends IService<MaterialConversionEn
 
     /** 按物料实际方向取得公共换算关系。 */
     Ratio ratio(Long purchase, Long process, BigDecimal weight, BigDecimal width);
+
+    /** 按现有档案核对指定辅助单位公式，克重按克，幅宽按厘米，整卷及纸筒重量按公斤，空差含义由公式决定。 */
+    record AuxiliaryInput(String mode, BigDecimal weight, BigDecimal width, BigDecimal gross, BigDecimal gap, BigDecimal paper) {}
+
+    /**
+     * 复核单位与公式并返回未提前舍入的等量基数，不写回档案。
+     * @param purchase 采购单位的字典主键
+     * @param auxiliary 辅助单位的字典主键
+     * @param data 公式和已授权的档案参数
+     * @return 采购与辅助单位基数
+     */
+    Ratio auxiliaryRatio(Long purchase, Long auxiliary, AuxiliaryInput data);
 }

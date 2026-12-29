@@ -20,6 +20,9 @@ import lombok.Data;
 @FieldResource(value = "materialConversion", purpose = FieldResource.Purpose.OUTPUT, name = "单位换算")
 public class MaterialConversionVO implements UserService.AuditRow {
 
+    /** 换算变更摘要不透传操作人、会话信息和未授权快照。 */
+    public record History(LocalDateTime occurTime, String operation) {}
+
     /** 主键。 */
     @SerializeAsString
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
@@ -66,6 +69,11 @@ public class MaterialConversionVO implements UserService.AuditRow {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "停用", editable = true, order = 9)
     private Boolean disabledFlag;
+
+    /** 顺序仅供上移和下移使用，禁止通过普通编辑写入。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "排序号", editable = true, order = 10)
+    private Integer sortOrder;
 
     /** 版本号。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
