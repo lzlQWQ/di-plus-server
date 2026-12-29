@@ -5,10 +5,13 @@ import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
 import com.diluxue.diplus.boot.config.MvcConfig;
 import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostExcelVO;
 import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceLedgerExcelVO;
 import com.diluxue.diplus.boot.module.business.mps.domain.vo.MpsVO;
+import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemFactoryVO;
 import com.diluxue.diplus.boot.module.business.progress.domain.vo.PurchaseProgressExcelVO;
 import com.diluxue.diplus.boot.module.business.schedule.domain.vo.ScheduleCapacityVO;
 import com.diluxue.diplus.boot.module.business.schedule.domain.vo.ScheduleExcelVO;
@@ -34,6 +37,53 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 验证业务单据、日历和报表的字段目录、业务编号及建档范围。 */
 class WorkflowRegistrationTest {
+    /** 逐项核对持久化编码，避免新增业务与原权限、审计及单号共用同一个键。 */
+    @Test
+    void persistedKeysAreUniqueAcrossEachCatalog() {
+        var scopes = DataScopeTypeEnum.values();
+        var orders = BizOrderTypeEnum.values();
+        var logs = DataChangeLogBusinessTypeEnum.values();
+        assertEquals(scopes.length, Arrays.stream(scopes).map(DataScopeTypeEnum::getValue).distinct().count());
+        assertEquals(orders.length, Arrays.stream(orders).map(BizOrderTypeEnum::getPrefix).distinct().count());
+        assertEquals(logs.length, Arrays.stream(logs).map(DataChangeLogBusinessTypeEnum::getValue).distinct().count());
+        // 新增独立历史类型只通过原单授权查询，禁止进入通用日志阅读路径。
+        for (var type : logs) {
+            if (type.getValue() >= 1000) assertTrue(type.isDocumentHistory(), type.name());
+        }
+    }
+
+    /** 注册款号明细和子款候选 -> 仅授权主款与制单款号 -> 切换到子款与数量后重新序列化。 */
+    @Test
+    void suitSelectorsRespectOriginalFields() {
+        // 使用 MVC 实际目录，覆盖未注册导致字段注解失效的情况。
+        var access = MvcConfig.fieldAccess();
+        assertTrue(access.isRegistered(ProductItemFactoryVO.class));
+        var json = new ObjectMapper().registerModule(access.jacksonModule());
+        // 同一套装在生产 BOM 与制单界面分别使用两套字段授权。
+        var choice = new TradeOrderVO.SuitChoice("1", "2", "KH2");
+        var option = new MpsVO.SuitOption("3", "KH1", "KH2", "上衣", "4", true);
+        var user = new UserPermission();
+        try {
+            // 主款授权不包含子款，制单款号授权不包含款名或用量。
+            user.setFieldPermissions(List.of(
+                    new UserPermission.FieldGrant("productionOrderBom", "itemId", true, false),
+                    new UserPermission.FieldGrant("mpsOrder", "itemCode", true, false)));
+            RequestUtil.setPermissionSource(() -> user);
+            assertEquals(json.valueToTree(Map.of("setItemId", "1")), json.valueToTree(choice));
+            assertEquals(json.valueToTree(Map.of("partId", "3", "occupied", true, "setItemCode", "KH1", "itemCode", "KH2")),
+                    json.valueToTree(option));
+            // 替换授权后主款和制单款号都应消失，子款编码跟随子款键授权。
+            user.setFieldPermissions(List.of(
+                    new UserPermission.FieldGrant("productionOrderBom", "childItemId", true, false),
+                    new UserPermission.FieldGrant("mpsOrder", "quantity", true, false)));
+            assertEquals(json.valueToTree(Map.of("childItemId", "2", "childItemCode", "KH2")), json.valueToTree(choice));
+            assertEquals(json.valueToTree(Map.of("partId", "3", "occupied", true, "quantity", "4")), json.valueToTree(option));
+        } finally {
+            // 清理当前线程的用户权限。
+            RequestUtil.remove();
+        }
+    }
+
     /** 配置共享产能视图 -> 单独授予产能 -> 加授工作日类型，验证占用与余量不随之开放。 */
     @Test
     void capacityUsesScheduleAndCalendarFields() {
@@ -254,7 +304,8 @@ class WorkflowRegistrationTest {
     void reportAndCalendarCapabilities() {
         // 空白名单表示整个资源只读，不能用修改权代替独立复核或月结动作。
         Map<String, Set<String>> expected = Map.of(
-                "purchaseProgress", Set.of("remark1", "remark2", "remark3", "remark4", "remark5"),
+                "purchaseProgress", Set.of("remark1", "remark2", "remark3", "remark4", "remark5",
+                        "replyPoints", "replyOverDays", "replyReason", "lineCloseReason"),
                 "purchaseTrace", Set.of(), "stockMaterialMonth", Set.of(),
                 "orderTrack", Set.of(), "orderTrackMaterial", Set.of(),
                 "financeLedger", Set.of(), "mpsCost", Set.of(), "mpsCostLine", Set.of(),
