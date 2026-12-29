@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.sales.controller.admin;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
+import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
@@ -164,6 +165,32 @@ public class SalesController {
     @Operation(summary = "销售订单手工转生产")
     public ResponseDTO<String> executeProduce(@Valid @RequestBody SalesUpdateDTO.Transition input) {
         return ResponseDTO.ok(service.produce(input));
+    }
+
+    /** 按已审销售各行的整件数量预发件码。 */
+    @PostMapping("/issue-codes")
+    @SaCheckPermission(value = "sales:order:issueCodes", type = "admin")
+    @RepeatSubmit
+    @Operation(summary = "订单预发件码")
+    public ResponseDTO<String> executeIssueCodes(@Valid @RequestBody SalesUpdateDTO.Transition input) {
+        return ResponseDTO.ok(service.changeCodes(input, true));
+    }
+
+    /** 仅作废未领用的预发件码，已装箱件码保留原计划。 */
+    @PostMapping("/discard-codes")
+    @SaCheckPermission(value = "sales:order:discardCodes", type = "admin")
+    @RepeatSubmit
+    @Operation(summary = "作废待装件码")
+    public ResponseDTO<String> executeDiscardCodes(@Valid @RequestBody SalesUpdateDTO.Transition input) {
+        return ResponseDTO.ok(service.changeCodes(input, false));
+    }
+
+    /** 复核原订单和规格权限后返回尚未领用的件码。 */
+    @GetMapping("/{id}/piece-codes")
+    @SaCheckPermission(value = "sales:order:previewCodes", type = "admin")
+    @Operation(summary = "预览待装件码")
+    public ResponseDTO<List<SalesVO.PieceCode>> queryPieceCodes(@PathVariable Long id) {
+        return ResponseDTO.ok(service.pieceCodes(id));
     }
 
     /** 专用动作只提交单据键与版本。 */

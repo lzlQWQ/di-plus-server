@@ -10,6 +10,7 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
 import com.diluxue.diplus.boot.module.business.customer.dao.CustomerArchiveDao;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.order.custom.service.CustomOrderService;
@@ -32,10 +33,13 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.BeanWrapperImpl;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -50,6 +54,8 @@ public class SalesService {
     public static final List<String> TRANSITIONS = List.of("approve","unapprove","close","reopen","void",
             "submit","withdraw","finance","unfinance");
     private static final String RESOURCE = "salesOrder";
+    /** MySQL ER_LOCK_NOWAIT 可能未被驱动翻译为 Spring 锁冲突异常。 */
+    private static final int ER_LOCK_NOWAIT = 3572;
     public static final Set<String> HEAD = Set.of("date","dueDate","shop","customerId","remark");
     public static final Set<String> LINE = Set.of("skuId","po","quantity","price","lineRemark");
     private final com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao financeDocuments;
@@ -207,6 +213,32 @@ public class SalesService {
         var doc = orders.selectOne(q);
         check(doc != null, "订单不存在或不可见");
         return doc;
+    }
+
+    /**
+     * 核对查询权 -> 限定单头及操作范围 -> 库存持锁后非阻塞反查，避免与销售结案调拨互等。
+     *
+     * @param id 库存明细关联的销售单主键
+     * @return 当前事务锁定的销售单，冲突时中断本次库存操作
+     */
+    SalesOrder lockForStock(Long id) {
+        // 只接受可办理范围，禁止通过库存侧取得额外的关联只读范围。
+        require("query");
+        var query = Wrappers.lambdaQuery(SalesOrder.class).eq(SalesOrder::getId, id);
+        try {
+            // 锁与读取同一条语句完成，保证预发件码使用最新版本。
+            var order = orders.lockForStock(scopes.query(query, SALES_ORDER, SalesOrder::getDepartmentId));
+            check(order != null, "订单不存在或不可见");
+            return order;
+        } catch (DataAccessException ex) {
+            // 保留其他数据库异常，避免掩盖 SQL 或连接错误。
+            if (!(ex instanceof PessimisticLockingFailureException)
+                    && !(ex.getMostSpecificCause() instanceof SQLException sql && sql.getErrorCode() == ER_LOCK_NOWAIT)) {
+                throw ex;
+            }
+            log.warn("库存操作锁定销售订单冲突，订单ID={}", id);
+            throw new BusinessException(UserErrorCode.AUTHORIZATION_CONFLICT, "销售订单正在办理，请刷新后重试");
+        }
     }
 
     List<SalesLine> children(Long id) {
@@ -385,7 +417,7 @@ public class SalesService {
 
     /**
      * 待预收来源及历史回显。普通范围读单，复用销售单完整规格和客户投影，
-     * 指定主键时包括已关闭的历史来源，候选仅取未占用的已审订单。
+     * 指定主键时包括已关闭的历史来源。候选保留还有至少一分可预收的已审订单。
      */
     public List<Map<String, Object>> advanceSources(Collection<Long> ids, String keyword) {
         // 限制可作为预收来源的销售字段，候选不借用本人扩展权限。
@@ -397,12 +429,22 @@ public class SalesService {
         else order.eq(SalesOrder::getStatus, "APPROVED")
                 .gt(SalesOrder::getTotalAmount, BigDecimal.ZERO)
                 .like(keyword != null && !keyword.isBlank(), SalesOrder::getNumber, keyword)
-                .notExists("SELECT 1 FROM finance_advance_pool f WHERE f.sales_id=sales_order.id AND f.document_id IS NOT NULL")
+                .notExists("SELECT 1 FROM finance_advance_pool p WHERE p.sales_id=sales_order.id AND p.document_id IS NOT NULL"
+                        + " AND sales_order.total_amount - (SELECT COALESCE(SUM(f.total_amount), 0) FROM finance_document f"
+                        + " WHERE f.kind='advance' AND f.partner_type='CUSTOMER' AND f.partner_id=sales_order.customer_id"
+                        + " AND f.advance_sales_id=p.sales_id AND f.deleted=0 AND f.status IN ('DRAFT','APPROVED','POSTED')) < 0.01")
                 .last("LIMIT 100");
         order.orderByDesc(SalesOrder::getCreateTime, SalesOrder::getId);
         // 只返回客户和完整金额均已获授权的来源，防止缺明细时推断订单金额。
         return output(orders.selectList(order), false).stream()
                 .filter(row -> row.get("customerName") != null && row.get("totalAmount") != null).toList();
+    }
+
+    /** 结案不撤销既有预收。作废、冲销时仍锁定原销售单，新增和修改继续使用 lockApproved。 */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockAdvanceRelease(Long id) {
+        permit(authorized("status"));
+        check(Set.of("APPROVED", "CLOSED").contains(get(id, true).status), "销售订单状态已变化");
     }
 
     public SalesVO.Listing page(SalesQueryDTO q) {
@@ -487,6 +529,94 @@ public class SalesService {
     void requireTransfer() {
         require("transfer");
         for (String key : List.of("status","number","customerId","lines","skuId","quantity","used","available")) permit(authorized(key));
+    }
+
+    /** 可打印的待装标签同时受原订单、款色码以及成品装箱件码查看权保护。 */
+    void codeAccess(String operation) {
+        require(operation);
+        permit(granted("stock:packing:query") && sees("stockPacking", "pieces", "pieceCode", "sku", "quantity")
+                && List.of("status", "number", "customerId", "skuId", "quantity", "lineClosed").stream().allMatch(this::authorized));
+    }
+
+    /** 不开放隐性补发，避免同件持有多个可用标签。 */
+    static int issueQuantity(List<SalesLine> rows) {
+        // 以原始明细为准，禁止对已关闭、非整件或存量待领件码重新签发。
+        int total = 0;
+        for (var row : rows) {
+            check(!Boolean.TRUE.equals(row.lineClosed) && !pending(row), "存在已关闭行或未领用件码，请先核对");
+            check(row.quantity.signum() > 0 && row.quantity.stripTrailingZeros().scale() <= 0
+                    && row.quantity.compareTo(BigDecimal.valueOf(5000 - total)) <= 0, "预发件码仅支持整件订单，整单最多 5000 件");
+            total += row.quantity.intValueExact();
+        }
+        check(total > 0, "订单没有可发件码的明细");
+        return total;
+    }
+
+    /** 仅判断尚未分配给实物的码，已领用件码由装箱计划持有。 */
+    static boolean pending(SalesLine row) {
+        return row.pendingPieceCodes != null && !row.pendingPieceCodes.isEmpty();
+    }
+
+    /** 订单头锁下变更待分配标签，整单版本和审计与明细同一事务提交。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public String changeCodes(SalesUpdateDTO.Transition input, boolean issue) {
+        // 发码及清理使用不同的授权，清理不依赖当前客户仍启用。
+        var action = issue ? "issueCodes" : "discardCodes";
+        codeAccess(action);
+        var doc = get(input.id(), true);
+        check("APPROVED".equals(doc.status) && Objects.equals(doc.version, input.version()), "请选择当前版本的已审核销售订单");
+        var rows = children(doc.id);
+        verifySources(doc, rows, issue, true);
+        if (issue) {
+            permit(authorized("used"));
+            var total = issueQuantity(rows);
+            check(used(rows.stream().map(SalesLine::getId).toList(), null).values().stream().noneMatch(v -> v.signum() > 0),
+                    "订单已有配货或出库，请在原库存单的装箱计划中发码");
+            // 一次分配全单，保持行内发码顺序，库存装箱按该顺序领用。
+            var codes = numbers.generateOrderNos(BizOrderTypeEnum.STOCK_PIECE, total).iterator();
+            for (var row : rows) {
+                row.pendingPieceCodes = new ArrayList<>();
+                for (int i = 0; i < row.quantity.intValueExact(); i++) row.pendingPieceCodes.add(codes.next());
+            }
+        } else {
+            check(rows.stream().anyMatch(SalesService::pending), "没有待装件码可作废");
+        }
+        for (var row : rows) {
+            if (!pending(row)) continue;
+            if (!issue) row.pendingPieceCodes = List.of();
+            check(lines.updateById(row) == 1, "件码已变化，请刷新");
+        }
+        persist(doc, doc.status);
+        audit.record(doc, action, doc.status);
+        return doc.id.toString();
+    }
+
+    /** 每张标签只展示已授权的规格及来源行号，不返回来源主键或客户资料。 */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<SalesVO.PieceCode> pieceCodes(Long id) {
+        codeAccess("previewCodes");
+        var doc = get(id, false);
+        check("APPROVED".equals(doc.status), "请选择已审核销售订单");
+        var rows = children(id);
+        verifySources(doc, rows, false, false);
+        // 批量取已授权的规格文字，禁止从未裁剪对象拼接标签。
+        var names = products(rows.stream().map(SalesLine::getSkuId).distinct().toList(), null, false, false, false)
+                .stream().collect(Collectors.toMap(ProductCustomerPriceVO::getSkuId, p -> identity(p).get("skuLabel").toString()));
+        var labels = new ArrayList<SalesVO.PieceCode>();
+        for (var row : rows) {
+            if (!pending(row)) continue;
+            for (String code : row.pendingPieceCodes) labels.add(new SalesVO.PieceCode(row.seq, names.get(row.skuId), code));
+        }
+        return labels;
+    }
+
+    /** 按已加锁的销售单和原销售行领码，多个出库行分别领用，历史已分配件码不再发放。 */
+    void takeCodes(SalesOrder doc, List<SalesLine> changed) {
+        for (var row : changed) {
+            check(lines.updateById(row) == 1, "销售件码已变化，请刷新");
+        }
+        persist(doc, doc.status);
+        audit.record(doc, "packCodes", doc.status);
     }
 
     /**
@@ -732,6 +862,51 @@ public class SalesService {
         return next;
     }
 
+    /**
+     * 执行流程：关闭授信检查时直接跳过 -> 启用时校验客户和金额查看权 -> 先独占客户行再复核来源。
+     * 同一客户两单同时审批不能同时持有共享锁再升级，否则双方等待且无法可靠核对未收额。
+     * @param doc 在写入范围内锁定的销售订单
+     * @return 客户授信额度，未启用或未维护时为空
+     * @throws BusinessException 无权读取客户或客户已失效
+     */
+    private BigDecimal lockCreditLimit(SalesOrder doc) {
+        // 跟随当前公司的自动化配置，未启用时不增加审批人的权限要求。
+        if (!automation.getObject().creditControlled()) return null;
+        // 授信不能从前端传入，来源客户及本单合计必须可见。
+        if (!authorized("customerId") || !authorized("totalAmount")
+                || !fields.canView(CustomerStatusEnum.RESOURCE_CUSTOMER, "creditLimit")) {
+            // 仅提示需申请的权限，缺权时不锁客户或查询任何授信数据。
+            log.error("销售订单 - 缺少授信核验权限, orderId: {}", doc.id);
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "授信检查需要查看客户、客户授信额度及销售合计金额，请核对字段权限");
+        }
+        // 复用客户主档的当前读行锁，使后续汇总能看到先完成审核的同客户订单。
+        var customer = customers.selectForUpdate(doc.customerId);
+        // 只对原销售单的有效客户核验，不按名称匹配或使用历史值。
+        check(customer != null && CustomerStatusEnum.ENABLED.getValue().equals(customer.getStatus()), "客户已失效，请核对客户档案");
+        // 向后续检查仅传递锁内额度，客户资料不进入单据快照。
+        return customer.getCreditLimit();
+    }
+
+    /**
+     * 执行流程：空或零授信跳过 -> 按客户检查应收和未收两个上限 -> 超限中断本次审批及联动。
+     * @param doc 本次将生效的整单金额所在单据
+     * @param limit 经授权从客户行锁内读取的本位币上限
+     * @param increment 审核时取全额，恢复时只重算未收占用，已审调整取增量
+     * @throws BusinessException 任一额度不足
+     */
+    private void verifyCredit(SalesOrder doc, BigDecimal limit, BigDecimal increment) {
+        // 与原业务一致，仅正数授信构成限制。
+        if (limit == null || limit.signum() <= 0) return;
+        // 客户共享一份信用额度，只判断超限，不向审批人或日志暴露其他订单与财务明细。
+        if (orders.exceedsCredit(doc.customerId, doc.id, doc.totalAmount, increment, limit)) {
+            // 拒绝原因仅定位本单，不附带客户授信或欠款金额。
+            log.error("销售订单 - 客户授信超限, orderId: {}", doc.id);
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "超出客户授信额度，请与财务核对客户应收及已审未收金额");
+        }
+        // 核验通过后仍由原流程检查版本并推进状态。
+        log.info("销售订单 - 客户授信通过, orderId: {}", doc.id);
+    }
+
     /** 与配货、直销按相同顺序锁定销售单，阻断并发反审核改量。 */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String transition(String action,SalesUpdateDTO.Transition input) {
@@ -742,6 +917,8 @@ public class SalesService {
         var previous = doc.status;
         doc.status = next(previous,action);
         var rows = children(doc.id);
+        // 审核与恢复会增加已审占用，先于客户来源的共享锁取授信锁。
+        var limit = Set.of("approve", "reopen").contains(action) ? lockCreditLimit(doc) : null;
         verifySources(doc,rows,Set.of("approve","submit","finance","reopen").contains(action),true);
         if (Set.of("approve","submit","finance").contains(action)) {
             costs.load(this, doc, true, true, "finance".equals(action));
@@ -752,6 +929,8 @@ public class SalesService {
         if (Set.of("approve","withdraw").contains(action)) {
             check(rows.stream().noneMatch(row -> Boolean.TRUE.equals(row.styleApproved)), "已有款审核，请继续按款审核或先按款撤审");
         }
+        // 恢复不重复增加已在财务入账的应收，只恢复整单未收占用。
+        if (limit != null) verifyCredit(doc, limit, "approve".equals(action) ? doc.totalAmount : BigDecimal.ZERO);
         if (Set.of("finance","unfinance").contains(action)) {
             // 财审不重跑销售审核及自动化，不改写生产单或历史成交价。
             permit(authorized("financeApproved") && authorized("quantity") && authorized("price") && authorized("totalAmount"));
@@ -778,7 +957,10 @@ public class SalesService {
                 check(lines.updateById(row) == 1, "明细已变化，请刷新");
             }
         }
-        if ("close".equals(action)) check(!custom.getObject().occupied(doc.id), "销售订单已用于定制单或生产通知");
+        if ("close".equals(action)) {
+            check(rows.stream().noneMatch(SalesService::pending), "请先领用或作废待装件码");
+            check(!custom.getObject().occupied(doc.id), "销售订单已用于定制单或生产通知");
+        }
         persist(doc,previous);
         // 只在草稿审核触发，不在重新打开余量时重复下达。
         if ("approve".equals(action)) automation.getObject().approved(doc,rows);
@@ -788,6 +970,7 @@ public class SalesService {
 
     /** 反审前统一拦截有效财审、下游引用及已关闭的明细。 */
     private void checkUnapprove(SalesOrder doc, List<SalesLine> rows) {
+        check(rows.stream().noneMatch(SalesService::pending), "请先作废待装件码");
         check(!custom.getObject().occupied(doc.id), "定制单或生产通知仍占用销售订单，请先撤销");
         // 单头撤审会让全单退出可配状态，不允许绕过部分财审。
         check(!Boolean.TRUE.equals(doc.financeApproved) && rows.stream().noneMatch(row ->
@@ -844,6 +1027,8 @@ public class SalesService {
         var rows = children(doc.id);
         // 撤审与关闭允许历史停用档案；审核和恢复仍要求来源有效。
         boolean active = style == enable;
+        // 按款与整单审核使用相同授信锁序，财审和撤销不重复占用。
+        var limit = "approveStyle".equals(action) ? lockCreditLimit(doc) : null;
         verifySources(doc, rows, active, true);
         if (style && enable) costs.load(this, doc, true, true, financial);
         if (undoComplete) checkUnapprove(doc, rows);
@@ -851,10 +1036,22 @@ public class SalesService {
                 null, active, true, false).stream().collect(Collectors.toMap(
                 ProductCustomerPriceVO::getSkuId, ProductCustomerPriceVO::getItemId)) : null;
         var targets = selection(rows, input.lineIds(), styles);
+        // 每次确认均核对完整销售单，最后一款必须重新检查期间被其他订单占用的额度。
+        if (limit != null) verifyCredit(doc, limit, doc.totalAmount);
         // 整单审批没有逐款标记。首次局部撤销时，将未选中的款显式保留为已审。
         boolean materialize = undoComplete || financial && Boolean.TRUE.equals(doc.financeApproved);
         var selected = targets.stream().map(SalesLine::getId).collect(Collectors.toSet());
-        if ("closeLine".equals(action)) check(!custom.getObject().occupied(doc.id, selected), "明细已用于定制单或生产通知");
+        // 调拨草稿只允许随其全部关联行恢复。暂存原关联，待明细重新开放后再核量恢复库存。
+        var restoring = new HashMap<Long, Set<Long>>();
+        if ("closeLine".equals(action)) {
+            // 关闭前拒绝混入已关闭或仍有调拨关联的明细，避免在重复请求中生成新下游。
+            check(!custom.getObject().occupied(doc.id, selected), "明细已用于定制单或生产通知");
+            check(targets.stream().noneMatch(row -> Boolean.TRUE.equals(row.lineClosed) || row.closeTransferIds != null),
+                    "选中项包含已关闭明细，请重新选择");
+            // 先确认可关闭并生成配货调拨，再把关联连同关闭标记一次落行。
+            check(targets.stream().noneMatch(SalesService::pending), "请先领用或作废所选行的待装件码");
+            automation.getObject().closeAllocations(targets);
+        }
         for (var row : rows) {
             boolean chosen = selected.contains(row.id);
             if (!chosen && !materialize) continue;
@@ -863,9 +1060,20 @@ public class SalesService {
             if (chosen) check((materialize || Boolean.TRUE.equals(state)) != enable, "选中项包含已办理明细，请重新选择");
             if (financial) row.styleFinanceApproved = !chosen || enable;
             else if (style) row.styleApproved = !chosen || enable;
-            else row.lineClosed = enable;
+            else {
+                // 同一明细可能分多仓，每个调拨也可能覆盖多行，按真实调拨键合并恢复。
+                if (!enable && row.closeTransferIds != null) {
+                    for (var transferId : row.closeTransferIds) {
+                        restoring.computeIfAbsent(transferId, key -> new HashSet<>()).add(row.id);
+                    }
+                    row.closeTransferIds = null;
+                }
+                row.lineClosed = enable;
+            }
             check(lines.updateById(row) == 1, "明细已变化，请刷新");
         }
+        // 库存恢复会重新检查销售明细状态，必须在本事务更新行后执行，库存失败时原关闭和关联一起保留。
+        if (!restoring.isEmpty()) automation.getObject().restoreAllocations(restoring);
         // 最后一款让单头只流转一次，以单头版本阻止重复下达。
         if (financial) doc.financeApproved = rows.stream().allMatch(row -> Boolean.TRUE.equals(row.styleFinanceApproved));
         if (undoComplete) doc.status = "SUBMITTED";
@@ -888,6 +1096,8 @@ public class SalesService {
         check("APPROVED".equals(doc.status) && Objects.equals(doc.version, input.version()), "仅可调整当前版本的已审核订单");
         check(!Boolean.TRUE.equals(doc.financeApproved), "请先撤销财审");
         var rows = children(doc.id);
+        // 固定销售单、客户锁序，防止并发调价绕过授信检查。
+        var limit = lockCreditLimit(doc);
         verifySources(doc, rows, true, true);
         var row = rows.stream().filter(line -> line.id.equals(input.lineId())).findFirst().orElse(null);
         check(row != null && (input.quantity() != null ^ input.price() != null), "请选择单行并且每次只调整数量或单价");
@@ -898,6 +1108,7 @@ public class SalesService {
         require(quantity ? "adjust" : "reprice");
         writable(quantity ? "quantity" : "price", false);
         if (quantity) {
+            check(!pending(row), "请先领用或作废待装件码再调量");
             permit(authorized("used"));
             var value = decimal(input.quantity());
             check(value.compareTo(row.quantity) != 0, "数量未变化");
@@ -909,7 +1120,14 @@ public class SalesService {
             check(value.compareTo(row.price) != 0, "价格未变化");
             row.price = value;
         }
+        // 原订单已占额度，只对调高部分追加应收检查，允许下降纠正已有超额。
+        var originalAmount = doc.totalAmount;
+        // 始终按服务端行金额重算，不采用客户端声称的差额。
         calculate(doc, rows);
+        // 累计未收额按新总额替换本单，历史金额不会重复计算。
+        if (limit != null && doc.totalAmount.compareTo(originalAmount) > 0) {
+            verifyCredit(doc, limit, doc.totalAmount.subtract(originalAmount));
+        }
         persist(doc, doc.status);
         check(lines.updateById(row) == 1, "销售明细已变化，请刷新");
         automation.getObject().synchronize(doc, row, quantity);

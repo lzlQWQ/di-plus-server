@@ -39,6 +39,7 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -176,6 +177,42 @@ class SalesAutomationTest {
         return line;
     }
 
+    /** 两张配货同属销售明细 -> 保存两个调拨来源 -> 开关停用后仍按原关系恢复。 */
+    @Test
+    void closeSalesLinesTracksOriginalTransfersEvenWhenAutomationIsDisabledLater() {
+        // 模拟授权销售订单存在两张配货，第二张同时包含另一条销售明细。
+        var settings = mock(AutomationService.class);
+        var sales = mock(SalesService.class);
+        var links = mock(SalesLineDao.class);
+        var stock = mock(StockService.class);
+        var automation = new SalesAutomation(settings, sales, null, null, null, null, links, stock, null, null, null, null, null);
+        var first = new SalesLine();
+        first.id = 5L;
+        var second = new SalesLine();
+        second.id = 8L;
+        var rows = List.of(first, second);
+        var keys = Set.of(5L, 8L);
+        // 缺 PO 权限或没有目标仓时不得提前导出明细或生成下游。
+        when(settings.get(SalesPolicies.CLOSE_TRANSFER)).thenReturn(true);
+        assertThrows(BusinessException.class, () -> automation.closeAllocations(rows));
+        when(sales.authorized("po")).thenReturn(true);
+        assertThrows(BusinessException.class, () -> automation.closeAllocations(rows));
+        verifyNoInteractions(links, stock);
+        // 验证调拨键按销售行保存，无关手工调拨不在本次恢复范围内。
+        when(settings.get(SalesPolicies.CLOSE_WAREHOUSE)).thenReturn(30L);
+        when(links.deliveryDocuments("allocate", keys, List.of())).thenReturn(List.of(91L, 92L));
+        when(stock.closeSalesAllocations(keys, List.of(), List.of(91L, 92L), 30L))
+                .thenReturn(Map.of(5L, List.of(501L, 502L), 8L, List.of(502L)));
+        automation.closeAllocations(rows);
+        assertEquals(List.of(501L, 502L), first.closeTransferIds);
+        assertEquals(List.of(502L), second.closeTransferIds);
+        // 关闭后停用配置，恢复必须仍核对操作权并调用库存。
+        when(settings.get(SalesPolicies.CLOSE_TRANSFER)).thenReturn(false);
+        var restoring = Map.of(501L, Set.of(5L), 502L, keys);
+        automation.restoreAllocations(restoring);
+        verify(stock).restoreSalesAllocations(restoring);
+    }
+
     @Test
     void disabledDoesNotInspectDownstreamPermissionsOrRows() {
         var settings = mock(AutomationService.class);
@@ -185,6 +222,8 @@ class SalesAutomationTest {
         when(settings.get(SalesPolicies.ALLOCATE)).thenReturn(false);
         var automation = new SalesAutomation(settings, sales, null, null, null, null, null, stock, null, null, null, null, null);
         automation.approved(new SalesOrder(), List.of());
+        when(settings.get(SalesPolicies.CLOSE_TRANSFER)).thenReturn(false);
+        automation.closeAllocations(List.of(new SalesLine()));
         verifyNoInteractions(sales, stock);
     }
 

@@ -9,6 +9,9 @@ import org.springframework.stereotype.Component;
 @Component
 public final class SalesPolicies implements AutomationService.Policies {
     private static final String GROUP = "销售订单";
+    /** 开启后同一客户的已审未收金额和财务应收余额分别受授信额度限制。 */
+    static final Key<Boolean> CREDIT = Key.flag("customerCreditControl", GROUP, "审核检查客户授信",
+            "按本位币检查应收和已审未收金额。整单审核、按款审核、恢复订单与审后增额均校验，授信为空或零时不限额。");
     static final Key<Boolean> SUBMIT = Key.flag("imsOrderSubmit", GROUP, "销售订单先提交再审核",
             "启用后须先提交，再整单或按款审核。关闭时仍可主动提交，已提交单据继续原流程。");
     static final Key<Boolean> PRODUCTION = Key.flag("genCheckImsOrder", GROUP, "审核转生产订单",
@@ -29,11 +32,17 @@ public final class SalesPolicies implements AutomationService.Policies {
             "仅审核本次生成的配货单。").requires(ALLOCATE);
     static final Key<Boolean> POST_ALLOCATION = Key.flag("salesToAllocationPost", GROUP, "自动过账配货单",
             "审核后按库存规则过账，仍须单独执行销售出库。").requires(APPROVE_ALLOCATION);
+    /** 只接受公司配置中授权的成品仓，转单时再次校验两端操作范围。 */
+    static final Key<Long> CLOSE_WAREHOUSE = Key.reference("salesCloseWarehouseId", GROUP, "明细结案调入仓库",
+            "选择接收未发成品的仓库。调入仓须与原配货仓不同。");
+    /** 仅明细关闭使用，整单关闭保留原有配货。 */
+    static final Key<Boolean> CLOSE_TRANSFER = Key.flag("salesCloseToTransfer", GROUP, "关闭明细时调拨配货余量",
+            "将所选明细已过账配货的未发量转为跨仓调拨草稿。恢复时撤销未处理草稿并恢复原配货。").requiredValue(CLOSE_WAREHOUSE);
 
     /** 返回本组参数 -> 公司配置页统一绑定查看与修改授权。 */
     @Override
     public List<Key<?>> keys() {
-        return List.of(SUBMIT, PRODUCTION, APPROVE_PRODUCTION, SYNC_QTY, SYNC_PRICE, SYNC_APPROVED,
-                ALLOCATE, WAREHOUSE, APPROVE_ALLOCATION, POST_ALLOCATION);
+        return List.of(SUBMIT, CREDIT, PRODUCTION, APPROVE_PRODUCTION, SYNC_QTY, SYNC_PRICE, SYNC_APPROVED,
+                ALLOCATE, WAREHOUSE, APPROVE_ALLOCATION, POST_ALLOCATION, CLOSE_TRANSFER, CLOSE_WAREHOUSE);
     }
 }

@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.sales.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BeanUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -78,6 +79,48 @@ public class SalesAutomation {
             generate(doc, rows, true);
         }
         if (policies.get(ALLOCATE)) allocateStock(doc, rows);
+    }
+
+    /**
+     * 明细结案按公司策略处理未发配货。
+     * 执行流程：关闭配置时保留配货 -> 启用时核实来源与调入仓 -> 按原配货行生成调拨草稿并记录真实关联。
+     * @param targets 通过销售单锁、版本和归属检查的本次明细
+     * @throws BusinessException 来源、配货或仓库校验失败时回滚结案
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void closeAllocations(List<SalesLine> targets) {
+        // 未启用时沿用只关行的业务语义，不能因新增下游权限影响历史流程。
+        if (!policies.get(CLOSE_TRANSFER)) return;
+        sales.requireTransfer();
+        // 配货按批次及 PO 执行，不能用隐藏规格或价格推断库存。
+        permit(sales.authorized("po"));
+        // 仅使用公司配置中的接收仓，不接受明细请求传入目标仓。
+        Long warehouse = policies.get(CLOSE_WAREHOUSE);
+        check(warehouse != null, "请先配置明细结案调入仓库");
+        // 反查只用稳定的销售行标识，所有候选都在目标服务按操作范围再次锁定。
+        var selected = targets.stream().map(SalesLine::getId).collect(Collectors.toSet());
+        var direct = salesLines.deliveryDocuments(StockKind.sale.name(), selected, List.of());
+        var allocations = salesLines.deliveryDocuments(allocate.name(), selected, List.of());
+        // 关闭已过账配货的未发部分，不能触动仅同款或同客户的其他来源。
+        var transfers = stock.closeSalesAllocations(selected, direct, allocations, warehouse);
+        for (var row : targets) {
+            // 仅保存本次实际产生的调拨，避免重新打开时撤销手工单。
+            row.closeTransferIds = transfers.get(row.id);
+        }
+    }
+
+    /**
+     * 恢复已关闭的销售明细时按原关联恢复配货。
+     * 执行流程：读取本次所选行原关联 -> 不受公司开关后续变化影响 -> 校验并撤销原调拨草稿。
+     * @param links 服务端读取的调拨主键及共同占用该调拨的销售明细
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void restoreAllocations(Map<Long, Set<Long>> links) {
+        // 恢复会占用原销售额度，原销售转单、来源和配货操作权需重新验证。
+        sales.requireTransfer();
+        permit(sales.authorized("po"));
+        // 原调拨如果已由人工处理，库存侧拦截并回滚本次恢复。
+        stock.restoreSalesAllocations(links);
     }
 
     /** 手工或生产通知转产。先锁定授权销售订单，精确校验关联行及占用，始终只生成草稿。 */
@@ -422,5 +465,14 @@ public class SalesAutomation {
         return orders.selectList(scopes.read(q, PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId)).stream()
                 .map(order -> new SalesProductionVO(order.getId(), order.getOrderNo(), order.getStatus(),
                         groups.getOrDefault(order.getId(), List.of()))).toList();
+    }
+
+    /**
+     * 执行流程：从当前事务的公司配置读取授信开关 -> 未配置时沿用默认关闭值。
+     * @return 本次审批或调整是否启用授信校验
+     */
+    public boolean creditControlled() {
+        // 仅使用本模块登记的布尔策略，不采信单据参数。
+        return policies.get(CREDIT);
     }
 }

@@ -1,7 +1,15 @@
 package com.diluxue.diplus.boot.module.business.sales.packaging.service;
 
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.sales.packaging.dao.PackagingDao;
+import com.diluxue.diplus.boot.module.business.sales.packaging.dao.PackagingSnapshotDao;
 import com.diluxue.diplus.boot.module.business.sales.packaging.domain.entity.PackagingEntity;
+import com.diluxue.diplus.boot.module.business.sales.packaging.domain.entity.PackagingSnapshotEntity;
+import com.diluxue.diplus.boot.module.system.design.PageDesignDao;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
 import com.diluxue.diplus.boot.module.business.sales.packaging.domain.vo.PackagingVO;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -9,11 +17,14 @@ import com.diluxue.diplus.boot.module.business.sales.packaging.domain.dto.Packag
 import com.diluxue.diplus.boot.module.business.sales.packaging.domain.dto.PackagingUpdateDTO;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 /**
  * 复核旧箱价占位符、短溢边界和缺权时的派生值。
@@ -80,6 +91,59 @@ class PackagingServiceTest {
         var frozen = (PackagingEntity) history.parse(content);
         assertEquals("标签", frozen.getParts().getFirst().getMaterialName());
         assertEquals("3.407099", PackagingService.price(frozen).add(PackagingService.cost(frozen.getParts())).toPlainString());
+    }
+
+    /** 同一空箱方案的两个版本 -> 按各自历史键投影主表字段 -> 撤权后重查，冻结值与现值均不得泄露。 */
+    @Test
+    void historyReadsOnlyAuthorizedHeaderValuesFromEachActivation() {
+        // 仅替换持久化、人员查询和授权协作者，保留真实的历史视图和动态值回填。
+        var fields = mock(FieldAccess.class);
+        var pages = mock(PageDesignDao.class);
+        var snapshots = mock(PackagingSnapshotDao.class);
+        var schemes = mock(PackagingDao.class);
+        var design = new PageDesignService(pages, fields, null, null);
+        var service = new PackagingService(fields, design, mock(UserService.class), null, null, null, null, null,
+                null, null, snapshots, null);
+        // 原档存在，两个历史版本共用同一原档键。
+        ReflectionTestUtils.setField(service, "baseMapper", schemes);
+        when(schemes.selectById(5L)).thenReturn(new PackagingEntity());
+        var versions = List.of(new PackagingSnapshotEntity(), new PackagingSnapshotEntity());
+        for (int index = 0; index < versions.size(); index++) {
+            // 历史版本号和历史主键分别取值，避免误用任意一种身份替代另一种。
+            var activated = versions.get(index);
+            activated.setId(90L - index);
+            activated.setSchemeVersion(4 - index * 2);
+            var content = fixture("BasePrice");
+            content.setId(5L);
+            content.setParts(List.of());
+            activated.setContent(content);
+        }
+        // 较早的版本没有留存值。只模拟按历史键的批量查询，禁止取用原档现值。
+        when(snapshots.selectList(any())).thenReturn(versions);
+        when(pages.pages()).thenReturn(List.of(new PageDesignDao.Page("salesPackaging", 1, """
+                {"fields":[{"code":"ext_123","name":"限额","kind":"NUMBER","anchor":"record","active":true}],"actions":[]}
+                """)));
+        when(pages.cells("salesPackaging", List.of(90L, 89L), List.of("ext_123"))).thenReturn(List.of(
+                new PageDesignDao.Cell(90L, "ext_123", "0")));
+        // 先赋予查询权和动态列查看权，下一次请求只收回列权限。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        when(fields.canView("salesPackaging", "ext_123")).thenReturn(true, false);
+        RequestUtil.setRequestUser(user);
+        try {
+            // 确认版本、主键和零值相互独立，旧版本无值。
+            var first = service.querySnapshots(5L);
+            assertEquals(List.of(4, 2), first.stream().map(PackagingVO::getVersion).toList());
+            assertEquals(5L, first.getFirst().getId());
+            assertEquals(Map.of("ext_123", List.of("0")), first.getFirst().getExtensions());
+            assertTrue(first.getLast().getExtensions().isEmpty());
+            // 再查时字段不可见，且从未用方案主键读取当前扩展。
+            assertNull(service.querySnapshots(5L).getFirst().getExtensions());
+            verify(pages, never()).cells(eq("salesPackaging"), eq(List.of(5L)), any());
+        } finally {
+            // 不将请求身份带到其他测试。
+            RequestUtil.remove();
+        }
     }
 
     /** 模拟纸箱规格 -> 写入待测试公式。 */

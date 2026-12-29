@@ -99,7 +99,7 @@ public class SalesBridge {
         check(relation.size() == keys.size(), "销售来源已变化，请刷新");
         var heads = relation.stream().map(SalesLine::getOrderId).distinct().sorted().toList();
         for (Long id : heads) {
-            var doc = service.get(id, true);
+            var doc = service.lockForStock(id);
             check(Set.of("APPROVED", "CLOSED").contains(doc.status), "销售来源不可用");
         }
         permit(operationLabels(keys).size() == keys.size());
@@ -156,7 +156,7 @@ public class SalesBridge {
         boolean consuming = Set.of("save","approve","post","reopen").contains(action);
         var ordersToLock = relation.stream().map(SalesLine::getOrderId).distinct().sorted().toList();
         for (var orderId : ordersToLock) {
-            var order = service.get(orderId,true);
+            var order = service.lockForStock(orderId);
             check(Objects.equals(doc.customerId,order.customerId),"销售订单客户不匹配");
             check("APPROVED".equals(order.status) || !consuming && "CLOSED".equals(order.status),"订单不在可配状态");
         }
@@ -168,6 +168,50 @@ public class SalesBridge {
         permit(service.products(skus,null,consuming,true,false).size()==skus.size());
         permit(!service.clients(List.of(doc.customerId),null,consuming,true,false).isEmpty());
         validate(linked,current,service.used(keys,doc.id),consuming);
+    }
+
+    /** 按原销售行锁单领码，分批装箱按库存明细顺序领取；原订单未预发时保持库存发码流程。 */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public Map<Long, List<String>> claimCodes(StockDocument doc, List<StockLine> rows, Map<Long, Long> salesByStock, boolean claim) {
+        if (salesByStock.isEmpty()) return Map.of();
+        // 已预发的行才需取销售单锁。新预发要求销售行尚无库存占用。
+        var keys = new HashSet<>(salesByStock.values());
+        var candidates = lines.selectList(Wrappers.lambdaQuery(SalesLine.class).in(SalesLine::getId, keys))
+                .stream().filter(SalesService::pending).map(SalesLine::getOrderId).distinct().sorted().toList();
+        if (candidates.isEmpty()) return Map.of();
+        service.codeAccess("query");
+        permit(operationLabels(keys).size() == keys.size());
+        // 结果按原库存行主键返回，禁止相同规格跨销售行串码。
+        var result = new HashMap<Long, List<String>>();
+        for (var orderId : candidates) {
+            var order = service.lockForStock(orderId);
+            check(Objects.equals(order.customerId, doc.customerId) && "APPROVED".equals(order.status), "销售订单已变化，请重新核对");
+            var current = service.children(orderId).stream().filter(row -> keys.contains(row.id) && SalesService.pending(row))
+                    .collect(Collectors.toMap(SalesLine::getId, row -> row));
+            if (current.isEmpty()) continue;
+            check(claim, "销售订单已预发件码，请先创建装箱计划或作废待装件码");
+            service.verifySources(order, List.copyOf(current.values()), true, true);
+            for (var row : rows) {
+                var source = current.get(salesByStock.get(row.id));
+                if (source == null) continue;
+                check(Objects.equals(row.skuId, source.skuId) && !Boolean.TRUE.equals(source.lineClosed), "原销售行或规格已变化");
+                result.put(row.id, take(source, row.quantity));
+            }
+            service.takeCodes(order, List.copyOf(current.values()));
+        }
+        return result;
+    }
+
+    /** 按发码顺序领取，领用不足或非整件时拒绝整张计划。 */
+    static List<String> take(SalesLine source, BigDecimal quantity) {
+        check(quantity.signum() > 0 && quantity.stripTrailingZeros().scale() <= 0
+                && quantity.compareTo(BigDecimal.valueOf(source.pendingPieceCodes.size())) <= 0,
+                "待装件码不足或出库数量不是整件，请核对原订单");
+        // 保留未领取的尾段，分别复制以避免子集合引用相互影响。
+        int count = quantity.intValueExact();
+        var issued = List.copyOf(source.pendingPieceCodes.subList(0, count));
+        source.pendingPieceCodes = List.copyOf(source.pendingPieceCodes.subList(count, source.pendingPieceCodes.size()));
+        return issued;
     }
 
     static void validate(List<StockLine> rows,List<SalesLine> current,Map<Long,BigDecimal> used,boolean consuming) {

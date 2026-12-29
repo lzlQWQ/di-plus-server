@@ -1,6 +1,29 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.business.sales.dao.SalesOrderDao">
+    <!-- 仅服务端按主键和操作范围生成条件。领码后须带原版本及完整业务字段更新单头。 -->
+    <select id="lockForStock" resultType="com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder"
+            useCache="false" flushCache="true">
+        SELECT id, number, status, finance_approved, department_id, biz_date AS `date`, customer_id, shop, due_date,
+               remark, total_quantity, total_amount, version, create_by, create_time, update_time
+          FROM sales_order
+         WHERE deleted = 0 AND ${ew.sqlSegment}
+         FOR UPDATE NOWAIT
+    </select>
+
+    <!-- 授信属客户全公司共用的上限，不随审批人的部门缩小。仅返回超限与否，不用于查询或展示。 -->
+    <select id="exceedsCredit" resultType="boolean" useCache="false" flushCache="true">
+        SELECT (f.balance + #{increment} &gt; #{creditLimit}
+                OR f.collections + #{orderAmount} + (
+                    SELECT COALESCE(SUM(s.total_amount), 0) FROM sales_order s
+                     WHERE s.customer_id = #{customerId} AND s.deleted = 0 AND s.status = 'APPROVED'
+                       AND s.id != #{orderId}
+                ) &gt; #{creditLimit})
+          FROM (
+              <include refid="com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao.customerCreditEntries"/>
+          ) f
+    </select>
+
     <!-- 明细动态筛选及合计列查排须复核全部规格。只投影单头，防止重复规格放大总数。 -->
     <select id="selectScopedPage" resultType="com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder">
         SELECT id, number, status, finance_approved, biz_date AS `date`, customer_id, shop, due_date, remark, version,

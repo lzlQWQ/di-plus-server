@@ -237,6 +237,10 @@ public class PackagingService extends ServiceImpl<PackagingDao, PackagingEntity>
             row.setVersion(history.getSchemeVersion());
         }
         var result = views(versions.stream().map(PackagingSnapshotEntity::getContent).toList(), true, false, true);
+        // 同一方案多次启用的业务主键相同，按方案内唯一版本号取各自的历史键。
+        var histories = versions.stream().collect(Collectors.toMap(PackagingSnapshotEntity::getSchemeVersion, PackagingSnapshotEntity::getId));
+        // 主表动态值按当前字段权限和人员范围投影，老版本无留存时保持空白。
+        design.fill(RESOURCE, result, row -> histories.get(row.getVersion()));
         // 仅以启用历史的独立记录键回填当次保存的包装物动态列，按当前权限再次裁剪。
         var groups = new LinkedHashMap<Long, List<PackagingVO.Line>>();
         for (int i = 0; i < result.size(); i++) {
@@ -817,6 +821,8 @@ public class PackagingService extends ServiceImpl<PackagingDao, PackagingEntity>
                 content.setUpdateBy(null);
                 history.setContent(content);
                 check(snapshots.insert(history) == 1, "保存启用历史失败");
+                // 没有包装物的箱价方案也需要留存当次主表动态值。
+                design.saveHeaderSnapshot(RESOURCE, content.getId(), history.getId());
                 if (!content.getParts().isEmpty()) {
                     // 以原行键拷贝已有动态值，不接受启用请求中夹带的明细修改。
                     var keys = content.getParts().stream().map(Part::getId).toList();

@@ -7,7 +7,12 @@ import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.customer.dao.CustomerArchiveDao;
+import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
+import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
+import com.diluxue.diplus.boot.module.business.order.custom.service.CustomOrderService;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO;
+import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesCorrectionDTO;
 import com.diluxue.diplus.boot.module.business.sales.dao.SalesLineDao;
 import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesUpdateDTO;
 import com.diluxue.diplus.boot.module.business.sales.dao.SalesOrderDao;
@@ -18,18 +23,101 @@ import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockLine;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.io.Resources;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.PessimisticLockingFailureException;
+import org.springframework.jdbc.UncategorizedSQLException;
 
 import java.math.BigDecimal;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 /** 销售单数量、金额、额度与状态的边界。 */
 class SalesServiceTest {
+    /** 按部门模拟操作范围 -> 解析实际映射 SQL -> 验证行锁冲突和其他数据库故障分别处理。 */
+    @Test
+    void stockLocksSalesOrderWithoutWaitingAndPreservesScope() throws Exception {
+        var config = new MybatisConfiguration();
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(config, "sales-lock"), SalesOrder.class);
+        var resource = "mapper/business/sales/SalesOrderDao.xml";
+        try (var stream = Resources.getResourceAsStream(resource)) {
+            new XMLMapperBuilder(stream, config, resource, config.getSqlFragments()).parse();
+        }
+        var statement = config.getMappedStatement(SalesOrderDao.class.getName() + ".lockForStock", false);
+        assertTrue(statement.isFlushCacheRequired());
+        assertFalse(statement.isUseCache());
+        var orders = mock(SalesOrderDao.class);
+        var scopes = mock(DataScopeOperations.class);
+        var sales = spy(new SalesService(null, orders, null, null, scopes, null, null, null, null, null, null, null, null, null));
+        doReturn(false).when(sales).granted("sales:order:query");
+        assertThrows(BusinessException.class, () -> sales.lockForStock(42L));
+        verifyNoInteractions(orders);
+        doReturn(true).when(sales).granted("sales:order:query");
+        when(scopes.query(ArgumentMatchers.<LambdaQueryWrapper<SalesOrder>>any(), any(), any()))
+                .thenAnswer(call -> call.<LambdaQueryWrapper<SalesOrder>>getArgument(0).eq(SalesOrder::getDepartmentId, 8L));
+        var document = new SalesOrder();
+        var failure = new DataAccessResourceFailureException("连接故障");
+        when(orders.lockForStock(any())).thenAnswer(call -> {
+            var bound = statement.getBoundSql(Map.of("ew", call.getArgument(0)));
+            var sql = bound.getSql().replaceAll("\\s+", " ").trim();
+            assertTrue(sql.contains("WHERE deleted = 0 AND (id = ? AND department_id = ?)"), sql);
+            assertTrue(sql.endsWith("FOR UPDATE NOWAIT"), sql);
+            return document;
+        }).thenReturn(null)
+                .thenThrow(new UncategorizedSQLException("lock", null, new SQLException("NOWAIT", "HY000", 3572)))
+                .thenThrow(new PessimisticLockingFailureException("lock conflict")).thenThrow(failure);
+        assertSame(document, sales.lockForStock(42L));
+        assertEquals("订单不存在或不可见", assertThrows(BusinessException.class, () -> sales.lockForStock(42L)).getMessage());
+        for (int i = 0; i < 2; i++) {
+            assertEquals("销售订单正在办理，请刷新后重试",
+                    assertThrows(BusinessException.class, () -> sales.lockForStock(42L)).getMessage());
+        }
+        assertSame(failure, assertThrows(DataAccessResourceFailureException.class, () -> sales.lockForStock(42L)));
+    }
+
+    /** 只按未关闭的整件订单签发，防止重号、分数件及整单超限。 */
+    @Test
+    void issueCodesRequiresWholeUnissuedLines() {
+        var red = new SalesLine();
+        red.quantity = new BigDecimal("2.000");
+        var green = new SalesLine();
+        green.quantity = new BigDecimal("4998");
+        var rows = List.of(red, green);
+        assertEquals(5000, SalesService.issueQuantity(rows));
+        red.quantity = new BigDecimal("3");
+        assertThrows(BusinessException.class, () -> SalesService.issueQuantity(rows));
+        red.quantity = new BigDecimal("1.5");
+        assertThrows(BusinessException.class, () -> SalesService.issueQuantity(rows));
+        red.quantity = BigDecimal.ONE;
+        red.lineClosed = true;
+        assertThrows(BusinessException.class, () -> SalesService.issueQuantity(rows));
+        red.lineClosed = false;
+        red.pendingPieceCodes = List.of("UC01");
+        assertThrows(BusinessException.class, () -> SalesService.issueQuantity(rows));
+    }
+
+    /** 分批领码后只保留尾段，禁止超领和零领。 */
+    @Test
+    void distributesPendingCodesExactlyOnce() {
+        var row = new SalesLine();
+        row.pendingPieceCodes = List.of("UC01", "UC02", "UC03");
+        assertEquals(List.of("UC01", "UC02"), SalesBridge.take(row, new BigDecimal("2.0")));
+        assertEquals(List.of("UC03"), row.pendingPieceCodes);
+        assertThrows(BusinessException.class, () -> SalesBridge.take(row, new BigDecimal("2")));
+        assertThrows(BusinessException.class, () -> SalesBridge.take(row, BigDecimal.ZERO));
+        assertThrows(BusinessException.class, () -> SalesBridge.take(row, new BigDecimal("0.5")));
+        assertEquals(List.of("UC03"), SalesBridge.take(row, BigDecimal.ONE));
+        assertFalse(SalesService.pending(row));
+    }
     /** 执行流程：仅授权导出 -> 拒绝越权导入、隐藏组和失效来源 -> 恢复授权后允许草稿预览。 */
     @Test
     void rowWorkbookChecksOriginalScopeSourcesAndEditRights() {
@@ -228,7 +316,9 @@ class SalesServiceTest {
             var start = new SalesUpdateDTO.Selection(doc.id, 0, List.of(first.id));
             sales.review("approveStyle", start);
             assertEquals("SUBMITTED", doc.status);
-            verifyNoInteractions(automation);
+            // 首款仍须读取授信开关，不能触发下游。
+            verify(automation).creditControlled();
+            verify(automation, never()).approved(any(), any());
             assertThrows(BusinessException.class, () -> sales.review("approveStyle", start));
             sales.review("approveStyle", new SalesUpdateDTO.Selection(doc.id, 1, List.of(second.id)));
             assertEquals("APPROVED", doc.status);
@@ -241,10 +331,149 @@ class SalesServiceTest {
             assertFalse(first.styleFinanceApproved);
             assertTrue(second.styleFinanceApproved);
             verify(automation).approved(doc, rows);
+            // 两次款审各查一次，过期版本和财审不再重查。
+            verify(automation, times(2)).creditControlled();
             verifyNoMoreInteractions(automation);
             verify(audit, times(5)).record(eq(doc), anyString(), anyString());
             session.verify(RequestUtil::verifyCurrentSession, times(5));
         }
+    }
+
+    /** 执行流程：有待装件码时拦截 -> 两行同时结案 -> 拒绝重复 -> 恢复按调拨分组且只执行一次。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void closeAndReopenUsePersistedTransfersAndRejectUnusedCodes() {
+        // 单头版本随每次有效操作递增，无需真实库存写入。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "sales-close"), SalesOrder.class);
+        var orders = mock(SalesOrderDao.class);
+        var lines = mock(SalesLineDao.class);
+        var policies = (ObjectProvider<SalesAutomation>) mock(ObjectProvider.class);
+        var automation = mock(SalesAutomation.class);
+        when(policies.getObject()).thenReturn(automation);
+        // 本组无定制单或生产通知占用。
+        var custom = (ObjectProvider<CustomOrderService>) mock(ObjectProvider.class);
+        when(custom.getObject()).thenReturn(mock(CustomOrderService.class));
+        var sales = spy(new SalesService(null, orders, lines, null, mock(DataScopeOperations.class), null, null,
+                null, null, null, mock(SalesAudit.class), policies, mock(SalesCosts.class), custom));
+        // 第一行有两张配货，第二行与第一行共用其中一张。
+        var doc = new SalesOrder();
+        doc.id = 42L;
+        doc.status = "APPROVED";
+        doc.version = 1;
+        var first = orderLine();
+        var second = orderLine();
+        second.id = 8L;
+        var rows = List.of(first, second);
+        var keys = List.of(first.id, second.id);
+        // 仅隔离本测试不使用的权限、数据库和仓库访问。
+        doReturn(true).when(sales).authorized(anyString());
+        doReturn(true).when(sales).granted(anyString());
+        doReturn(doc).when(sales).get(doc.id, true);
+        doReturn(rows).when(sales).children(doc.id);
+        doNothing().when(sales).verifySources(eq(doc), eq(rows), anyBoolean(), eq(true));
+        when(lines.updateById(any(SalesLine.class))).thenReturn(1);
+        when(orders.update(eq(doc), any())).thenAnswer(call -> {
+            doc.version++;
+            return 1;
+        });
+        // 两张调拨必须持久化到实际关联的明细，不能只关联最后一仓。
+        doAnswer(call -> {
+            first.closeTransferIds = List.of(101L, 102L);
+            second.closeTransferIds = List.of(102L);
+            return null;
+        }).when(automation).closeAllocations(rows);
+        try (var session = mockStatic(RequestUtil.class)) {
+            // 待装件码必须先处理，拒绝后不能先行生成库存下游。
+            first.pendingPieceCodes = List.of("UC01");
+            var input = new SalesUpdateDTO.Selection(doc.id, 1, keys);
+            assertThrows(BusinessException.class, () -> sales.review("closeLine", input));
+            verifyNoInteractions(automation);
+            first.pendingPieceCodes = List.of();
+            // 同单同版本重放与新版本重复关闭都不能生成第二轮调拨。
+            sales.review("closeLine", input);
+            assertTrue(first.lineClosed && second.lineClosed);
+            assertThrows(BusinessException.class, () -> sales.review("closeLine", input));
+            var restore = new SalesUpdateDTO.Selection(doc.id, 2, keys);
+            assertThrows(BusinessException.class, () -> sales.review("closeLine", restore));
+            verify(automation).closeAllocations(rows);
+            // 重新开放行后按实际调拨分组恢复，历史调拨不再作为本轮可撤销来源。
+            sales.review("reopenLine", restore);
+            verify(automation).restoreAllocations(Map.of(101L, Set.of(first.id), 102L, Set.of(first.id, second.id)));
+            assertNull(first.closeTransferIds);
+            assertNull(second.closeTransferIds);
+            assertFalse(first.lineClosed || second.lineClosed);
+        }
+    }
+
+    /** 授信开启 -> 缺权不读客户 -> 整单、款审、恢复和提价超限一律不写单据或触发下游。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void creditControlRejectsUnauthorizedAndOverLimitActionsBeforeWrites() {
+        // 授信控制仅依赖公司配置和原授权，不需要用新增的对外查询接口取得欠款。
+        var policies = (ObjectProvider<SalesAutomation>) mock(ObjectProvider.class);
+        var automation = mock(SalesAutomation.class);
+        when(policies.getObject()).thenReturn(automation);
+        when(automation.creditControlled()).thenReturn(true);
+        // 测试数据不与其他下游占用冲突。
+        var custom = (ObjectProvider<CustomOrderService>) mock(ObjectProvider.class);
+        when(custom.getObject()).thenReturn(mock(CustomOrderService.class));
+        var customers = mock(CustomerArchiveDao.class);
+        var orders = mock(SalesOrderDao.class);
+        var lines = mock(SalesLineDao.class);
+        var fields = mock(FieldAccess.class);
+        var audit = mock(SalesAudit.class);
+        var sales = spy(new SalesService(mock(FinanceDocumentDao.class), orders, lines, customers, null, null,
+                fields, null, null, null, audit, policies, mock(SalesCosts.class), custom));
+        // 十件，每件一元。所有核验使用销售单上的客户，不允许请求改客户。
+        var doc = new SalesOrder();
+        doc.id = 42L;
+        doc.version = 1;
+        doc.customerId = 9L;
+        doc.status = "SUBMITTED";
+        doc.totalAmount = BigDecimal.TEN;
+        var row = orderLine();
+        row.price = BigDecimal.ONE;
+        var rows = List.of(row);
+        var sku = new ProductCustomerPriceVO();
+        sku.setSkuId(row.skuId);
+        sku.setItemId(33L);
+        // 仅授信字段缺权，其他审批及来源权限均已具备。
+        doReturn(true).when(sales).authorized(anyString());
+        doReturn(true).when(sales).granted(anyString());
+        doReturn(doc).when(sales).get(doc.id, true);
+        doReturn(rows).when(sales).children(doc.id);
+        doNothing().when(sales).verifySources(eq(doc), eq(rows), anyBoolean(), eq(true));
+        doReturn(List.of(sku)).when(sales).products(any(), isNull(), anyBoolean(), eq(true), eq(false));
+        when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+        var selected = new SalesUpdateDTO.Selection(doc.id, doc.version, List.of(row.id));
+        assertThrows(BusinessException.class, () -> sales.review("approveStyle", selected));
+        verifyNoInteractions(customers, orders);
+        // 恢复授信权，客户额度为 100。整单、款审均按全单金额判断。
+        when(fields.canView("customer", "creditLimit")).thenReturn(true);
+        var client = new CustomerArchiveEntity();
+        client.setStatus(1);
+        client.setCreditLimit(new BigDecimal("100.00"));
+        when(customers.selectForUpdate(doc.customerId)).thenReturn(client);
+        when(orders.exceedsCredit(anyLong(), anyLong(), any(), any(), any())).thenReturn(true);
+        assertThrows(BusinessException.class, () -> sales.review("approveStyle", selected));
+        var action = new SalesUpdateDTO.Transition(doc.id, doc.version);
+        assertThrows(BusinessException.class, () -> sales.transition("approve", action));
+        verify(orders, times(2)).exceedsCredit(doc.customerId, doc.id, BigDecimal.TEN, BigDecimal.TEN, client.getCreditLimit());
+        // 已结案单恢复只增加未收占用，不把已入账金额再次加到应收。
+        doc.status = "CLOSED";
+        assertThrows(BusinessException.class, () -> sales.transition("reopen", action));
+        verify(orders).exceedsCredit(doc.customerId, doc.id, BigDecimal.TEN, BigDecimal.ZERO, client.getCreditLimit());
+        // 增价 0.01 元、十件，应收新增 0.10 元，累计未收以 10.10 元替换旧值。
+        doc.status = "APPROVED";
+        var change = new SalesCorrectionDTO(doc.id, doc.version, row.id, null, "1.01");
+        assertThrows(BusinessException.class, () -> sales.adjust(change));
+        verify(orders).exceedsCredit(doc.customerId, doc.id, new BigDecimal("10.1000000000"),
+                new BigDecimal("0.1000000000"), client.getCreditLimit());
+        verify(customers, times(4)).selectForUpdate(doc.customerId);
+        verifyNoMoreInteractions(orders);
+        verifyNoInteractions(lines, audit);
+        verify(automation, never()).approved(any(), any());
+        verify(automation, never()).synchronize(any(), any(), anyBoolean());
     }
 
     /** 关行只阻止继续消耗，保留原有库存单的反向操作。 */
