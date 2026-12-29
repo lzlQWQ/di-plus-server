@@ -114,19 +114,18 @@ class OpenGatewayTest {
         when(routes.resolve(request, handler)).thenReturn(route);
         // 观察业务身份绑定的账号，不能在拒绝后再换用专用账号。
         var identity = mock(OpenIdentity.class);
-        if (external) {
-            when(identity.bind(eq(2L), eq(2L), eq(route), any())).thenAnswer(call -> {
-                RequestUtil.setOpenAccount(2L);
-                return new AdminRequestUser();
-            });
-        }
+        // 无论是否代办、是否使用来源头，应用绑定成功即可识别严格的字段校验范围。
+        when(identity.bind(eq(2L), anyLong(), eq(route), any())).thenAnswer(call -> {
+            RequestUtil.setOpenAccount(2L);
+            return new AdminRequestUser();
+        });
         // 实际执行网关过滤和授权，检查外部可见的状态与拒绝原因。
         var gateway = new OpenGateway(db, tx, routes, identity, endpoints, null);
         try {
             // 将实际过滤器与业务授权入口串在同一次请求。
             gateway.doFilterInternal(request, response, (req, res) -> {
                 assertEquals(status == 200, gateway.authorize(request, response, handler));
-                assertEquals(external, RequestUtil.isOpenSync());
+                assertEquals(status == 200, RequestUtil.getOpenAccount() != null);
             });
         } finally {
             // 清理成功分支注入的下游接口授权回调。

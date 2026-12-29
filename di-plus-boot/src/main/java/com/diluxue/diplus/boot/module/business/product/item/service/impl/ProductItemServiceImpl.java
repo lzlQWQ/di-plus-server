@@ -908,6 +908,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
             action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "新增款号")
     public String create(ProductItemAddDTO input) {
+        // 仅检查请求中实际提交的明细，避免将历史恢复时服务端补齐的列误判为客户端写入。
+        checkOpenDetailFields(input.getColors(), input.getSizes(), input.getCustomers());
         try {
             return createAggregate(input);
         } catch (DuplicateKeyException duplicate) {
@@ -983,10 +985,43 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
      * @param force 是否已经核验批准后强改的操作权
      */
     private void updateExisting(ProductItemUpdateDTO input, boolean force) {
+        checkOpenDetailFields(input.getColors(), input.getSizes(), input.getCustomers());
         try {
             updateAggregate(input, false, force);
         } catch (DuplicateKeyException duplicate) {
             throw failure(UserErrorCode.PARAM_ERROR, "款号编码或明细关系已存在，请核对后重试");
+        }
+    }
+
+    /**
+     * 开放应用整组提交款色、款码和客户时，复核各行独立控制的可选列。
+     * 仅使用反序列化期间记下的提交键，省略的列保留原值，启停和客户改配仍由专用流程校验。
+     * @param colors 款色输入
+     * @param sizes 款码输入
+     * @param customers 客户关系输入
+     */
+    private void checkOpenDetailFields(List<ProductItemColorUpdateDTO> colors, List<ProductItemSizeUpdateDTO> sizes,
+                                       List<ProductItemCustomerUpdateDTO> customers) {
+        if (RequestUtil.getOpenAccount() == null) return;
+        if (colors != null) {
+            for (var row : colors) {
+                for (String key : row.getSubmittedExtras()) fields.requireEdit("productItemColor", key);
+            }
+        }
+        if (sizes != null) {
+            for (var row : sizes) {
+                for (String key : row.getSubmittedExtras()) fields.requireEdit("productItemSize", key);
+                if (row.isPriceSubmitted()) fields.requireEdit("productItemSize", "outPrice");
+            }
+        }
+        if (customers != null) {
+            for (var row : customers) {
+                for (String key : row.getSubmittedFields()) {
+                    // 现存关系的客户主键仅供核对归属，新关联才需要改配权限。
+                    if ("customerId".equals(key) && row.getId() != null) continue;
+                    fields.requireEdit(ITEM_CUSTOMER, key);
+                }
+            }
         }
     }
 

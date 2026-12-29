@@ -42,6 +42,13 @@ public @interface FieldResource {
     Purpose purpose();
 
     /**
+     * 同一明细数组既可编辑已有行又可追加新行时，声明无主键行使用的新增输入模型。
+     * 默认按原模型检查，避免从类名或资源后缀猜测业务授权。
+     * @return 新增行字段权限模型
+     */
+    Class<?> newRow() default Void.class;
+
+    /**
      * 显式声明按普通属性处理的字段名列表，主要用于子类继承自未改动父类的非受控属性。
      *
      * @return 明确不纳入字段权限控制的普通属性名数组

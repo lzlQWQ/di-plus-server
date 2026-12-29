@@ -15,7 +15,7 @@ import java.time.LocalDate;
 /** 生产订单周期节点局部编辑（禁止客户端写入自动来源或手调标志）。 */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@FieldResource(value = "productionOrderMilestone", purpose = FieldResource.Purpose.UPDATE)
+@FieldResource(value = "productionOrderMilestone", purpose = FieldResource.Purpose.UPDATE, newRow = ProductionMilestoneAddDTO.class)
 public class ProductionMilestoneUpdateDTO extends ProductionSnapshotPatch implements DetailColumn {
     /** 明细动态列，空数组表示显式清空，未提交的键保留原值。 */
     @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)

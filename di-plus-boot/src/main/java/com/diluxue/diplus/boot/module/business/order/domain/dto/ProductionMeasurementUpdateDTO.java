@@ -15,7 +15,7 @@ import java.math.BigDecimal;
 /** 生产订单尺寸表局部编辑。 */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@FieldResource(value = "productionOrderMeasurement", purpose = FieldResource.Purpose.UPDATE)
+@FieldResource(value = "productionOrderMeasurement", purpose = FieldResource.Purpose.UPDATE, newRow = ProductionMeasurementAddDTO.class)
 public class ProductionMeasurementUpdateDTO extends ProductionSnapshotPatch implements DetailColumn {
     /** 明细动态列，空数组表示显式清空，未提交的键保留原值。 */
     @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)

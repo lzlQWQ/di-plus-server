@@ -106,13 +106,13 @@ class FieldAccessTest {
     }
 
     /**
-     * 校验来源同步不得部分成功。先向同一接口分别提交无权、只读及合法字段，
+     * 校验普通开放应用写入不得部分成功。先向同一接口分别提交无权、只读及合法字段，
      * 再模拟下游收窄与线程复用，确认普通管理端请求仍过滤无权字段。
      *
      * @throws Exception 模拟请求失败
      */
     @Test
-    void sourceSyncRejectsUnauthorizedOrInapplicableFieldsBeforeUpdating() throws Exception {
+    void openApplicationRejectsUnauthorizedOrInapplicableFieldsBeforeUpdating() throws Exception {
         // 使用实际 MVC 转换器及通用异常处理器，检查绑定失败时控制器没有收到部分数据。
         FieldAccess access = new FieldAccess(SampleVO.class, SampleCreateDTO.class, SampleUpdateDTO.class);
         ObjectMapper mapper = buildPrimaryMapper(access);
@@ -123,14 +123,12 @@ class FieldAccessTest {
         MockMvc mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new FieldRequestAdvice(access, mapper), errors)
                 .setMessageConverters(new MappingJackson2HttpMessageConverter(mapper)).build();
-        // 只有已鉴权的应用才能标记当前请求为来源同步。
-        assertThrows(BusinessException.class, RequestUtil::markOpenSync);
+        // 普通开放应用无来源头，行为与来源同步完全一致。
         RequestUtil.setOpenAccount(2L);
-        RequestUtil.markOpenSync();
         RequestUtil.setPermissionSource(() -> permissionOf(List.of(
                 new UserPermission.FieldGrant("sample", "remark", true, true))));
         String mixed = "{\"id\":10,\"note\":\"本次修改\",\"mobile\":null}";
-        for (String payload : List.of(mixed, "{\"id\":10,\"enabled\":false}")) {
+        for (String payload : List.of(mixed, "{\"id\":10,\"enabled\":false}", "{\"id\":10,\"phone\":\"无权\"}")) {
             mvc.perform(put("/test/sample").contentType(MediaType.APPLICATION_JSON).content(payload))
                     .andExpect(jsonPath("$.code").value(UserErrorCode.NO_PERMISSION.getCode()));
         }
@@ -150,7 +148,7 @@ class FieldAccessTest {
         assertThrows(BusinessException.class, () -> access.merge(controller.lastOriginal, submitted));
         // 普通页面继续沿用无权字段过滤策略。
         RequestUtil.remove();
-        assertFalse(RequestUtil.isOpenSync());
+        assertNull(RequestUtil.getOpenAccount());
         RequestUtil.setPermissionSource(() -> permissionOf(List.of(
                 new UserPermission.FieldGrant("sample", "remark", true, true))));
         mvc.perform(put("/test/sample").contentType(MediaType.APPLICATION_JSON).content(mixed))

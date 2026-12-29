@@ -225,10 +225,6 @@ public class OpenGateway extends OncePerRequestFilter {
         if (OpenSourceAspect.requested(req) || OpenSourceAspect.required(route.key())) {
             return source(req, res, method, route.key(), call, app, actor);
         }
-        // 已办记录的来源版本在 DTO 内，和带来源请求头的同步一样禁止部分成功。
-        if (!route.key().startsWith("GET ") && route.key().contains(" /openapi/external-record/")) {
-            RequestUtil.markOpenSync();
-        }
         return true;
     }
 
@@ -252,7 +248,6 @@ public class OpenGateway extends OncePerRequestFilter {
         }
         if (req.getContentLengthLong() > OpenSourceAspect.MAX_BYTES) return reject(call, res, 413, "SOURCE_TOO_LARGE");
         OpenSourceAspect.bind(req, method, source);
-        RequestUtil.markOpenSync();
         return true;
     }
 

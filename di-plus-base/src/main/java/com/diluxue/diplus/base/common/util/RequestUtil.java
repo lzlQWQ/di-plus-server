@@ -26,22 +26,9 @@ public class RequestUtil {
     private static final ThreadLocal<Long> OPEN_ACCOUNT = new ThreadLocal<>();
     /** 开放平台当前应用的目标操作复核回调，随请求清除。 */
     private static final ThreadLocal<Consumer<String>> OPEN_ROUTE_VERIFIER = new ThreadLocal<>();
-    /** 带来源版本的同步写入不能将部分字段落库误作完整同步。 */
-    private static final ThreadLocal<Boolean> OPEN_SYNC = new ThreadLocal<>();
 
     public static void setOpenAccount(Long account) { OPEN_ACCOUNT.set(account); }
     public static Long getOpenAccount() { return OPEN_ACCOUNT.get(); }
-
-    /** 网关校验来源或外部已办写入路由后开启严格字段校验，客户端不能直接设置。 */
-    public static void markOpenSync() {
-        if (getOpenAccount() == null) throw new BusinessException(UserErrorCode.NO_PERMISSION);
-        OPEN_SYNC.set(true);
-    }
-
-    /** 仅本次同步请求拒绝不允许写入的受控字段。 */
-    public static boolean isOpenSync() {
-        return Boolean.TRUE.equals(OPEN_SYNC.get());
-    }
 
     /**
      * 执行流程：由网关在应用鉴权后绑定本次请求的目标操作复核逻辑。
@@ -108,7 +95,6 @@ public class RequestUtil {
         if (requestUser == null) {
             OPEN_ACCOUNT.remove();
             OPEN_ROUTE_VERIFIER.remove();
-            OPEN_SYNC.remove();
             REQUEST_THREAD_LOCAL.remove();
             return;
         }
@@ -290,7 +276,6 @@ public class RequestUtil {
         // 释放请求身份与接口入口。
         OPEN_ACCOUNT.remove();
         OPEN_ROUTE_VERIFIER.remove();
-        OPEN_SYNC.remove();
         REQUEST_THREAD_LOCAL.remove();
         INTERFACE_ENTRY.remove();
         // 释放延迟权限来源、本请求缓存结果与已加载标记。

@@ -663,8 +663,8 @@ public class FieldAccess {
             }
             // 合并前再次复核当前请求对该字段的修改权，确保权限源异常或无权输入不被写入。
             if (!canEdit(binding.resourceCode(), binding.fieldCode())) {
-                // 绑定后下游接口若进一步收窄字段，来源同步不得继续提交其余字段并推进版本。
-                if (RequestUtil.isOpenSync()) requireEdit(binding.resourceCode(), binding.fieldCode());
+                // 绑定后下游接口若进一步收窄字段，开放应用不得继续提交其余字段并返回成功。
+                if (RequestUtil.getOpenAccount() != null) requireEdit(binding.resourceCode(), binding.fieldCode());
                 continue;
             }
             // 从输入对象读取该已提交属性的新值（false、0、null、空列表均按实际提交值覆盖）。

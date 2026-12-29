@@ -16,7 +16,7 @@ import lombok.Data;
 
 /** 采购单其他费用，仅合并已提交的可编辑字段。 */
 @Data
-@FieldResource(value = "fabricPurchaseExpense", purpose = FieldResource.Purpose.UPDATE)
+@FieldResource(value = "fabricPurchaseExpense", purpose = FieldResource.Purpose.UPDATE, newRow = OrderExpenseAddDTO.class)
 public class OrderExpenseUpdateDTO implements DetailColumn {
     /** 明细动态列，空数组表示显式清空，未提交的键保留原值。 */
     @com.diluxue.diplus.base.common.permission.FieldProperty(kind = com.diluxue.diplus.base.common.permission.FieldProperty.Kind.PLAIN)

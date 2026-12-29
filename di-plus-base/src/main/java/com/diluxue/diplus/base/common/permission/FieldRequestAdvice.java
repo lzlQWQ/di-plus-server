@@ -40,7 +40,7 @@ import java.util.Set;
  * <p>负责检测未知键、重复键与同属性多别名重复赋值（返回 30001），在新增入口校验必填字段修改权
  * （缺权返回 30005），剥离其余无权修改的受控属性（即使其值格式错误也不影响合法修改），
  * 并在反序列化完成后将合法已提交属性集合关联到目标对象实例供后续合并使用。
- * 已认证的来源同步须整单受理，禁止忽略无权字段后推进版本。</p>
+ * 已认证的开放应用写入须整单受理，禁止忽略无权字段后返回成功。</p>
  *
  * @author lzl
  * @since 2026/12/21
@@ -121,7 +121,7 @@ public class FieldRequestAdvice extends RequestBodyAdviceAdapter {
      * <p>执行流程：步骤一 -> 清理旧暂存并读取请求体字节，空体直接放行给框架按原契约处理 ->
      * 步骤二 -> 使用严格重复键检测解析顶层 JSON 对象，逐项检查未知键、重复键与同属性多别名冲突（报 30001）；
      * 命中同资源但本操作不允许填写的已识别业务字段（如只读字段或关联输出属性）时核查重复后跳过其值 ->
-     * 步骤三 -> 普通请求跳过无权字段，来源同步对不可写字段整单拒绝，其余保留并记录属性名 ->
+     * 步骤三 -> 管理端跳过无权字段，开放应用对不可写字段整单拒绝，其余保留并记录属性名 ->
      * 步骤四 -> 新增入口核查全部必填字段修改权，缺任一项抛出 30005 ->
      * 步骤五 -> 暂存本次合法已提交属性集，并返回重编码后的干净输入流。</p>
      *
@@ -193,9 +193,9 @@ public class FieldRequestAdvice extends RequestBodyAdviceAdapter {
                     if (!seenIgnoredFields.add(recognizedField)) {
                         throw paramError("同一属性不能重复赋值", rawType.getSimpleName() + "." + recognizedField);
                     }
-                    // 同步时误填其他操作或只读输出专用字段，不允许静默丢失。
-                    if (RequestUtil.isOpenSync()) {
-                        throw paramError("同步包含当前操作不允许填写的字段", rawType.getSimpleName() + "." + recognizedField);
+                    // 应用误填其他操作或只读输出专用字段，不允许静默丢失。
+                    if (RequestUtil.getOpenAccount() != null) {
+                        throw paramError("当前操作不允许填写该字段", rawType.getSimpleName() + "." + recognizedField);
                     }
                     // 普通请求不进入绑定也不记入已提交集合。
                     parser.skipChildren();
@@ -212,8 +212,8 @@ public class FieldRequestAdvice extends RequestBodyAdviceAdapter {
                 boolean allowed = binding.isPlain()
                         || access.canEdit(binding.resourceCode(), binding.fieldCode());
                 if (!allowed) {
-                    // 来源同步拒绝部分写入。包括显式 null、false 和别名，且在解析值前拦截。
-                    if (RequestUtil.isOpenSync()) {
+                    // 所有开放应用都拒绝部分写入，包括显式 null、false 和别名，与是否提供来源头无关。
+                    if (RequestUtil.getOpenAccount() != null) {
                         AuditErrorMarker.markCurrent(AuditErrorMarker.AUTHORIZATION, AuditErrorMarker.WARN);
                         access.requireEdit(binding.resourceCode(), binding.fieldCode());
                     }
@@ -234,6 +234,9 @@ public class FieldRequestAdvice extends RequestBodyAdviceAdapter {
                 }
                 // 保留合法字段的值节点（支持显式 null、false、0、空字符串与空数组）。
                 JsonNode valueNode = objectMapper.readTree(parser);
+                if (RequestUtil.getOpenAccount() != null) {
+                    checkNested(access, binding, valueNode);
+                }
                 filteredNode.set(jsonKey, valueNode == null ? objectMapper.nullNode() : valueNode);
                 acceptedProperties.add(binding.fieldName());
             }
@@ -278,6 +281,73 @@ public class FieldRequestAdvice extends RequestBodyAdviceAdapter {
         // 重新序列化过滤后的干净 JSON 交给 Jackson 完成类型绑定与 setter 规范化。
         byte[] filteredBytes = objectMapper.writeValueAsBytes(filteredNode);
         return wrapMessage(inputMessage.getHeaders(), filteredBytes);
+    }
+
+    /**
+     * 仅检查已登记的嵌套输入模型。明细、批量及 JSON 请求分段共用同一套字段映射，
+     * 动态列容器、文件与独立业务动作的校验仍由各自服务处理。
+     * @param access 当前字段注册表
+     * @param parent 已通过修改权校验的属性
+     * @param value 原始 JSON 节点，区分未提交与显式空值
+     */
+    private void checkNested(FieldAccess access, FieldAccess.PropertyBinding parent, JsonNode value) throws JsonProcessingException {
+        if (value == null || !value.isContainerNode() || value.isEmpty()) return;
+        var type = objectMapper.constructType(parent.field().getGenericType());
+        if (type.isCollectionLikeType() || type.isArrayType()) {
+            if (type.getContentType() == null || !value.isArray()) return;
+            type = type.getContentType();
+        }
+        if (!access.isInputType(type.getRawClass())) return;
+        // 复用业务注册的真实新增、更新模型，表单主键和版本仍按原绑定处理。
+        var row = access.metadata(type.getRawClass());
+        Class<?> createType = row.type().getAnnotation(FieldResource.class).newRow();
+        var create = createType == Void.class ? null : access.metadata(createType);
+        if (createType != Void.class && (create == null || create.purpose() != FieldResource.Purpose.CREATE
+                || row.findByJsonKey("id") == null || !row.findByJsonKey("id").isPlain())) {
+            throw new IllegalStateException("未登记新增行字段模型：" + createType.getName());
+        }
+        // 同一批次内每个新增或编辑字段只查询一次有效权限，避免大批量明细反复扫描授权清单。
+        Set<FieldAccess.PropertyBinding> checked = new HashSet<>();
+        if (value.isArray()) {
+            for (JsonNode item : value) checkRow(access, row, create, item, checked);
+        } else {
+            checkRow(access, row, create, value, checked);
+        }
+    }
+
+    /** 逐键检查显式提交的明细值，不能先绑定后按非空值推断输入。 */
+    private void checkRow(FieldAccess access, FieldAccess.TypeMetadata row,
+                          FieldAccess.TypeMetadata create, JsonNode item,
+                          Set<FieldAccess.PropertyBinding> checked) throws JsonProcessingException {
+        if (!item.isObject()) return;
+        // 与后续 DTO 绑定采用相同的主键转换规则。空字符串被转换成 null 时也应核验新增权限。
+        var target = row;
+        if (create != null && (!item.hasNonNull("id")
+                || objectMapper.treeToValue(item.get("id"), row.findByJsonKey("id").field().getType()) == null)) {
+            target = create;
+        }
+        Set<String> submitted = new HashSet<>();
+        for (var entry : item.properties()) {
+            String key = entry.getKey();
+            var original = row.findByJsonKey(key);
+            if (original != null && original.isPlain()) continue;
+            var binding = target.findByJsonKey(key);
+            if (binding == null || original == null) {
+                if (original != null || binding != null || access.findRecognizedControlledField(row, key) != null
+                        || access.findRecognizedControlledField(target, key) != null) {
+                    throw paramError("当前操作不允许填写该明细字段", row.type().getSimpleName() + "." + key);
+                }
+                continue;
+            }
+            if (!submitted.add(binding.fieldName())) {
+                throw paramError("同一明细属性不能重复赋值", row.type().getSimpleName() + "." + binding.fieldName());
+            }
+            if (!binding.isPlain() && checked.add(binding) && !access.canEdit(binding.resourceCode(), binding.fieldCode())) {
+                AuditErrorMarker.markCurrent(AuditErrorMarker.AUTHORIZATION, AuditErrorMarker.WARN);
+                access.requireEdit(binding.resourceCode(), binding.fieldCode());
+            }
+            checkNested(access, binding, entry.getValue());
+        }
     }
 
     /**
