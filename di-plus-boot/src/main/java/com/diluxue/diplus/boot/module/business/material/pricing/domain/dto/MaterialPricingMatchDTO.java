@@ -49,6 +49,11 @@ public class MaterialPricingMatchDTO {
     @Digits(integer = 12, fraction = 8)
     @PositiveOrZero
     private BigDecimal quantity;
+    /** 生产单耗，仅固定损耗试算时用于换算。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Digits(integer = 12, fraction = 8)
+    @Positive
+    private BigDecimal singleQty;
     /** 匹配日期。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private LocalDate date;

@@ -55,6 +55,16 @@ public class MaterialPricingAddDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "colorCode")
     @Size(max = 64)
     private String colorCode;
+    /** 供应商色号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "supplierColorCode")
+    @Size(max = 100)
+    private String supplierColorCode;
+    /** 供应商颜色。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "supplierColor")
+    @Size(max = 180)
+    private String supplierColor;
     /** 最小适用量。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "minQty", requiredOnCreate = true)
@@ -62,6 +72,24 @@ public class MaterialPricingAddDTO {
     @PositiveOrZero
     @NotNull
     private BigDecimal minQty;
+    /** 适用分类。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "categoryId")
+    @Positive
+    @SerializeAsString
+    private Long categoryId;
+    /** 最大适用量。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "maxQty")
+    @Digits(integer = 12, fraction = 8)
+    @PositiveOrZero
+    private BigDecimal maxQty;
+    /** 固定损耗量。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "fixedLoss")
+    @Digits(integer = 12, fraction = 8)
+    @PositiveOrZero
+    private BigDecimal fixedLoss;
     /** 损耗率（%）。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "lossRate")

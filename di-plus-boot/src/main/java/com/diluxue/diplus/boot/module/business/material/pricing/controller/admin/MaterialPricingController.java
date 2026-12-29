@@ -12,12 +12,18 @@ import com.diluxue.diplus.boot.module.business.material.pricing.domain.dto.*;
 import com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingExcelVO;
 import com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingVO;
 import com.diluxue.diplus.boot.module.business.material.pricing.service.MaterialPricingService;
+import com.diluxue.diplus.boot.module.business.material.pricing.service.PricingWorkflowService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
+import com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingPartVO;
+import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import org.springframework.web.multipart.MultipartFile;
 import lombok.RequiredArgsConstructor;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
@@ -35,6 +41,8 @@ import org.springframework.web.bind.annotation.*;
 @OperateLog(recordResponseData = false)
 public class MaterialPricingController {
     private final MaterialPricingService service;
+    private final PricingWorkflowService workflow;
+    private final PageWorkbook workbook;
 
     /** 对有权查看的规则分页。 */
     @GetMapping("/page")
@@ -94,6 +102,75 @@ public class MaterialPricingController {
     public ResponseDTO<Void> updateApprove(@Valid @RequestBody MaterialPricingActionDTO input) {
         service.approve(input);
         return ResponseDTO.ok();
+    }
+
+    /** 分项继承采购价范围，服务端按来源及字段权限投影。 */
+    @GetMapping("/{id}/parts")
+    @SaCheckPermission(value = "material:pricing:query", type = "admin")
+    @Operation(summary = "查看采购报价分项")
+    public ResponseDTO<List<MaterialPricingPartVO>> queryParts(@PathVariable Long id) {
+        return ResponseDTO.ok(service.partDocument(id, "parts", false).getParts());
+    }
+
+    /** 校验报价版本与行归属后整体提交。 */
+    @PutMapping("/parts")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"material:pricing:query", "material:pricing:update", "material:pricing:adjust"}, type = "admin")
+    @Operation(summary = "保存采购报价分项")
+    public ResponseDTO<Void> updateParts(@Valid @RequestBody MaterialPricingPartsDTO input) {
+        service.updateParts(input);
+        return ResponseDTO.ok();
+    }
+
+    /** 已保存的分项使用稳定主键作为工作簿行键。 */
+    @GetMapping("/{id}/row-fields/export")
+    @SaCheckPermission(value = {"material:pricing:query", "material:pricing:export"}, type = "admin")
+    @Operation(summary = "导出报价分项动态字段")
+    public void exportRowFields(@PathVariable Long id, @RequestParam String section, HttpServletResponse response)
+            throws IOException {
+        var document = service.partDocument(id, section, false);
+        workbook.exportRows(PageModule.materialPricing, section, document, document.getVersion(), response);
+    }
+
+    /** 只预览，实际保存时重新核验版本与权限。 */
+    @PostMapping(value = "/{id}/row-fields/import", consumes = "multipart/form-data")
+    @SaCheckPermission(value = {"material:pricing:query", "material:pricing:import",
+            "material:pricing:update", "material:pricing:adjust"}, type = "admin")
+    @RepeatSubmit
+    @Operation(summary = "预览报价分项动态字段导入")
+    public ResponseDTO<Map<String, Map<String, List<String>>>> previewRowFields(@PathVariable Long id,
+            @RequestParam String section, @RequestParam("file") MultipartFile file) {
+        var document = service.partDocument(id, section, true);
+        return ResponseDTO.ok(workbook.previewRows(PageModule.materialPricing, section, document, document.getVersion(), file));
+    }
+
+    /** 同一动作的选中报价逐行核验，全部成功后提交。 */
+    @PutMapping("/reviews/{action}")
+    @RepeatSubmit
+    @SaCheckPermission(value = "material:pricing:query", type = "admin")
+    @Operation(summary = "逐行办理询报价审核、财审或同步")
+    public ResponseDTO<Void> updateReviews(@PathVariable String action, @Valid @RequestBody MaterialPricingReviewDTO input) {
+        workflow.review(action, input);
+        return ResponseDTO.ok();
+    }
+
+    /** 同物料与供应商的已生效颜色回填到采购价草稿。 */
+    @PutMapping("/refresh-colors")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"material:pricing:query", "material:pricing:update", "material:pricing:refreshColor"}, type = "admin")
+    @Operation(summary = "刷新报价供方颜色")
+    public ResponseDTO<Void> updateColors(@Valid @RequestBody MaterialPricingReviewDTO input) {
+        workflow.refreshColors(input);
+        return ResponseDTO.ok();
+    }
+
+    /** 批量引入已审原单的计价条件。 */
+    @PostMapping("/purchase-imports")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"material:pricing:query", "material:pricing:add", "material:pricing:importPrice"}, type = "admin")
+    @Operation(summary = "从已审原单批量引入采购价草稿")
+    public ResponseDTO<Integer> createImports(@Valid @RequestBody MaterialPricingImportDTO input) {
+        return ResponseDTO.ok(workflow.importPrices(input));
     }
 
     /** 停止新单匹配，保留单据历史值。 */

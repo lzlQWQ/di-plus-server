@@ -14,6 +14,7 @@ import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemSizeD
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemColorEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemSizeEntity;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -39,33 +40,54 @@ public class PricingMatch {
 
     /** 精确规格优先，其次精确色号，随后使用含下限的最高门槛及最新生效日。 */
     static MaterialPricingEntity choose(List<MaterialPricingEntity> rows, MaterialPricingMatchDTO input) {
+        return choose(rows, input, false, null);
+    }
+
+    /** 旧损耗区间左开右闭，采购和普通损耗仍含下限。传入分类只能取该分类自身的规则。 */
+    static MaterialPricingEntity choose(List<MaterialPricingEntity> rows, MaterialPricingMatchDTO input,
+            boolean range, Long categoryId) {
         if (rows == null || input.getQuantity() == null || input.getDate() == null) return null;
         var order = Comparator.comparing((MaterialPricingEntity row) -> StringUtils.isNotBlank(row.getSpec()))
                 .thenComparing(row -> StringUtils.isNotBlank(row.getColorCode()))
                 .thenComparing(MaterialPricingEntity::getMinQty).thenComparing(MaterialPricingEntity::getValidFrom);
-        return rows.stream().filter(row -> "APPROVED".equals(row.getStatus()))
-                .filter(row -> Objects.equals(row.getMaterialId(), input.getMaterialId())
+        return rows.stream().filter(row -> active(row.getStatus()))
+                .filter(row -> Objects.equals(row.getCategoryId(), categoryId)
+                        && (categoryId != null || Objects.equals(row.getMaterialId(), input.getMaterialId()))
                         && Objects.equals(row.getSupplierId(), input.getSupplierId())
                         && Objects.equals(row.getCurrencyId(), input.getCurrencyId())
                         && row.getUnitName().equals(StringUtils.strip(input.getUnitName())))
                 .filter(row -> row.getSpec().isEmpty() || row.getSpec().equals(StringUtils.strip(input.getSpec())))
                 .filter(row -> row.getColorCode().isEmpty() || row.getColorCode().equals(StringUtils.strip(input.getColorCode())))
-                .filter(row -> row.getMinQty().compareTo(input.getQuantity()) <= 0
-                        && !row.getValidFrom().isAfter(input.getDate())
+                .filter(row -> range
+                        ? row.getMinQty().compareTo(input.getQuantity()) < 0
+                                && (row.getMaxQty() == null || row.getMaxQty().compareTo(input.getQuantity()) >= 0)
+                        : row.getMaxQty() == null && row.getFixedLoss() == null && row.getMinQty().compareTo(input.getQuantity()) <= 0)
+                .filter(row -> !row.getValidFrom().isAfter(input.getDate())
                         && (row.getValidTo() == null || !row.getValidTo().isBefore(input.getDate())))
                 .max(order).orElse(null);
     }
 
-    /** 只查询同供应商、币种和开单日的规则。无供应商表示查用料损耗。 */
-    private Map<Long, List<MaterialPricingEntity>> tiers(Set<Long> ids, TradeOrderEntity header, boolean purchase) {
+    /** 固定量按该用料实际件数合计一次，转成现有用料计划的八位百分比快照。 */
+    static BigDecimal rate(MaterialPricingEntity row, MaterialPricingMatchDTO input) {
+        if (row.getFixedLoss() == null) return row.getLossRate();
+        check(input.getSingleQty() != null && input.getSingleQty().signum() > 0 && input.getQuantity().signum() > 0,
+                "固定损耗需要正数件数和单耗");
+        var base = input.getQuantity().multiply(input.getSingleQty());
+        var rate = row.getFixedLoss().movePointRight(2).divide(base, 8, RoundingMode.HALF_UP);
+        check(rate.precision() - rate.scale() <= 12 && (rate.signum() > 0 || row.getFixedLoss().signum() == 0),
+                "固定损耗折算超出损耗率可保存精度");
+        return rate;
+    }
+
+    /** 只查询同供应商、币种和开单日的采购价。 */
+    private Map<Long, List<MaterialPricingEntity>> tiers(Set<Long> ids, TradeOrderEntity header) {
         if (ids.isEmpty()) return Map.of();
-        var wrapper = Wrappers.lambdaQuery(MaterialPricingEntity.class).eq(MaterialPricingEntity::getStatus, "APPROVED")
+        var wrapper = Wrappers.lambdaQuery(MaterialPricingEntity.class).in(MaterialPricingEntity::getStatus, "APPROVED", "FINANCED")
                 .in(MaterialPricingEntity::getMaterialId, ids).le(MaterialPricingEntity::getValidFrom, header.getOrderDate())
                 .and(q -> q.isNull(MaterialPricingEntity::getValidTo).or()
                         .ge(MaterialPricingEntity::getValidTo, header.getOrderDate()));
-        if (purchase) wrapper.eq(MaterialPricingEntity::getSupplierId, header.getPartyId());
-        else wrapper.isNull(MaterialPricingEntity::getSupplierId);
-        if (purchase && header.getCurrencyId() != null) wrapper.eq(MaterialPricingEntity::getCurrencyId, header.getCurrencyId());
+        wrapper.eq(MaterialPricingEntity::getSupplierId, header.getPartyId());
+        if (header.getCurrencyId() != null) wrapper.eq(MaterialPricingEntity::getCurrencyId, header.getCurrencyId());
         else wrapper.isNull(MaterialPricingEntity::getCurrencyId);
         return rules.selectList(wrapper).stream().collect(Collectors.groupingBy(MaterialPricingEntity::getMaterialId));
     }
@@ -76,18 +98,26 @@ public class PricingMatch {
                 : chosen != null && line.getPrice() != null && !samePrice(line.getPrice(), chosen.getPrice());
     }
 
+    /** 仅空价转入行需要公司开关。直接录入、已带价行仍执行原有匹配与调价校验。 */
+    private static boolean blankConversion(OrderLineEntity line) {
+        return line.getId() == null && line.getPrice() == null
+                && (line.getRequisitionLineId() != null || line.getSourceBomId() != null);
+    }
+
     /** 所有采购入口经过同一校验。空价的新行才自动赋值；记录手动调价的行数。 */
     public int purchase(TradeOrderEntity header, List<OrderLineEntity> lines, List<OrderLineEntity> existing) {
         var originals = new HashMap<Long, OrderLineEntity>();
         existing.forEach(v -> originals.put(v.getId(), v));
-        var ids = lines.stream().filter(v -> v.getId() == null).map(OrderLineEntity::getItemId).collect(Collectors.toSet());
-        var candidates = tiers(ids, header, true);
-        var matched = new HashSet<Long>();
+        boolean defaults = lines.stream().anyMatch(PricingMatch::blankConversion) && pricing.useDefaultPrice();
+        var ids = lines.stream().filter(line -> line.getId() == null && (defaults || !blankConversion(line)))
+                .map(OrderLineEntity::getItemId).collect(Collectors.toSet());
+        var candidates = tiers(ids, header);
+        var matched = new TreeMap<Long, Integer>();
         int adjusted = 0;
         for (var line : lines) {
             var old = originals.get(line.getId());
             MaterialPricingEntity chosen = null;
-            if (old == null && candidates.containsKey(line.getItemId())) {
+            if (line.getId() == null && (defaults || !blankConversion(line)) && candidates.containsKey(line.getItemId())) {
                 var input = new MaterialPricingMatchDTO();
                 input.setMaterialId(line.getItemId());
                 input.setCurrencyId(header.getCurrencyId());
@@ -104,7 +134,7 @@ public class PricingMatch {
                         && Stream.of("itemId", "unitName", "spec", "colorCode", "price", "quantity")
                                 .allMatch(key -> fields.canView("fabricPurchaseLine", key))
                         && Stream.of("partyId", "currencyId", "orderDate").allMatch(key -> fields.canView("fabricPurchase", key)));
-                matched.add(chosen.getId());
+                matched.put(chosen.getId(), chosen.getVersion());
                 if (line.getPrice() == null) line.setPrice(chosen.getPrice());
             }
             if (manual(old, line, chosen)) {
@@ -118,11 +148,11 @@ public class PricingMatch {
     }
 
     /** 保存事务内复核实际命中的规则与关联来源权限。 */
-    private void verifyMatched(Set<Long> matched, boolean purchase) {
+    private void verifyMatched(Map<Long, Integer> matched, boolean purchase) {
         if (matched.isEmpty()) return;
         pricing.requireMatchFields(purchase);
-        require(pricing.extensionIds(List.copyOf(matched)).size() == matched.size());
-        check(rules.lockApproved(matched).size() == matched.size(), "阶梯规则或关联档案已停用，请重新匹配");
+        require(pricing.extensionIds(List.copyOf(matched.keySet())).size() == matched.size());
+        check(rules.lockApproved(matched).size() == matched.size(), "阶梯规则已变化或关联档案已停用，请重新匹配");
     }
 
     /** 旧版订单用料的色号可带中文名称，只有末尾括号成对出现才去掉名称。 */
@@ -147,9 +177,11 @@ public class PricingMatch {
     public void production(TradeOrderEntity header, List<OrderLineEntity> details) {
         if (header.getProductionBom() == null) return;
         var rows = header.getProductionBom().stream().filter(row -> row.getId() == null).toList();
-        var candidates = tiers(rows.stream().map(ProductionBomEntity::getMaterialId).collect(Collectors.toSet()), header, false);
-        if (candidates.isEmpty()) return;
-        var target = rows.stream().filter(row -> candidates.containsKey(row.getMaterialId())).toList();
+        if (rows.isEmpty()) return;
+        var candidates = pricing.lossTiers(rows.stream().map(ProductionBomEntity::getMaterialId).collect(Collectors.toSet()),
+                header.getOrderDate(), true);
+        var target = rows.stream().filter(row -> candidates.contains(row.getMaterialId())).toList();
+        if (target.isEmpty()) return;
         var styles = target.stream().map(ProductionBomEntity::getItemId).collect(Collectors.toSet());
         var variants = new HashMap<Long, Map<String, Set<String>>>();
         var dimensions = new HashMap<Long, Map<String, Set<String>>>();
@@ -167,7 +199,7 @@ public class PricingMatch {
                     .in(ProductItemSizeEntity::getItemId, styles)))
                 ProductionSourceBinding.indexVariant(dimensions, row.getItemId(), row.getCode(), row.getName());
         }
-        var matched = new HashSet<Long>();
+        var matched = new TreeMap<Long, Integer>();
         for (var bom : target) {
             var input = new MaterialPricingMatchDTO();
             input.setMaterialId(bom.getMaterialId());
@@ -177,14 +209,19 @@ public class PricingMatch {
             input.setColorCode(colorCode(bom.getColorNumber()));
             input.setQuantity(pieces(bom, details, variants.get(bom.getItemId()), dimensions.get(bom.getItemId())));
             if (input.getQuantity().signum() == 0) continue;
-            var chosen = choose(candidates.get(bom.getMaterialId()), input);
+            var chosen = candidates.choose(input);
             if (chosen == null) continue;
             require(fields.canEdit("productionOrderBomCreate", "lossRate") && fields.canView("productionOrder", "orderDate")
                     && Stream.of("materialId", "itemId", "unitName", "specName", "colorNumber", "styleColor", "styleSize", "po", "lossRate")
                             .allMatch(key -> fields.canView("productionOrderBom", key))
                     && Stream.of("itemId", "quantity", "po").allMatch(key -> fields.canView("productionOrderLine", key)));
-            matched.add(chosen.getId());
-            bom.setLossRate(chosen.getLossRate());
+            matched.put(chosen.getId(), chosen.getVersion());
+            pricing.requireLossAccess(candidates, input.getMaterialId(), chosen);
+            if (chosen.getFixedLoss() != null) {
+                require(fields.canView("productionOrderBom", "quantity"));
+                input.setSingleQty(bom.getQuantity());
+            }
+            bom.setLossRate(rate(chosen, input));
         }
         verifyMatched(matched, false);
     }

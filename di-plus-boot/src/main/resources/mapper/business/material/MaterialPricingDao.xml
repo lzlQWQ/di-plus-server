@@ -3,7 +3,7 @@
 <mapper namespace="com.diluxue.diplus.boot.module.business.material.pricing.dao.MaterialPricingDao">
     <select id="lock" flushCache="true" useCache="false"
             resultType="com.diluxue.diplus.boot.module.business.material.pricing.domain.entity.MaterialPricingEntity">
-        SELECT id, material_id, supplier_id, currency_id, unit_name, spec, color_code, min_qty,
+        SELECT id, material_id, supplier_id, currency_id, unit_name, spec, color_code, supplier_color_code, supplier_color, min_qty, category_id, max_qty, fixed_loss,
                loss_rate, price, valid_from, valid_to, remark, status, version, create_by, create_time, update_by, update_time
         FROM material_pricing WHERE id=#{id} FOR UPDATE
     </select>
@@ -29,11 +29,76 @@
         LEFT JOIN partner_archive a ON a.id=p.supplier_id AND a.archive_type=1 AND a.deleted=0 AND a.status=1
         LEFT JOIN partner_supplier s ON s.id=a.id AND s.deleted=0
         LEFT JOIN basic_currency c ON c.id=p.currency_id AND c.deleted=0
-        WHERE p.status='APPROVED' AND p.id IN
-        <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        WHERE p.status IN ('APPROVED','FINANCED') AND (p.id, p.version) IN
+        <foreach collection="versions" index="ruleId" item="revision" open="(" close=")" separator=",">
+            (#{ruleId}, #{revision})
+        </foreach>
         AND (p.supplier_id IS NULL OR s.id IS NOT NULL)
         AND (p.currency_id IS NULL OR c.id IS NOT NULL)
         ORDER BY p.id FOR SHARE
+    </select>
+    <select id="pathItems" flushCache="true" useCache="false"
+            resultType="com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity">
+        SELECT id, category_id, accessory_flag FROM material_item
+        WHERE deleted=0 AND disabled_flag=0 AND id IN
+        <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        ORDER BY id <if test="lock">FOR SHARE</if>
+    </select>
+    <select id="pathCategories" flushCache="true" useCache="false"
+            resultType="com.diluxue.diplus.boot.module.business.material.category.domain.entity.MaterialCategoryEntity">
+        SELECT id, parent_id FROM material_category
+        WHERE deleted=0 AND disabled_flag=0 AND id IN
+        <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        ORDER BY id <if test="lock">FOR SHARE</if>
+    </select>
+    <select id="importSources" flushCache="true" useCache="false"
+            resultType="com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingVO">
+        SELECT t.order_no, t.currency_id, d.price, d.unit_name,
+        <choose>
+            <when test="input.kind == 'PRODUCTION_ORDER'">
+                d.material_id, d.spec_name AS spec, d.color_number AS color_code
+                FROM trade_order t JOIN trade_order_bom d ON d.order_id=t.id AND d.deleted=0
+            </when>
+            <otherwise>
+                d.item_id AS material_id, d.spec, d.color_code
+                FROM trade_order t JOIN trade_order_line d ON d.order_id=t.id AND d.deleted=0
+            </otherwise>
+        </choose>
+        WHERE t.kind=#{input.kind} AND t.deleted=0 AND t.status IN ('APPROVED','FINANCED','CLOSED')
+        AND t.order_no IN
+        <foreach collection="input.orderNos" item="no" open="(" close=")" separator=",">#{no}</foreach>
+        <if test="input.kind != 'PRODUCTION_ORDER'">
+            AND (t.party_id=#{input.supplierId}
+            <if test="input.kind == 'FABRIC_REQUISITION' or input.kind == 'ACCESSORY_REQUISITION'">
+                OR t.party_id IS NULL
+            </if>)
+        </if>
+        <include refid="com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao.scope"/>
+        ORDER BY t.id, d.position_no LIMIT 101 FOR UPDATE
+    </select>
+    <select id="importExisting" flushCache="true" useCache="false"
+            resultType="com.diluxue.diplus.boot.module.business.material.pricing.domain.entity.MaterialPricingEntity">
+        SELECT material_id, currency_id, unit_name, spec, color_code, price
+        FROM material_pricing
+        WHERE supplier_id=#{input.supplierId} AND status != 'DISABLED'
+            AND valid_from=#{input.validFrom} AND min_qty=0 AND material_id IN
+        <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        ORDER BY id FOR UPDATE
+    </select>
+    <select id="partReferences" flushCache="true" useCache="false"
+            resultType="com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingPartVO">
+        SELECT a.id, a.code, a.name
+        <choose>
+            <when test="process">FROM process_outsource a WHERE a.deleted=0</when>
+            <otherwise>
+                FROM partner_archive a JOIN partner_factory f ON f.id=a.id AND f.deleted=0
+                WHERE a.deleted=0 AND a.archive_type=2
+                AND NOT EXISTS (SELECT 1 FROM partner_supplier s WHERE s.id=a.id AND s.deleted=0)
+            </otherwise>
+        </choose>
+        AND a.id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        <if test="lock">AND a.status=1</if>
+        ORDER BY a.id <if test="lock">FOR SHARE</if>
     </select>
     <select id="history" resultType="com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingVO">
         SELECT t.order_no, t.order_date, t.party_id AS supplier_id, t.currency_id,

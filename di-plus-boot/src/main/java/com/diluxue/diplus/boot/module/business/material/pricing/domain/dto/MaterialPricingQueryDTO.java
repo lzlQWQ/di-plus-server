@@ -17,7 +17,7 @@ import lombok.EqualsAndHashCode;
 @Data
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "materialPricing", value = {"unitName", "spec", "colorCode", "minQty", "price",
-        "lossRate", "validFrom", "validTo", "remark", "status", "createTime", "updateTime"})
+        "supplierColorCode", "supplierColor", "maxQty", "fixedLoss", "lossRate", "validFrom", "validTo", "remark", "status", "createTime", "updateTime"})
 public class MaterialPricingQueryDTO extends PageParam {
     /** 物料。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

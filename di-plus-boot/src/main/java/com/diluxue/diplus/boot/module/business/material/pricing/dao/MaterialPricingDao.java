@@ -5,8 +5,12 @@ import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.module.support.datachangelog.aop.DataChangeLogSnapshotProvider;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
 import com.diluxue.diplus.boot.module.business.material.pricing.domain.dto.MaterialPricingMatchDTO;
+import com.diluxue.diplus.boot.module.business.material.pricing.domain.dto.MaterialPricingImportDTO;
 import com.diluxue.diplus.boot.module.business.material.pricing.domain.entity.MaterialPricingEntity;
 import com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingVO;
+import com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingPartVO;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import com.diluxue.diplus.boot.module.business.material.category.domain.entity.MaterialCategoryEntity;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -34,7 +38,7 @@ public interface MaterialPricingDao extends BaseMapper<MaterialPricingEntity>, D
     }
 
     /** 校验实际命中的规则仍在生效，并在单据提交前阻止并发停用。 */
-    List<Long> lockApproved(@Param("ids") Set<Long> ids);
+    List<Long> lockApproved(@Param("versions") Map<Long, Integer> versions);
 
     /** 串行化工作簿和规则状态变更。 */
     MaterialPricingEntity lock(@Param("id") Long id);
@@ -42,6 +46,24 @@ public interface MaterialPricingDao extends BaseMapper<MaterialPricingEntity>, D
     /** 写入前重读来源物料、供应商和币种，并持有共享锁直至提交。 */
     Long lockSources(@Param("row") MaterialPricingEntity row, @Param("scope") ResolvedDataScope scope,
             @Param("accessory") boolean accessory);
+
+    /** 同一批候选物料按主键顺序锁定，试算只读。 */
+    List<MaterialItemEntity> pathItems(@Param("ids") Set<Long> ids, @Param("lock") boolean lock);
+
+    /** 每层一次查询已启用分类，禁止跨越失效节点继承。 */
+    List<MaterialCategoryEntity> pathCategories(@Param("ids") Set<Long> ids, @Param("lock") boolean lock);
+
+    /** 在原始部门与创建人范围内按单号读取并锁定原价，额外一行用于判断超限。 */
+    List<MaterialPricingVO> importSources(@Param("input") MaterialPricingImportDTO input,
+            @Param("scope") ResolvedDataScope scope);
+
+    /** 按当前有效报价条件锁定同日已有规则，重复引入不产生第二条草稿。 */
+    List<MaterialPricingEntity> importExisting(@Param("input") MaterialPricingImportDTO input,
+            @Param("ids") Set<Long> ids);
+
+    /** 报价分项的已授权工序或加工厂，保存时锁定启用记录。 */
+    List<MaterialPricingPartVO> partReferences(@Param("process") boolean process, @Param("ids") Set<Long> ids,
+            @Param("lock") boolean lock);
 
     /** 实际采购单相同口径，先限定单据范围，再取最近三十条明细。 */
     List<MaterialPricingVO> history(@Param("input") MaterialPricingMatchDTO input,

@@ -15,6 +15,9 @@ import com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.Materi
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.ProductionBomEntity;
 import com.diluxue.diplus.boot.module.business.order.service.OrderRules;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import com.diluxue.diplus.boot.module.business.material.pricing.domain.entity.MaterialPricingPartEntity;
+import com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingPartVO;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
@@ -42,6 +45,13 @@ class PricingMatchTest {
         var fields = new FieldAccess(MaterialPricingVO.class, MaterialPricingVO.Create.class,
                 MaterialPricingAddDTO.class, MaterialPricingUpdateDTO.class, MaterialPricingExcelVO.class);
         assertNotNull(fields.definition("materialPricingCreate", "price"));
+        var detail = new FieldAccess(MaterialPricingPartVO.class, MaterialPricingPartVO.Create.class);
+        assertNotNull(detail.definition("materialPricingPart", "amount"));
+        assertNotNull(detail.definition("materialPricingPartCreate", "factoryId"));
+        for (String key : List.of("categoryId", "fixedLoss", "maxQty")) {
+            assertNotNull(fields.definition("materialPricingCreate", key));
+            assertNotNull(fields.definition("materialPricing", key));
+        }
         assertNotNull(fields.definition("materialPricing", "lossRate"));
         assertFalse(fields.definition("materialPricing", "quantity").editable());
     }
@@ -81,6 +91,24 @@ class PricingMatchTest {
         assertTrue(sql.contains("d.price IS NOT NULL"));
         assertTrue(sql.contains("t.currency_id <=> ?"));
         assertTrue(sql.indexOf("t.department_id IN") < sql.indexOf("LIMIT 30"));
+        var lock = config.getMappedStatement(MaterialPricingDao.class.getName() + ".lockApproved", false);
+        var bound = lock.getBoundSql(Map.of("versions", Map.of(8L, 3, 9L, 4)));
+        assertTrue(bound.getSql().contains("(p.id, p.version) IN"));
+        assertTrue(bound.getSql().contains("ORDER BY p.id FOR SHARE"));
+        assertEquals(4, bound.getParameterMappings().size());
+        var imports = config.getMappedStatement(MaterialPricingDao.class.getName() + ".importSources", false);
+        var input = new MaterialPricingImportDTO();
+        input.setOrderNos(List.of("QA1", "QA2"));
+        for (String kind : List.of("PRODUCTION_ORDER", "FABRIC_REQUISITION", "ACCESSORY_REQUISITION",
+                "FABRIC_PURCHASE", "ACCESSORY_PURCHASE")) {
+            input.setKind(kind);
+            var query = imports.getBoundSql(Map.of("input", input, "scope", scope)).getSql();
+            assertTrue(query.contains("t.department_id IN") && query.contains("t.create_by = ?"));
+            assertTrue(query.contains("LIMIT 101 FOR UPDATE"));
+            assertEquals(kind.equals("PRODUCTION_ORDER"), query.contains("JOIN trade_order_bom"));
+            assertEquals(!kind.equals("PRODUCTION_ORDER"), query.contains("t.party_id=?"));
+            assertEquals(kind.endsWith("REQUISITION"), query.contains("OR t.party_id IS NULL"));
+        }
     }
 
     /** 同单位同币种，规格和色号允许通用。 */
@@ -221,15 +249,19 @@ class PricingMatchTest {
         line.setQuantity(BigDecimal.TEN);
         var row = tier("0", "22");
         row.setId(8L);
+        row.setVersion(3);
         when(fields.canView(anyString(), anyString())).thenReturn(true);
         when(fields.canEdit("fabricPurchaseLineCreate", "price")).thenReturn(true);
         when(dao.selectList(any())).thenReturn(List.of(row));
         when(service.extensionIds(List.of(8L))).thenReturn(List.of(8L));
-        when(dao.lockApproved(Set.of(8L))).thenReturn(List.of(8L));
+        when(dao.lockApproved(Map.of(8L, 3))).thenReturn(List.of(8L));
         assertEquals(0, matcher.purchase(header, List.of(line), List.of()));
         assertEquals(BigDecimal.valueOf(22), line.getPrice());
-        when(dao.lockApproved(Set.of(8L))).thenReturn(List.of());
+        // 撤审、改价、再审后即使仍是同一主键，也必须拒绝旧版本匹配。
+        when(dao.lockApproved(Map.of(8L, 3))).thenReturn(List.of());
+        when(dao.lockApproved(Map.of(8L, 6))).thenReturn(List.of(8L));
         assertThrows(BusinessException.class, () -> matcher.purchase(header, List.of(line), List.of()));
+        verify(dao, times(2)).lockApproved(Map.of(8L, 3));
         verify(service, times(2)).requireMatchFields(true);
     }
 
@@ -265,6 +297,266 @@ class PricingMatchTest {
         assertEquals("DEMO-02", PricingMatch.colorCode("焦糖（DEMO-02）"));
         assertEquals(0, new BigDecimal("26.78").compareTo(OrderRules.plannedQuantity(count,
                 new BigDecimal("1.3"), BigDecimal.valueOf(3))));
+    }
+
+    private MaterialPricingEntity loss(String min, String max, Long category) {
+        var row = tier(min, "0");
+        row.setSupplierId(null);
+        row.setPrice(null);
+        row.setLossRate(BigDecimal.TEN);
+        row.setMaxQty(max == null ? null : new BigDecimal(max));
+        row.setCategoryId(category);
+        MaterialPricingService.normalize(row);
+        return row;
+    }
+
+    /** 临界点只进一档，关闭开关时不套用旧区间。 */
+    @Test
+    void rangeAndDirectBoundaries() {
+        var low = loss("0", "20", null);
+        var high = loss("20", null, null);
+        var input = request("20");
+        input.setSupplierId(null);
+        var rows = List.of(high, low);
+        assertSame(low, PricingMatch.choose(rows, input, true, null));
+        assertSame(high, PricingMatch.choose(rows, input));
+        input.setQuantity(new BigDecimal("20.00000001"));
+        assertSame(high, PricingMatch.choose(rows, input, true, null));
+        assertThrows(BusinessException.class, () -> loss("20", "20", null));
+        var price = tier("0", "2");
+        price.setCategoryId(3L);
+        assertThrows(BusinessException.class, () -> MaterialPricingService.normalize(price));
+        assertEquals("false", PricingPolicies.RANGE.defaultValue());
+        assertEquals("false", PricingPolicies.DEFAULT_PRICE.defaultValue());
+    }
+
+    /** 本物料优先，再按分类由近及远回退，失效父级或环不得扩大范围。 */
+    @Test
+    void hierarchyAndSpec() {
+        var item = new MaterialItemEntity();
+        item.setId(1L);
+        item.setCategoryId(8L);
+        var hierarchy = new MaterialPricingService.Hierarchy(Map.of(1L, item), Map.of(8L, 9L, 9L, 8L));
+        assertEquals(List.of(8L, 9L), hierarchy.path(1L));
+        var parent = loss("0", null, 9L);
+        parent.setSpec("150cm");
+        var nearest = loss("0", "100", 8L);
+        nearest.setMaterialId(3L);
+        var direct = loss("10", "20", null);
+        var set = new MaterialPricingService.LossTiers(true, Map.of(1L, List.of(direct)),
+                Map.of(8L, List.of(nearest), 9L, List.of(parent)), hierarchy);
+        var input = request("20");
+        input.setSupplierId(null);
+        assertSame(direct, set.choose(input));
+        input.setQuantity(BigDecimal.TEN);
+        assertSame(nearest, set.choose(input));
+        input.setQuantity(new BigDecimal("101"));
+        assertSame(parent, set.choose(input));
+        input.setSpec("160cm");
+        assertNull(set.choose(input));
+        assertFalse(set.contains(2L));
+    }
+
+    /** 每条用料只加一次固定损耗。 */
+    @Test
+    void fixedQuantitySnapshot() {
+        var row = loss("0", null, null);
+        row.setFixedLoss(new BigDecimal("1.2"));
+        assertThrows(BusinessException.class, () -> MaterialPricingService.normalize(row));
+        row.setLossRate(null);
+        MaterialPricingService.normalize(row);
+        var input = request("20");
+        input.setSupplierId(null);
+        assertNull(PricingMatch.choose(List.of(row), input));
+        assertThrows(BusinessException.class, () -> PricingMatch.rate(row, input));
+        input.setSingleQty(new BigDecimal("1.5"));
+        assertEquals(new BigDecimal("4.00000000"), PricingMatch.rate(row, input));
+        assertEquals(new BigDecimal("31.20000000"), OrderRules.plannedQuantity(input.getQuantity(),
+                input.getSingleQty(), PricingMatch.rate(row, input)));
+    }
+
+    /** 同物料混合录入时只匹配允许自动取价的新行。 */
+    @Test
+    void defaultPriceForConversions() {
+        var fields = mock(FieldAccess.class);
+        var dao = mock(MaterialPricingDao.class);
+        var service = mock(MaterialPricingService.class);
+        var matcher = new PricingMatch(dao, fields, service, null, null);
+        var header = new TradeOrderEntity();
+        header.setPartyId(2L);
+        header.setOrderDate(DAY);
+        var ordinary = detail(1, "A", "02", "M");
+        var transfer = detail(1, "A", "02", "M");
+        var old = detail(1, "A", "02", "M");
+        old.setId(99L);
+        old.setPrice(BigDecimal.ONE);
+        ordinary.setUnitName("米");
+        transfer.setUnitName("米");
+        transfer.setRequisitionLineId(4L);
+        var row = tier("0", "22");
+        row.setId(8L);
+        row.setVersion(3);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canEdit("fabricPurchaseLineCreate", "price")).thenReturn(true);
+        when(dao.selectList(any())).thenReturn(List.of(row));
+        when(service.extensionIds(List.of(8L))).thenReturn(List.of(8L));
+        when(dao.lockApproved(Map.of(8L, 3))).thenReturn(List.of(8L));
+        assertEquals(0, matcher.purchase(header, List.of(ordinary, transfer, old), List.of(old)));
+        assertNull(transfer.getPrice());
+        assertEquals(row.getPrice(), ordinary.getPrice());
+        when(service.useDefaultPrice()).thenReturn(true);
+        assertEquals(0, matcher.purchase(header, List.of(transfer, old), List.of(old)));
+        assertEquals(row.getPrice(), transfer.getPrice());
+        assertEquals(BigDecimal.ONE, old.getPrice());
+        transfer.setRequisitionLineId(null);
+        transfer.setSourceBomId(5L);
+        transfer.setPrice(BigDecimal.ZERO);
+        assertThrows(BusinessException.class, () -> matcher.purchase(header, List.of(transfer), List.of()));
+        assertEquals(BigDecimal.ZERO, transfer.getPrice());
+    }
+
+    /** 试算和生产保存共用同一规则，拒绝从不可见单耗反推固定损耗。 */
+    @Test
+    void productionFixedLossAndExistingRow() {
+        var fields = mock(FieldAccess.class);
+        var dao = mock(MaterialPricingDao.class);
+        var service = mock(MaterialPricingService.class);
+        var matcher = new PricingMatch(dao, fields, service, null, null);
+        var header = new TradeOrderEntity();
+        header.setOrderDate(DAY);
+        var bom = new ProductionBomEntity();
+        bom.setItemId(9L);
+        bom.setMaterialId(1L);
+        bom.setQuantity(new BigDecimal("1.5"));
+        bom.setUnitName("米");
+        var existing = new ProductionBomEntity();
+        existing.setId(4L);
+        existing.setMaterialId(1L);
+        existing.setLossRate(BigDecimal.ONE);
+        header.setProductionBom(List.of(existing, bom));
+        var lines = List.of(detail(9, "A", "02", "M"), detail(9, "B", "03", "L"));
+        var row = loss("0", "20", null);
+        row.setId(8L);
+        row.setVersion(3);
+        row.setLossRate(null);
+        row.setFixedLoss(new BigDecimal("1.2"));
+        var tiers = new MaterialPricingService.LossTiers(true, Map.of(1L, List.of(row)),
+                Map.of(), new MaterialPricingService.Hierarchy(Map.of(), Map.of()));
+        when(service.lossTiers(Set.of(1L), DAY, true)).thenReturn(tiers);
+        when(service.extensionIds(List.of(8L))).thenReturn(List.of(8L));
+        when(dao.lockApproved(Map.of(8L, 3))).thenReturn(List.of(8L));
+        when(fields.canEdit("productionOrderBomCreate", "lossRate")).thenReturn(true);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canView("productionOrderBom", "quantity")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> matcher.production(header, lines));
+        assertNull(bom.getLossRate());
+        when(fields.canView("productionOrderBom", "quantity")).thenReturn(true);
+        matcher.production(header, lines);
+        assertEquals(new BigDecimal("4.00000000"), bom.getLossRate());
+        assertEquals(BigDecimal.ONE, existing.getLossRate());
+    }
+
+    /** 可选阶段正逆链与公司改设置后不绕过财审。 */
+    @Test
+    void separateQuoteStages() {
+        var p = new PricingPolicies.Review(true, true, true);
+        assertEquals(Map.of("submit","SUBMITTED"), p.transitions("DRAFT", true));
+        assertEquals("DRAFT", p.transitions("SUBMITTED", true).get("withdraw"));
+        assertEquals("REVIEWED", p.transitions("SUBMITTED", true).get("approve"));
+        assertEquals("FIN_WAIT", p.transitions("REVIEWED", true).get("finance"));
+        assertEquals("FINANCED", p.transitions("FIN_WAIT", true).get("sync"));
+        assertEquals("FIN_WAIT", p.transitions("FINANCED", true).get("unsync"));
+        assertEquals("REVIEWED", p.transitions("FIN_WAIT", true).get("unfinance"));
+        assertEquals("DRAFT", p.transitions("REVIEWED", true).get("unapprove"));
+        assertFalse(p.transitions("FINANCED", true).containsKey("unapprove"));
+        assertFalse(p.transitions("WAIT_SYNC", true).containsKey("sync"));
+        assertEquals(Map.of("approve","APPROVED"), p.transitions("DRAFT", false));
+        assertEquals("APPROVED", new PricingPolicies.Review(false,false,false).transitions("DRAFT",true).get("approve"));
+        assertEquals("WAIT_SYNC", new PricingPolicies.Review(false,false,true).transitions("DRAFT",true).get("approve"));
+        assertEquals("FINANCED", new PricingPolicies.Review(false,true,false).transitions("REVIEWED",true).get("finance"));
+        for (String state : List.of("DRAFT","SUBMITTED","REVIEWED","WAIT_SYNC","FIN_WAIT","APPROVED","FINANCED","DISABLED")) {
+            var row = tier("0", "20");
+            row.setStatus(state);
+            assertEquals(Set.of("FINANCED", "APPROVED").contains(state), PricingMatch.choose(List.of(row), request("15")) != null);
+        }
+    }
+
+    /** 原单颜色提取、零价、合并及冲突拒绝。 */
+    @Test
+    void duplicateAndConflictingImports() {
+        var input = new MaterialPricingImportDTO();
+        input.setSupplierId(1L);
+        input.setValidFrom(DAY);
+        input.setKind("PRODUCTION_ORDER");
+        var item = new MaterialPricingVO();
+        item.setMaterialId(123L);
+        item.setUnitName("米");
+        item.setColorCode("靛青（B2）");
+        assertThrows(BusinessException.class, () -> PricingWorkflowService.draft(input, item));
+        item.setPrice(BigDecimal.ZERO);
+        var first = PricingWorkflowService.draft(input, item);
+        assertEquals("B2", first.getColorCode());
+        assertEquals(List.of(first), PricingWorkflowService.additions(List.of(), List.of(first, first)));
+        assertTrue(PricingWorkflowService.additions(List.of(first), List.of(first)).isEmpty());
+        item.setPrice(BigDecimal.ONE);
+        var other = PricingWorkflowService.draft(input, item);
+        assertThrows(BusinessException.class, () -> PricingWorkflowService.additions(List.of(first), List.of(other)));
+        other.setCurrencyId(4L);
+        assertEquals(List.of(other), PricingWorkflowService.additions(List.of(first), List.of(other)));
+    }
+
+    /** 分项金额、互斥字段与显式清空。 */
+    @Test
+    void partsByKindAndPatch() {
+        var row = new MaterialPricingPartEntity();
+        row.setKind("FACE");
+        row.setPrice(new BigDecimal("2.5"));
+        row.setName("纯棉");
+        assertThrows(BusinessException.class, () -> PricingPartService.validate(row));
+        row.setQuantity(new BigDecimal("1.25"));
+        PricingPartService.validate(row);
+        assertEquals(new BigDecimal("3.12500000"), PricingPartService.amount(row));
+        row.setKind("WORK");
+        assertThrows(BusinessException.class, () -> PricingPartService.validate(row));
+        row.setName(null);
+        row.setQuantity(null);
+        row.setProcessId(1L);
+        row.setMaterialCost(BigDecimal.TEN);
+        row.setLossRate(new BigDecimal("5"));
+        PricingPartService.validate(row);
+        assertEquals(new BigDecimal("13.00000000"), PricingPartService.amount(row));
+        var patch = new MaterialPricingPartsDTO.Part();
+        patch.setFactoryId(null);
+        assertEquals(Set.of("factoryId"), patch.getSubmitted());
+    }
+
+    /** 调价和行审的旧授权不能隐式取得新动作。重复行不能造成部分提交。 */
+    @Test
+    void workflowDoesNotBorrowApproval() {
+        var pricing = mock(MaterialPricingService.class);
+        var service = new PricingWorkflowService(pricing, null, null, null, null);
+        var review = new MaterialPricingReviewDTO();
+        var row = new MaterialPricingActionDTO();
+        row.setId(5L);
+        row.setVersion(0);
+        review.setRows(List.of(row));
+        var rights = mock(UserPermission.class);
+        try (var request = mockStatic(RequestUtil.class)) {
+            request.when(RequestUtil::getUserPermission).thenReturn(rights);
+            when(rights.getPermissionList()).thenReturn(List.of("material:pricing:query",
+                    "material:pricing:adjust", "material:pricing:approve"));
+            for (String operation : List.of("sync", "finance", "unsync", "unfinance", "unapprove", "submit", "withdraw"))
+                assertThrows(BusinessException.class, () -> service.review(operation, review));
+            when(rights.getPermissionList()).thenReturn(List.of("material:pricing:query", "material:pricing:finance"));
+            review.setRows(List.of(row, row));
+            assertThrows(BusinessException.class, () -> service.review("finance", review));
+            verifyNoInteractions(pricing);
+            review.setRows(List.of(row));
+            var policy = new PricingPolicies.Review(true, true, true);
+            when(pricing.reviewPolicy()).thenReturn(policy);
+            service.review("finance", review);
+            verify(pricing).review(row, "finance", policy);
+        }
     }
 
     /** 每个尺码十件。 */

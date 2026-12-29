@@ -61,10 +61,35 @@ public class MaterialPricingVO implements UserService.AuditRow, PageDesignServic
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "色号", editable = true, order = 6)
     private String colorCode;
+    /** 供应商色号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应商色号", editable = true, order = 24)
+    private String supplierColorCode;
+    /** 供应商颜色。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应商颜色", editable = true, order = 25)
+    private String supplierColor;
     /** 最小适用量。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "最小适用量", editable = true, order = 7)
     private BigDecimal minQty;
+    /** 适用分类。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "适用分类", editable = true, order = 21)
+    @SerializeAsString
+    private Long categoryId;
+    /** 最大适用量。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "最大适用量", editable = true, order = 22)
+    private BigDecimal maxQty;
+    /** 固定损耗量。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "固定损耗量", editable = true, order = 23)
+    private BigDecimal fixedLoss;
+    /** 适用分类名称。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "categoryId")
+    private String categoryName;
     /** 损耗率（%）。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "损耗率（%）", editable = true, order = 8)
@@ -89,6 +114,14 @@ public class MaterialPricingVO implements UserService.AuditRow, PageDesignServic
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 13)
     private String status;
+    /** 根据当前公司流程、单价和操作权限计算的可用动作。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "status")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<String> reviewActions;
+    /** 报价分项通过独立明细入口维护并继承规则授权。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "报价分项", editable = true, order = 26)
+    private List<MaterialPricingPartVO> parts;
     /** 历史采购单号。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "历史采购单号", editable = false, order = 14)
@@ -171,9 +204,24 @@ public class MaterialPricingVO implements UserService.AuditRow, PageDesignServic
         /** 色号。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "色号", editable = true, order = 6)
         private Boolean colorCode;
+        /** 供应商色号。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应商色号", editable = true, order = 16)
+        private Boolean supplierColorCode;
+        /** 供应商颜色。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "供应商颜色", editable = true, order = 17)
+        private Boolean supplierColor;
         /** 最小适用量。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "最小适用量", editable = true, order = 7)
         private Boolean minQty;
+        /** 适用分类。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "适用分类", editable = true, order = 13)
+        private Boolean categoryId;
+        /** 最大适用量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "最大适用量", editable = true, order = 14)
+        private Boolean maxQty;
+        /** 固定损耗量。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "固定损耗量", editable = true, order = 15)
+        private Boolean fixedLoss;
         /** 损耗率（%）。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "损耗率（%）", editable = true, order = 8)
         private Boolean lossRate;

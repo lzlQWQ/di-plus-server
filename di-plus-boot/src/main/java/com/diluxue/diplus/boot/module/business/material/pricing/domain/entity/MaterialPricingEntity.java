@@ -45,9 +45,30 @@ public class MaterialPricingEntity extends BaseEntity {
     /** 色号。 */
     @DataChangeLogFieldLabel("色号")
     private String colorCode;
+    /** 供应商色号。 */
+    @DataChangeLogFieldLabel("供应商色号")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String supplierColorCode;
+    /** 供应商颜色。 */
+    @DataChangeLogFieldLabel("供应商颜色")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String supplierColor;
     /** 最小适用量。 */
     @DataChangeLogFieldLabel("最小适用量")
     private BigDecimal minQty;
+    /** 适用分类。 */
+    @DataChangeLogFieldLabel("适用分类")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    @SerializeAsString
+    private Long categoryId;
+    /** 最大适用量。 */
+    @DataChangeLogFieldLabel("最大适用量")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal maxQty;
+    /** 固定损耗量。 */
+    @DataChangeLogFieldLabel("固定损耗量")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal fixedLoss;
     /** 损耗率（%）。 */
     @DataChangeLogFieldLabel("损耗率（%）")
     @TableField(updateStrategy = FieldStrategy.ALWAYS)

@@ -36,7 +36,11 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
+import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
+import com.diluxue.diplus.boot.module.business.material.category.dao.MaterialCategoryDao;
+import com.diluxue.diplus.boot.module.business.material.category.domain.entity.MaterialCategoryEntity;
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -65,9 +69,14 @@ public class MaterialPricingService {
     /** 变更记录复用系统日志类型。 */
     private static final int TYPE = DataChangeLogBusinessTypeEnum.MATERIAL_PRICING_VALUE;
     /** 状态导出说明。 */
-    private static final Map<String, String> LABELS = Map.of("DRAFT", "草稿", "APPROVED", "已审", "DISABLED", "已停用");
+    private static final Map<String, String> LABELS = Map.of("DRAFT", "草稿", "APPROVED", "已审生效", "DISABLED", "已停用",
+            "SUBMITTED", "已提交", "REVIEWED", "已审待财审", "WAIT_SYNC", "已审待同步",
+            "FIN_WAIT", "已财审待同步", "FINANCED", "已财审生效");
     private final MaterialPricingDao rules;
+    private final PricingPartService parts;
     private final MaterialItemDao materials;
+    private final MaterialCategoryDao categories;
+    private final AutomationService automation;
     private final BasicCurrencyDao currencies;
     private final PartnerSupplierAddressDao suppliers;
     private final DataScopeOperations scopes;
@@ -106,6 +115,13 @@ public class MaterialPricingService {
     boolean readable(MaterialArchive source) {
         return allowed(source.permission + "query") && fields.canView(source.resource, "code")
                 && fields.canView(source.resource, "name");
+    }
+
+    /** 物料与分类共同可见才允许解析分类范围。 */
+    private boolean categoryAccess(MaterialArchive source) {
+        return fields.canView(RESOURCE, "categoryId") && fields.canView(source.resource, "categoryId")
+                && allowed("material:category:query") && Stream.of("name", "parentId", "disabledFlag")
+                .allMatch(key -> fields.canView("materialCategory", key));
     }
 
     /** 查看供应商关联必须同时满足两侧字段权限。 */
@@ -172,6 +188,7 @@ public class MaterialPricingService {
             }
             default -> { return; }
         }
+        if (!categoryAccess(source)) sql += " AND material_pricing.category_id IS NULL";
         group.or().apply(sql + ")", args.toArray());
     }
 
@@ -191,7 +208,11 @@ public class MaterialPricingService {
                 Map.entry("unitName", MaterialPricingEntity::getUnitName),
                 Map.entry("spec", MaterialPricingEntity::getSpec),
                 Map.entry("colorCode", MaterialPricingEntity::getColorCode),
+                Map.entry("supplierColor", MaterialPricingEntity::getSupplierColor),
+                Map.entry("supplierColorCode", MaterialPricingEntity::getSupplierColorCode),
                 Map.entry("minQty", MaterialPricingEntity::getMinQty),
+                Map.entry("maxQty", MaterialPricingEntity::getMaxQty),
+                Map.entry("fixedLoss", MaterialPricingEntity::getFixedLoss),
                 Map.entry("lossRate", MaterialPricingEntity::getLossRate),
                 Map.entry("price", MaterialPricingEntity::getPrice),
                 Map.entry("validFrom", MaterialPricingEntity::getValidFrom),
@@ -219,15 +240,46 @@ public class MaterialPricingService {
         return views(List.of(row), true).getFirst();
     }
 
+    /** 仅在用户进入报价分项或对应工作簿时加载明细。 */
+    @Transactional(readOnly = true)
+    public MaterialPricingVO partDocument(Long id, String section, boolean editing) {
+        require("parts".equals(section) && fields.canView(RESOURCE, "parts") && fields.canView(RESOURCE, "price")
+                && fields.canView(RESOURCE, "status"));
+        var document = queryDetail(id);
+        check(document.getPrice() != null, "请选择供应商采购价");
+        if (editing) require("DRAFT".equals(document.getStatus()) && fields.canEdit(RESOURCE, "parts")
+                && allowed(PREFIX + "adjust") && allowed(PREFIX + "update"));
+        document.setParts(parts.views(id));
+        return document;
+    }
+
+    /** 只改分项时仍递增父行版本，拦截审核、导入和旧标签页覆盖。 */
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = TYPE, action = DataChangeLogActionEnum.UPDATE,
+            targetDataId = "#input.id", operation = "维护供应商报价分项")
+    public void updateParts(MaterialPricingPartsDTO input) {
+        require(allowed(PREFIX + "adjust") && fields.canView(RESOURCE, "price"));
+        var row = lock(input.getId(), input.getVersion(), "update");
+        check(row.getPrice() != null, "损耗规则不能维护报价分项");
+        validateSources(row);
+        RequestUtil.verifyCurrentSession();
+        if (parts.save(input)) persist(row);
+    }
+
     /** 批量装配真实来源名称和已授权扩展字段，不回显失效主键。 */
     private List<MaterialPricingVO> views(List<MaterialPricingEntity> rows, boolean detail) {
         if (rows.isEmpty()) return List.of();
         var result = BeanUtil.copyList(rows, MaterialPricingVO.class);
         var items = new HashMap<Long, MaterialItemEntity>();
+        var labels = new HashMap<Long, String>();
         var partners = new HashMap<Long, String>();
         var money = new HashMap<Long, String>();
         for (int i = 0; i < result.size(); i += 500) {
             var part = result.subList(i, Math.min(i + 500, result.size()));
+            var categoryIds = part.stream().map(MaterialPricingVO::getCategoryId).filter(Objects::nonNull).collect(Collectors.toSet());
+            if (!categoryIds.isEmpty()) categories.selectList(Wrappers.lambdaQuery(MaterialCategoryEntity.class)
+                    .in(MaterialCategoryEntity::getId, categoryIds).select(MaterialCategoryEntity::getId, MaterialCategoryEntity::getName))
+                    .forEach(v -> labels.put(v.getId(), v.getName()));
             var ids = part.stream().map(MaterialPricingVO::getMaterialId).collect(Collectors.toSet());
             materials.selectList(Wrappers.lambdaQuery(MaterialItemEntity.class).in(MaterialItemEntity::getId, ids)
                     .select(MaterialItemEntity::getId, MaterialItemEntity::getName, MaterialItemEntity::getCode,
@@ -239,10 +291,19 @@ public class MaterialPricingService {
                     .in(BasicCurrencyEntity::getId, currency).select(BasicCurrencyEntity::getId, BasicCurrencyEntity::getName))
                     .forEach(v -> money.put(v.getId(), v.getName()));
         }
+        var policy = fields.canView(RESOURCE, "status") ? reviewPolicy() : null;
         for (var value : result) {
+            if (policy != null && fields.canView(RESOURCE, value.getPrice() == null ? "lossRate" : "price")) {
+                value.setReviewActions(policy.transitions(value.getStatus(), value.getPrice() != null)
+                        .keySet().stream().filter(this::reviewAllowed).toList());
+            }
             var material = items.get(value.getMaterialId());
             require(material != null && (value.getSupplierId() == null || partners.containsKey(value.getSupplierId()))
                     && (value.getCurrencyId() == null || money.containsKey(value.getCurrencyId())));
+            if (value.getCategoryId() != null) {
+                require(categoryAccess(MaterialArchive.of(material.getAccessoryFlag())));
+                value.setCategoryName(labels.getOrDefault(value.getCategoryId(), "分类已失效"));
+            }
             value.setMaterialName(material.getName());
             value.setMaterialCode(material.getCode());
             value.setAccessoryFlag(material.getAccessoryFlag());
@@ -281,26 +342,40 @@ public class MaterialPricingService {
         row.setColorCode(StringUtils.stripToEmpty(row.getColorCode()));
         row.setUnitName(StringUtils.stripToEmpty(row.getUnitName()));
         row.setRemark(StringUtils.stripToEmpty(row.getRemark()));
+        row.setSupplierColor(StringUtils.stripToNull(row.getSupplierColor()));
+        row.setSupplierColorCode(StringUtils.stripToNull(row.getSupplierColorCode()));
+        check(row.getPrice() != null || row.getSupplierColor() == null && row.getSupplierColorCode() == null,
+                "损耗规则不填写供应商颜色和色号");
         check(row.getMaterialId() != null && !row.getUnitName().isEmpty(), "请选择物料并填写计量单位");
         check(row.getMinQty() != null && row.getMinQty().signum() >= 0, "最小适用量不能空或小于零");
         check(row.getValidFrom() != null && row.getValidFrom().getYear() >= 1000 && row.getValidFrom().getYear() <= 9999
                 && (row.getValidTo() == null || !row.getValidTo().isBefore(row.getValidFrom())
                 && row.getValidTo().getYear() <= 9999), "请核对生效日期和截止日期");
-        check((row.getPrice() == null) != (row.getLossRate() == null), "采购单价和损耗率必须且只能填写一项");
+        check(row.getMaxQty() == null || row.getMaxQty().compareTo(row.getMinQty()) > 0, "最大适用量须大于最小适用量");
+        check(Stream.of(row.getPrice(), row.getLossRate(), row.getFixedLoss()).filter(Objects::nonNull).count() == 1,
+                "采购单价、损耗率和固定损耗量必须且只能填写一项");
         if (row.getPrice() != null) {
+            check(row.getCategoryId() == null && row.getMaxQty() == null, "采购单价按指定物料和最小量匹配");
             check(row.getSupplierId() != null && row.getPrice().signum() >= 0, "请指定供应商并填写非负单价");
         } else {
-            check(row.getSupplierId() == null && row.getCurrencyId() == null && row.getLossRate().signum() >= 0,
-                    "损耗规则不指定供应商和币种，损耗率须非负");
+            var loss = row.getFixedLoss() == null ? row.getLossRate() : row.getFixedLoss();
+            check(row.getSupplierId() == null && row.getCurrencyId() == null && loss.signum() >= 0,
+                    "损耗规则不指定供应商和币种，损耗须非负");
         }
     }
 
     /** 先检查目标字段，再按物料类型锁定可用来源。 */
-    private void validateSources(MaterialPricingEntity row) {
+    void validateSources(MaterialPricingEntity row) {
         require(fields.canView(RESOURCE, "materialId") && (row.getSupplierId() == null || supplierAccess())
                 && (row.getCurrencyId() == null || currencyAccess()));
         var source = MaterialArchive.of(materials.accessory(row.getMaterialId()));
         require(readable(source) && rules.lockSources(row, resolver.resolve(source.scope), source.accessory()) != null);
+        requireLossFields(row);
+        if (row.getCategoryId() != null) {
+            require(categoryAccess(source));
+            var hierarchy = hierarchy(Set.of(row.getMaterialId()), true);
+            check(hierarchy.path(row.getMaterialId()).contains(row.getCategoryId()), "请选择物料所属的有效分类或上级分类");
+        }
     }
 
     /** 请求权限、前置状态和版本都应在落库前成立。 */
@@ -309,7 +384,8 @@ public class MaterialPricingService {
         var row = rules.lock(id);
         check(row != null && (version == null || version.equals(row.getVersion())), "规则已变化，请刷新");
         require(rules.exists(visible(null).eq(MaterialPricingEntity::getId, id)));
-        check(("disable".equals(action) ? "APPROVED" : "DRAFT").equals(row.getStatus()), "当前规则状态不允许此操作");
+        if (!REVIEW_ACTIONS.contains(action))
+            check("disable".equals(action) ? active(row.getStatus()) : "DRAFT".equals(row.getStatus()), "当前规则状态不允许此操作");
         return row;
     }
 
@@ -322,7 +398,7 @@ public class MaterialPricingService {
         // 新增字段授权与档案查看权独立，禁止从仅可新建的列反推受限价格。
         var values = new org.springframework.beans.BeanWrapperImpl(input);
         for (String key : List.of("materialId", "supplierId", "currencyId", "unitName", "spec", "colorCode",
-                "minQty", "lossRate", "price", "validFrom", "validTo", "remark")) {
+                "supplierColorCode", "supplierColor", "minQty", "maxQty", "fixedLoss", "categoryId", "lossRate", "price", "validFrom", "validTo", "remark")) {
             if (values.getPropertyValue(key) != null) {
                 require(fields.canView(RESOURCE, key) && fields.canEdit(RESOURCE + "Create", key));
             }
@@ -351,12 +427,15 @@ public class MaterialPricingService {
         if (!samePrice(row.getPrice(), old.getPrice())) require(allowed(PREFIX + "adjust"));
         normalize(row);
         validateSources(row);
+        parts.verify(row);
         design.validateRequired(RESOURCE, row, old);
         RequestUtil.verifyCurrentSession();
         boolean dynamic = design.save(RESOURCE, row.getId(), input.getExtensions(), false);
         // 网页会去除十进制尾零。相同值不应产生新版本或假调价记录。
         if (samePrice(old.getPrice(), row.getPrice())) row.setPrice(old.getPrice());
         if (samePrice(old.getMinQty(), row.getMinQty())) row.setMinQty(old.getMinQty());
+        if (samePrice(old.getMaxQty(), row.getMaxQty())) row.setMaxQty(old.getMaxQty());
+        if (samePrice(old.getFixedLoss(), row.getFixedLoss())) row.setFixedLoss(old.getFixedLoss());
         if (samePrice(old.getLossRate(), row.getLossRate())) row.setLossRate(old.getLossRate());
         if (!dynamic && row.equals(old)) return null;
         persist(row);
@@ -376,23 +455,93 @@ public class MaterialPricingService {
         return first == null ? second == null : second != null && first.compareTo(second) == 0;
     }
 
+    /** 供应商价和损耗仅在生效状态参与匹配。 */
+    static boolean active(String status) {
+        return "APPROVED".equals(status) || "FINANCED".equals(status);
+    }
+
+    /** 读当前公司的流程配置，禁止由客户端指定目标状态。 */
+    PricingPolicies.Review reviewPolicy() {
+        return new PricingPolicies.Review(automation.get(PricingPolicies.SUBMIT), automation.get(PricingPolicies.FINANCE),
+                automation.get(PricingPolicies.MANUAL));
+    }
+
+    /** 逐动作授权，只接受服务端声明的审批路径。 */
+    static final Set<String> REVIEW_ACTIONS = Set.of("submit", "withdraw", "approve", "unapprove",
+            "finance", "unfinance", "sync", "unsync");
+
+    private boolean reviewAllowed(String action) {
+        return REVIEW_ACTIONS.contains(action) && allowed(PREFIX + action);
+    }
+
     /** 审核前再次核验关联档案和参数，唯一索引处理同一时刻两人审核冲突。 */
     @Transactional(rollbackFor = Exception.class)
     @DataChangeAudit(businessType = TYPE, action = DataChangeLogActionEnum.UPDATE,
             targetDataId = "#input.id", operation = "审核阶梯规则")
     public void approve(MaterialPricingActionDTO input) {
-        var row = lock(input.getId(), input.getVersion(), "approve");
+        applyReview(input, "approve", reviewPolicy());
+    }
+
+    /** 外层批次事务中每行通过服务代理留存状态和版本变更。 */
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = TYPE, action = DataChangeLogActionEnum.UPDATE,
+            targetDataId = "#input.id", operation = "办理询报价审核与同步")
+    public void review(MaterialPricingActionDTO input, String action, PricingPolicies.Review policy) {
+        applyReview(input, action, policy);
+    }
+
+    private void applyReview(MaterialPricingActionDTO input, String action, PricingPolicies.Review policy) {
+        require(reviewAllowed(action));
+        var row = lock(input.getId(), input.getVersion(), action);
         requireMatchFields(row.getPrice() != null);
-        normalize(row);
-        validateSources(row);
-        design.validateRequired(RESOURCE, row, null);
-        row.setStatus("APPROVED");
+        requireLossFields(row);
+        String next = policy.transitions(row.getStatus(), row.getPrice() != null).get(action);
+        check(next != null, "当前规则状态或公司审核设置已变化，请刷新核对");
+        if (!action.startsWith("un") && !"withdraw".equals(action)) {
+            normalize(row);
+            validateSources(row);
+            parts.verify(row);
+            design.validateRequired(RESOURCE, row, null);
+        }
+        row.setStatus(next);
         try {
             persist(row);
         } catch (DuplicateKeyException duplicate) {
             log.error("阶梯规则 - 相同适用条件审核冲突，用户 {}", RequestUtil.getRequestUserId());
             throw new BusinessException(UserErrorCode.PARAM_ERROR, "相同条件、最小适用量和生效日期已有已审规则");
         }
+    }
+
+    /** 从同一供应商、物料和物料色号的最近有效报价带出供方颜色，只修改草稿。 */
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = TYPE, action = DataChangeLogActionEnum.UPDATE,
+            targetDataId = "#input.id", operation = "刷新报价供方颜色")
+    public void refreshColor(MaterialPricingActionDTO input) {
+        require(allowed(PREFIX + "refreshColor") && Stream.of("supplierColorCode", "supplierColor")
+                .allMatch(key -> fields.canView(RESOURCE, key) && fields.canEdit(RESOURCE, key)));
+        var row = lock(input.getId(), input.getVersion(), "update");
+        requireMatchFields(true);
+        check(row.getPrice() != null && !row.getColorCode().isEmpty(), "请选择已填物料色号的采购价草稿");
+        validateSources(row);
+        var sources = rules.selectList(visible(null).eq(MaterialPricingEntity::getMaterialId, row.getMaterialId())
+                .eq(MaterialPricingEntity::getSupplierId, row.getSupplierId())
+                .eq(MaterialPricingEntity::getColorCode, row.getColorCode())
+                .in(MaterialPricingEntity::getStatus, "APPROVED", "FINANCED")
+                .le(MaterialPricingEntity::getValidFrom, row.getValidFrom())
+                .and(q -> q.isNull(MaterialPricingEntity::getValidTo).or().ge(MaterialPricingEntity::getValidTo, row.getValidFrom()))
+                .and(q -> q.isNotNull(MaterialPricingEntity::getSupplierColor).or().isNotNull(MaterialPricingEntity::getSupplierColorCode))
+                .orderByDesc(MaterialPricingEntity::getValidFrom).orderByDesc(MaterialPricingEntity::getId));
+        check(!sources.isEmpty(), "没有与生效日、物料色号和供应商对应的已生效供方颜色");
+        var selected = rules.lock(sources.getFirst().getId());
+        check(selected != null && active(selected.getStatus())
+                && selected.getVersion().equals(sources.getFirst().getVersion()), "供方颜色来源已变更，请刷新");
+        if (Objects.equals(row.getSupplierColor(), selected.getSupplierColor())
+                && Objects.equals(row.getSupplierColorCode(), selected.getSupplierColorCode())) return;
+        var before = BeanUtil.copy(row, MaterialPricingEntity.class);
+        row.setSupplierColor(selected.getSupplierColor());
+        row.setSupplierColorCode(selected.getSupplierColorCode());
+        design.validateRequired(RESOURCE, row, before);
+        persist(row);
     }
 
     /** 仅停止未来匹配，不写入受影响的单据或物料基础价。 */
@@ -402,6 +551,7 @@ public class MaterialPricingService {
     public void disable(MaterialPricingActionDTO input) {
         var row = lock(input.getId(), input.getVersion(), "disable");
         requireMatchFields(row.getPrice() != null);
+        requireLossFields(row);
         row.setStatus("DISABLED");
         persist(row);
     }
@@ -463,6 +613,109 @@ public class MaterialPricingService {
         if (price) require(supplierAccess() && currencyAccess());
     }
 
+    /** 有值的附加条件分别授权，升级前的普通规则不额外要求新字段授权。 */
+    void requireLossFields(MaterialPricingEntity row) {
+        if (row.getMaxQty() != null) require(fields.canView(RESOURCE, "maxQty"));
+        if (row.getFixedLoss() != null) require(fields.canView(RESOURCE, "fixedLoss"));
+        if (row.getCategoryId() != null) require(fields.canView(RESOURCE, "categoryId"));
+    }
+
+    /** 父链按从近到远排列。脏数据形成环时终止，不沿环重复查库。 */
+    record Hierarchy(Map<Long, MaterialItemEntity> items, Map<Long, Long> parents) {
+        List<Long> path(Long id) {
+            var result = new ArrayList<Long>();
+            Long next = items.containsKey(id) ? items.get(id).getCategoryId() : null;
+            while (next != null && parents.containsKey(next) && !result.contains(next)) {
+                result.add(next);
+                next = parents.get(next);
+            }
+            return result;
+        }
+    }
+
+    /** 按层批量取祖先，保存时同事务复核物料归属与分类有效性。 */
+    private Hierarchy hierarchy(Set<Long> ids, boolean lock) {
+        var items = new HashMap<Long, MaterialItemEntity>();
+        var parents = new HashMap<Long, Long>();
+        var pending = new HashSet<Long>();
+        for (var item : rules.pathItems(ids, lock)) {
+            items.put(item.getId(), item);
+            if (item.getCategoryId() != null) pending.add(item.getCategoryId());
+        }
+        var visited = new HashSet<Long>();
+        while (!pending.isEmpty()) {
+            visited.addAll(pending);
+            var level = rules.pathCategories(pending, lock);
+            pending = new HashSet<>();
+            for (var node : level) {
+                parents.put(node.getId(), node.getParentId());
+                if (node.getParentId() != null && node.getParentId() > 0 && !visited.contains(node.getParentId()))
+                    pending.add(node.getParentId());
+            }
+        }
+        return new Hierarchy(items, parents);
+    }
+
+    /** 先匹配物料再按最近祖先回退，试算与保存走相同分组。 */
+    record LossTiers(boolean range, Map<Long, List<MaterialPricingEntity>> exact,
+            Map<Long, List<MaterialPricingEntity>> grouped, Hierarchy hierarchy) {
+        boolean contains(Long id) {
+            return exact.containsKey(id) || hierarchy.path(id).stream().anyMatch(grouped::containsKey);
+        }
+
+        MaterialPricingEntity choose(MaterialPricingMatchDTO input) {
+            Long id = input.getMaterialId();
+            var direct = PricingMatch.choose(exact.get(id), input, range, null);
+            if (direct != null) return direct;
+            for (Long category : hierarchy.path(id)) {
+                var inherited = PricingMatch.choose(grouped.get(category), input, true, category);
+                if (inherited != null) return inherited;
+            }
+            return null;
+        }
+    }
+
+    /** 仅开关启用时纳入旧口径；来源物料迁出分类后不再由其提供该分类规则。 */
+    LossTiers lossTiers(Set<Long> ids, LocalDate date, boolean lock) {
+        boolean range = automation.get(PricingPolicies.RANGE);
+        var tree = range ? hierarchy(ids, lock) : new Hierarchy(Map.of(), Map.of());
+        var query = Wrappers.lambdaQuery(MaterialPricingEntity.class)
+                .eq(MaterialPricingEntity::getStatus, "APPROVED").isNull(MaterialPricingEntity::getSupplierId)
+                .le(MaterialPricingEntity::getValidFrom, date)
+                .and(q -> q.isNull(MaterialPricingEntity::getValidTo).or().ge(MaterialPricingEntity::getValidTo, date))
+                .and(q -> {
+                    q.and(p -> p.isNull(MaterialPricingEntity::getCategoryId).in(MaterialPricingEntity::getMaterialId, ids));
+                    if (!tree.parents().isEmpty()) q.or().in(MaterialPricingEntity::getCategoryId, tree.parents().keySet());
+                });
+        if (!range) query.isNull(MaterialPricingEntity::getMaxQty).isNull(MaterialPricingEntity::getFixedLoss);
+        var rows = rules.selectList(query);
+        var anchors = rows.stream().filter(row -> row.getCategoryId() != null)
+                .map(MaterialPricingEntity::getMaterialId).collect(Collectors.toSet());
+        var sources = anchors.isEmpty() ? tree : hierarchy(anchors, lock);
+        var exact = new HashMap<Long, List<MaterialPricingEntity>>();
+        var grouped = new HashMap<Long, List<MaterialPricingEntity>>();
+        for (var row : rows) {
+            if (row.getCategoryId() == null) exact.computeIfAbsent(row.getMaterialId(), key -> new ArrayList<>()).add(row);
+            else if (sources.path(row.getMaterialId()).contains(row.getCategoryId()))
+                grouped.computeIfAbsent(row.getCategoryId(), key -> new ArrayList<>()).add(row);
+        }
+        return new LossTiers(range, exact, grouped, tree);
+    }
+
+    /** 复核命中的规则条件与目标物料分类字段。 */
+    void requireLossAccess(LossTiers tiers, Long id, MaterialPricingEntity row) {
+        requireLossFields(row);
+        if (row.getCategoryId() != null) {
+            var target = tiers.hierarchy().items().get(id);
+            require(target != null && categoryAccess(MaterialArchive.of(target.getAccessoryFlag())));
+        }
+    }
+
+    /** 已手动输入的单价保持不变，仅生成空价明细时读取公司策略。 */
+    boolean useDefaultPrice() {
+        return automation.get(PricingPolicies.DEFAULT_PRICE);
+    }
+
     /** 即便没有适用规则，历史价也必须校验当前主体有权选择的来源。 */
     private OrderKind matchSources(MaterialPricingMatchDTO input) {
         require(allowed(PREFIX + "query") && fields.canView(RESOURCE, "materialId"));
@@ -487,10 +740,21 @@ public class MaterialPricingService {
         check(input.getSupplierId() != null || input.getCurrencyId() == null, "损耗试算不指定币种");
         requireMatchFields(input.getSupplierId() != null);
         matchSources(input);
-        var candidates = rules.selectList(visible(null).eq(MaterialPricingEntity::getMaterialId, input.getMaterialId())
-                .eq(MaterialPricingEntity::getStatus, "APPROVED"));
-        var selected = PricingMatch.choose(candidates, input);
-        return selected == null ? null : views(List.of(selected), false).getFirst();
+        if (input.getSupplierId() != null) {
+            var candidates = rules.selectList(visible(null).eq(MaterialPricingEntity::getMaterialId, input.getMaterialId())
+                    .in(MaterialPricingEntity::getStatus, "APPROVED", "FINANCED"));
+            var selected = PricingMatch.choose(candidates, input);
+            return selected == null ? null : views(List.of(selected), false).getFirst();
+        }
+        var tiers = lossTiers(Set.of(input.getMaterialId()), input.getDate(), false);
+        var selected = tiers.choose(input);
+        if (selected == null) return null;
+        requireLossAccess(tiers, input.getMaterialId(), selected);
+        require(rules.exists(visible(null).eq(MaterialPricingEntity::getId, selected.getId())));
+        var result = views(List.of(selected), false).getFirst();
+        if (selected.getFixedLoss() != null && input.getSingleQty() != null)
+            result.setLossRate(PricingMatch.rate(selected, input));
+        return result;
     }
 
     /** 采购单及规则字段双重复核，历史取同供应商、同物料、同币种、同规格、同单位的实际单价。 */

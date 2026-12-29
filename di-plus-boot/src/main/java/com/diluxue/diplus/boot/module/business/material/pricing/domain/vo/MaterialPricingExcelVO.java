@@ -46,10 +46,30 @@ public class MaterialPricingExcelVO {
     @ExcelProperty("色号")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "colorCode")
     private String colorCode;
+    /** 供应商色号。 */
+    @ExcelProperty("供应商色号")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "supplierColorCode")
+    private String supplierColorCode;
+    /** 供应商颜色。 */
+    @ExcelProperty("供应商颜色")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "supplierColor")
+    private String supplierColor;
     /** 最小适用量。 */
     @ExcelProperty("最小适用量")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "minQty")
     private BigDecimal minQty;
+    /** 适用分类。 */
+    @ExcelProperty("适用分类")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "categoryId")
+    private String categoryName;
+    /** 最大适用量。 */
+    @ExcelProperty("最大适用量")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "maxQty")
+    private BigDecimal maxQty;
+    /** 固定损耗量。 */
+    @ExcelProperty("固定损耗量")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "fixedLoss")
+    private BigDecimal fixedLoss;
     /** 损耗率（%）。 */
     @ExcelProperty("损耗率（%）")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "lossRate")
