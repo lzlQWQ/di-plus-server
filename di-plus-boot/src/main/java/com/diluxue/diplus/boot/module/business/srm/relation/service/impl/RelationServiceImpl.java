@@ -174,6 +174,25 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
     /** 表头与授权条件 -> 业务范围和动态字段过滤 -> 分页填充关联值。 */
     @Override
     public PageResult<RelationVO> queryPage(RelationQueryDTO query) {
+        // 标准台账不接受外部指定异常条件。
+        return queryPage(query, false);
+    }
+
+    /** 复核异常处置与来源授权 -> 按原组合查询范围只列出失败记录。 */
+    @Override
+    public PageResult<RelationVO> queryScanIncidents(RelationQueryDTO query) {
+        // 聚合接口不能替代应用对组合和评估任务本身的授权。
+        check(granted("srm:incident:query") && granted("srm:review:query") && granted("srm:review:exceptions"),
+                "无评估异常查看权");
+        // 开放平台按同一应用逐项复核来源查询。
+        RequestUtil.requireOpenRoute("GET /openapi/srm/relation/page");
+        RequestUtil.requireOpenRoute("GET /openapi/srm/review/page");
+        // 异常筛选与档案身份、字段权限和动态条件取交集。
+        return queryPage(query, true);
+    }
+
+    /** 核对组合筛选和来源 -> 如为异常中心则追加失败条件 -> 分页后按权装配关联及扩展。 */
+    private PageResult<RelationVO> queryPage(RelationQueryDTO query, boolean failedOnly) {
         log.info("供货组合 - 查询台账, page: {}", query.getPageNum());
         check(query.getPageNum() > 0 && query.getPageSize() > 0, "请检查分页参数");
         // 不接收自由排序，表头只使用登记过的列。
@@ -210,6 +229,10 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
             wrapper.exists("SELECT 1 FROM partner_srm_review v WHERE v.relation_id=partner_srm_relation.id AND v.center={0} AND v.status='PENDING' "
                     + "AND (v.owner_id={1} OR v.receiver_id={1} OR {2}=1 OR ({3}=1 AND (v.receiver_id IS NULL OR v.notice_failed=1)))",
                     query.getCenter(), RequestUtil.getRequestUserId(), allowed, exceptions);
+        }
+        if (failedOnly) {
+            // 只以最新补扫状态筛选，同一组合重复失败也只出现一行。
+            wrapper.exists("SELECT 1 FROM partner_srm_review_scan f WHERE f.relation_id=partner_srm_relation.id AND f.failed=1");
         }
         // 数据库统一分页，禁止截取后再筛选。
         var page = relations.selectPage(PageUtil.<RelationEntity>convert2PageQuery(query), design.restrict(wrapper, RESOURCE, query.getExtensionFilter()));

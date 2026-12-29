@@ -38,6 +38,13 @@ public interface RelationService {
     /** 分页查询供货组合，按登记条件限定范围，越权拒绝，返回可见数据。 */
     PageResult<RelationVO> queryPage(RelationQueryDTO query);
 
+    /**
+     * 仅查询补扫失败的可见组合，权限不足或筛选越权时拒绝。
+     * @param query 原组合分页与表头条件
+     * @return 授权范围内的异常组合
+     */
+    PageResult<RelationVO> queryScanIncidents(RelationQueryDTO query);
+
     /** 查看供货组合，按主键限定范围，越权拒绝，返回可见数据。 */
     RelationVO queryDetail(Long id);
 
