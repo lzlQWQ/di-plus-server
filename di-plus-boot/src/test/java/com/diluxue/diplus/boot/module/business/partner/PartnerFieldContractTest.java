@@ -355,10 +355,10 @@ class PartnerFieldContractTest {
      * <p>执行流程：步骤一 -> 逐资源核对全部只读系统字段在目录中 editable=false ->
      * 步骤二 -> 切换超级管理员身份断言对只读字段调用 canEdit 为 false、requireEdit 抛 30005 ->
      * 步骤三 -> 构造试图将供应商审核人或来源字段映射到写 DTO 的违规类型，断言 FieldAccess 启动校验抛异常 ->
-     * 步骤四 -> 核对分类更新 DTO 不含建后只读编码 code。</p>
+     * 步骤四 -> 核对分类更新 DTO 的编码按各自分类字段权限映射。</p>
      */
     @Test
-    void protectsReadOnlySystemFieldsFromEditableMappingAndWriteAccess() {
+    void protectsReadOnlySystemFieldsFromEditableMappingAndWriteAccess() throws NoSuchFieldException {
         // 按资源列出全部系统只读字段（身份、来源、审核状态/审核人/审核时间、外部同步与创建修改记录）
         Map<String, List<String>> readOnlyFieldsByResource = new LinkedHashMap<>();
         readOnlyFieldsByResource.put(RESOURCE_FACTORY_CATEGORY,
@@ -414,8 +414,9 @@ class PartnerFieldContractTest {
                 () -> new FieldAccess(ProfileVO.class, PartnerSupplierVO.class,
                 PartnerSupplierVO.CreateFields.class, IllegalReadOnlyWriteDTO.class));
 
-        // 核对分类建成后编码只读：分类更新基类不得声明 code 可写属性
-        assertThrows(NoSuchFieldException.class, () -> PartnerCategoryUpdateDTO.class.getDeclaredField("code"));
+        // 编码沿用现有两棵分类树各自的授权，不允许将改码声明为免授权字段。
+        assertEquals(FieldProperty.Kind.MAP, PartnerCategoryUpdateDTO.class.getDeclaredField("code")
+                .getAnnotation(FieldProperty.class).kind());
     }
 
     /**

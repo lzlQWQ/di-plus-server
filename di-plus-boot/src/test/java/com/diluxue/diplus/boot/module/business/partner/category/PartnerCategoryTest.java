@@ -374,6 +374,41 @@ class PartnerCategoryTest {
     }
 
     /**
+     * 分类编码按当前树的修改权限变更，其他操作不接收改码。
+     * 步骤一 -> 使用只读授权尝试改码 -> 步骤二 -> 授权并保存 -> 步骤三 -> 复核重码与非法移动均拒绝。
+     */
+    @Test
+    void updatesCategoryCodeOnlyInAuthorizedEdit() {
+        // 锁定本地加工厂分类，已有编码保持原始前导零。
+        PartnerCategoryEntity local = entity(FACTORY_NODE_B, PartnerArchiveEnum.FACTORY, null, "002", "毛织厂", 1, 3);
+        when(partnerCategoryDao.lockNodes(PartnerArchiveEnum.FACTORY.getValue(), List.of(FACTORY_NODE_B)))
+                .thenReturn(List.of(local));
+        // 客户端只提交编码、原主键及原版本，不能附带修改分类名称。
+        PartnerFactoryCategoryUpdateDTO input = new PartnerFactoryCategoryUpdateDTO();
+        input.setId(FACTORY_NODE_B);
+        input.setVersion(3);
+        input.setCode(" 00-Ab ");
+        // 只读字段由 FieldAccess.merge 忽略，必须验证没有发出任何写操作。
+        setUser(false, List.of("partner:factoryCategory:update"),
+                List.of(grant("partnerFactoryCategory", "code", true, false)));
+        RequestUtil.recordSubmittedProperties(input, Set.of("id", "version", "code"));
+        service.update(PartnerArchiveEnum.FACTORY, input);
+        verify(partnerCategoryDao, never()).update(any(), any());
+        // 有修改权时保留原主键和版本。第二次更新模拟并发占码触发的数据库唯一键冲突。
+        setUser(true, List.of(), List.of());
+        RequestUtil.recordSubmittedProperties(input, Set.of("id", "version", "code"));
+        when(partnerCategoryDao.update(any(PartnerCategoryEntity.class), any())).thenReturn(1)
+                .thenThrow(new org.springframework.dao.DuplicateKeyException("occupied"));
+        service.update(PartnerArchiveEnum.FACTORY, input);
+        verify(partnerCategoryDao, times(1)).update(any(PartnerCategoryEntity.class), any());
+        assertEquals(UserErrorCode.ALREADY_EXIST,
+                assertThrows(BusinessException.class, () -> service.update(PartnerArchiveEnum.FACTORY, input)).getErrorCode());
+        // 改码不能借移动权限绕过普通编辑权限。
+        assertEquals(UserErrorCode.PARAM_ERROR,
+                assertThrows(BusinessException.class, () -> service.move(PartnerArchiveEnum.FACTORY, input)).getErrorCode());
+    }
+
+    /**
      * 验证移动子树防环、移至一级置空 parentId、缺少 parentId 修改权拒绝及跨树目标拒绝。
      *
      * <p>执行流程：步骤一 -> 缺 parentId 修改权报 30005 ->

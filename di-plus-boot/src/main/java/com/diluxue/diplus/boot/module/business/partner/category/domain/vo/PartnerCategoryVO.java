@@ -51,7 +51,7 @@ public class PartnerCategoryVO implements UserService.AuditRow {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "上级分类", editable = true, order = 2)
     private Long parentId;
 
-    /** 分类编码，新增时可手填或自动生成，建成后只读。 */
+    /** 分类编码，新增时可手填或自动生成，后续按分类身份及编码权限修改。 */
     @Schema(description = "分类编码")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "分类编码", editable = true, order = 3)

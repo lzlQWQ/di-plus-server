@@ -43,7 +43,7 @@ public class PartnerCategoryEntity extends BaseEntity {
     @SerializeAsString
     private Long parentId;
 
-    /** 分类编码，同一分类身份整树内有效记录唯一，建成后只读。 */
+    /** 分类编码，同一分类身份整树内有效记录唯一。 */
     private String code;
 
     /** 分类名称。 */

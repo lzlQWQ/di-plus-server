@@ -92,7 +92,7 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
 
     /** 普通编辑端点允许提交的属性名白名单。 */
     private static final Set<String> UPDATE_ALLOWED_FIELDS = Set.of(
-            "id", "version", "extensions", "name", "nameTw", "nameEn", "nameVi", "nameJa", "erpMappingId", "customized", "industryCode", "remark", "sortOrder"
+            "id", "version", "extensions", "code", "name", "nameTw", "nameEn", "nameVi", "nameJa", "erpMappingId", "customized", "industryCode", "remark", "sortOrder"
     );
 
     /** 移动上级端点允许提交的属性名白名单。 */
@@ -274,12 +274,12 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
     }
 
     /**
-     * 编辑当前分类身份下的既有节点属性；不修改分类身份、编码和上级。
+     * 编辑当前分类身份下的既有节点属性，编码变更保持原主键及上级。
      *
      * <p>执行流程：步骤一 -> 校验身份、动作允许字段（拒绝夹带上级或调序参数） ->
      * 步骤二 -> 按可信身份锁定目标节点并校验版本号与外部来源保护 ->
      * 步骤三 -> 构造同运行时类型的原值 DTO 并调用 FieldAccess.merge 合并校验 ->
-     * 步骤四 -> 规范化变更字段、校验多语言开关与差异，无变化返回，有变化带旧版本更新。</p>
+     * 步骤四 -> 规范化变更字段并核对同树编码唯一性和多语言开关，无变化返回，有变化带旧版本更新。</p>
      *
      * @param type  可信往来单位身份枚举
      * @param input 经过字段权限过滤的编辑请求参数
@@ -305,6 +305,7 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
         PartnerCategoryUpdateDTO merged = fieldAccess.merge(original, input);
 
         // 仅规范化相对原值发生变化的文本属性，保留未改字段原状
+        String nextCode = normalizeChanged(current.getCode(), merged.getCode());
         String nextName = normalizeChanged(current.getName(), merged.getName());
         String nextNameTw = normalizeChanged(current.getNameTw(), merged.getNameTw());
         String nextNameEn = normalizeChanged(current.getNameEn(), merged.getNameEn());
@@ -337,6 +338,19 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
                 .eq(PartnerCategoryEntity::getId, current.getId())
                 .eq(PartnerCategoryEntity::getCategoryType, type.getValue());
         boolean changed = false;
+        // 保留历史编码格式和原主键，仅在确实改码时按本身份核对唯一性。
+        if (!Objects.equals(current.getCode(), nextCode)) {
+            // 普通编辑只接受持有当前树编码修改权的请求。
+            fieldAccess.requireEdit(type.getCategoryFieldResourceCode(), FIELD_CODE);
+            // 使用与分类导入相同的整树查重口径，排除当前记录本身。
+            PartnerCategoryEntity occupied = findActiveByCode(type, nextCode);
+            if (occupied != null && !Objects.equals(occupied.getId(), current.getId())) {
+                throw businessError(UserErrorCode.ALREADY_EXIST, "分类编码已存在", "update", type.name());
+            }
+            // 只改编码列，档案关联及下级分类继续引用原主键。
+            wrapper.set(PartnerCategoryEntity::getCode, nextCode);
+            changed = true;
+        }
         if (!Objects.equals(current.getName(), nextName)) {
             wrapper.set(PartnerCategoryEntity::getName, nextName);
             changed = true;
@@ -385,7 +399,13 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
         }
 
         // 复核当前会话后以带旧版本号的实体执行乐观锁更新
-        persistWithOptimisticLock(current, wrapper, "update");
+        try {
+            // 旧版本冲突由统一更新入口拒绝。
+            persistWithOptimisticLock(current, wrapper, "update");
+        } catch (DuplicateKeyException duplicate) {
+            // 预检后仍可能并发占用同一编码，由整树唯一索引裁决并回滚本次变更。
+            throw new BusinessException(UserErrorCode.ALREADY_EXIST, "分类编码已存在");
+        }
         log.info("往来单位分类 - 编辑分类成功, categoryId: {}", current.getId());
     }
 
@@ -837,7 +857,7 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
      * @param input 移动请求参数
      */
     private void rejectUnexpectedBusinessFieldsForMove(PartnerCategoryUpdateDTO input) {
-        if (input.getName() != null || input.getNameTw() != null || input.getNameEn() != null
+        if (input.getCode() != null || input.getName() != null || input.getNameTw() != null || input.getNameEn() != null
                 || input.getNameVi() != null || input.getNameJa() != null || input.getErpMappingId() != null
                 || input.getCustomized() != null || input.getIndustryCode() != null || input.getRemark() != null
                 || input.getSortOrder() != null || input.getAdjacentId() != null
@@ -855,7 +875,7 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
      * @param input 调序请求参数
      */
     private void rejectUnexpectedBusinessFieldsForOrder(PartnerCategoryUpdateDTO input) {
-        if (input.getParentId() != null || input.getName() != null || input.getNameTw() != null
+        if (input.getParentId() != null || input.getCode() != null || input.getName() != null || input.getNameTw() != null
                 || input.getNameEn() != null || input.getNameVi() != null || input.getNameJa() != null
                 || input.getErpMappingId() != null
                 || input.getCustomized() != null || input.getIndustryCode() != null || input.getRemark() != null || input.getSortOrder() != null) {
@@ -872,7 +892,7 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
      * @param input 删除请求参数
      */
     private void rejectUnexpectedBusinessFieldsForDelete(PartnerCategoryUpdateDTO input) {
-        if (input.getParentId() != null || input.getName() != null || input.getNameTw() != null
+        if (input.getParentId() != null || input.getCode() != null || input.getName() != null || input.getNameTw() != null
                 || input.getNameEn() != null || input.getNameVi() != null || input.getNameJa() != null
                 || input.getErpMappingId() != null
                 || input.getCustomized() != null || input.getIndustryCode() != null || input.getRemark() != null || input.getSortOrder() != null
@@ -1065,6 +1085,8 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
         original.setId(current.getId());
         original.setVersion(current.getVersion());
         original.setParentId(current.getParentId());
+        // 未传编码时沿用原值，避免仅变更名称时误清编码。
+        original.setCode(current.getCode());
         original.setName(current.getName());
         original.setNameTw(current.getNameTw());
         original.setNameEn(current.getNameEn());

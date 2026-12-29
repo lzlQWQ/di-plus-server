@@ -18,7 +18,7 @@ import lombok.Data;
  * 往来单位分类公共修改、移动、调序与删除请求基类（未注册至字段权限注册表）。
  *
  * <p>编辑、删除、移动上级与同级调序共用同一契约结构，各服务动作严格按白名单校验允许字段：
- * 普通编辑不支持修改编码与上级分类；移动仅接收定位与 {@code parentId}；
+ * 普通编辑可按当前分类的修改权限变更编码，禁止修改上级分类。移动仅接收定位与 {@code parentId}。
  * 同级调序仅接收当前项与相邻项定位及方向；删除仅接收 {@code id} 与 {@code version}。</p>
  *
  * @author lzl
@@ -54,6 +54,14 @@ public class PartnerCategoryUpdateDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Positive(message = "上级分类 ID 必须为正数，移至一级请留空", groups = FieldAccess.Update.class)
     private Long parentId;
+
+    /** 分类编码仅限普通编辑，沿用当前身份的编码权限。 */
+    @Schema(description = "分类编码，同树唯一，省略则保持原值")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @NotBlank(message = "分类编码不能为空", groups = FieldAccess.Update.class)
+    @Size(max = 64, message = "分类编码最多 64 个字符", groups = FieldAccess.Update.class)
+    private String code;
 
     /** 分类名称（仅普通编辑端点允许）。 */
     @Schema(description = "分类名称")

@@ -261,6 +261,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         PartnerSupplierVO detail = buildBaseSupplierVo(archive, extension);
         // 批量装配关联信息并裁剪受控联系人
         assembleSupplierDetails(List.of(detail));
+        // 详情和列表沿用相同准入查看权，未授权时保留空值，不把未知状态当成未准入。
+        detail.setAdmitted(partnerArchiveService.admissionStates(PartnerArchiveEnum.SUPPLIER, List.of(id)).get(id));
         auditUsers.fillAuditNames(List.of(detail), RESOURCE_SUPPLIER, true);
         var actor = RequestUtil.getRequestUser();
         if (actor == null || !Boolean.TRUE.equals(actor.getAdministratorFlag())) detail.setCheckBy(null);

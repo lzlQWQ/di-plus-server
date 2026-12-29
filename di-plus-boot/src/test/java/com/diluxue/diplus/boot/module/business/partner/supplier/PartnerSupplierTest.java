@@ -1162,6 +1162,25 @@ class PartnerSupplierTest {
     }
 
     /**
+     * 供应商详情的供货类型办理入口按授权区分已准入、未准入和不可见。
+     * 步骤一 -> 准备单一身份供应商 -> 步骤二 -> 切换准入投影结果 -> 步骤三 -> 逐次核对详情。
+     */
+    @Test
+    void detailUsesAuthorizedAdmissionProjection() {
+        // 用有效主档和扩展资料进入完整详情装配流程。
+        when(partnerArchiveService.getOne(any(Wrapper.class), eq(false)))
+                .thenReturn(makeArchive(SUPPLIER_ID_1, "PS001", "华盛面料", PartnerArchiveEnum.STATUS_ENABLED, 2));
+        when(partnerSupplierDao.selectById(SUPPLIER_ID_1)).thenReturn(makeExtension(SUPPLIER_ID_1, 10, 0, 0, 0));
+        // 三次打开同一记录分别返回已准入、尚未准入和无查看权。
+        when(partnerArchiveService.admissionStates(PartnerArchiveEnum.SUPPLIER, List.of(SUPPLIER_ID_1)))
+                .thenReturn(Map.of(SUPPLIER_ID_1, true)).thenReturn(Map.of(SUPPLIER_ID_1, false)).thenReturn(Map.of());
+        // 无查看权时不可默认返回 false，以免披露准入信息。
+        assertEquals(Boolean.TRUE, service.queryDetail(SUPPLIER_ID_1).getAdmitted());
+        assertEquals(Boolean.FALSE, service.queryDetail(SUPPLIER_ID_1).getAdmitted());
+        assertNull(service.queryDetail(SUPPLIER_ID_1).getAdmitted());
+    }
+
+    /**
      * 验证审核专项缺陷修复：详情双重扩展冲突、导入预检与锁内重验、附件名 160 上限、表头筛调序拦截及 update 不设主键。
      *
      * <p>执行流程：步骤一 -> 验证 queryDetail 遭遇双重身份扩展冲突直接拒绝 ->
