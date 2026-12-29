@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.srm.bid.dao.SrmBidDao">
+    <select id="categories" resultType="com.diluxue.diplus.boot.module.business.srm.bid.domain.vo.SrmBidLineVO">
+        SELECT id AS category_id, name AS category_name
+        FROM partner_srm_category
+        WHERE enabled = 1 AND id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        <if test="lock">FOR SHARE</if>
+    </select>
+    <select id="grades" resultType="com.diluxue.diplus.boot.module.business.srm.bid.domain.vo.SrmBidQuoteVO">
+        SELECT q.id, r.id AS relation_id, r.cooperation_state AS state, s.effective_grade AS grade
+        FROM partner_srm_bid_quote q
+        JOIN partner_srm_bid_line l ON l.id = q.line_id AND l.bid_id = q.bid_id
+        JOIN partner_srm_relation r ON r.archive_id = q.archive_id AND r.category_id = l.category_id AND r.enabled = 1
+        LEFT JOIN partner_srm_score s ON s.relation_id = r.id
+        WHERE q.bid_id = #{bidId}
+    </select>
+    <select id="mappings" resultType="int">
+        SELECT COUNT(*) FROM partner_srm_category_node n
+        JOIN partner_srm_category c ON c.id = n.category_id AND c.enabled = 1
+        WHERE n.material_category_id = #{materialCategoryId} AND n.category_id = #{categoryId}
+    </select>
+</mapper>
