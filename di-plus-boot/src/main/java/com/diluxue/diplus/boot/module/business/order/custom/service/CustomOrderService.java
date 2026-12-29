@@ -17,6 +17,9 @@ import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeL
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
 import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
+import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
+import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService.Key;
 import com.diluxue.diplus.boot.module.business.customer.dao.CustomerArchiveDao;
@@ -25,6 +28,7 @@ import com.diluxue.diplus.boot.module.business.order.custom.dao.*;
 import com.diluxue.diplus.boot.module.business.order.custom.domain.dto.CustomOrderUpdateDTO;
 import com.diluxue.diplus.boot.module.business.order.custom.domain.dto.CustomOrderQueryDTO;
 import com.diluxue.diplus.boot.module.business.order.custom.domain.entity.*;
+import com.diluxue.diplus.boot.module.business.order.custom.domain.entity.CustomOrder.Technical;
 import com.diluxue.diplus.boot.module.business.order.custom.domain.vo.CustomOrderVO;
 import com.diluxue.diplus.boot.module.business.order.custom.domain.vo.CustomOrderExcelVO;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
@@ -33,12 +37,18 @@ import com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerP
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSetPartDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSetSkuDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductTechDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemTechEntity;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSetPartEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSetSkuEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO;
 import com.diluxue.diplus.boot.module.business.sales.dao.SalesLineDao;
 import com.diluxue.diplus.boot.module.business.sales.dao.SalesOrderDao;
+import com.diluxue.diplus.boot.module.business.sales.dao.SalesProductionDao;
+import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesProduction;
 import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder;
 import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesLine;
 import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
@@ -56,6 +66,7 @@ import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.*;
@@ -79,14 +90,21 @@ public class CustomOrderService {
     /** 公司级开关，沿用旧系统键名。 */
     private static final Key<Boolean> AUTO_PARTS = Key.flag("imsOrderDetailItemGenSubItem","销售订单",
             "销售明细按子款生成","保存、导入或调量时按套装组成和规格对照同步子款件数，缺失配码或权限时整单回滚。");
+    /** 启用后仅首次提交时自动带入，不覆盖经办人已核对的版本。 */
+    private static final Key<Boolean> AUTO_TECH = Key.flag("customOrderTechnicalOnSubmit","定制单与生产通知",
+            "提交时带入款号技术资料","单据未带入资料时，按款复制尺寸表、工艺说明、二次工艺与附件引用。缺少带入权限时停止提交。");
+    /** 原单技术资料只读字段。 */
+    private static final String TECHNICAL = "technicalData";
+    /** 原款号的四组独立查看权。 */
+    private static final List<String> TECH_GROUPS = List.of("measurements","crafts","operations","attachments");
 
     /** 自动化服务先装配策略目录，独立无状态注册避免反向初始化业务服务。 */
     @Component
     public static final class Policies implements AutomationService.Policies {
-        /** 登记本业务唯一开关 -> 由公司页管理。 */
+        /** 登记销售拆分与技术资料开关 -> 由公司页管理。 */
         @Override public List<Key<?>> keys() {
             // 不自动启用历史公司。
-            return List.of(AUTO_PARTS);
+            return List.of(AUTO_PARTS, AUTO_TECH);
         }
     }
 
@@ -97,6 +115,8 @@ public class CustomOrderService {
         add("新增", null, "DRAFT"),
         /** 修改。 */
         update("修改", "DRAFT", "DRAFT"),
+        /** 仅草稿可以按来源重新带入，不直接改变审批状态。 */
+        technical("带入款号技术资料", "DRAFT", "DRAFT"),
         /** 提交。 */
         submit("提交", "DRAFT", "SUBMITTED"),
         /** 撤回。 */
@@ -130,11 +150,15 @@ public class CustomOrderService {
     private final SalesAutomation production;
     private final SalesLineDao salesLines;
     private final SalesOrderDao salesOrders;
+    private final SalesProductionDao productionLinks;
     private final TradeOrderDao targets;
     private final CustomerArchiveDao customers;
     private final ProductSetPartDao relations;
     private final ProductSetSkuDao mappings;
     private final ProductItemDao styles;
+    private final ProductItemTechDao technical;
+    private final FileService files;
+    private final ObjectProvider<ProductItemService> productItems;
     private final FieldAccess fields;
     private final DataScopeOperations scopes;
     private final DataScopeResolver resolver;
@@ -417,7 +441,7 @@ public class CustomOrderService {
     }
 
     /** 锁定客户和规格 -> 核实每行所属、关闭状态、数量与真实销售明细一致。 */
-    private void verify(CustomOrder doc,List<CustomOrderLine> rows,SalesOrder sale,boolean active) {
+    private Map<Long,ProductCustomerPriceVO> verify(CustomOrder doc,List<CustomOrderLine> rows,SalesOrder sale,boolean active) {
         permit(view("customerId") && view("dueDate") && view("lines") && view("skuId") && view("quantity"));
         // 来源接口只暴露已授权客户和规格，写入必须具备对应的外部路由授权。
         RequestUtil.requireOpenRoute("GET /openapi/sales/order/customerId/options");
@@ -427,8 +451,10 @@ public class CustomOrderService {
                 .eq(CustomerArchiveEntity::getId,doc.customerId).eq(active,CustomerArchiveEntity::getStatus,1).last("FOR SHARE"));
         check(client != null,"客户不存在或已停用");
         var ids = rows.stream().map(CustomOrderLine::getSkuId).distinct().sorted().toList();
-        check(products(ids,active).size() == ids.size(),"规格失效或无权使用");
-        if (sale == null) return;
+        // 使用本次校验过的款色码定位款号，避免再次查询或信任调用方传入的款号。
+        var authorized = products(ids,active);
+        check(authorized.size() == ids.size(),"规格失效或无权使用");
+        if (sale == null) return authorized;
         check(Objects.equals(doc.customerId,sale.customerId) && Objects.equals(doc.dueDate,sale.dueDate),"来源客户或交期已变化");
         var original = sale.lines.stream().collect(Collectors.toMap(SalesLine::getId,Function.identity()));
         var seen = new HashSet<Long>();
@@ -439,6 +465,156 @@ public class CustomOrderService {
                     && row.skuId.equals(src.skuId) && row.quantity.compareTo(src.quantity) == 0,"销售行重复、已关闭或内容已变化");
         }
         if (active && !"PRODUCED".equals(doc.status)) check(!salesLines.hasProduction(sale.id,seen),"所选明细已转生产");
+        return authorized;
+    }
+
+    /**
+     * 技术资料不继承款号明细主键及动态列。
+     * 执行流程：空组返回空清单 -> 按同一类型复制原生值 -> 排除归属和动态字段。
+     * @param source 款号原始行
+     * @param type 原生行类型
+     * @return 与源档相互独立的行
+     */
+    static <T extends ProductTechDTO.TechLine> List<T> copyTechnicalRows(List<T> source,Class<T> type) {
+        // 空组保留空列表，避免与无权查看时的缺键混淆。
+        if (source == null) return List.of();
+        return source.stream().map(row -> {
+            // 不在来源对象上清理明细元数据，以免污染同一事务的后续读取。
+            var copy = BeanUtil.copy(row,type);
+            // 排除属于原款号的动态字段和明细键。
+            copy.setId(null);
+            copy.setRowExtensions(null);
+            return copy;
+        }).toList();
+    }
+
+    /**
+     * 按实际来源版本检查完整性。
+     * 执行流程：比较款号集合 -> 逐款验证原版本 -> 版本不同或缺款时要求回到草稿重新带入。
+     * @param frozen 本单保存的各款资料
+     * @param current 按当前授权及有效状态锁定的款号
+     */
+    static void checkTechnicalVersions(List<Technical> frozen, List<ProductItemEntity> current) {
+        // 不能只比较款号数量，替换为另一个同版本的款号也必须拒绝。
+        var versions = current.stream().collect(Collectors.toMap(ProductItemEntity::getId, ProductItemEntity::getVersion));
+        // 已生成资料每款唯一，不能拆量复用或覆盖原审批结果。
+        check(versions.size() == frozen.size() && frozen.stream().allMatch(row -> row.version().equals(versions.remove(row.itemId()))),
+                "款号或技术资料版本已变化，请回到草稿重新带入款号技术资料");
+    }
+
+    /**
+     * 整单带入或校验已保存资料。
+     * 执行流程：手工带入或首次自动带入检查写权限 -> 按实际规格去重锁款 -> 已有版本仅校验，
+     * 带入时逐款复制标准字段 -> 检查附件有效性 -> 交由原单事务保存。
+     * @param doc 已锁定原单
+     * @param skus 已通过客户、来源和操作范围检查的规格
+     * @param action 当前带入、提交或转产操作
+     */
+    private void prepareTechnical(CustomOrder doc, Collection<ProductCustomerPriceVO> skus, Action action) {
+        // 撤回和撤转不以源资料仍有效为前提，避免阻死历史单据。
+        if (action != Action.technical && action != Action.submit && action != Action.produce) return;
+        // 自动化只填补空缺，不刷新经办人已经带入的技术资料。
+        boolean capture = action == Action.technical
+                || action == Action.submit && doc.technicalData == null && policies.get(AUTO_TECH);
+        if (!capture && doc.technicalData == null) return;
+        // 带入及正向转产需同等来源读取权限，不允许通过内部调用扩大可读范围。
+        RequestUtil.requireOpenRoute("GET /openapi/product/item/{id}");
+        permit(view(TECHNICAL) && granted("product:item:query") && TECH_GROUPS.stream().allMatch(key -> fields.canView("productItem",key)));
+        if (capture) {
+            // 自动化同样需取得独立操作及开放接口授权。
+            permit(granted("order:custom:update") && granted("order:custom:technical"));
+            RequestUtil.requireOpenRoute("PUT /openapi/order/custom/technical-snapshot");
+        }
+        // 同一款的多个色码共用一份资料，锁顺序与其他生产来源一致。
+        var ids = skus.stream().map(ProductCustomerPriceVO::getItemId).distinct().sorted().toList();
+        // 锁定来源版本，禁止使用其他套装的内建款及停用款。
+        var query = Wrappers.lambdaQuery(ProductItemEntity.class).select(ProductItemEntity::getId,ProductItemEntity::getVersion)
+                .in(ProductItemEntity::getId,ids).eq(ProductItemEntity::getDisabledFlag,false)
+                .isNull(ProductItemEntity::getOwnerSetId).orderByAsc(ProductItemEntity::getId);
+        // 款号主表与技术资料共享同一版本锁。
+        var current = styles.selectList(scopes.query(query,DataScopeTypeEnum.PRODUCT_ITEM,ProductItemEntity::getDepartmentId)
+                .last("FOR SHARE"));
+        // 任一款不可用时整单停止，不允许只带入有权的部分。
+        check(current.size() == ids.size(),"款号已停用或无权使用");
+        if (!capture) {
+            // 不自动更新已确认过的资料，变动时退回草稿由经办人重新核对。
+            checkTechnicalVersions(doc.technicalData,current);
+        }
+        // 无资料款号也保留版本，避免某些款号被静默遗漏。
+        var sources = technical.selectByIds(ids).stream().collect(Collectors.toMap(ProductItemTechEntity::getId,Function.identity()));
+        if (capture) {
+            // 只传递四组原生值，附件保持源档所有权，不生成副本或长期访问地址。
+            var next = current.stream().map(item -> {
+                // 尚未建技术资料的款号保留空组。
+                var source = sources.getOrDefault(item.getId(),new ProductItemTechEntity());
+                // 同款各组必须出自上述锁定的同一版。
+                return new Technical(item.getId(),item.getVersion(),
+                        copyTechnicalRows(source.getMeasurements(),ProductTechDTO.Measurement.class),
+                        copyTechnicalRows(source.getCrafts(),ProductTechDTO.Craft.class),
+                        copyTechnicalRows(source.getOperations(),ProductTechDTO.Operation.class),
+                        source.getAttachments() == null ? List.of() : List.copyOf(source.getAttachments()));
+            }).toList();
+            // 重复手工操作不产生虚假变更记录。
+            check(!next.equals(doc.technicalData),"已是当前款号技术资料，无需重复带入");
+            doc.technicalData = next;
+        }
+        // 文件可能独立于款号停用，提交及转产时仍须重新核实。
+        resolveTechnicalFiles(doc.technicalData,sources,true);
+        if (capture) {
+            // 不记录明文工艺、文件名或文件地址。
+            log.info("定制单与生产通知 - 带入款号技术资料, orderId: {}",doc.id);
+        }
+    }
+
+    /**
+     * 获取仍归属于原款的文件。
+     * 执行流程：剔除已解除关系 -> 按文件主键批量查询并核对原访问权 -> 只投影预览必需数据。
+     * @param saved 已获授权的款号资料
+     * @param current 当前同款资料
+     * @param strict 写入时缺失任何附件均拒绝整单，详情仅返回仍有效的附件
+     * @return 按款号索引的可见附件
+     */
+    private Map<Long,List<FileVO>> resolveTechnicalFiles(List<Technical> saved, Map<Long,ProductItemTechEntity> current, boolean strict) {
+        // 先核对每个款号的实际绑定，防止其他款号上复用同一附件绕过撤销。
+        var bound = new LinkedHashMap<Long,List<String>>();
+        for (var item : saved) {
+            // 当前解除关联的附件不再通过历史单据提供下载。
+            var ids = attached(item,current.get(item.itemId()));
+            if (strict) check(ids.size() == item.attachments().size(),"技术附件已变更，请重新带入");
+            // 保留原款附件顺序并排除已解除的关系。
+            bound.put(item.itemId(),ids);
+        }
+        // 文件服务只查询一次，每个文件按原款号附件访问规则复核。
+        var keys = bound.values().stream().flatMap(Collection::stream).distinct().map(Long::valueOf).toList();
+        if (keys.isEmpty()) return Map.of();
+        // 文件服务自动排除已删除文件，特殊用途的文件不得借此变为通用附件。
+        var visible = new HashMap<String,FileVO>();
+        for (var file : files.getFileListByIds(keys)) {
+            // 不返回创建人、业务归属或可直接访问的临时链接。
+            if (!FileFolderTypeEnum.COMMON.equalsValue(file.getFolderType()) || file.getFileKey() == null) continue;
+            // 复用款号文件授权，严禁以单据查询权限替代。
+            productItems.getObject().checkImageAccess(file.getFileKey());
+            // 重新组装预览模型，不修改共享文件对象。
+            var preview = new FileVO();
+            // 使用文件管理组件按对象键重新鉴权，避免旧签名在撤权后被继续使用。
+            preview.setId(file.getId());
+            preview.setFileName(file.getFileName());
+            preview.setFileType(file.getFileType());
+            preview.setFileKey(file.getFileKey());
+            visible.put(file.getId().toString(),preview);
+        }
+        if (strict) check(visible.size() == keys.size(),"部分技术附件已失效，请核对款号附件");
+        // 仅在原本引用该文件的款号下返回。
+        return bound.entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey,
+                e -> e.getValue().stream().map(visible::get).filter(Objects::nonNull).toList()));
+    }
+
+    /** 核对同款关系 -> 取原始附件与现有绑定的交集，不带入后加文件。 */
+    static List<String> attached(Technical item,ProductItemTechEntity current) {
+        // 来源已移除或未绑定附件时完全隐藏原文件。
+        if (current == null || !item.itemId().equals(current.getId()) || current.getAttachments() == null) return List.of();
+        // 以历史顺序显示仍存在的绑定。
+        return item.attachments().stream().filter(current.getAttachments()::contains).toList();
     }
 
     /** 原行键匹配 -> 合并逐字段变更，新增通知行按来源取值。 */
@@ -578,7 +754,10 @@ public class CustomOrderService {
         validate(doc,input.version(),action);
         var rows = rows(doc.id);
         var sale = source(doc,null);
-        verify(doc,rows,sale,action != Action.cancel && action != Action.reverse);
+        // 复用已授权的有效规格，所有核对在写入和转产前完成。
+        var authorized = verify(doc,rows,sale,action != Action.cancel && action != Action.reverse);
+        // 资料与单头版本在同一事务中落库，失败时不产生下游。
+        prepareTechnical(doc,authorized.values(),action);
         persist(doc,action);
         if (action == Action.produce || action == Action.reverse) {
             // 通知转产不复用销售自动审核，只允许生成和撤销原草稿。
@@ -636,7 +815,8 @@ public class CustomOrderService {
     private Page<CustomOrder> search(CustomOrderQueryDTO input,boolean exporting) {
         permit(granted("order:custom:query"));
         check(input.getPageNum() > 0 && input.getPageSize() > 0,"页码和条数必须为正数");
-        var q = Wrappers.lambdaQuery(CustomOrder.class);
+        // 列表及单头导出不读取大体积的技术资料，只有详情和写入时才需要。
+        var q = Wrappers.lambdaQuery(CustomOrder.class).select(CustomOrder.class, field -> !TECHNICAL.equals(field.getProperty()));
         if (input.getNumber() != null && !input.getNumber().isBlank()) {
             permit(view("number"));
             q.like(CustomOrder::getNumber,input.getNumber().strip());
@@ -718,7 +898,8 @@ public class CustomOrderService {
                 }
                 if (view("dueDate") && (doc.salesId == null || sales.authorized("dueDate"))) data.put("dueDate",doc.dueDate.toString());
                 if (details && view("lines") && view("skuId") && (doc.salesId == null || view("salesLineId"))) {
-                    data.put("lines",renderLines(doc));
+                    // 详情复用同一批可见规格，不对每个款号单独查询。
+                    data.put("lines",renderLines(doc,data));
                 }
             }
             result.add(new CustomOrderVO(data));
@@ -727,21 +908,33 @@ public class CustomOrderService {
     }
 
     /** 只投影有权查看的款色码 -> 按实际生产单可读范围回填单号。 */
-    private List<Map<String,Object>> renderLines(CustomOrder doc) {
+    private List<Map<String,Object>> renderLines(CustomOrder doc, Map<String,Object> header) {
         RequestUtil.requireOpenRoute("GET /openapi/sales/order/skuId/options");
         var stored = rows(doc.id);
         var visible = products(stored.stream().map(CustomOrderLine::getSkuId).distinct().toList(),false);
+        // 销售来源、客户、明细和规格已在上层核对，技术资料仍需独立核对四组来源权。
+        if (doc.technicalData != null && view(TECHNICAL) && granted("product:item:query")) {
+            // 原款号详情未授权的开放应用不得通过本单绕过读取。
+            RequestUtil.requireOpenRoute("GET /openapi/product/item/{id}");
+            header.put(TECHNICAL,renderTechnical(doc.technicalData,visible.values()));
+        }
         var selected = stored.stream().filter(r -> visible.containsKey(r.skuId)).toList();
         design.fillRows(RESOURCE,doc.id,"lines",selected,CustomOrderLine::getId);
         var ids = selected.stream().map(CustomOrderLine::getProductionId).filter(Objects::nonNull).distinct().toList();
-        var targetNames = new HashMap<Long,String>();
+        // 一次收敛本通知所有目标的可操作范围，避免逐明细查询生产单。
+        var documents = new HashMap<Long,TradeOrderEntity>();
         if (!ids.isEmpty() && view("productionId")) {
             RequestUtil.requireOpenRoute("GET /openapi/order/production-order/{id}");
-            var q = Wrappers.lambdaQuery(TradeOrderEntity.class).select(TradeOrderEntity::getId,TradeOrderEntity::getOrderNo)
+            // 生产版本和状态仅用于下游转单可用性判断。
+            var q = Wrappers.lambdaQuery(TradeOrderEntity.class).select(TradeOrderEntity::getId,TradeOrderEntity::getOrderNo,
+                            TradeOrderEntity::getStatus,TradeOrderEntity::getAdjustmentStatus,TradeOrderEntity::getVersion)
                     .in(TradeOrderEntity::getId,ids).eq(TradeOrderEntity::getKind,"PRODUCTION_ORDER");
+            // 仅使用原生产订单操作范围。
             targets.selectList(scopes.query(q,DataScopeTypeEnum.PRODUCTION_ORDER,TradeOrderEntity::getDepartmentId))
-                    .forEach(t -> targetNames.put(t.getId(),t.getOrderNo()));
+                    .forEach(t -> documents.put(t.getId(),t));
         }
+        // 有不可见明细时不做部分转单，避免经办人误以为已下达整单。
+        var links = selected.size() == stored.size() ? transferLinks(doc,documents) : Map.<Long,SalesProduction>of();
         var result = new ArrayList<Map<String,Object>>();
         for (var row : selected) {
             var data = new LinkedHashMap<String,Object>();
@@ -752,11 +945,87 @@ public class CustomOrderService {
             if (row.salesLineId != null) data.put("salesLineId",row.salesLineId.toString());
             if (view("quantity") && (doc.salesId == null || sales.authorized("quantity"))) data.put("quantity",row.quantity.toPlainString());
             if (view("lineRemark")) data.put("lineRemark",row.lineRemark);
-            if (targetNames.containsKey(row.productionId)) {
+            // 仅对具有完整目标操作及来源权限的行提供转单定位。
+            var target = documents.get(row.productionId);
+            if (target != null) {
                 data.put("productionId",row.productionId.toString());
-                data.put("productionNo",targetNames.get(row.productionId));
+                data.put("productionNo",target.getOrderNo());
+                // 防止已撤转后的旧关系串到重新生成的生产单。
+                var link = links.get(row.salesLineId);
+                if (link != null && row.productionId.equals(link.getProductionId())) {
+                    data.put("productionVersion",target.getVersion());
+                    data.put("productionLineId",link.getId().toString());
+                }
             }
             result.add(data);
+        }
+        return result;
+    }
+
+    /**
+     * 解析生产通知可转外协的生产行。
+     * 执行流程：核对来源与转单权限 -> 排除未审和调整中目标 -> 按真实销售与生产关系取回行键。
+     * @param doc 有权读取的原通知
+     * @param documents 已按生产单操作范围筛选的目标
+     * @return 按销售明细索引的候选行，实际转单前由生产与外协再次校验
+     */
+    private Map<Long,SalesProduction> transferLinks(CustomOrder doc,Map<Long,TradeOrderEntity> documents) {
+        // 不给普通详情查看者附加生产状态、下游行号或转单权限。
+        if (documents.isEmpty() || doc.salesId == null || !"PRODUCED".equals(doc.status) || !view("status")
+                || !granted("order:productionorder:transfer") || !granted("cooperation:process:query")
+                || !granted("cooperation:process:add") || !granted("cooperation:process:transfer")
+                || !List.of("status","lines","adjustmentStatus").stream().allMatch(key -> fields.canView("productionOrder",key))
+                || !List.of("itemId","itemName","quantity","po","color","sizeName").stream()
+                .allMatch(key -> fields.canView("productionOrderLine",key))) return Map.of();
+        // 与生产转单预览使用相同状态门槛，目标版本以预览时再次检查为准。
+        var eligible = documents.values().stream().filter(order -> ("APPROVED".equals(order.getStatus())
+                || "FINANCED".equals(order.getStatus())) && !"PENDING".equals(order.getAdjustmentStatus()))
+                .map(TradeOrderEntity::getId).toList();
+        if (eligible.isEmpty()) return Map.of();
+        // sales_production 主键即真实生产行键，禁止按款色、数量或列表顺序推断。
+        return productionLinks.selectList(Wrappers.lambdaQuery(SalesProduction.class)
+                .eq(SalesProduction::getSalesId,doc.salesId).in(SalesProduction::getProductionId,eligible))
+                .stream().collect(Collectors.toMap(SalesProduction::getSalesLineId,Function.identity()));
+    }
+
+    /**
+     * 展示当前可见款号的历史技术资料。
+     * 执行流程：与原单可见明细取交集 -> 仅有附件权时重查当前文件关系 -> 分组裁剪输出。
+     * @param saved 当前单据保存的各款原生资料
+     * @param visible 当前有权查看的款色码
+     * @return 每款一次的受控资料，不暴露隐藏组和其他款号
+     */
+    private List<Map<String,Object>> renderTechnical(List<Technical> saved, Collection<ProductCustomerPriceVO> visible) {
+        // 复用明细已校验的款号编码，同款多个色码仅展示一次。
+        var names = visible.stream().collect(Collectors.toMap(ProductCustomerPriceVO::getItemId,
+                ProductCustomerPriceVO::getItemCode,(a,b) -> a));
+        // 编辑过的草稿可能已移除某款，不能从旧资料中看到移除的款号。
+        var allowed = saved.stream().filter(item -> names.containsKey(item.itemId())).toList();
+        // 查看某组不代表有其他组的权限。
+        var groups = TECH_GROUPS.stream().filter(key -> fields.canView("productItem",key)).collect(Collectors.toSet());
+        if (allowed.isEmpty() || groups.isEmpty()) return List.of();
+        // 只在存在可读附件时额外查询绑定。
+        Map<Long,List<FileVO>> previews = Map.of();
+        if (groups.contains("attachments") && allowed.stream().anyMatch(row -> !row.attachments().isEmpty())) {
+            // 当前绑定用于撤权校验，技术说明等业务内容仍展示原值。
+            var live = technical.selectByIds(allowed.stream().map(Technical::itemId).toList()).stream()
+                    .collect(Collectors.toMap(ProductItemTechEntity::getId,Function.identity()));
+            // 对撤回或移除的文件不提供预览。
+            previews = resolveTechnicalFiles(allowed,live,false);
+        }
+        // 使用原定制单已授权字典的投影方式，未授权的字段完全缺键。
+        var result = new ArrayList<Map<String,Object>>();
+        for (var item : allowed) {
+            // 当前可见款号及带入时版本为核对依据。
+            var entry = new LinkedHashMap<String,Object>();
+            entry.put("itemCode",names.get(item.itemId()));
+            entry.put("version",item.version());
+            // 仅输出有权的原生资料，缺组时不回退到实时值。
+            if (groups.contains("measurements")) entry.put("measurements",item.measurements());
+            if (groups.contains("crafts")) entry.put("crafts",item.crafts());
+            if (groups.contains("operations")) entry.put("operations",item.operations());
+            if (groups.contains("attachments")) entry.put("attachmentFiles",previews.getOrDefault(item.itemId(),List.of()));
+            result.add(entry);
         }
         return result;
     }

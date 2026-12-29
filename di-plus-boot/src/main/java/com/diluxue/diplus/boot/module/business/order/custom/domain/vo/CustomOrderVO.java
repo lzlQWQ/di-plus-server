@@ -62,6 +62,9 @@ public record CustomOrderVO(@JsonValue Map<String,Object> fields) {
         /** 更新时间。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "更新时间", editable = false, order = 150)
         private Boolean updateTime;
+        /** 原单只读技术资料，内容另按来源逐组裁剪。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款号技术资料", editable = false, order = 160)
+        private Boolean technicalData;
     }
 
     /** 单据分页结果。 */

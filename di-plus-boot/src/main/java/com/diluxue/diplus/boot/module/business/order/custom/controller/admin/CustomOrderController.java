@@ -118,6 +118,20 @@ public class CustomOrderController {
         return ResponseDTO.ok(service.save(input, Action.update));
     }
 
+    /**
+     * 带入款号技术资料。执行流程：校验单据主键及版本 -> 锁定来源并带入草稿 -> 返回原主键。
+     * @param input 已保存草稿和当前版本
+     * @return 原单主键，来源失效、无权或非草稿时拒绝整单
+     */
+    @PutMapping("/technical-snapshot")
+    @RepeatSubmit
+    @Operation(summary = "带入款号技术资料")
+    @SaCheckPermission(value = {"order:custom:query","order:custom:update","order:custom:technical"}, type = "admin")
+    public ResponseDTO<String> executeCaptureTechnicalSnapshot(@Valid @RequestBody CustomOrderUpdateDTO.Action input) {
+        // 使用原草稿的版本、状态与审计边界，客户端不能直接提交资料。
+        return ResponseDTO.ok(service.transition(input, Action.technical));
+    }
+
     /** 校验参数 -> 提交 -> 返回单据主键。 */
     @PutMapping("/submit")
     @RepeatSubmit

@@ -4,6 +4,11 @@ import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import java.util.List;
 import com.diluxue.diplus.boot.module.business.order.custom.domain.entity.CustomOrder;
+import com.diluxue.diplus.boot.module.business.order.custom.domain.entity.CustomOrder.Technical;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductTechDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemTechEntity;
+import java.util.Map;
 import com.diluxue.diplus.boot.module.business.order.custom.service.CustomOrderService.Action;
 import java.math.BigDecimal;
 import org.junit.jupiter.api.Test;
@@ -11,6 +16,72 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 定制与通知的状态约束、换算精度及重复请求。 */
 class CustomOrderServiceTest {
+    /** 草稿允许显式带入 -> 已提交、旧版本均拒绝。 */
+    @Test void technicalDataOnlyOnCurrentDraft() {
+        // 无需增加审批状态，也不能越过现有状态机。
+        var draft = new CustomOrder();
+        draft.status = "DRAFT";
+        draft.version = 2;
+        // 核实当前草稿和旧请求的差异。
+        CustomOrderService.validate(draft,2,Action.technical);
+        assertThrows(BusinessException.class,() -> CustomOrderService.validate(draft,1,Action.technical));
+        draft.status = "SUBMITTED";
+        // 提交后不能改写历史。
+        assertThrows(BusinessException.class,() -> CustomOrderService.validate(draft,2,Action.technical));
+    }
+
+    /** 带入尺寸 -> 清理动态列和来源主键 -> 验证精度与原数据隔离。 */
+    @Test void technicalValuesDoNotCopySourceMetadata() {
+        // 模拟有来源行标识和受限动态列的尺寸。
+        var source = new ProductTechDTO.Measurement();
+        source.setLength(new BigDecimal("12345678.1234"));
+        source.setId(10L);
+        source.setRowExtensions(Map.of("restricted",List.of("hidden")));
+        // 原生尺寸精度保留，但不允许沿用款号权限之外的数据。
+        var row = CustomOrderService.copyTechnicalRows(List.of(source),ProductTechDTO.Measurement.class).getFirst();
+        assertEquals(source.getLength(),row.getLength());
+        assertNull(row.getId());
+        assertNull(row.getRowExtensions());
+        // 拷贝过程不得污染同一事务内的原始资料。
+        assertEquals(10L,source.getId());
+        assertTrue(source.getRowExtensions().containsKey("restricted"));
+    }
+
+    /** 核对款号及版本 -> 同版换款、版本变化、漏款、重复均拒绝。 */
+    @Test void technicalDataMustCoverCurrentStylesExactly() {
+        // 原单只持有一款资料。
+        var saved = new Technical(9L,2,List.of(),List.of(),List.of(),List.of());
+        // 先核对原始版本，再分别模拟版本变化和换款。
+        var style = new ProductItemEntity();
+        style.setId(9L);
+        style.setVersion(2);
+        CustomOrderService.checkTechnicalVersions(List.of(saved),List.of(style));
+        assertThrows(BusinessException.class,() -> CustomOrderService.checkTechnicalVersions(List.of(saved),List.of()));
+        style.setVersion(3);
+        assertThrows(BusinessException.class,() -> CustomOrderService.checkTechnicalVersions(List.of(saved),List.of(style)));
+        style.setId(10L);
+        style.setVersion(2);
+        assertThrows(BusinessException.class,() -> CustomOrderService.checkTechnicalVersions(List.of(saved),List.of(style)));
+        // 重复原款不能冒充另一款。
+        var other = new ProductItemEntity();
+        other.setId(9L);
+        other.setVersion(2);
+        assertThrows(BusinessException.class,() -> CustomOrderService.checkTechnicalVersions(List.of(saved,saved),List.of(style,other)));
+    }
+
+    /** 仅原款仍绑定的附件可预览 -> 已移除、新增或其他款号均排除。 */
+    @Test void detachedFilesCannotBeRecoveredFromHistory() {
+        // 原文件与新文件仅有一个交集。
+        var saved = new Technical(9L,2,List.of(),List.of(),List.of(),List.of("10","11"));
+        var current = new ProductItemTechEntity();
+        current.setId(9L);
+        current.setAttachments(List.of("11","12"));
+        // 重新核对绑定，不按文件名称或跨款号复用。
+        assertEquals(List.of("11"),CustomOrderService.attached(saved,current));
+        current.setId(10L);
+        assertTrue(CustomOrderService.attached(saved,current).isEmpty());
+        assertTrue(CustomOrderService.attached(saved,null).isEmpty());
+    }
     /** 混合已解除和在途目标时不重复作废，无权目标和已审核目标逐项拒绝。 */
     @Test void reverseProtectsEveryTarget() {
         var ids = List.of(1L,2L,3L);
