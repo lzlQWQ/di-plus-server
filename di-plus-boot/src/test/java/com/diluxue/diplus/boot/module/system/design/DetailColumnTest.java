@@ -122,11 +122,17 @@ class DetailColumnTest {
         assertEquals("ARRAY",fields.get("schemes").type());
         assertTrue(fields.containsKey("schemes.schemePrice"));
         assertTrue(fields.containsKey("crafts.price"));
+        assertTrue(fields.containsKey("crafts.quantity"));
+        assertTrue(fields.containsKey("crafts.lineAmount"));
+        assertTrue(fields.containsKey("lines.lineAmount"));
         assertTrue(fields.containsKey("lines.price"));
         assertFalse(fields.containsKey("schemePrice"));
         assertFalse(fields.containsKey("pictures.photoId"));
         when(sample.authorized(SampleKind.quote,"crafts")).thenReturn(false);
         fields=payload.catalog("sampleQuote",schema);
+        assertFalse(fields.containsKey("crafts.lineAmount"));
+        assertFalse(fields.containsKey("crafts.quantity"));
+        assertTrue(fields.containsKey("lines.quantity"));
         assertFalse(fields.containsKey("operationName"));
         assertFalse(fields.containsKey("crafts.id"));
         assertTrue(fields.containsKey("lines.price"));

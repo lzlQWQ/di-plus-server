@@ -17,7 +17,6 @@ public final class ExtensionSqlFixture {
         // 客户档案的引用保护按生产映射复用品质方案的判断条件。
         register(config, "mapper/business/quality/QualityPlanDao.xml");
         // 仓库删除保护依赖月结，月结取数又依赖成品批次来源。
-        register(config, "mapper/business/stock/StockLotDao.xml");
         register(config, "mapper/business/stock/StockMonthDao.xml");
         // 业务筛选按正式映射加载。
         register(config, "mapper/system/design/PageRecordDao.xml");
@@ -30,6 +29,8 @@ public final class ExtensionSqlFixture {
     public static void registerCooperation(Configuration config) {
         // 供货批次与库存台账都使用通知配库的状态片段。
         register(config, "mapper/business/notice/NoticeClaimDao.xml");
+        // 加工用料和调拨批次共用真实库存追溯片段，单测独立装载外协映射时也需要。
+        register(config, "mapper/business/stock/StockLotDao.xml");
         // 系统管理测试无需加载页面设计映射。
         register(config, "mapper/business/cooperation/CooperationDocumentDao.xml");
         register(config, "mapper/business/sales/SalesReferencesDao.xml");

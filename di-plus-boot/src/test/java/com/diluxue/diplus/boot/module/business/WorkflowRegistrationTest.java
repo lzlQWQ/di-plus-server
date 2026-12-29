@@ -11,6 +11,9 @@ import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostExcelVO;
 import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceLedgerExcelVO;
 import com.diluxue.diplus.boot.module.business.mps.domain.vo.MpsVO;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.TradeOrderVO;
+import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
+import com.diluxue.diplus.boot.module.business.srm.review.domain.dto.SrmReviewRetryDTO;
+import com.diluxue.diplus.boot.module.business.stock.incoming.domain.dto.IncomingAddDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemFactoryVO;
 import com.diluxue.diplus.boot.module.business.progress.domain.vo.PurchaseProgressExcelVO;
 import com.diluxue.diplus.boot.module.business.schedule.domain.vo.ScheduleCapacityVO;
@@ -326,6 +329,37 @@ class WorkflowRegistrationTest {
             // 已有通用列不受影响。
             assertTrue(access.definition(line, "quantity").editable(), line);
             assertTrue(access.definition(line + "Create", "quantity").editable(), line);
+        }
+    }
+
+    /** 读取注册表 -> 核对动作与报表模型 -> 使用同一账号切换五个入口，验证英文颜色的新增与修改。 */
+    @Test
+    void productionColorAndActionModelsUseOnlyTheirOwnPermissions() {
+        // 使用实际 MVC 目录验证新增契约均已经过统一输入或输出处理。
+        var access = MvcConfig.fieldAccess();
+        assertTrue(access.isInputType(SrmReviewRetryDTO.class));
+        assertTrue(access.isInputType(IncomingAddDTO.DirectReceipt.class));
+        assertTrue(access.isRegistered(ScheduleCapacityVO.Macro.class));
+        assertTrue(access.isRegistered(ScheduleCapacityVO.Plan.class));
+        assertTrue(DataChangeLogBusinessTypeEnum.ATTENDANCE_FREEZE.isDocumentHistory());
+        // 授予生产单的读写权限，不能使采购单或申购单展示英文颜色。
+        var user = new UserPermission();
+        user.setFieldPermissions(List.of(
+                new UserPermission.FieldGrant("productionOrderLine", "colorNameEn", true, true),
+                new UserPermission.FieldGrant("productionOrderLineCreate", "colorNameEn", true, false)));
+        try {
+            RequestUtil.setPermissionSource(() -> user);
+            for (var kind : OrderKind.values()) {
+                // 业务入口由服务端设置，退出后恢复原上下文。
+                kind.withTarget(() -> {
+                    assertEquals(kind == OrderKind.PRODUCTION_ORDER, access.canEdit("fabricPurchaseLine", "colorNameEn"));
+                    assertEquals(kind == OrderKind.PRODUCTION_ORDER, access.canView("fabricPurchaseLineCreate", "colorNameEn"));
+                    assertFalse(access.canEdit("fabricPurchaseLineCreate", "colorNameEn"));
+                    return null;
+                });
+            }
+        } finally {
+            RequestUtil.remove();
         }
     }
 

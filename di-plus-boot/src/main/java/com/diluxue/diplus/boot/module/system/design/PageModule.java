@@ -204,11 +204,11 @@ public enum PageModule {
     srmProfileChange("供方准入与变更申请", "srm:profile:", "srmProfileChange", "partner_srm_profile_change", "", "number", "", DataScopeTypeEnum.SRM_PROFILE, true),
     srmRelation("供货组合", "srm:relation:", "srmRelation", "partner_srm_relation", "", "", "", null, true),
     srmRelationChange("供货组合申请", "srm:relation:", "srmRelationChange", "partner_srm_relation_change", "", "number", "", DataScopeTypeEnum.SRM_RELATION_CHANGE, true),
-    srmRules("评分与公司配置", "srm:rules:", "srmRules", "partner_srm_rule", "", "", "name", null, true),
+    srmRules("评分规则", "srm:rules:", "srmRules", "partner_srm_rule", "", "", "name", null, true),
     srmScore("分类评分", "srm:score:", "srmScore", "partner_srm_score_application", "", "applicationNo", "", DataScopeTypeEnum.SRM_SCORE, true),
-    srmReview("供应商评估待办", "srm:review:", "srmReview", "partner_srm_review", "", "", "", null, true),
+    srmReview("供应商待办", "srm:review:", "srmReview", "partner_srm_review", "", "", "", null, true),
     srmBid("内部询价", "srm:bid:", "srmBid", "partner_srm_bid", "", "bidNo", "", DataScopeTypeEnum.SRM_BID, true),
-    srmMigration("供应商迁移及异常", "srm:migration:", "srmMigration", "partner_srm_migration", "", "batchNo", "", DataScopeTypeEnum.SRM_MIGRATION, true),
+    srmMigration("供应商迁移与对账", "srm:migration:", "srmMigration", "partner_srm_migration", "", "batchNo", "", DataScopeTypeEnum.SRM_MIGRATION, true),
     performanceAccount("绩效与额外奖励", "performance:account:", "performanceAccount", "performance_account", "", "number", "", DataScopeTypeEnum.PERFORMANCE_ACCOUNT, true),
     performanceRule("岗位绩效与工龄奖", "performance:rule:", "performanceRule", "performance_rule", "", "", "position", null, true),
     personnelCapacity("班组日人力", "personnel:capacity:", "personnelCapacity", "personnel_capacity", "", "", "", DataScopeTypeEnum.PERSONNEL_CAPACITY, true),
@@ -360,6 +360,8 @@ public enum PageModule {
             case srmProfile, srmProfileChange -> "供方准入与变更";
             case srmRelation, srmRelationChange -> "往来单位·供货组合与交接";
             case srmRules -> "供应商评分与公司配置";
+            case srmReview -> "供应商评估待办";
+            case srmMigration -> "供应商迁移及异常";
             case srmScore -> "往来单位·分类评分";
             case orderTask -> "订单任务";
             case productCategory -> "款号管理·款号分类";

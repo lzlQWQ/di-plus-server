@@ -1038,6 +1038,59 @@ class PageDesignTest {
         verify(dao).cells(RESOURCE,List.of(9L),List.of(KEY));
     }
 
+    /**
+     * 启用者无字段查看权时仍冻结完整值 -> 按版本和当前授权回读 -> 旧版本不回填现值，撤权不再读取。
+     */
+    @Test
+    void packagingUsesSeparateHeaderValuesPerActivation() {
+        // 包装物列由明细历史独立保存，主表不能串用其字段。
+        var resource = "salesPackaging";
+        var page = new PageDesignDao.Page(resource, 1, """
+                {"fields":[{"code":"ext_123","name":"标签","kind":"MULTI","dictionary":"ip","anchor":"name","active":true},
+                {"code":"ext_234","name":"规格","kind":"TEXT","anchor":"rows.lines","active":true}],"actions":[]}
+                """);
+        // 启用与回读使用同一个设计，启用前原方案具有按顺序排列的两个选项。
+        when(dao.current(resource)).thenReturn(page);
+        when(dao.pages()).thenReturn(List.of(page));
+        when(dao.cells(resource, List.of(5L), List.of(KEY))).thenReturn(List.of(
+                new PageDesignDao.Cell(5L, KEY, "2"), new PageDesignDao.Cell(5L, KEY, "1")));
+        // 冻结不授予启用人读取或修改字段的权限。
+        var user = mock(RequestUser.class);
+        when(user.getUserId()).thenReturn(7L);
+        RequestUtil.setRequestUser(user);
+        try {
+            // 验证主表行键、多选顺序以及历史与原档的主键隔离。
+            service.saveHeaderSnapshot(resource, 5L, 9L);
+            verify(dao).insertDetails(eq(resource), eq(9L), argThat(batch -> batch.size() == 2
+                    && batch.stream().allMatch(cell -> cell.rowId() == 0L && KEY.equals(cell.fieldCode()))
+                    && batch.getFirst().position() == 0 && "2".equals(batch.getFirst().storedValue())
+                    && batch.getLast().position() == 1 && "1".equals(batch.getLast().storedValue())), eq(7L));
+            assertThrows(BusinessException.class, () -> service.saveHeaderSnapshot(resource, 5L, 5L));
+            // 后台已校验同一方案的两个版本，旧版本没有留存值，不能从方案现值补齐。
+            var current = new PageRecords.Entry();
+            var legacy = new PageRecords.Entry();
+            current.setId(5L);
+            legacy.setId(5L);
+            current.setItemId(9L);
+            legacy.setItemId(6L);
+            when(access.canView(resource, KEY)).thenReturn(true);
+            when(dao.cells(resource, List.of(9L, 6L), List.of(KEY))).thenReturn(List.of(
+                    new PageDesignDao.Cell(9L, KEY, "2"), new PageDesignDao.Cell(9L, KEY, "1")));
+            // 列表保留原方案 ID，只以各次历史主键批量取值。
+            service.fill(resource, List.of(current, legacy), PageRecords.Entry::getItemId);
+            assertEquals(Map.of(KEY, List.of("2", "1")), current.getExtensions());
+            assertTrue(legacy.getExtensions().isEmpty());
+            assertEquals(5L, current.getId());
+            // 撤权后的新请求不能读取历史记录中冻结的字段值。
+            when(access.canView(resource, KEY)).thenReturn(false);
+            service.fill(resource, List.of(current, legacy), PageRecords.Entry::getItemId);
+            verify(dao, times(1)).cells(resource, List.of(9L, 6L), List.of(KEY));
+        } finally {
+            // 清理测试用户，避免影响其他授权用例。
+            RequestUtil.remove();
+        }
+    }
+
     @Test void exactDecimalsAndValidDates() {
         assertEquals("0.00000011", canonical(Kind.NUMBER,"0.0000001100"));
         assertEquals("1000",canonical(Kind.NUMBER,"1000.00000"));

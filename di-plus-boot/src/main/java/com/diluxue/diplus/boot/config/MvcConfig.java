@@ -35,6 +35,10 @@ import com.diluxue.diplus.boot.module.business.progress.domain.vo.PurchaseProgre
 import com.diluxue.diplus.boot.module.business.progress.domain.vo.PurchaseTraceVO;
 import com.diluxue.diplus.boot.module.business.schedule.domain.vo.ScheduleCapacityVO;
 import com.diluxue.diplus.boot.module.business.schedule.domain.vo.ScheduleExcelVO;
+import com.diluxue.diplus.boot.module.business.srm.review.domain.dto.SrmReviewRetryDTO;
+import com.diluxue.diplus.boot.module.business.stock.incoming.domain.dto.IncomingAddDTO;
+import java.util.Map;
+import java.util.Set;
 import com.diluxue.diplus.boot.module.business.track.domain.vo.OrderTrackExcelVO;
 import com.diluxue.diplus.boot.module.business.track.domain.vo.OrderTrackMaterialVO;
 import com.diluxue.diplus.boot.module.business.track.domain.vo.OrderTrackVO;
@@ -354,6 +358,8 @@ public class MvcConfig implements WebMvcConfigurer {
                         () -> MaterialArchive.current().accessory()),
                         new FieldAccess.Variant("materialItemCreate", "materialAccessoryCreate", "辅料档案·新增",
                         () -> MaterialArchive.current().accessory())),
+                // 英文颜色仅由生产订单使用，不得随共用明细模型向采购或申购开放。
+                Map.of("productionOrderLine", Set.of("colorNameEn"), "productionOrderLineCreate", Set.of("colorNameEn")),
                 SupplyFields.Subject.class,
                 SupplyFields.SubjectCreate.class,
                 SupplyFields.FabricDelivery.class,
@@ -519,6 +525,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 com.diluxue.diplus.boot.module.business.srm.relation.domain.vo.RelationChangeVO.class,
                 com.diluxue.diplus.boot.module.business.srm.relation.domain.vo.RelationChangeVO.Creation.class,
                 com.diluxue.diplus.boot.module.business.srm.relation.domain.vo.RelationVO.class,
+                SrmReviewRetryDTO.class,
                 com.diluxue.diplus.boot.module.business.srm.review.domain.dto.SrmReviewUpdateDTO.class,
                 com.diluxue.diplus.boot.module.business.srm.review.domain.vo.SrmReviewVO.class,
                 com.diluxue.diplus.boot.module.business.srm.rules.domain.bo.SrmRuleGradeBO.class,
@@ -596,8 +603,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 com.diluxue.diplus.boot.module.business.sales.packaging.domain.vo.PackagingVO.class,
                 com.diluxue.diplus.boot.module.business.sales.packaging.domain.vo.PackagingVO.Create.class,
                 com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMovementVO.Fields.class,
-                com.diluxue.diplus.boot.module.business.stock.incoming.domain.dto.IncomingAddDTO.class,
-                com.diluxue.diplus.boot.module.business.stock.incoming.domain.dto.IncomingAddDTO.Transfer.class,
+                IncomingAddDTO.class, IncomingAddDTO.DirectReceipt.class, IncomingAddDTO.Transfer.class,
                 com.diluxue.diplus.boot.module.business.stock.incoming.domain.dto.IncomingUpdateDTO.class,
                 com.diluxue.diplus.boot.module.business.stock.incoming.domain.vo.IncomingExcelVO.class,
                 com.diluxue.diplus.boot.module.business.stock.incoming.domain.vo.IncomingVO.class,
@@ -766,7 +772,8 @@ public class MvcConfig implements WebMvcConfigurer {
                 SupplyFields.Schedule.class,
                 SupplyFields.ScheduleCreate.class,
                 // 产能及排期导出复用排产字段授权，工作日属性沿用日历查看权。
-                ScheduleCapacityVO.class, ScheduleExcelVO.class,
+                ScheduleCapacityVO.class, ScheduleCapacityVO.Macro.class, ScheduleCapacityVO.Plan.class,
+                ScheduleExcelVO.class,
                 SupplyFields.Progress.class,
                 SupplyFields.ProgressCreate.class,
                 SupplyFields.Outsource.class,

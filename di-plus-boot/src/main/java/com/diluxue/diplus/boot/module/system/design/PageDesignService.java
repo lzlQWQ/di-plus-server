@@ -1052,9 +1052,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
      * 读取可见主表字段 -> 按可信来源主键去重批量读取 -> 裁剪人员再按行回填，空页或无权时直接返回。
      * @param resource 持有动态值的业务资源
      * @param rows 已由业务查询核验权限的记录
-     * @param owner 取动态值归属主键，SKU 映射使用所属款号
+     * @param owner 取业务服务已核验的归属主键，SKU 映射使用所属款号，历史版本使用各自的历史记录键
      */
-    <T extends Row> void fill(String resource, List<T> rows, Function<T, Long> owner) {
+    public <T extends Row> void fill(String resource, List<T> rows, Function<T, Long> owner) {
         // 未命中记录时不加载布局和值。
         if (rows.isEmpty()) return;
         // 排除明细、停用和当前身份不可见的列。
@@ -1276,6 +1276,30 @@ public class PageDesignService implements DictService.ReferenceGuard {
             protectPeople(resource,data,codes);
             for (var row : snapshots.get(id)) row.setRowExtensions(data.getOrDefault(key.apply(row),Map.of()));
         });
+    }
+
+    /**
+     * 锁定当前设计 -> 按已锁定的来源读取全部主表动态值 -> 无值时跳过，否则复核会话并按全新历史主键批量追加。
+     * 冻结过程不向启用者输出数据，也不因其字段权限不全而截断历史。回读时仍按当前字段及人员权限裁剪。
+     * @param resource 已通过业务授权的原档资源
+     * @param parent 已校验版本、状态并持锁的原档主键
+     * @param history 刚写入的独立历史主键，禁止使用客户端提供的键
+     * @throws BusinessException 原档与历史键冲突或会话失效，随启用事务回滚
+     */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void saveHeaderSnapshot(String resource, Long parent, Long history) {
+        // 原档与历史必须隔离，历史记录绝不能覆盖原档扩展值。
+        check(history != null && !history.equals(parent), "历史记录标识无效");
+        // 主表字段与明细列共用设计目录，后者由各自的行键冻结。
+        var codes = decode(dao.current(resource)).fields().stream().filter(field -> !field.detail()).map(Field::code).toList();
+        if (codes.isEmpty()) return;
+        // 保留原始精度和多选顺序，不用展示标签代替字典值或人员键。
+        var values = read(resource, List.of(parent), codes).get(parent);
+        if (values == null) return;
+        // 写历史前再次校验会话，失败由上层事务撤销启用。
+        RequestUtil.verifyCurrentSession();
+        // 通用值表约定主表行键为零，复用同一批量写入过程，不清空任何已有值。
+        insertDetails(resource, history, Map.of(0L, values));
     }
 
     private record Snapshot(Long id, Set<String> changed) {}
