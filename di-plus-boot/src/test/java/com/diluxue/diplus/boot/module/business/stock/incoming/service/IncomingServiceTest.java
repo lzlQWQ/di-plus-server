@@ -105,13 +105,60 @@ class IncomingServiceTest {
     @Test
     void fieldCatalogSeparatesCreateAndEdit() {
         var fields = new FieldAccess(IncomingVO.class, IncomingVO.Create.class, IncomingExcelVO.class,
-                IncomingAddDTO.class, IncomingAddDTO.Transfer.class, IncomingUpdateDTO.class);
+                IncomingAddDTO.class, IncomingAddDTO.Transfer.class, IncomingAddDTO.DirectReceipt.class, IncomingUpdateDTO.class);
         assertFalse(fields.definition("stockIncoming", "amount").editable());
         assertFalse(fields.definition("stockIncoming", "status").editable());
         assertTrue(fields.definition("stockIncomingCreate", "quantity").editable());
         assertTrue(fields.definition("stockIncoming", "quantity").editable());
         assertFalse(fields.definition("stockIncoming", "settledFee").editable());
         assertFalse(fields.definition("stockIncoming", "sourceId").editable());
+    }
+
+    /** 直收必须同时填写客户工艺、本厂工序和条码，且不能从外部指定板号或来源。 */
+    @Test
+    void directReceiptRequiresItsOwnBatchAndProcess() throws Exception {
+        // 复用真实 Bean Validation 和字段映射，检查父类与子类校验同时生效。
+        var input = new IncomingAddDTO.DirectReceipt();
+        try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+            var validator = factory.getValidator();
+            var missing = validator.validate(input).stream().map(error -> error.getPropertyPath().toString()).toList();
+            assertTrue(missing.containsAll(List.of("processId", "processRemark", "barcode", "customerId", "quantity")));
+            input.setCustomerId(1L);
+            input.setWarehouseId(2L);
+            input.setCustomerItem("Q01");
+            input.setUnit("件");
+            input.setPrice(BigDecimal.ZERO);
+            input.setQuantity(BigDecimal.ONE);
+            input.setDate(LocalDate.of(2026, 12, 29));
+            input.setBarcode("000018");
+            input.setProcessId(3L);
+            input.setProcessRemark("锁边");
+            assertTrue(validator.validate(input).isEmpty());
+            var receipt = com.diluxue.diplus.base.common.util.BeanUtil.copy(input, IncomingEntity.class);
+            assertEquals("000018", receipt.getBarcode());
+            assertEquals("锁边", receipt.getProcessRemark());
+            assertNull(receipt.getSourceId());
+            assertNull(receipt.getBoardId());
+        }
+        // 直接收货不能借用普通做板或按板收货权限。
+        var endpoint = IncomingController.class.getMethod("createDirectReceipt", IncomingAddDTO.DirectReceipt.class);
+        assertArrayEquals(new String[]{"stock:incoming:query", "stock:incoming:directReceive"},
+                endpoint.getAnnotation(SaCheckPermission.class).value());
+    }
+
+    /** 直收仅允许根单改资料，转单任一来源尚存均须锁定。 */
+    @Test
+    void onlyUnlinkedReceiptsAreDirect() {
+        var receipt = batch(RECEIPT);
+        assertTrue(IncomingService.directReceipt(receipt));
+        assertEquals(SHIPMENT, IncomingService.target(receipt.getKind(), SHIPMENT));
+        assertEquals(BigDecimal.TEN, IncomingService.event(receipt, false).getStockDelta());
+        receipt.setSourceId(1L);
+        assertFalse(IncomingService.directReceipt(receipt));
+        receipt.setSourceId(null);
+        receipt.setBoardId(2L);
+        assertFalse(IncomingService.directReceipt(receipt));
+        assertFalse(IncomingService.directReceipt(batch(BOARD)));
     }
 
     /** 主表授权布局 -> 排除停用、明细和未入列表字段 -> 逐行翻译且不泄漏人员主键。 */
@@ -163,7 +210,7 @@ class IncomingServiceTest {
             assertTrue(method.isAnnotationPresent(RepeatSubmit.class));
             count++;
         }
-        assertEquals(11, count);
+        assertEquals(12, count);
     }
 
     /** 不连接数据库，按真实映射解析汇总查询，缺失数据范围不得产生无约束的汇总。 */
@@ -176,10 +223,19 @@ class IncomingServiceTest {
         }
         var statement = config.getMappedStatement(IncomingDao.class.getName() + ".progress");
         var merged = new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 1L, List.of(2L, 3L));
-        var sql = statement.getBoundSql(Map.of("board", batch(BOARD), "dataScope", merged)).getSql();
+        var sql = statement.getBoundSql(Map.of("board", batch(BOARD), "dataScope", merged)).getSql().replaceAll("\\s+", " ");
         assertTrue(sql.contains("i.board_id=? AND i.warehouse_id=?"));
         assertTrue(sql.contains("i.department_id IN"));
         assertTrue(sql.contains("OR i.owner_id=?"));
         assertTrue(statement.getBoundSql(Map.of("board", batch(BOARD))).getSql().contains("AND 1=0"));
+        // 直收按不可变来源逐级追踪至抵减单，不能按可能复用的条码串批。
+        var direct = statement.getBoundSql(Map.of("board", batch(RECEIPT), "dataScope", merged)).getSql();
+        assertTrue(direct.contains("child.source_id = parent.id"));
+        assertTrue(direct.contains("parent.hops < 3"));
+        assertTrue(direct.contains("child.deleted = 0"));
+        assertTrue(direct.contains("i.board_id IS NULL"));
+        assertTrue(direct.contains("i.department_id IN"));
+        assertFalse(direct.contains("barcode"));
+        assertTrue(statement.getBoundSql(Map.of("board", batch(RECEIPT))).getSql().contains("AND 1=0"));
     }
 }

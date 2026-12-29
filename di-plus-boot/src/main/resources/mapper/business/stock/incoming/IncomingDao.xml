@@ -3,6 +3,20 @@
 <mapper namespace="com.diluxue.diplus.boot.module.business.stock.incoming.dao.IncomingDao">
     <!-- 按真实过账流水合并冲销，不能剔除已冲销单的原始流水。 -->
     <select id="progress" resultType="com.diluxue.diplus.boot.module.business.stock.incoming.domain.vo.IncomingVO">
+        <!-- 直收没有做板号。条码冲销后可再用，必须按不可变来源主键逐层追踪，最远到退货抵减。 -->
+        <if test="board.kind.name() == 'RECEIPT'">
+            WITH RECURSIVE receipt_chain (id, hops) AS (
+                SELECT CAST(#{board.id} AS UNSIGNED), 0
+                UNION ALL
+                SELECT child.id, parent.hops + 1
+                FROM receipt_chain parent
+                JOIN stock_incoming child ON child.source_id = parent.id
+                WHERE parent.hops &lt; 3 AND child.deleted = 0 AND child.board_id IS NULL
+                  AND child.owner_id = #{board.ownerId} AND child.department_id = #{board.departmentId}
+                  AND child.warehouse_id = #{board.warehouseId} AND child.customer_id = #{board.customerId}
+                  AND child.process_id &lt;=&gt; #{board.processId}
+            )
+        </if>
         SELECT COALESCE(SUM(CASE WHEN i.kind='RECEIPT' THEN e.stock_delta END),0) AS total_receipt,
                COALESCE(SUM(CASE WHEN i.kind='SHIPMENT' THEN -e.stock_delta END),0) AS total_shipment,
                COALESCE(SUM(CASE WHEN i.kind='RETURN' THEN e.stock_delta END),0) AS total_return,
@@ -10,7 +24,14 @@
                COALESCE(SUM(e.fee_delta),0) AS settled_fee
         FROM stock_incoming i
         JOIN stock_incoming_event e ON e.document_id=i.id
-        WHERE i.deleted=0 AND i.board_id=#{board.id} AND i.warehouse_id=#{board.warehouseId}
+        WHERE i.deleted=0
+        <choose>
+            <when test="board.kind.name() == 'RECEIPT'">
+                AND i.board_id IS NULL AND i.id IN (SELECT id FROM receipt_chain)
+            </when>
+            <otherwise>AND i.board_id=#{board.id}</otherwise>
+        </choose>
+          AND i.warehouse_id=#{board.warehouseId}
           AND i.owner_id=#{board.ownerId} AND i.department_id=#{board.departmentId}
           AND i.customer_id=#{board.customerId} AND i.process_id &lt;=&gt; #{board.processId}
         <choose>

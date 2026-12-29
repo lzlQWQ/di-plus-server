@@ -96,6 +96,49 @@ public class IncomingAddDTO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Map<String, List<String>> extensions;
 
+    /**
+     * 直接收货与做板共用客户资料，但额外要求工艺和批次，不接受转单来源。
+     * @author DiPlus
+     * @since 2026/12/29
+     */
+    @lombok.Getter
+    @lombok.Setter
+    @FieldResource(value = "stockIncomingCreate", purpose = FieldResource.Purpose.CREATE)
+    public static class DirectReceipt extends IncomingAddDTO {
+        /** 有效批次内唯一的收货条码，保留前导零。 */
+        @FieldProperty(requiredOnCreate = true)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @NotBlank
+        @Size(max = 100)
+        private String barcode;
+        /** 客户来料色号。 */
+        @FieldProperty
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @Size(max = 60)
+        private String colorCode;
+        /** 客户来料尺码。 */
+        @FieldProperty
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @Size(max = 60)
+        private String sizeCode;
+
+        /** 直收未经过做板确认，须明确本厂承接工序。 */
+        @Override
+        @NotNull
+        public Long getProcessId() {
+            // 沿用原单同一字段和权限。
+            return super.getProcessId();
+        }
+
+        /** 客户委托的工艺要求随直收批次一并录入。 */
+        @Override
+        @NotBlank
+        public String getProcessRemark() {
+            // 沿用原单同一字段和权限。
+            return super.getProcessRemark();
+        }
+    }
+
     /** 转单只允许来源、数量、日期、收货批次及备注，客户和工价取原单。 */
     @Data
     @FieldResource(value = "stockIncomingCreate", purpose = FieldResource.Purpose.CREATE)

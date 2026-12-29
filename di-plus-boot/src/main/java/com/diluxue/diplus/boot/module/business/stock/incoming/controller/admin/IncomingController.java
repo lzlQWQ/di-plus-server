@@ -68,6 +68,16 @@ public class IncomingController {
         return ResponseDTO.ok(service.create(input));
     }
 
+    /** 无做板时直接创建客供收货草稿，单独授权，禁止传入做板来源。 */
+    @PostMapping("/direct-receipts")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"stock:incoming:query", "stock:incoming:directReceive"}, type = "admin")
+    @Operation(summary = "来料加工·直接收货")
+    public ResponseDTO<String> createDirectReceipt(@Valid @RequestBody IncomingAddDTO.DirectReceipt input) {
+        // 交易失败由全局异常链处理，成功返回收货单主键。
+        return ResponseDTO.ok(service.createDirectReceipt(input));
+    }
+
     /** 校验独立操作权 -> 修改草稿 -> 按原单授权返回，失败由全局异常链处理。 */
     @PutMapping
     @RepeatSubmit

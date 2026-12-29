@@ -227,12 +227,21 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> {
         return row;
     }
 
-    /** 读取原单 -> 仅做板单补充关联进度 -> 按数量和金额分别投影。 */
+    /** 仅没有上游的收货单允许维护本批的客户及工价，不以板号显示值判断。 */
+    static boolean directReceipt(IncomingEntity row) {
+        // 历史转单即使未填写板号也不得放开编辑。
+        return row.getKind() == RECEIPT && row.getSourceId() == null && row.getBoardId() == null;
+    }
+
+    /** 读取原单 -> 按做板或直接收货分别补充关联进度 -> 按数量和金额分别投影。 */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public IncomingVO queryDetail(Long id) {
         var row = current(id, null);
         var detail = views(List.of(row)).getFirst();
-        if (row.getKind() == BOARD && fields.canView(RESOURCE, "kind") && fields.canView(RESOURCE, "status")) {
+        // 未授权查看来源的用户不能通过汇总值推断收货方式。
+        boolean root = row.getKind() == BOARD || directReceipt(row)
+                && fields.canView(RESOURCE, "sourceId") && fields.canView(RESOURCE, "boardId");
+        if (root && fields.canView(RESOURCE, "kind") && fields.canView(RESOURCE, "status")) {
             var progress = super.baseMapper.progress(row, resolver.resolve(DataScopeTypeEnum.STOCK_INCOMING));
             // 所有计算结果同时受来源字段和各自汇总字段的查看权控制。
             if (fields.canView(RESOURCE, "quantity")) {
@@ -278,12 +287,31 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> {
     /** 做板首建 -> 绑定本部门与创建人 -> 录入客户资料和工价。 */
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public String create(IncomingAddDTO input) {
-        // 客户提供的货物与本厂自有库存隔离。
+        // 做板入口不生成收货批次。
+        return createRoot(input, BOARD);
+    }
+
+    /** 无做板直接登记客供批次，复用客户、仓库及本厂工序复核，不占用做板计划量。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public String createDirectReceipt(IncomingAddDTO.DirectReceipt input) {
+        // 两项工序资料仅直收必填，不能借用普通做板的可选属性跳过授权。
+        fields.requireEdit(RESOURCE + "Create", "processId");
+        fields.requireEdit(RESOURCE + "Create", "processRemark");
+        // 只创建草稿，审核、过账和保管流水仍走原单状态机。
+        return createRoot(input, RECEIPT);
+    }
+
+    /** 客户提供的货物与本厂自有库存隔离，根单归属为当前操作人及其部门。 */
+    private String createRoot(IncomingAddDTO input, IncomingKind kind) {
+        // 类别由独立入口确定，去掉条码两端空白后与按板收货共用有效条码唯一约束。
         var doc = BeanUtil.copy(input, IncomingEntity.class);
-        doc.setKind(BOARD);
+        doc.setKind(kind);
+        if (kind == RECEIPT) doc.setBarcode(doc.getBarcode().strip());
+        // 根单及其后续单据使用相同的记录范围。
         doc.setOwnerId(RequestUtil.getRequestUserId());
         doc.setDepartmentId(RequestUtil.getRequestUser().getDepartmentId());
         require(doc.getDepartmentId() != null);
+        // 只将有效、授权的客户、仓库和工序写入草稿，失败整笔回滚。
         verify(doc, true);
         return insert(doc, input.getExtensions());
     }
@@ -459,7 +487,15 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> {
         verify(row, false);
         var old = BeanUtil.copy(row, IncomingUpdateDTO.class);
         var changed = fields.merge(old, input);
-        if (row.getKind() != BOARD) {
+        // 直收没有做板来源，初次录入的客户、工序、工价允许在草稿期按权限修正。
+        boolean direct = directReceipt(row);
+        if (direct) {
+            // 禁止清空直收时要求的工艺信息。
+            check(changed.getProcessId() != null && StringUtils.isNotBlank(changed.getProcessRemark()),
+                    "直接收货须填写本厂外发工序和客户工艺说明");
+        }
+        // 与详情保持一致，来源不可见时仅按普通收货权限维护批次，不允许试写探测关联。
+        if (row.getKind() != BOARD && !(direct && fields.canView(RESOURCE, "sourceId") && fields.canView(RESOURCE, "boardId"))) {
             for (var key : List.of("customerId", "warehouseId", "customerItem", "processId", "price", "processRemark",
                     "part", "contractNo", "unit")) check(!fields.submitted(input, key), "转单来源字段不可改写");
         }
@@ -477,7 +513,8 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> {
         var previous = BeanUtil.copy(row, IncomingEntity.class);
         applyChanges(changed, row);
         design.validateRequired(RESOURCE, row, previous);
-        if (row.getKind() == BOARD) verify(row, true);
+        // 直接收货和做板的来源档案均可重选，需再次检查新仓和工序的可用性。
+        if (row.getKind() == BOARD || direct) verify(row, true);
         if (row.getSourceId() != null) {
             reserve(current(row.getSourceId(), null), row, row.getQuantity().subtract(previous.getQuantity()), ZERO);
         }

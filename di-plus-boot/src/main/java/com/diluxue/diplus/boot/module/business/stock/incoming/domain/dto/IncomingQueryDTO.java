@@ -77,10 +77,10 @@ public class IncomingQueryDTO extends ExtensionQuery {
                 Map.entry("createTime", IncomingEntity::getCreateTime),
                 Map.entry("updateTime", IncomingEntity::getUpdateTime)
         );
-        // 板主键为空仅代表做板单自身，避免倒推其它来料。
+        // 按板追溯只返回做板及其下游，直收批次没有板号且不能充当做板单。
         var query = Wrappers.lambdaQuery(IncomingEntity.class).eq(kind != null, IncomingEntity::getKind, kind)
                 .and(boardId != null, q -> q.eq(IncomingEntity::getBoardId, boardId)
-                        .or().isNull(IncomingEntity::getBoardId).eq(IncomingEntity::getId, boardId));
+                        .or().eq(IncomingEntity::getKind, IncomingKind.BOARD).eq(IncomingEntity::getId, boardId));
         if (Boolean.TRUE.equals(pending)) {
             // 结算单不产生后续可转数量。
             query.eq(IncomingEntity::getStatus, IncomingStatus.POSTED)

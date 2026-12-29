@@ -15,8 +15,8 @@ import com.diluxue.diplus.boot.module.business.stock.incoming.domain.entity.Inco
 @Mapper
 public interface IncomingDao extends BaseMapper<IncomingEntity> {
     /**
-     * 只统计已授权做板范围的正反向业务流水。
-     * @param board 已经复核仓库、来源及归属的做板单
+     * 只统计已授权做板或直收批次范围的正反向业务流水。
+     * @param board 已经复核仓库、来源及归属的做板单或直收根单
      * @param dataScope 当前调用者的来料记录范围
      * @return 不带客户或库存明细的汇总，缺失流水按零计
      */
