@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.personnel.dao.CapacityDao">
+    <select id="lock" resultType="com.diluxue.diplus.boot.module.business.personnel.domain.entity.CapacityEntity">
+        SELECT id, department_id, team_id, work_date, people, hours, extra_people, extra_hours, target_qty, person_hours, remark, version, deleted, create_by, create_time, update_by, update_time
+        FROM personnel_capacity
+        WHERE deleted = 0 AND id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        <choose>
+            <when test="dataScope != null and dataScope.kind.name() == 'ALL'"/>
+            <when test="dataScope != null and dataScope.kind.name() == 'SELF'">
+                AND create_by = #{dataScope.userId}
+            </when>
+            <when test="dataScope != null and (dataScope.kind.name() == 'DEPARTMENTS' or dataScope.kind.name() == 'SELF_OR_DEPARTMENTS') and !dataScope.departmentIds.isEmpty()">
+                AND (department_id IN
+                <foreach collection="dataScope.departmentIds" item="department" open="(" separator="," close=")">#{department}</foreach>
+                <if test="dataScope.kind.name() == 'SELF_OR_DEPARTMENTS'"> OR create_by = #{dataScope.userId}</if>)
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        ORDER BY id FOR UPDATE
+    </select>
+</mapper>
