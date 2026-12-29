@@ -31,6 +31,7 @@ import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import com.diluxue.diplus.boot.module.system.usergroup.dao.UserGroupMemberDao;
 import com.diluxue.diplus.boot.module.system.usergroup.domain.dto.query.UserGroupMemberQueryDTO;
 import com.baomidou.mybatisplus.core.MybatisXMLMapperBuilder;
+import jakarta.validation.Validation;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.mapping.BoundSql;
@@ -103,6 +104,21 @@ class UserPermissionSqlTest {
     }
 
     /**
+     * 专号和应用展示名都能直接粘贴到用户管理查询框。
+     * 执行流程：步骤一 -> 校验完整账号和带后缀名称 -> 步骤二 -> 校验超长关键词仍然被拒绝。
+     */
+    @Test
+    void acceptsFullApplicationAccountAndDisplayNameAsKeyword() {
+        try (var factory = Validation.buildDefaultValidatorFactory()) {
+            // 与用户分页入口使用同一套关键词校验约束，独立于每页条数配置。
+            var validator = factory.getValidator();
+            assertTrue(validator.validateValue(UserQueryDTO.class, "keyword", "api" + "a".repeat(32)).isEmpty());
+            assertTrue(validator.validateValue(UserQueryDTO.class, "keyword", "甲".repeat(40) + "（API）").isEmpty());
+            assertFalse(validator.validateValue(UserQueryDTO.class, "keyword", "甲".repeat(46)).isEmpty());
+        }
+    }
+
+    /**
      * 验证 UserDao 全部受控读写语句覆盖全部范围分支、隐藏手机号关键词搜索及移除旧无范围启停语句。
      *
      * 执行流程：步骤一 -> 确认旧 updateDisableFlag 语句已移除、lockTarget 保留并含 user_uid ->
@@ -136,6 +152,9 @@ class UserPermissionSqlTest {
         BoundSql selfPage = boundSql(ns + ".queryPage", Map.of(
                 "page", new Page<>(1, 10), "queryDTO", queryDTO, "dataScope", selfScope));
         String selfPageSql = normalize(selfPage.getSql());
+        assertTrue(selfPageSql.contains("OR INSTR(`user`.username, ?)"), selfPageSql);
+        assertTrue(selfPageSql.contains("`user`.user_uid LIKE 'open:%' AS username_managed"), selfPageSql);
+        assertTrue(selfPageSql.contains("`user`.user_uid LIKE 'open:%' AS real_name_managed"), selfPageSql);
         assertTrue(selfPageSql.contains("OR INSTR(`user`.phone, ?)"), selfPageSql);
         assertTrue(selfPageSql.contains("AND `user`.id = ?"), selfPageSql);
         assertFalse(selfPageSql.contains("create_by"), selfPageSql);

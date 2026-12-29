@@ -186,6 +186,8 @@ class FieldPermissionContractTest {
                 grant("roleIdList", true, false)
         )));
         UserVO user = sampleUserVO();
+        user.setUsernameManaged(true);
+        user.setRealNameManaged(true);
         PageResult<UserVO> page = new PageResult<>();
         page.setTotal(1L);
         page.setList(List.of(user));
@@ -209,6 +211,18 @@ class FieldPermissionContractTest {
         assertFalse(userNode.has("administratorFlag"));
         assertFalse(userNode.has("createTime"));
         assertFalse(userNode.has("updateTime"));
+        assertFalse(userNode.has("usernameManaged"));
+        assertFalse(userNode.has("realNameManaged"));
+
+        // 两种平台托管提示分别跟随原表单字段，不要求额外授予或暴露内部账号标识。
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(grant("username", true, false))));
+        userNode = mapper.readTree(mapper.writeValueAsString(user));
+        assertTrue(userNode.path("usernameManaged").asBoolean());
+        assertFalse(userNode.has("realNameManaged"));
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(grant("realName", true, false))));
+        userNode = mapper.readTree(mapper.writeValueAsString(user));
+        assertTrue(userNode.path("realNameManaged").asBoolean());
+        assertFalse(userNode.has("usernameManaged"));
 
         // 2. UserGroupMemberVO：仅授予 realName 与 disabledFlag，核对 actualName/status 可见，nickName/phone 省略，入组时间与主键始终可见。
         RequestUtil.setPermissionSource(() -> permissionOf(List.of(

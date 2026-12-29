@@ -21,11 +21,12 @@ import java.util.List;
 @PageParam.Headers(resource = "systemUser", value = {"id:", "departmentName:departmentId", "realName", "gender", "username", "phone", "email", "administratorFlag", "disabledFlag", "positionName:positionId", "roleNameList:roleIdList"})
 public class UserQueryDTO extends PageParam {
 
-    public static final int MAX_KEYWORD_LENGTH = 20;
+    /** 允许粘贴完整开放应用专号，或最长 40 个字符的应用名及“（API）”后缀。 */
+    public static final int MAX_KEYWORD_LENGTH = 45;
     public static final int MAX_USER_ID_LIST_SIZE = 99;
 
-    @Schema(description = "搜索词")
-    @Size(max = MAX_KEYWORD_LENGTH, message = "搜索词最多20字符")
+    @Schema(description = "搜索词，支持完整登录账号和开放应用专号")
+    @Size(max = MAX_KEYWORD_LENGTH, message = "搜索词最多{max}字符")
     private String keyword;
 
     @Schema(description = "所属部门ID（查询本部门及所有子部门）")

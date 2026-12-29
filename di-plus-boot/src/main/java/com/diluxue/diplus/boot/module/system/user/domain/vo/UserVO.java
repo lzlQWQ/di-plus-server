@@ -49,6 +49,12 @@ public class UserVO {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "登录账号", editable = true, order = 4)
     private String username;
 
+    /** 登录账号是否由开放平台维护，随登录账号查看权返回。 */
+    @Schema(description = "登录账号由开放平台维护")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "username")
+    private Boolean usernameManaged;
+
     /** 员工用户昵称，仅可授予查看权限。 */
     @Schema(description = "用户昵称")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -76,6 +82,12 @@ public class UserVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "姓名", editable = true, order = 1)
     private String realName;
+
+    /** 姓名是否由开放平台维护，随姓名查看权返回。 */
+    @Schema(description = "姓名由开放平台维护")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "realName")
+    private Boolean realNameManaged;
 
     /** 员工手机号码。 */
     @Schema(description = "手机号码")
