@@ -870,15 +870,18 @@ class EffectivePermissionTest {
         role.setId(1L);
         when(userRoleService.getRoleIdList(20L)).thenReturn(List.of(role));
         when(roleDataScopeService.list(any(Wrapper.class))).thenReturn(List.of(
+                RoleDataScopeEntity.builder().roleId(1L).dataScopeType(999991).viewType(10).deleted(0).build(),
                 RoleDataScopeEntity.builder().roleId(1L).dataScopeType(301).viewType(4)
                         .warehouseIds(List.of(8L, 6L)).deleted(0).build()));
         when(userDirectPermissionDao.listByUser(20L, false)).thenReturn(List.of(
+                UserDirectPermissionEntity.builder().userId(20L).dataScopeType(999992).viewType(10).deleted(0).build(),
                 UserDirectPermissionEntity.builder().userId(20L).dataScopeType(301).viewType(4)
                         .warehouseIds(List.of(7L, 8L)).deleted(0).build(),
                 UserDirectPermissionEntity.builder().userId(20L).dataScopeType(302).viewType(4)
                         .warehouseIds(List.of(9L)).deleted(0).build()));
         // 登录时只做同类型合并，查询额外包含操作由解析器实现。
         List<UserPermission.ScopeRule> rules = loginManager.resolveUserPermission(20L).getDataScopeItemList();
+        assertTrue(rules.stream().allMatch(rule -> DataScopeTypeEnum.isRegistered(rule.getDataScopeType())));
         assertTrue(rules.contains(new UserPermission.ScopeRule(301, 4, List.of(), List.of(6L, 7L, 8L))));
         assertTrue(rules.contains(new UserPermission.ScopeRule(302, 4, List.of(), List.of(9L))));
         // 个人全部覆盖同类指定规则，撤回操作后不补默认。

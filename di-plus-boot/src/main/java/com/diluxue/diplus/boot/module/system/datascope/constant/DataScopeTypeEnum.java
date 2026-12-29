@@ -2,6 +2,10 @@ package com.diluxue.diplus.boot.module.system.datascope.constant;
 
 import com.diluxue.diplus.base.common.enumeration.BaseEnum;
 
+import java.util.Arrays;
+import java.util.Set;
+import java.util.stream.Collectors;
+
 /**
  * 数据范围 类型
  *
@@ -180,6 +184,16 @@ public enum DataScopeTypeEnum implements BaseEnum {
     BID_PROJECT(1187, 1187, "招投标项目", "按建档部门和创建人控制"),
     BASIC_AGREEMENT(1239, 1239, "往来框架协议", "按建档部门和创建人控制"),
     PARTNER_ACCOUNT_CHANGE(1240, 1240, "收款账户变更", "按建档部门和创建人控制"),
+    /** 供应商准入及变更按申请部门与创建人独立授权。 */
+    SRM_PROFILE(1902, 1902, "供应商准入及变更", "按建档部门和创建人控制"),
+    /** 供货组合变更按申请部门与创建人独立授权。 */
+    SRM_RELATION_CHANGE(1905, 1905, "供货组合变更", "按建档部门和创建人控制"),
+    /** 供应商评分申请按申请部门与创建人独立授权。 */
+    SRM_SCORE(1906, 1906, "供应商评分申请", "按建档部门和创建人控制"),
+    /** 内部询价按申请部门与创建人独立授权。 */
+    SRM_BID(1908, 1908, "内部询价", "按建档部门和创建人控制"),
+    /** 供方资料迁移按申请部门与创建人独立授权。 */
+    SRM_MIGRATION(1909, 1909, "供方资料迁移", "按建档部门和创建人控制"),
     PERSONNEL_CAPACITY(1242, 1242, "班组日人力", "按建档部门和创建人控制"),
     STOCK_TOOLTRANSFER(1259, 1259, "工具调拨单", "按建档部门和创建人控制"),
     BASIC_CAPACITY(1339, 1339, "工厂产能计划", "按建档部门和创建人控制"),
@@ -203,6 +217,20 @@ public enum DataScopeTypeEnum implements BaseEnum {
     WAREHOUSE_QUERY(301, 301, "仓库查询", "可查询指定仓库及其直属库位"),
     /** 仓库操作范围同时参与查询授权。 */
     WAREHOUSE_OPERATE(302, 302, "仓库操作", "可操作并查询指定仓库及其直属库位");
+
+    private static final Set<Integer> REGISTERED_TYPES = Arrays.stream(values())
+            .map(DataScopeTypeEnum::getValue).collect(Collectors.toUnmodifiableSet());
+
+    /**
+     * 查询和锁后比对仅处理本版本可识别的授权，请求中出现未知类型仍须拒绝。
+     * 执行流程：检查非空并匹配当前枚举编码。
+     *
+     * @param type 业务编码
+     * @return 当前版本是否登记
+     */
+    public static boolean isRegistered(Integer type) {
+        return type != null && REGISTERED_TYPES.contains(type);
+    }
 
     /**
      * 判断是否独立按仓库授权。执行流程：比较查询和操作编码 -> 其他类型返回否。

@@ -169,9 +169,7 @@ public class DataScopeService {
      */
     public RoleDataScopeVO normalizeSelection(Integer type, Integer viewType, List<Long> departmentIds, List<Long> warehouseIds) {
         // 核验业务类型属于系统已登记枚举，拦截未知或空业务编码
-        boolean validType = type != null && Arrays.stream(DataScopeTypeEnum.values())
-                .anyMatch(candidate -> candidate.getValue().equals(type));
-        if (!validType) {
+        if (!DataScopeTypeEnum.isRegistered(type)) {
             BusinessException exception = new BusinessException(UserErrorCode.PARAM_ERROR, "数据范围类型无效");
             log.error("数据范围 - 业务类型无效, dataScopeType: {}", type, exception);
             throw exception;

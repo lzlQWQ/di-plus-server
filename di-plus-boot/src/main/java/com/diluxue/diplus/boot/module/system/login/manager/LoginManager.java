@@ -564,16 +564,10 @@ public class LoginManager {
                     .add(new RawScopeRule(row.getViewType(), row.getDepartmentIds(), row.getWarehouseIds()));
         }
 
-        // 覆盖全部已登记业务类型，仅对非仓库业务补齐角色默认范围 ME
-        Set<Integer> allTypes = new LinkedHashSet<>();
-        for (DataScopeTypeEnum type : DataScopeTypeEnum.values()) {
-            allTypes.add(type.getValue());
-        }
-        allTypes.addAll(roleRulesByType.keySet());
-        allTypes.addAll(directRulesByType.keySet());
-
+        // 历史未登记类型原样保留在库，不进入有效授权。仅为已登记的非仓库业务补本人范围。
         List<UserPermission.ScopeRule> merged = new ArrayList<>();
-        for (Integer dataScopeType : allTypes) {
+        for (DataScopeTypeEnum type : DataScopeTypeEnum.values()) {
+            Integer dataScopeType = type.getValue();
             List<RawScopeRule> roleRules = roleRulesByType.getOrDefault(dataScopeType, List.of());
             List<RawScopeRule> directRules = directRulesByType.getOrDefault(dataScopeType, List.of());
             List<RawScopeRule> combined = new ArrayList<>(roleRules.size() + directRules.size() + 1);

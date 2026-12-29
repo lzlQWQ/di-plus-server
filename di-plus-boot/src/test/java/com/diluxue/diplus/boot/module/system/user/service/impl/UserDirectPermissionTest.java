@@ -523,6 +523,40 @@ class UserDirectPermissionTest {
     }
 
     /**
+     * 未登记范围不能阻塞个人授权，也不能被请求修改。
+     * 执行流程：准备未知历史范围 -> 查询并保存已登记项 -> 验证旧行仍在且拒绝撤销未知项。
+     */
+    @Test
+    void preservesUnregisteredScopeWithoutExposingOrAcceptingIt() {
+        // 以目录外编码模拟历史版本，避免将来新业务注册后与测试冲突。
+        UserDirectPermissionEntity legacy = UserDirectPermissionEntity.builder().id(1L).userId(TARGET_USER_ID)
+                .dataScopeType(Integer.MAX_VALUE).viewType(DataScopeViewTypeEnum.ALL.getValue())
+                .deleted(DeletedEnum.NOT_DELETED.getValue()).build();
+        // 同一份内存存储模拟读取、锁定和保存后查询。
+        Map<String, UserDirectPermissionEntity> store = new LinkedHashMap<>();
+        store.put(rowKey(legacy), legacy);
+        bindDirectStore(TARGET_USER_ID, store, new AtomicLong(10L));
+        // 仅使用管理员范围内的目标员工。
+        when(userService.getOne(any())).thenReturn(UserEntity.builder().id(TARGET_USER_ID)
+                .departmentId(10L).administratorFlag(false).disabledFlag(false).build());
+        when(loginManager.resolveUserPermission(TARGET_USER_ID)).thenReturn(emptyPermission());
+        assertTrue(service.query(TARGET_USER_ID).getDirectPermissions().getDataScopeItemList().isEmpty());
+        // 保存用户管理范围，回显仅含已登记类型。
+        UserDirectPermissionVO saved = service.update(updateDto(TARGET_USER_ID, List.of(
+                UserDirectPermissionUpdateDTO.ChangeItem.forScope(DataScopeTypeEnum.USER.getValue(), null,
+                        new UserDirectPermissionUpdateDTO.ScopeState(DataScopeViewTypeEnum.ME.getValue(), List.of())))));
+        assertEquals(1, saved.getDirectPermissions().getDataScopeItemList().size());
+        assertEquals(DataScopeTypeEnum.USER.getValue(),
+                saved.getDirectPermissions().getDataScopeItemList().getFirst().getDataScopeType());
+        // 客户端即使知道原值也不能主动撤销未知项。
+        BusinessException invalid = assertThrows(BusinessException.class, () -> service.update(updateDto(TARGET_USER_ID,
+                List.of(UserDirectPermissionUpdateDTO.ChangeItem.forScope(legacy.getDataScopeType(),
+                        new UserDirectPermissionUpdateDTO.ScopeState(legacy.getViewType(), List.of()), null)))));
+        assertEquals(UserErrorCode.PARAM_ERROR, invalid.getErrorCode());
+        assertEquals(DeletedEnum.NOT_DELETED.getValue(), store.get(rowKey(legacy)).getDeleted());
+    }
+
+    /**
      * 同一字段可同时恢复查看和新增修改，撤销其他字段仅使用原主键。
      *
      * <p>执行流程：步骤一 -> 准备已撤销的查看与仍有效的查看 ->

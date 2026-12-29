@@ -120,7 +120,7 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
         // 按业务类型升序整理实际配置，保证非指定部门项对外统一返回空数组
         Map<Integer, RoleDataScopeVO> normalized = new TreeMap<>();
         for (RoleDataScopeEntity entity : entityList) {
-            if (entity == null || entity.getDataScopeType() == null || entity.getViewType() == null) {
+            if (!isManagedScope(entity, roleId)) {
                 continue;
             }
             // 仅读角色时过滤原值；编辑须保留完整原值以进行整栏核对。
@@ -131,6 +131,25 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
             normalized.put(entity.getDataScopeType(), item);
         }
         return new ArrayList<>(normalized.values());
+    }
+
+    /**
+     * 执行流程：排除不完整的存量行，再按当前登记目录筛选。
+     * 未登记的历史授权留在库中，不进入可编辑清单、并发比较或撤销集合。
+     *
+     * @param row 库中已有的角色授权
+     * @param roleId 所属角色
+     * @return 当前版本是否管理该行
+     */
+    private boolean isManagedScope(RoleDataScopeEntity row, Long roleId) {
+        if (row == null || row.getDataScopeType() == null || row.getViewType() == null) {
+            return false;
+        }
+        if (!DataScopeTypeEnum.isRegistered(row.getDataScopeType())) {
+            log.warn("角色数据范围 - 保留未登记类型的历史授权, roleId: {}, dataScopeType: {}", roleId, row.getDataScopeType());
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -197,7 +216,7 @@ public class RoleDataScopeServiceImpl extends ServiceImpl<RoleDataScopeDao, Role
         Map<Integer, List<RoleDataScopeEntity>> currentRowsByType = new LinkedHashMap<>();
         if (currentRows != null) {
             for (RoleDataScopeEntity row : currentRows) {
-                if (row == null || row.getDataScopeType() == null || row.getViewType() == null) {
+                if (!isManagedScope(row, roleId)) {
                     continue;
                 }
                 currentRowsByType.computeIfAbsent(row.getDataScopeType(), ignored -> new ArrayList<>()).add(row);

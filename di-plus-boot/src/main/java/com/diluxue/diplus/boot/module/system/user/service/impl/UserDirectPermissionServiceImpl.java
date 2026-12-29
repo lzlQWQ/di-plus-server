@@ -430,7 +430,7 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
                                                     Set<Integer> seenScopeTypes,
                                                     Long userId) {
         Integer scopeType = change.getDataScopeType();
-        if (!isSupportedDataScopeType(scopeType)) {
+        if (!DataScopeTypeEnum.isRegistered(scopeType)) {
             throw paramError("数据范围类型无效", userId);
         }
         if (!seenScopeTypes.add(scopeType)) {
@@ -975,7 +975,7 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
     /**
      * 将目标员工当前有效的个人直接授权行整理为强类型三维度授权集合。
      *
-     * <p>执行流程：步骤一 -> 分离菜单、数据范围和字段动作有效行 ->
+     * <p>执行流程：步骤一 -> 分离菜单、数据范围和字段动作有效行，跳过当前版本未登记的历史范围 ->
      * 步骤二 -> 菜单按主键去重升序，范围按业务类型升序并规范化部门或仓库集合，字段按目录顺序合并查看与修改标记 ->
      * 步骤三 -> 返回三数组均非空的 PermissionGrantSet。</p>
      *
@@ -996,6 +996,11 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
                 if (row.getMenuId() != null && row.getMenuId() >= MIN_VALID_ID) {
                     menuIds.add(row.getMenuId());
                 } else if (row.getDataScopeType() != null && row.getViewType() != null) {
+                    // 未登记的历史范围仅从查询和保存回显中排除，保留原行，禁止客户端按未知类型改写或撤销。
+                    if (!DataScopeTypeEnum.isRegistered(row.getDataScopeType())) {
+                        log.warn("个人授权 - 跳过未登记的数据范围, userId: {}, dataScopeType: {}", row.getUserId(), row.getDataScopeType());
+                        continue;
+                    }
                     // 编辑个人授权须保留全部原值，提示不可管理或失效的主键。
                     RoleDataScopeVO item = normalizeEntityScope(row);
                     if (DataScopeTypeEnum.isWarehouse(row.getDataScopeType())) {
@@ -1146,21 +1151,6 @@ public class UserDirectPermissionServiceImpl extends ServiceImpl<UserDirectPermi
             }
         }
         return active;
-    }
-
-    /**
-     * 校验业务类型编码是否在 {@link DataScopeTypeEnum} 已定义范围内。
-     *
-     * <p>执行流程：步骤一 -> 匹配枚举值并返回结果。</p>
-     *
-     * @param dataScopeType 业务类型编码
-     * @return 合法返回 {@code true}
-     */
-    private boolean isSupportedDataScopeType(Integer dataScopeType) {
-        if (dataScopeType == null) {
-            return false;
-        }
-        return Arrays.stream(DataScopeTypeEnum.values()).anyMatch(type -> type.getValue().equals(dataScopeType));
     }
 
     /**

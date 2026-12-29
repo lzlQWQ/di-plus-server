@@ -322,6 +322,48 @@ class RoleAndDataScopeUpgradeTest {
         assertEquals(List.of(5L), selected.getWarehouseIds());
     }
 
+    /** 执行流程：加载有历史授权的角色 -> 原样保存 -> 拒绝客户端增改未登记类型。 */
+    @Test
+    void unknownStoredTypeIsPreservedButNeverAcceptedFromClient() {
+        RoleDao roles = mock(RoleDao.class);
+        RoleDataScopeDao rows = mock(RoleDataScopeDao.class);
+        RoleDataScopeServiceImpl service = new RoleDataScopeServiceImpl();
+        ReflectionTestUtils.setField(service, "baseMapper", rows);
+        ReflectionTestUtils.setField(service, "roleDao", roles);
+        ReflectionTestUtils.setField(service, "dataScopeResolver", mock(DataScopeResolver.class));
+        ReflectionTestUtils.setField(service, "dataScopeService", new DataScopeService(departmentService));
+        RoleEntity role = RoleEntity.builder().id(2L).deleted(0).build();
+        when(roles.selectById(2L)).thenReturn(role);
+        when(roles.lockById(2L)).thenReturn(role);
+        List<RoleDataScopeEntity> stored = List.of(
+                RoleDataScopeEntity.builder().roleId(2L).dataScopeType(999991).viewType(10).build(),
+                RoleDataScopeEntity.builder().roleId(2L).dataScopeType(1).viewType(10).build());
+        when(rows.listByRoleId(2L)).thenReturn(stored);
+        when(rows.lockScopes(2L)).thenReturn(stored);
+        assertEquals(List.of(1), service.getRoleDataScopeList(2L).stream().map(RoleDataScopeVO::getDataScopeType).toList());
+        RoleDataScopeUpdateDTO body = new RoleDataScopeUpdateDTO();
+        body.setRoleId(2L);
+        var item = new RoleDataScopeUpdateDTO.RoleUpdateDataScopeListFormItem();
+        item.setDataScopeType(1);
+        item.setViewType(10);
+        body.setBeforeDataScopeItemList(List.of(item));
+        body.setDataScopeItemList(List.of(item));
+        service.updateRoleDataScopeList(body);
+        var unknown = new RoleDataScopeUpdateDTO.RoleUpdateDataScopeListFormItem();
+        unknown.setDataScopeType(999991);
+        unknown.setViewType(10);
+        body.setDataScopeItemList(List.of(unknown));
+        assertEquals(UserErrorCode.PARAM_ERROR, assertThrows(BusinessException.class,
+                () -> service.updateRoleDataScopeList(body)).getErrorCode());
+        body.setBeforeDataScopeItemList(List.of(unknown));
+        body.setDataScopeItemList(List.of(item));
+        assertEquals(UserErrorCode.PARAM_ERROR, assertThrows(BusinessException.class,
+                () -> service.updateRoleDataScopeList(body)).getErrorCode());
+        verify(rows).listByRoleId(2L);
+        verify(rows).lockScopes(2L);
+        verifyNoMoreInteractions(rows);
+    }
+
     /** 执行流程：锁后核对缺失原值 -> 不变与更新冲突均不注销 -> 仅改仓库主键也须注销全体角色成员。 */
     @Test
     void roleWarehouseChangeRevokesAllMembersOnce() {
@@ -346,7 +388,9 @@ class RoleAndDataScopeUpgradeTest {
         // 锁定目标角色，当前原值只有查询仓 7。
         when(operator.requireAdmin()).thenReturn(UserEntity.builder().id(1L).disabledFlag(false).build());
         when(roles.lockById(2L)).thenReturn(RoleEntity.builder().id(2L).deleted(0).build());
-        when(rows.lockScopes(2L)).thenReturn(List.of(RoleDataScopeEntity.builder()
+        when(rows.lockScopes(2L)).thenReturn(List.of(
+                RoleDataScopeEntity.builder().id(4L).roleId(2L).dataScopeType(999991).viewType(10).deleted(0).build(),
+                RoleDataScopeEntity.builder()
                 .id(3L).roleId(2L).dataScopeType(301).viewType(4).warehouseIds(List.of(7L)).deleted(0).build()));
         when(rows.listExistingWarehouseIds(List.of(8L))).thenReturn(List.of(8L));
         // 旧客户端未加载仓库权限，传空数组不能清空原值。
