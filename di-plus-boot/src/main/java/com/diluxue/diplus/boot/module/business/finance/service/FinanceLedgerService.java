@@ -9,6 +9,13 @@ import com.diluxue.diplus.base.common.util.ExcelUtil.DynamicColumn;
 import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
 import com.diluxue.diplus.boot.module.business.finance.dao.FinanceEntryDao;
+import com.diluxue.diplus.boot.module.business.finance.dao.FinanceEntryDao.Link;
+import com.diluxue.diplus.boot.module.business.finance.dao.FinanceEntryDao.Season;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.business.finance.domain.dto.FinanceLedgerQueryDTO;
 import com.diluxue.diplus.boot.module.business.finance.domain.dto.FinanceLedgerQueryDTO.View;
 import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceDocument;
@@ -18,7 +25,10 @@ import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceLedgerVO
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
+import com.diluxue.diplus.boot.module.business.reportnote.domain.dto.ReportNoteDTO;
+import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.temporal.IsoFields;
 import java.util.ArrayList;
@@ -27,6 +37,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -54,7 +65,7 @@ public class FinanceLedgerService {
     private static final int BATCH = 500;
     /** 既要能看金额，也要能在原单按时间区分过账和冲销。余额授权包含对象、状态、原币及明细金额。 */
     private static final List<String> REQUIRED = List.of("balance", "postTime", "reverseTime");
-    /** 四种视图定位同一账户时均需可见的分组维度。 */
+    /** 所有视图定位同一账户时均需可见的分组维度。 */
     private static final List<String> DIMENSIONS = List.of("payable", "partnerType", "partnerName", "currencyCode");
     /** 表头与导出共享的列顺序。前端不得以表头访问技术键或自由指定属性路径。 */
     private static final List<String> COLUMNS = List.of(FinanceLedgerQueryDTO.class
@@ -66,6 +77,9 @@ public class FinanceLedgerService {
             Map.entry("partnerName", FinanceLedgerVO::getPartnerName),
             Map.entry("currencyCode", FinanceLedgerVO::getCurrencyCode),
             Map.entry("quarter", FinanceLedgerVO::getQuarter),
+            Map.entry("season", FinanceLedgerVO::getSeason),
+            Map.entry("settledAmount", FinanceLedgerVO::getSettledAmount),
+            Map.entry("unsettledAmount", FinanceLedgerVO::getUnsettledAmount),
             Map.entry("kind", FinanceLedgerVO::getKind),
             Map.entry("number", FinanceLedgerVO::getNumber),
             Map.entry("date", FinanceLedgerVO::getDate),
@@ -90,6 +104,11 @@ public class FinanceLedgerService {
     private final FieldAccess fields;
     private final DataScopeOperations scopes;
     private final PageDesignService design;
+    /** 备注使用单独的资源与版本，不得更新记账流水。 */
+    private static final String NOTE = "financeLedgerNote";
+    private final ReportNotes notes;
+    /** 复核过账时留存的来源款号是否仍在查看人的正式范围。 */
+    private final ProductItemDao items;
 
     /** 表头、可见数据及附加原单列构成一次完整的受控工作簿输出。 */
     public record Sheet(List<FinanceLedgerExcelVO> rows, List<String> columns, List<DynamicColumn> dynamic) {}
@@ -105,7 +124,8 @@ public class FinanceLedgerService {
         page.setPageSize(query.getPageSize());
         page.setEmptyFlag(page.getList().isEmpty());
         // 明细表头定位原单，汇总行不绑定任一张原单。
-        fill(query, page.getList());
+        if (query.getSourceSort() == null) fill(query, page.getList());
+        if (query.getView() == View.DETAIL && !noteQuery(query)) attachNotes(page.getList());
         return page;
     }
 
@@ -121,23 +141,56 @@ public class FinanceLedgerService {
                 .filter(key -> rows.stream().anyMatch(row -> VALUES.get(key).apply(row) != null)).toList();
         // 明确指定单据类型的明细允许带出原单授权动态列。
         var dynamic = new ArrayList<DynamicColumn>();
-        if (fill(query, rows)) {
+        if (query.getSourceSort() != null || fill(query, rows)) {
             // 动态值统一按词典与人员来源权限转换为显示文字。
-            for (var column : design.schema(query.getKind().resource).fields()) {
-                if (column.field().detail()) continue;
+            for (var column : PageWorkbook.reportColumns(design.schema(query.getKind().resource))) {
                 // 单据级字段与流水一一对齐，同单冲销保留对应原单值。
                 var code = column.field().code();
                 var values = new ArrayList<Object>(rows.size());
                 for (var row : rows) {
                     // 未填写字段在原位置留空。
-                    values.add(PageWorkbook.display(column, row.getExtensions() == null ? null : row.getExtensions().get(code)));
+                    values.add(PageWorkbook.reportText(column, row.getExtensions() == null ? null : row.getExtensions().get(code)));
                 }
                 // 保留字段标识以区分重复名称。
                 dynamic.add(new DynamicColumn(column.field().name() + " [" + code + "]", values));
             }
         }
+        if (query.getView() == View.DETAIL) {
+            dynamic.addAll(notes.columns(NOTE, rows.stream().map(FinanceLedgerVO::getNote).toList()));
+        }
         // 导出类型复用静态字段授权。
         return new Sheet(rows.stream().map(FinanceLedgerExcelVO::from).toList(), columns, dynamic);
+    }
+
+    /** 只有台账明细拥有唯一的记账流水主键。 */
+    private static boolean noteQuery(FinanceLedgerQueryDTO query) {
+        return StringUtils.isNotBlank(query.getNoteFilter()) || query.getNoteSort() != null || query.getNoteAsc() != null;
+    }
+
+    /** 原单过账和冲销可分别备注，不把两条流水合并。 */
+    private void attachNotes(List<FinanceLedgerVO> rows) {
+        var values = notes.read(NOTE, rows.stream().map(FinanceLedgerVO::getId).toList());
+        rows.forEach(row -> row.setNote(values.get(row.getId())));
+    }
+
+    /** 重查财务记账或冲销事件 -> 核对单据正式范围、币种、对象及全部来源 -> 仅保存流水备注。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void saveNote(ReportNoteDTO input) {
+        permit(granted("finance:ledger:query") && visible("entryTime") && DIMENSIONS.stream().allMatch(this::visible));
+        var event = entries.selectOne(Wrappers.lambdaQuery(FinanceEntry.class)
+                .eq(FinanceEntry::getId, input.getId()).in(FinanceEntry::getEventType, "POSTED", "REVERSED"));
+        permit(event != null);
+        // 客户端不能指定单据类型。只以真实流水取得父单类型，再按其权限范围重新读取父单。
+        var origin = documents.selectOne(Wrappers.lambdaQuery(FinanceDocument.class)
+                .select(FinanceDocument::getKind).eq(FinanceDocument::getId, event.documentId));
+        permit(origin != null);
+        var kind = FinanceKind.valueOf(origin.kind);
+        permit(granted(kind.permission + "query") && REQUIRED.stream().allMatch(key -> finance.authorized(kind, key)));
+        var wrapper = Wrappers.lambdaQuery(FinanceDocument.class).eq(FinanceDocument::getId, event.documentId)
+                .eq(FinanceDocument::getKind, kind.name()).in(FinanceDocument::getStatus, "POSTED", "REVERSED");
+        var doc = documents.selectOne(scopes.query(wrapper, kind.scope, FinanceDocument::getDepartmentId));
+        permit(doc != null && readable(new FinanceLedgerQueryDTO(), kind, List.of(doc)).containsKey(event.documentId));
+        notes.save(NOTE, event.id.toString(), input.getVersion(), input.getExtensions());
     }
 
     /** 按确认的财务类型与授权判断 -> 合并同一原单主键 -> 每批只读取一次可见动态值。 */
@@ -192,30 +245,49 @@ public class FinanceLedgerService {
             // 用户可选择方向与单据类别，两者不能扩大既有权限。
             if (query.getKind() != null && query.getKind() != kind
                     || query.getPayable() != null && query.getPayable() != kind.payable) continue;
+            // 收付款只作为已结贡献，不重复成为独立债权或债务。
+            if (query.getView() == View.OPEN && kind.cash()) continue;
             // 混合入口排除无权的来源，显式选择无权类型时直接拒绝。
-            if (!granted(kind.permission + "query") || !REQUIRED.stream().allMatch(key -> finance.authorized(kind, key))) {
+            if (!granted(kind.permission + "query") || !REQUIRED.stream().allMatch(key -> finance.authorized(kind, key))
+                    || (query.getView() == View.DOCUMENT || query.getView() == View.OPEN) && !finance.authorized(kind, "number")
+                    || query.getView() == View.OPEN && !FinanceMatchService.visible(kind, finance, fields)) {
                 permit(query.getKind() == null);
                 continue;
             }
             // 按每类单据核对动态筛选权限再查询，未指定来源时不混用字段。
-            if (StringUtils.isNotBlank(query.getExtensionFilter())) permit(finance.authorized(kind, "number"));
+            if (StringUtils.isNotBlank(query.getExtensionFilter()) || query.getSourceSort() != null) {
+                permit(finance.authorized(kind, "number"));
+            }
             // 按受控账户汇集源事件。
-            collect(query, kind, accounts);
+            collect(query, kind, accounts, exporting);
         }
         // 先在完整时序上算余额，表头筛选或分页不能重置滚动余额。
         var rows = new ArrayList<FinanceLedgerVO>();
         for (var events : accounts.values()) {
             // 先计算期初和滚动余额，再应用表头。与已匹配汇总无关的其他账户不影响导出。
-            var matched = summarize(query, events);
+            var matched = query.getView() == View.OPEN ? events : summarize(query, events);
             if (query.getHeaderFilters() != null) matched.removeIf(row -> !matches(query, row));
             if (matched.isEmpty()) continue;
             // 导出的余额必须覆盖参与计算的全部源单，不能只复核最后显示的一笔。
             if (exporting) verifyExport(query.getView(), events, matched.getLast());
+            // 同一过账可能涉及多个季节，不能复用表格行键。
+            if (query.getView() == View.SEASON) matched.forEach(row -> row.setId(row.getId() + "-S" + rows.size()));
             rows.addAll(matched);
         }
         // 保证跨账户明细仍按流水记账时间及主键顺序展示。
         if (query.getView() == View.DETAIL) rows.sort(ORDER.reversed());
+        if (query.getView() == View.DETAIL && (exporting || noteQuery(query))) attachNotes(rows);
+        if (noteQuery(query)) {
+            // 在记账前后余额计算之后过滤，不能按备注重算账户余额。
+            notes.restrict(NOTE, rows, FinanceLedgerVO::getNote, query.getNoteFilter(), query.getNoteSort(), query.getNoteAsc());
+        }
         if (query.getHeaderSort() != null) sort(query, rows);
+        if (query.getSourceSort() != null) {
+            // 在滚动余额和导出来源均已核验后排序，保持每次过账、冲销的原记账前后余额。
+            fill(query, rows);
+            PageWorkbook.sortRows(rows, design.schema(query.getKind().resource), query.getSourceSort(),
+                    query.getSourceAsc(), FinanceLedgerVO::getExtensions);
+        }
         // 文档定位键仅用于来源已可见的原单；往来单位定位不授权时不可从账户维度推断。
         if (!visible("partnerId")) rows.forEach(row -> row.setPartnerId(null));
         // 操作审计不记录客户、条件或金额。
@@ -228,6 +300,8 @@ public class FinanceLedgerService {
         // 只读页面、导出动作、报表维度与报表字段独立控制。
         permit(granted("finance:ledger:query") && (!exporting || granted("finance:ledger:export")));
         PageUtil.validateHeaders(query);
+        check(!noteQuery(query) || query.getView() == View.DETAIL, "汇总行不支持流水备注条件");
+        check(query.getNoteSort() == null || query.getSourceSort() == null && query.getHeaderSort() == null, "只能指定一种排序");
         // 校验数据库日期范围，阻止非法日期在驱动层被截断。
         check(query.getStartDate().getYear() >= 1000 && query.getEndDate().getYear() <= 9999
                 && !query.getStartDate().isAfter(query.getEndDate())
@@ -239,28 +313,41 @@ public class FinanceLedgerService {
         permit(query.getKind() == null && query.getView() != View.ACTIVITY || visible("kind"));
         permit(query.getView() != View.DETAIL || visible("entryTime"));
         permit(query.getView() != View.QUARTER || visible("quarter"));
+        if (query.getView() == View.DOCUMENT || query.getView() == View.OPEN) permit(visible("kind") && visible("number"));
+        if (query.getView() == View.OPEN) {
+            permit(visible("entryTime") && visible("net") && visible("settledAmount") && visible("unsettledAmount"));
+            check(query.getKind() == null || !query.getKind().cash(), "收付款单不单独产生未结项");
+        }
+        if (query.getView() == View.SEASON) {
+            permit(visible("season") && granted("product:item:query") && fields.canView("productItem", "seasonId"));
+        }
         if (Boolean.TRUE.equals(query.getZeroHidden())) {
             // 筛除零余额需要期末查看权。
-            check(query.getView() == View.BALANCE || query.getView() == View.QUARTER, "仅余额表和季度对账可隐藏零余额");
+            check(List.of(View.BALANCE, View.QUARTER, View.DOCUMENT, View.SEASON).contains(query.getView()), "仅余额类视图可隐藏零余额");
             permit(visible("closing"));
         }
-        if (StringUtils.isNotBlank(query.getExtensionFilter())) {
+        check(query.getSourceSort() == null && query.getSourceAsc() == null
+                || StringUtils.isNotBlank(query.getSourceSort()) && query.getSourceAsc() != null
+                && query.getHeaderSort() == null, "请选择一种排序并指定方向");
+        if (StringUtils.isNotBlank(query.getExtensionFilter()) || query.getSourceSort() != null) {
             // 原单动态条件不能用于混合来源的余额或没有原单定位的场景。
-            check(query.getView() == View.DETAIL && query.getKind() != null, "动态筛选需要先在台账中指定原单类型");
+            check(query.getView() == View.DETAIL && query.getKind() != null
+                    && (query.getPayable() == null || query.getPayable() == query.getKind().payable),
+                    "请先在台账中指定对应方向的原单类型");
             permit(visible("number"));
         }
     }
 
     /** 按单头主键游标读取 -> 验证对象、币种与原始来源 -> 将过账、冲销归入独立账户。 */
     private void collect(FinanceLedgerQueryDTO query, FinanceKind kind,
-                         Map<List<Object>, List<FinanceLedgerVO>> accounts) {
+                         Map<List<Object>, List<FinanceLedgerVO>> accounts, boolean exporting) {
         // 各财务类型单独游标，不按物理共表混查其他范围。
         Long before = null;
         do {
             // 受控值全部由 MP 绑定。冲销过的单据保留原正向流水。
             var wrapper = Wrappers.lambdaQuery(FinanceDocument.class)
                     .eq(FinanceDocument::getKind, kind.name())
-                    .in(FinanceDocument::getStatus, FinanceKind.Status.POSTED.name(), FinanceKind.Status.REVERSED.name())
+                    .in(FinanceDocument::getStatus, query.getView() == View.OPEN ? List.of("POSTED") : List.of("POSTED", "REVERSED"))
                     .eq(query.getPartnerType() != null, FinanceDocument::getPartnerType, query.getPartnerType() == null ? null : query.getPartnerType().name())
                     .eq(query.getPartnerId() != null, FinanceDocument::getPartnerId, query.getPartnerId())
                     .eq(StringUtils.isNotBlank(query.getCurrencyCode()), FinanceDocument::getCurrencyCode, query.getCurrencyCode())
@@ -273,25 +360,158 @@ public class FinanceLedgerService {
             if (batch.isEmpty()) break;
             // 先按父单范围查询流水，再按档案与被抵扣单据权限移除不可追溯的记录。
             var events = entries.movements(batch.stream().map(FinanceDocument::getId).toList(), query.getEndDate(),
-                    query.getView() == View.ACTIVITY ? query.getStartDate() : null);
+                    query.getView() == View.ACTIVITY || query.getView() == View.OPEN ? query.getStartDate() : null);
             if (!events.isEmpty()) {
                 // 已经按单头主键过滤，科目行和核销记录不进入流水数量。
                 var relevant = events.stream().map(FinanceEntry::getDocumentId).collect(Collectors.toSet());
                 var allowed = readable(query, kind, batch.stream().filter(doc -> relevant.contains(doc.id)).toList());
+                var docs = batch.stream().filter(d -> allowed.containsKey(d.id)).collect(Collectors.toMap(d -> d.id, d -> d));
+                var parts = query.getView() == View.SEASON && kind.statement() ? seasons(docs) : Map.<Long,List<Season>>of();
+                var claims = query.getView() == View.OPEN ? claims(kind, docs, exporting) : Map.<Long,BigDecimal>of();
                 for (var event : events) {
                     // 关联档案失权不应凭历史快照继续计入。
                     var row = allowed.get(event.documentId);
                     if (row == null) continue;
                     // 维度与动作从数据库取值，不从前端继承。
                     row = movement(kind, row, event);
-                    var key = List.<Object>of(row.getPayable(), row.getPartnerType(), row.getPartnerId(),
-                            row.getCurrencyCode(), query.getView() == View.ACTIVITY ? kind.name() : "");
-                    accounts.computeIfAbsent(key, ignored -> new ArrayList<>()).add(row);
+                    if (query.getView() == View.OPEN) {
+                        if (!"POSTED".equals(event.eventType) || !claims.containsKey(event.documentId)) continue;
+                        row.setSettledAmount(plain(claims.get(event.documentId)));
+                        row.setUnsettledAmount(plain(row.getNet().subtract(row.getSettledAmount())));
+                        if (row.getUnsettledAmount().signum() == 0) continue;
+                        row.setBaseNet(null);
+                        row.setEventType(null);
+                    }
+                    if (query.getView() == View.SEASON) {
+                        // 被撤权的来源整单排除，不得把受限行归入“未留存”。
+                        if (kind.statement() && !parts.containsKey(event.documentId)) continue;
+                        for (var part : split(row, docs.get(event.documentId), parts.get(event.documentId))) {
+                            addRow(accounts, part, part.getSeason());
+                        }
+                    } else {
+                        Object group = switch (query.getView()) {
+                            case DOCUMENT, OPEN -> event.documentId;
+                            case ACTIVITY -> kind.name();
+                            default -> "";
+                        };
+                        addRow(accounts, row, group);
+                    }
                 }
             }
             // 满批时继续向更小主键读取。
             before = batch.size() < BATCH ? null : batch.getLast().id;
         } while (before != null);
+    }
+
+    /** 第五维始终由服务端生成，避免混用账户、单据或季节。 */
+    private static void addRow(Map<List<Object>, List<FinanceLedgerVO>> accounts, FinanceLedgerVO row, Object group) {
+        var key = List.of(row.getPayable(), row.getPartnerType(), row.getPartnerId(), row.getCurrencyCode(), group);
+        accounts.computeIfAbsent(key, ignored -> new ArrayList<>()).add(row);
+    }
+
+    /** 款号只读主键复核部门范围，不取今天的季节或字典名称。 */
+    private Map<Long,List<Season>> seasons(Map<Long,FinanceDocument> docs) {
+        if (docs.isEmpty()) return Map.of();
+        var lines = entries.seasonRows(List.copyOf(docs.keySet()));
+        var ids = lines.stream().map(Season::styleId).filter(java.util.Objects::nonNull).distinct().toList();
+        var allowed = new java.util.HashSet<Long>();
+        for (int i = 0; i < ids.size(); i += BATCH) {
+            var wrapper = Wrappers.lambdaQuery(ProductItemEntity.class).select(ProductItemEntity::getId)
+                    .in(ProductItemEntity::getId, ids.subList(i, Math.min(ids.size(), i + BATCH)));
+            items.selectList(scopes.query(wrapper, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId))
+                    .forEach(item -> allowed.add(item.getId()));
+        }
+        var parts = lines.stream().collect(Collectors.groupingBy(Season::documentId));
+        parts.entrySet().removeIf(entry -> entry.getValue().stream().anyMatch(line -> {
+            // 未留存历史快照可以归入缺失组。留存过但失权的数据不归入该组。
+            if (line.styleId() == null) return line.season() != null;
+            if (!allowed.contains(line.styleId())) return true;
+            return switch (line.sourceType()) {
+                case "SALE" -> !fields.canView(StockKind.sale.resource, "styleId");
+                case "SALE_RETURN" -> !fields.canView(StockKind.salereturn.resource, "styleId");
+                case "COOP" -> !fields.canView(CooperationKind.settle.resource, "styleId");
+                default -> true;
+            };
+        }));
+        return parts;
+    }
+
+    /** 单据跨季时先汇总同季原币，再按过账汇率累计取整分摊本币，使各季之和精确等于实际流水。 */
+    static List<FinanceLedgerVO> split(FinanceLedgerVO event, FinanceDocument doc, List<Season> lines) {
+        if (lines == null || lines.isEmpty()) {
+            event.setSeason("未留存季节");
+            return List.of(event);
+        }
+        var sums = new LinkedHashMap<String,BigDecimal>();
+        for (var line : lines) sums.merge(StringUtils.defaultIfBlank(line.season(), "未留存季节"), line.amount(), BigDecimal::add);
+        boolean reversed = "REVERSED".equals(event.getEventType());
+        var rows = new ArrayList<FinanceLedgerVO>();
+        var cumulative = ZERO;
+        var base = ZERO;
+        for (var section : sums.entrySet()) {
+            var row = account(event);
+            row.setEntryTime(event.getEntryTime());
+            row.setKind(event.getKind());
+            row.setSeason(section.getKey());
+            row.setNet(reversed ? section.getValue().negate() : section.getValue());
+            cumulative = cumulative.add(row.getNet());
+            if (event.getBaseNet() != null) {
+                var next = cumulative.multiply(doc.exchangeRate).setScale(2, RoundingMode.HALF_UP);
+                row.setBaseNet(next.subtract(base));
+                base = next;
+            }
+            rows.add(row);
+        }
+        check(event.getNet().compareTo(cumulative) == 0 && (event.getBaseNet() == null || event.getBaseNet().compareTo(base) == 0),
+                "对账单与记账流水金额不符，请核对原单");
+        return rows;
+    }
+
+    /** 只核算当前生效的抵扣。关联单失权、缺失或串户，整笔未结项不得显示。 */
+    private Map<Long,BigDecimal> claims(FinanceKind kind, Map<Long,FinanceDocument> docs, boolean exporting) {
+        if (docs.isEmpty()) return Map.of();
+        var links = entries.links(List.copyOf(docs.keySet()), kind.name());
+        var related = new HashMap<Long,FinanceDocument>();
+        var targets = links.stream().filter(link -> link.kind() != null).collect(Collectors.groupingBy(Link::kind));
+        for (var group : targets.entrySet()) {
+            var target = FinanceKind.valueOf(group.getKey());
+            if (!granted(target.permission + "query") || !REQUIRED.stream().allMatch(key -> finance.authorized(target,key))) continue;
+            if (target.cash() ? !target.sourceTypes().contains(kind.name())
+                    : !kind.counterparts().contains(target) || !FinanceMatchService.visible(target, finance, fields)) continue;
+            var ids = group.getValue().stream().map(Link::relatedId).distinct().toList();
+            for (int i = 0; i < ids.size(); i += BATCH) {
+                var wrapper = Wrappers.lambdaQuery(FinanceDocument.class)
+                        .eq(FinanceDocument::getKind, target.name()).eq(FinanceDocument::getStatus, "POSTED")
+                        .in(FinanceDocument::getId, ids.subList(i, Math.min(i + BATCH, ids.size())));
+                var batch = documents.selectList(scopes.query(wrapper, target.scope, FinanceDocument::getDepartmentId));
+                var visible = readable(new FinanceLedgerQueryDTO(), target, batch);
+                batch.stream().filter(doc -> visible.containsKey(doc.id)).forEach(doc -> related.put(doc.id, doc));
+            }
+        }
+        var sums = new HashMap<Long,BigDecimal>();
+        docs.keySet().forEach(id -> sums.put(id, ZERO));
+        for (var link : links) {
+            var parent = docs.get(link.documentId());
+            var target = related.get(link.relatedId());
+            if (target == null || !target.partnerType.equals(parent.partnerType) || !target.partnerId.equals(parent.partnerId)
+                    || !target.currencyCode.equals(parent.currencyCode) || !target.kind.equals(link.kind())) {
+                sums.remove(link.documentId());
+                continue;
+            }
+            sums.computeIfPresent(link.documentId(), (id, sum) -> sum.add(contribution(kind, parent, target, link.amount())));
+        }
+        if (exporting) {
+            for (var link : links) {
+                if (sums.containsKey(link.documentId())) permit(granted(FinanceKind.valueOf(link.kind()).permission + "export"));
+            }
+        }
+        return sums;
+    }
+
+    /** 发起侧负向预收、预付和减费抵扣负数，目标侧的正向加费扩大应付。 */
+    static BigDecimal contribution(FinanceKind kind, FinanceDocument parent, FinanceDocument target, BigDecimal amount) {
+        if (kind.matchSource()) return kind.positiveOnly() || parent.totalAmount.signum() < 0 ? amount.negate() : amount;
+        return FinanceMatchService.surcharge(target) ? amount.negate() : amount;
     }
 
     /** 按往来类型隔离同号对象 -> 批量查名称、币种 -> 对每张关联单核对上游可见性。 */
@@ -368,7 +588,7 @@ public class FinanceLedgerService {
             .thenComparingLong(row -> Long.parseLong(row.getId()));
 
     /**
-     * 单账户的四种报表共用同一段流水。
+     * 账户、单据和季节分组共用同一段流水算法。
      * 执行流程：按时序累加期初 -> 按每笔、自然季度或整个区间切片 -> 逐段结转 -> 过滤零余额。
      * @param query 已验证的期间与视图
      * @param events 同一授权账户内截至期末的流水，按发生额视图查询时已按单据种类分开
@@ -411,6 +631,14 @@ public class FinanceLedgerService {
                 // 未发生过任何授权事件的早期季度不输出虚构账户。
                 var row = detail ? events.get(from) : account(events.getFirst());
                 if (activity) row.setKind(events.getFirst().getKind());
+                if (query.getView() == View.DOCUMENT) {
+                    var first = events.getFirst();
+                    row.setKind(first.getKind());
+                    row.setDocumentId(first.getDocumentId());
+                    row.setNumber(first.getNumber());
+                    row.setDate(first.getDate());
+                }
+                if (query.getView() == View.SEASON) row.setSeason(events.getFirst().getSeason());
                 if (quarterly) {
                     // 以自然季度构造独立行标识，供表格选中及下钻。
                     row.setQuarter(quarter(cursor));

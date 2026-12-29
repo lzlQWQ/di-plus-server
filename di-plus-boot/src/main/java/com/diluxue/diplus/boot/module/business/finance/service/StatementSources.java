@@ -79,6 +79,7 @@ public class StatementSources {
     private final ObjectProvider<CooperationReferences> cooperationReferences;
     private final ObjectProvider<CooperationAllocation> allocation;
     private final ObjectProvider<SupplyService> supplyService;
+    private final ObjectProvider<SettlementService> settlement;
 
     /** 财务内部投影，明细使用实际行主键，应付结算为单头主键。 */
     public record Origin(Long id, String number, BigDecimal amount, Integer version) {}
@@ -236,6 +237,7 @@ public class StatementSources {
             var refs = stockReferences.getObject();
             refs.preload(kind, docs, rows);
             var grouped = rows.stream().collect(Collectors.groupingBy(StockLine::getDocumentId));
+            var states = kind == StockKind.sale ? settlement.getObject().current(SALE, rows.stream().map(StockLine::getId).toList()) : null;
             var result = new ArrayList<Origin>();
             for (var doc : docs) {
                 if (!refs.canSeeWarehouse(doc.warehouseId) || refs.label(kind, "customerId", doc.customerId) == null) continue;
@@ -245,6 +247,9 @@ public class StatementSources {
                     if ((item.sourceLineId != null || kind == StockKind.salereturn)
                             && refs.label(kind, "sourceLineId", item.sourceLineId) == null) continue;
                     var value = net(item.amount, BigDecimal.ZERO, kind == StockKind.salereturn);
+                    // 仅发起出货结算的行受独立财审控制，未参与的旧对账仍走原口径。
+                    if (states != null && states.containsKey(item.id) && !filter.history
+                            && !SettlementService.available(states.get(item.id))) continue;
                     if (filter.history || value.signum() != 0) result.add(new Origin(item.id, doc.number + "#" + item.sequence, value, doc.version));
                 }
             }
@@ -284,12 +289,18 @@ public class StatementSources {
             var refs = allocation.getObject();
             refs.preload(kind, allowed, rows);
             var grouped = rows.stream().collect(Collectors.groupingBy(CooperationLine::getDocumentId));
+            var states = settlement.getObject().current(COOP, rows.stream().map(CooperationLine::getId).toList());
+            var visible = settlement.getObject().readable(states.values());
             var result = new ArrayList<Origin>();
             for (var doc : allowed) {
                 if (refs.label(kind, "sourceId", doc.sourceId) == null) continue;
                 for (var item : grouped.getOrDefault(doc.id, List.of())) {
                     if (refs.label(kind, "sourceLineId", item.sourceLineId) == null) continue;
-                    var value = net(item.amount, BigDecimal.ZERO, false);
+                    var state = states.get(item.id);
+                    if (!filter.history && !SettlementService.available(state)) continue;
+                    // 扣费及调整只作用于财审后的应付净额，不回写入库价或原单价格。
+                    if (state != null && !visible.contains(item.id)) continue;
+                    var value = net(SettlementService.effective(state, item.amount), BigDecimal.ZERO, false);
                     if (filter.history || value.signum() > 0) result.add(new Origin(item.id, doc.number + "#" + item.seq, value, doc.version));
                 }
             }
@@ -510,9 +521,15 @@ public class StatementSources {
         guardSupply(settlement, false);
     }
 
+    /** 原核销单持锁后才可判断结算引用，冲销不能绕过费用快照。 */
+    public void guardConsumption(Long id) {
+        settlement.getObject().guardConsumption(id);
+    }
+
     /** 所有部门合并检查占用，只返回统一提示，不泄露关联单号。 */
     private void guard(String type, Collection<Long> ids, boolean deleting) {
         if (ids.isEmpty()) return;
+        if (SALE.equals(type) || COOP.equals(type)) settlement.getObject().guard(type, ids, deleting);
         var links = lines.selectList(Wrappers.lambdaQuery(FinanceLine.class).select(FinanceLine::getDocumentId)
                 .eq(FinanceLine::getSourceType, type).in(FinanceLine::getSourceId, ids));
         if (links.isEmpty()) return;

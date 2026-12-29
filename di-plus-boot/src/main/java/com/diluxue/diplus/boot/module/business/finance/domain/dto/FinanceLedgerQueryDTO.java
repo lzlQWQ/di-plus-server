@@ -27,8 +27,24 @@ import lombok.Setter;
         "payable", "partnerType", "partnerName", "currencyCode", "quarter", "kind",
         "number", "date", "eventType", "entryTime", "opening", "increase",
         "decrease", "net", "closing", "baseOpening", "baseIncrease", "baseDecrease",
-        "baseNet", "baseClosing", "entries"})
+        "baseNet", "baseClosing", "entries", "season", "settledAmount", "unsettledAmount"})
 public class FinanceLedgerQueryDTO extends ExtensionQuery {
+    /** 仅接受服务端确定的单一来源的可见列表字段。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 64, groups = {Default.class, PageParam.Filter.class})
+    private String sourceSort;
+    /** 与来源字段成对提交，升序为真。 */
+    private Boolean sourceAsc;
+    /** 按授权备注单头列筛选。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 6000, groups = {Default.class, PageParam.Filter.class})
+    private String noteFilter;
+    /** 按备注列排序，和其他排序互斥。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 64, groups = {Default.class, PageParam.Filter.class})
+    private String noteSort;
+    /** 备注列升序为真。 */
+    private Boolean noteAsc;
     /** 汇总粒度，见 {@link View}。 */
     @NotNull(groups = {Default.class, PageParam.Filter.class})
     private View view;
@@ -58,7 +74,7 @@ public class FinanceLedgerQueryDTO extends ExtensionQuery {
     /** 只在余额与季度对账中按授权期末值过滤。 */
     private Boolean zeroHidden;
 
-    /** 同一组已授权流水的四种呈现方式。 */
+    /** 余额、发生、流水、自然季度、原单、当前未结和过账季节分组。 */
     @RequiredArgsConstructor
     public enum View implements BaseEnum {
         /** 按单据类别汇总。 */
@@ -68,7 +84,13 @@ public class FinanceLedgerQueryDTO extends ExtensionQuery {
         /** 每次过账或冲销一行。 */
         DETAIL("往来台账"),
         /** 按自然季度分段结转。 */
-        QUARTER("季度对账");
+        QUARTER("季度对账"),
+        /** 原单维度滚动期初和期末。 */
+        DOCUMENT("单据分组"),
+        /** 选择原单记账期间，按当前生效的收付和核销计算。 */
+        OPEN("未结构成"),
+        /** 财务对账行过账时的季节快照。 */
+        SEASON("季节对账");
 
         /** 下载文件和业务界面名称。 */
         private final String title;

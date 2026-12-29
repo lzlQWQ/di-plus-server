@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.finance.domain.vo;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
+import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
@@ -24,6 +25,11 @@ import lombok.Data;
 @Data
 @FieldResource(value = "financeLedger", purpose = FieldResource.Purpose.OUTPUT, name = "往来台账与季度对账")
 public class FinanceLedgerVO {
+    /** 扩展备注继承记账流水范围，动态列由统一服务按当前查看权裁剪。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private ReportNotes.Value note;
+
     /** 行定位标识。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
@@ -170,4 +176,23 @@ public class FinanceLedgerVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "流水笔数", editable = false, order = 22)
     private Integer entries;
+
+    /** 过账季节。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "过账季节", editable = false, order = 23)
+    private String season;
+
+    /** 已结抵扣额。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(type = "string")
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已结抵扣额", editable = false, order = 24)
+    private BigDecimal settledAmount;
+
+    /** 当前未结额。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonSerialize(using = ToStringSerializer.class)
+    @Schema(type = "string")
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "当前未结额", editable = false, order = 25)
+    private BigDecimal unsettledAmount;
 }

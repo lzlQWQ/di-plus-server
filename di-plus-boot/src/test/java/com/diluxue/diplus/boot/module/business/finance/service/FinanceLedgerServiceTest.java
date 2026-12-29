@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.finance.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -26,6 +27,7 @@ import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceLedgerVO
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
 import java.io.ByteArrayInputStream;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -65,8 +67,9 @@ class FinanceLedgerServiceTest {
     /** 动态字段出自原单。 */
     private final PageDesignService design = mock(PageDesignService.class);
     /** 直接运行正式计算逻辑，仅对数据源设桩。 */
+    private final ReportNotes notes = mock(ReportNotes.class);
     private final FinanceLedgerService ledger = new FinanceLedgerService(documents, entries, finance, sources,
-            fields, new DataScopeOperations(scopes), design);
+            fields, new DataScopeOperations(scopes), design, notes, mock(ProductItemDao.class));
 
     /** 执行完毕 -> 清除线程登录态。 */
     @AfterEach
@@ -96,6 +99,66 @@ class FinanceLedgerServiceTest {
         row.setBaseNet(row.getNet().multiply(new BigDecimal("1.03")));
         row.setKind(payableadjust.name());
         return row;
+    }
+
+    /** 混季实际原币和本币在冲销时按原季节精确还原，未留存行不得改为当前档案值。 */
+    @Test
+    void seasonSplitPreservesReversalAndRounding() {
+        var doc = new FinanceDocument();
+        doc.exchangeRate = new BigDecimal("1.005");
+        var lines = List.of(new FinanceEntryDao.Season(1L, "SALE", 7L, "春", BigDecimal.ONE),
+                new FinanceEntryDao.Season(1L, "SALE", 8L, "夏", BigDecimal.ONE),
+                new FinanceEntryDao.Season(1L, "SALE", null, null, new BigDecimal("0.10")));
+        var posted = event("9", "2026-09-30", "2.10");
+        posted.setBaseNet(new BigDecimal("2.11"));
+        var reverse = event("10", "2026-10-01", "-2.10");
+        reverse.setBaseNet(posted.getBaseNet().negate());
+        reverse.setEventType("REVERSED");
+        var first = FinanceLedgerService.split(posted, doc, lines);
+        var second = FinanceLedgerService.split(reverse, doc, lines);
+        assertEquals(List.of("春", "夏", "未留存季节"), first.stream().map(FinanceLedgerVO::getSeason).toList());
+        assertEquals(new BigDecimal("2.11"), first.stream().map(FinanceLedgerVO::getBaseNet).reduce(BigDecimal.ZERO,BigDecimal::add));
+        for (int i = 0; i < first.size(); i++) {
+            var total = summarize(query(View.SEASON), new ArrayList<>(List.of(first.get(i),second.get(i)))).getFirst();
+            assertEquals(first.get(i).getSeason(), total.getSeason());
+            assertEquals(0, total.getClosing().signum());
+            assertEquals(0, total.getBaseClosing().signum());
+        }
+        assertEquals("未留存季节", FinanceLedgerService.split(posted, doc, null).getFirst().getSeason());
+    }
+
+    /** 正向加费转到目标时扩大应付，可与预收预付负方向区分。 */
+    @Test
+    void signedContributions() {
+        var source = new FinanceDocument();
+        source.kind = FinanceKind.payableexpense.name();
+        source.totalAmount = BigDecimal.TEN;
+        var target = new FinanceDocument();
+        target.kind = payableadjust.name();
+        assertEquals(BigDecimal.ONE.negate(), FinanceLedgerService.contribution(payableadjust, target, source, BigDecimal.ONE));
+        assertEquals(BigDecimal.ONE, FinanceLedgerService.contribution(FinanceKind.payableexpense, source, target, BigDecimal.ONE));
+        source.totalAmount = BigDecimal.TEN.negate();
+        assertEquals(BigDecimal.ONE, FinanceLedgerService.contribution(payableadjust, target, source, BigDecimal.ONE));
+        assertEquals(BigDecimal.ONE.negate(), FinanceLedgerService.contribution(FinanceKind.payableexpense, source, target, BigDecimal.ONE));
+        assertEquals(BigDecimal.ONE.negate(), FinanceLedgerService.contribution(FinanceKind.advance, source, target, BigDecimal.ONE));
+    }
+
+    /** 分组按单号定位，未发生新记账的历史单仍有期初，零余额可独立隐藏。 */
+    @Test
+    void documentRollsOpening() {
+        var row = event("11","2026-09-30","100");
+        row.setDocumentId(5L);
+        row.setNumber("DEMO-F11");
+        var rows = new ArrayList<>(List.of(row));
+        var q = query(View.DOCUMENT);
+        var result = summarize(q, rows).getFirst();
+        assertEquals(5L, result.getDocumentId());
+        assertEquals("DEMO-F11", result.getNumber());
+        assertEquals(0, result.getEntries());
+        assertEquals("100", result.getClosing().toPlainString());
+        rows.add(event("12","2026-10-01","-100"));
+        q.setZeroHidden(true);
+        assertTrue(summarize(q, rows).isEmpty());
     }
 
     /** 按逆序提供过账和冲销 -> 期初包含前一季，冲销只在当期减少一次。 */
@@ -195,6 +258,16 @@ class FinanceLedgerServiceTest {
         assertThrows(BusinessException.class, () -> ledger.export(q));
         // 超出日期、无权的零余额过滤均拒绝。
         q.setExtensionFilter(null);
+        q.setSourceSort("ext_7");
+        q.setSourceAsc(true);
+        assertThrows(BusinessException.class, () -> ledger.queryPage(q));
+        q.setKind(payableadjust);
+        q.setView(View.QUARTER);
+        assertThrows(BusinessException.class, () -> ledger.export(q));
+        q.setView(View.DETAIL);
+        q.setSourceAsc(null);
+        assertThrows(BusinessException.class, () -> ledger.export(q));
+        q.setSourceSort(null);
         q.setEndDate(q.getStartDate().minusDays(1));
         assertThrows(BusinessException.class, () -> ledger.queryPage(q));
         when(fields.canView("financeLedger", "closing")).thenReturn(false);
@@ -203,6 +276,62 @@ class FinanceLedgerServiceTest {
         assertThrows(BusinessException.class, () -> ledger.queryPage(balance));
         // 所有拒绝都在数据库查询之前完成。
         verifyNoInteractions(documents, entries);
+    }
+
+    /** 未结构成既不能因付款失权少扣，也不能按未授权付款结果透露未结差额。 */
+    @Test
+    void currentOpenRechecksPayoutAndExport() {
+        setup();
+        var q = query(View.OPEN);
+        q.setKind(payableadjust);
+        assertThrows(BusinessException.class, () -> ledger.queryPage(q));
+        var permission = new UserPermission();
+        var granted = new ArrayList<>(List.of("finance:ledger:query", "finance:ledger:export", payableadjust.permission + "query",
+                payableadjust.permission + "export", payableadjust.permission + "matchQuery"));
+        permission.setPermissionList(granted);
+        RequestUtil.setPermissionSource(() -> permission);
+        when(fields.canView(eq(payableadjust.resource), anyString())).thenReturn(true);
+        var doc = new FinanceDocument();
+        doc.id = 1L;
+        doc.partnerType = "FACTORY";
+        doc.partnerId = 10L;
+        doc.currencyCode = "CNY";
+        doc.currencyId = 9L;
+        doc.number = "DEMO-OPEN";
+        doc.kind = payableadjust.name();
+        doc.totalAmount = BigDecimal.TEN;
+        var payout = new FinanceDocument();
+        payout.id = 2L;
+        payout.kind = "payout";
+        payout.partnerId = doc.partnerId;
+        payout.partnerType = doc.partnerType;
+        payout.currencyId = doc.currencyId;
+        payout.currencyCode = doc.currencyCode;
+        var posted = new FinanceEntry();
+        posted.id = 3L;
+        posted.amount = BigDecimal.TEN;
+        posted.eventType = "POSTED";
+        posted.setCreateTime(q.getStartDate().atStartOfDay());
+        posted.documentId = doc.id;
+        when(documents.selectPage(any(Page.class), any())).thenAnswer(call -> new Page<FinanceDocument>().setRecords(List.of(doc)));
+        when(entries.movements(List.of(doc.id), q.getEndDate(), q.getStartDate())).thenReturn(List.of(posted));
+        when(sources.names(any(), eq("partnerId"), any(), any(), eq(false))).thenReturn(Map.of(doc.partnerId,"测试工厂"));
+        when(sources.names(any(), eq("currencyId"), any(), any(), eq(false))).thenReturn(Map.of(doc.currencyId,"人民币"));
+        when(finance.ledgerReadable(payableadjust, List.of(doc))).thenReturn(Set.of(doc.id));
+        assertEquals(BigDecimal.TEN, ledger.queryPage(q).getList().getFirst().getUnsettledAmount());
+        when(entries.links(List.of(doc.id), doc.kind)).thenReturn(List.of(new FinanceEntryDao.Link(doc.id, payout.id, payout.kind, BigDecimal.ONE)));
+        assertTrue(ledger.queryPage(q).getList().isEmpty());
+        granted.add(FinanceKind.payout.permission + "query");
+        when(scopes.resolve(FinanceKind.payout.scope)).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 5L, List.of()));
+        when(finance.authorized(eq(FinanceKind.payout),anyString())).thenReturn(true);
+        when(documents.selectList(any())).thenReturn(List.of(payout));
+        when(finance.ledgerReadable(FinanceKind.payout,List.of(payout))).thenReturn(Set.of(payout.id));
+        assertEquals(new BigDecimal("9"), ledger.queryPage(q).getList().getFirst().getUnsettledAmount());
+        assertThrows(BusinessException.class, () -> ledger.export(q));
+        granted.add(FinanceKind.payout.permission + "export");
+        assertEquals("9", ledger.export(q).rows().getFirst().getUnsettledAmount());
+        payout.partnerId = 11L;
+        assertTrue(ledger.queryPage(q).getList().isEmpty());
     }
 
     /** 登记报表和导出模型 -> 检查来源撤权、跨页余额以及授权表头。 */
@@ -262,6 +391,24 @@ class FinanceLedgerServiceTest {
             var filtered = ledger.queryPage(q);
             assertEquals(1L, filtered.getTotal());
             assertEquals(BigDecimal.TEN, filtered.getList().getFirst().getOpening());
+            // 同一原单过账、冲销复用单头字段，重排不能改变既有记账顺序算出的余额。
+            q.setHeaderFilters(null);
+            q.setSourceSort("ext_7");
+            q.setSourceAsc(false);
+            var field = new PageDesignService.Field("ext_7", "渠道", PageDesignService.Kind.TEXT, null, null,
+                    true, true, true, false, true);
+            var column = new PageDesignService.Visible(field, false, false, List.of());
+            when(design.schema(payableadjust.resource)).thenReturn(new PageDesignService.Schema(1, List.of(column), List.of(), null));
+            doAnswer(call -> {
+                List<FinanceDocument> heads = call.getArgument(1);
+                assertEquals(List.of(doc.id), heads.stream().map(FinanceDocument::getId).toList());
+                heads.getFirst().extensions = Map.of("ext_7", List.of("门店"));
+                return null;
+            }).when(design).fill(eq(payableadjust.resource), anyList());
+            var first = ledger.queryPage(q).getList().getFirst();
+            assertEquals(BigDecimal.TEN, first.getOpening());
+            assertEquals(List.of("门店"), first.getExtensions().get("ext_7"));
+            assertEquals(List.of("门店", "门店"), ledger.export(q).dynamic().getFirst().values());
         }
         // 关联来源撤权后不返回记录、动态键或导出文件。
         when(finance.ledgerReadable(payableadjust, List.of(doc))).thenReturn(Set.of());

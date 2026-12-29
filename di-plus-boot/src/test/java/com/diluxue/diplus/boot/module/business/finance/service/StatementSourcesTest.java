@@ -27,6 +27,7 @@ import java.util.List;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -40,12 +41,14 @@ class StatementSourcesTest {
     private final FinanceDocumentDao documents = mock(FinanceDocumentDao.class);
     private final FinanceLineDao lines = mock(FinanceLineDao.class);
     private final SupplyDao supply = mock(SupplyDao.class);
+    private final ObjectProvider<SettlementService> settlement = mock();
     private final StatementSources service = new StatementSources(documents, lines, null, null, null, null, supply, null,
-            null, null, null, null, null, null, null, null, null);
+            null, null, null, null, null, null, null, null, null, settlement);
 
     /** 只注册 MyBatis 元数据，不连接真实共享数据库。 */
     @BeforeEach
     void setup() {
+        when(settlement.getObject()).thenReturn(mock(SettlementService.class));
         var metadata = new MapperBuilderAssistant(new MybatisConfiguration(), "statement");
         TableInfoHelper.initTableInfo(metadata, FinanceLine.class);
         TableInfoHelper.initTableInfo(metadata, FinanceDocument.class);
@@ -62,7 +65,7 @@ class StatementSourcesTest {
         var purchases = mock(TradeOrderDao.class);
         var currencies = mock(BasicCurrencyDao.class);
         var reader = new StatementSources(documents, lines, null, null, null, null, supply, purchases,
-                new DataScopeOperations(resolver), currencies, fields, null, null, null, null, null, null);
+                new DataScopeOperations(resolver), currencies, fields, null, null, null, null, null, null, null);
         var currency = new BasicCurrencyEntity();
         currency.setId(10L);
         currency.setCode("CNY");
@@ -157,6 +160,8 @@ class StatementSourcesTest {
         assertThrows(BusinessException.class, () -> service.guardRemoved(StockKind.sale, List.of(1L)));
         assertThrows(BusinessException.class, () -> service.guardRemoved(StockKind.salereturn, List.of(1L)));
         assertThrows(BusinessException.class, () -> service.guardRemoved(CooperationKind.settle, List.of(1L)));
+        verify(settlement.getObject()).guard("SALE", List.of(1L), true);
+        verify(settlement.getObject()).guard("COOP", List.of(1L), true);
     }
 
     /** 支持已占用的旧付款继续流转，不允许新增、调额和冲销改变已对账余额。 */

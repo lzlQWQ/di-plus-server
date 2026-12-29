@@ -6,6 +6,10 @@ import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
+import com.diluxue.diplus.boot.module.business.reportnote.domain.dto.ReportNoteDTO;
+import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import com.diluxue.diplus.boot.module.business.finance.domain.dto.FinanceLedgerQueryDTO;
 import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceLedgerExcelVO;
 import com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceLedgerVO;
@@ -34,6 +38,16 @@ import org.springframework.web.bind.annotation.RestController;
 @OperateLog(recordResponseData = false)
 public class FinanceLedgerController {
     private final FinanceLedgerService service;
+
+    /** 核验记账流水归属与备注版本 -> 仅保存已授权的独立动态备注。 */
+    @PutMapping("/notes")
+    @Operation(summary = "保存往来台账扩展备注")
+    @SaCheckPermission(value = "finance:ledger:query", type = "admin")
+    @RepeatSubmit
+    public ResponseDTO<Void> updateNote(@RequestBody @Valid ReportNoteDTO body) {
+        service.saveNote(body);
+        return ResponseDTO.ok();
+    }
 
     /** 验证记账区间 -> 查询有权来源的发生额、余额、流水或自然季度汇总。 */
     @GetMapping("/page")

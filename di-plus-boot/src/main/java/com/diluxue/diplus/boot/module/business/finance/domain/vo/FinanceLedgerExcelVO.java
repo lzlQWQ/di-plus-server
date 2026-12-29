@@ -125,6 +125,21 @@ public class FinanceLedgerExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     private String entries;
 
+    /** 过账季节。 */
+    @ExcelProperty("过账季节")
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private String season;
+
+    /** 已结抵扣额。 */
+    @ExcelProperty("已结抵扣额")
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private String settledAmount;
+
+    /** 当前未结额。 */
+    @ExcelProperty("当前未结额")
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    private String unsettledAmount;
+
 
     /** 读取授权列 -> 按统一中文口径写入报表，原始精度不经过浮点转换。 */
     public static FinanceLedgerExcelVO from(FinanceLedgerVO row) {
@@ -172,6 +187,12 @@ public class FinanceLedgerExcelVO {
         sheet.baseClosing = text("baseClosing", row.getBaseClosing());
         // 输出流水笔数。
         sheet.entries = text("entries", row.getEntries());
+        // 输出过账季节。
+        sheet.season = text("season", row.getSeason());
+        // 输出已结抵扣额。
+        sheet.settledAmount = text("settledAmount", row.getSettledAmount());
+        // 输出当前未结额。
+        sheet.unsettledAmount = text("unsettledAmount", row.getUnsettledAmount());
         return sheet;
     }
 
