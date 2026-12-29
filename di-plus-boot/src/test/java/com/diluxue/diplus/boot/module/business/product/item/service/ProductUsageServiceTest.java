@@ -18,6 +18,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPri
 import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesVO;
 import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockVO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
@@ -89,6 +90,31 @@ class ProductUsageServiceTest {
         assertTrue(page.getColumns().isEmpty());
         assertEquals(0L, page.getTotal());
         verifyNoInteractions(stock);
+    }
+
+    /** 授权款号 -> 逐步授予仓库、单据与报工派生款号 -> 检查未授权的合计不会回填。 */
+    @Test
+    void finishedReceiptRequiresWarehouseAndSourceBeforeCounting() {
+        // 逐项授权前，关联总数应保持为零。
+        style();
+        var query = new ProductUsageQueryDTO("stockSelfin", 1, 20);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        allow("stock:selfin:query");
+        assertEquals(0L, service.queryStyle(51L, query).getTotal());
+        allow("basic:warehouse:query");
+        assertEquals(0L, service.queryStyle(51L, query).getTotal());
+        allow("basic:warehouse:query", "stock:selfin:query");
+        when(stock.authorized(StockKind.selfin, "number")).thenReturn(true);
+        assertEquals(0L, service.queryStyle(51L, query).getTotal());
+        verify(stock, never()).styleUsage(any(), anyLong(), any());
+        // 目标服务返回数量时仍需摘要列授权。
+        when(stock.authorized(StockKind.selfin, "styleId")).thenReturn(true);
+        var receipt = new StockVO(Map.of("id", "301", "number", "KZ301", "totalQuantity", "12"));
+        when(stock.styleUsage(eq(StockKind.selfin), eq(51L), any())).thenReturn(new StockVO.Listing(1, List.of(receipt)));
+        var page = service.queryStyle(51L, query);
+        assertEquals(List.of("code"), page.getColumns());
+        assertEquals("KZ301", page.getList().getFirst().code());
+        assertNull(page.getList().getFirst().quantity());
     }
 
     @Test

@@ -1,9 +1,11 @@
 package com.diluxue.diplus.boot.module.business.stock.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -47,6 +49,57 @@ import static org.mockito.Mockito.*;
  * @since 2026/12/28
  */
 class StockServiceTest {
+    /** 预筛取得交接键 -> 交接字段失权则整单不计数 -> 报工失权不得再进入明细查询。 */
+    @Test
+    void receiptUsageExcludesHiddenDispatchBeforeCounting() {
+        // 通过真实的 MyBatis 投影检查交接键，避免测试行具备实际查询未选取的字段。
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "receipt-usage");
+        TableInfoHelper.initTableInfo(assistant, StockLine.class);
+        TableInfoHelper.initTableInfo(assistant, StockDocument.class);
+        var documents = mock(StockDocumentDao.class);
+        var lines = mock(StockLineDao.class);
+        var fields = mock(FieldAccess.class);
+        var refs = mock(StockReferences.class);
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 8L, List.of()));
+        var scopes = mock(DataScopeOperations.class, org.mockito.AdditionalAnswers.returnsFirstArg());
+        var service = new StockService(documents, lines, fields, null, scopes, resolver, null, refs, null, null, null, null);
+        // 仅交接单来源不可见，报工和款号可见。
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canView(selfin.resource, "dispatchId")).thenReturn(false);
+        when(refs.visible(any(), anyString())).thenReturn(true);
+        when(refs.label(selfin, "progressId", 20L)).thenReturn("报工");
+        when(refs.label(selfin, "styleId", 51L)).thenReturn("款号");
+        var doc = new StockDocument();
+        doc.id = 9L;
+        when(documents.selectList(any())).thenReturn(List.of(doc));
+        when(lines.selectList(any())).thenAnswer(call -> {
+            LambdaQueryWrapper<StockLine> wrapper = call.getArgument(0);
+            assertTrue(wrapper.getSqlSelect().contains("dispatch_id"));
+            var row = new StockLine();
+            row.documentId = doc.id;
+            row.styleId = 51L;
+            row.progressId = 20L;
+            row.dispatchId = 30L;
+            return List.of(row);
+        });
+        // 只授予查询，不需要转单或审核权限。
+        var permissions = new UserPermission();
+        permissions.setPermissionList(List.of("stock:selfin:query", "basic:warehouse:query"));
+        RequestUtil.setPermissionSource(() -> permissions);
+        var query = new PageParam();
+        query.setPageNum(1L);
+        query.setPageSize(20L);
+        try {
+            assertEquals(0L, service.styleUsage(selfin, 51L, query).total());
+            when(fields.canView(selfin.resource, "progressId")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.styleUsage(selfin, 51L, query));
+            verify(lines, times(1)).selectList(any());
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
     /** 装运候选按真实行检查批次、单位和合计，指定来源失效时不得静默跳过。 */
     @Test
     void transportSourcesRequireVisibleLotsAndComparableUnits() {

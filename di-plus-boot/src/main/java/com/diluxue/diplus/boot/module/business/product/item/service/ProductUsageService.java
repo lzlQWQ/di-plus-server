@@ -93,6 +93,7 @@ public class ProductUsageService {
             case "cooperationProcess" -> documents(id, q, null);
             case "stockFinished" -> finished(id, q);
             case "salesOrder" -> salesOrders(id, q);
+            case "stockSelfin" -> documents(id, q, StockKind.selfin);
             case "stockAllocate" -> documents(id, q, StockKind.allocate);
             case "stockSale" -> documents(id, q, StockKind.sale);
             case "stockSalereturn" -> documents(id, q, StockKind.salereturn);

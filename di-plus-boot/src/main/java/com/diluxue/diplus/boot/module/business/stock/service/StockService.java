@@ -1126,7 +1126,8 @@ public class StockService {
             var group = matching.subList(i, Math.min(i + 100, matching.size()));
             var candidates = lines.selectList(Wrappers.lambdaQuery(StockLine.class)
                     .select(StockLine::getDocumentId, StockLine::getLotId, StockLine::getProgressId, StockLine::getMpsLineId, StockLine::getSourceLineId, StockLine::getStyleId, StockLine::getMaterialId,
-                            StockLine::getSalesLineId, StockLine::getSkuId)
+                            // 成品入库可关联交接，统计前和详情一样复核交接权限及可见范围。
+                            StockLine::getSalesLineId, StockLine::getSkuId, StockLine::getDispatchId)
                     .in(StockLine::getDocumentId, group.stream().map(StockDocument::getId).toList()));
             references.preload(k, group, candidates);
             // 混合授权单据不参与明细动态筛选，避免用筛选结果探测隐藏行的值。
@@ -1140,10 +1141,12 @@ public class StockService {
         return accepted;
     }
 
-    /** 只查询配货、销售、客户退货中可见的款号来源，复用列表的批次和来源授权。 */
+    /** 核对成品入库、配货、销售或客户退货的款号查看权 -> 复用列表查询按来源授权过滤后分页。 */
     public StockVO.Listing styleUsage(StockKind k, Long styleId, PageParam input) {
-        require(styleId != null && Set.of(StockKind.allocate, StockKind.sale, StockKind.salereturn).contains(k)
+        // 成品入库的款号由报工派生，校验款号时会同时复核生产、排产和报工字段。
+        require(styleId != null && Set.of(StockKind.selfin, StockKind.allocate, StockKind.sale, StockKind.salereturn).contains(k)
                 && authorized(k, "styleId"));
+        // 按原单号去重，来源不可见的记录不进入总数。
         return list(k, new Query(input.getPageNum().intValue(), input.getPageSize().intValue(),
                 null, null, null, null, null, null, input.getHeaderFilters(), input.getHeaderSort()), false, styleId, new ArrayList<>());
     }

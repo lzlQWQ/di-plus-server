@@ -2635,7 +2635,7 @@ public class OpenSpecification {
          */
         private List<String> usageTargets() {
             if (path.startsWith("/openapi/product/")) {
-                return List.of("productionOrder", "supplyBom", "cooperationProcess", "stockFinished", "salesOrder", "stockAllocate",
+                return List.of("productionOrder", "supplyBom", "cooperationProcess", "stockFinished", "salesOrder", "stockSelfin", "stockAllocate",
                         "stockSale", "stockSalereturn", "productBarcode", "productPrice");
             }
             // 面辅料采购、申购和检验入口各自授权。
