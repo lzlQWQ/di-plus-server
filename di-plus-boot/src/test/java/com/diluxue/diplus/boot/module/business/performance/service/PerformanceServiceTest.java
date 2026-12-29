@@ -2,6 +2,12 @@ package com.diluxue.diplus.boot.module.business.performance.service;
 
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.personnel.service.PersonnelService;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.performance.dao.PerformanceAccountDao;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -23,6 +29,8 @@ import org.mockito.Mockito;
 import java.util.ArrayList;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Collections;
+import jakarta.validation.Validation;
 import java.util.Map;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.io.Resources;
@@ -118,6 +126,122 @@ class PerformanceServiceTest {
         assertEquals(Set.of("remark", "technicalAward"), dto.supplied());
     }
 
+    /** 倒序提交 -> 依主键排序并逐单执行 -> 按原顺序返回主键。 */
+    @Test
+    void batchKeepsInputOrderAndVersions() {
+        // 不同的原单版本不能因内部排序错配。
+        var rows = List.of(new PerformanceActionDTO(9L, 3), new PerformanceActionDTO(2L, 1));
+        // 记录各笔执行时实际取得的版本。
+        var calls = new ArrayList<Integer>();
+        // 模拟单笔生成，返回区别于来源编号的新主键。
+        var result = PerformanceService.submitBatch(rows, PerformanceActionDTO::id, row -> {
+            // 按提交行取版本，避免误用首行版本。
+            calls.add(row.version());
+            return row.id() + 100;
+        });
+        // 写入按主键升序，返回按提交顺序。
+        assertEquals(List.of(1, 3), calls);
+        // 即使主键小于前端安全整数上限也必须返回字符串。
+        assertEquals(List.of("109", "102"), result);
+    }
+
+    /** 缺来源时拒绝所有行 -> 其他单笔异常不得在批量处理中吞掉。 */
+    @Test
+    void invalidBatchDoesNotSilentlySkipRows() {
+        // 首行有员工，第二行缺少员工时禁止任何提交。
+        var first = new PerformanceAccountDTO();
+        first.setEmployeeId(8L);
+        first.setBonusTerm(2);
+        // 期次与月份独立赋权，不能沿用旧版按月唯一忽略期次。
+        assertEquals(Set.of("employeeId", "bonusTerm"), first.supplied());
+        assertThrows(BusinessException.class, () -> PerformanceService.submitBatch(
+                List.of(first, new PerformanceAccountDTO()), PerformanceAccountDTO::getEmployeeId, row -> fail()));
+        // 单笔异常必须向外抛出，由原本的回滚事务处理。
+        assertThrows(IllegalStateException.class, () -> PerformanceService.submitBatch(
+                List.of(first), PerformanceAccountDTO::getEmployeeId, row -> { throw new IllegalStateException(); }));
+    }
+
+    /** 校验期次、批量上限和行内版本 -> 旧调用省略期次仍可绑定。 */
+    @Test
+    void batchValidatesEachRowAndTerm() {
+        // 使用接口相同的 Jakarta 校验器验证嵌套列表。
+        try (var factory = Validation.buildDefaultValidatorFactory()) {
+            // 对比旧版请求和本期新增的有效范围。
+            var validator = factory.getValidator();
+            // 旧版奖励请求省略期次，保持有效。
+            var input = new PerformanceAccountDTO();
+            // 清单中每一行仍需应用原校验约束。
+            var batch = new PerformanceAccountDTO.Batch(List.of(input));
+            assertTrue(validator.validate(batch).isEmpty());
+            // 非正期次和空行集不能进入核算。
+            input.setBonusTerm(0);
+            assertFalse(validator.validate(batch).isEmpty());
+            input.setBonusTerm(2);
+            assertTrue(validator.validate(batch).isEmpty());
+            assertFalse(validator.validate(new PerformanceAccountDTO.Batch(List.of())).isEmpty());
+            // 审批逐笔要求版本，且单次最多一百笔。
+            assertFalse(validator.validate(new PerformanceActionDTO.Batch(List.of(new PerformanceActionDTO(6L, null)))).isEmpty());
+            assertFalse(validator.validate(new PerformanceActionDTO.Batch(
+                    Collections.nCopies(101, new PerformanceActionDTO(6L, 1)))).isEmpty());
+        }
+    }
+
+    /** 旧请求按第一期检查 -> 第二期使用独立占用 -> 撤销期次授权后拒绝夹带。 */
+    @Test
+    void bonusOccupancyUsesAuthorizedTermAndDefaultsToFirst() {
+        // 仅解析真实查询条件，不连接数据库。
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "bonus");
+        assistant.setCurrentNamespace(PerformanceAccountDao.class.getName());
+        TableInfoHelper.initTableInfo(assistant, PerformanceAccountEntity.class);
+        // 假设第一、二期均被占用，捕获交给 DAO 的期次并阻止发号与写入。
+        var terms = new ArrayList<Integer>();
+        var accounts = Mockito.mock(PerformanceAccountDao.class, call -> {
+            // 唯一性检查须在员工锁内按员工、月份和期次同时过滤。
+            if (!"exists".equals(call.getMethod().getName())) return call.callRealMethod();
+            // 检查同一期作废重建及不同期次均可独立判定。
+            LambdaQueryWrapper<PerformanceAccountEntity> query = call.getArgument(0);
+            var sql = query.getSqlSegment();
+            assertTrue(sql.contains("employee_id") && sql.contains("period") && sql.contains("bonus_term") && sql.contains("status"));
+            query.getParamNameValuePairs().values().stream().filter(Integer.class::isInstance)
+                    .map(Integer.class::cast).forEach(terms::add);
+            return true;
+        });
+        // 仅授权本员工，模拟在职档案锁。
+        var staff = Mockito.mock(PersonnelService.class);
+        Mockito.when(staff.employeeNames(List.of(7L), true)).thenReturn(Map.of(7L, "示例员工"));
+        // 固定全部门范围，单列授予查看和新增。
+        var resolver = Mockito.mock(DataScopeResolver.class);
+        Mockito.when(resolver.resolve(DataScopeTypeEnum.PERFORMANCE_ACCOUNT))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 8L, List.of()));
+        var fields = Mockito.mock(FieldAccess.class);
+        Mockito.when(fields.canView(Mockito.anyString(), Mockito.anyString())).thenReturn(true);
+        Mockito.when(fields.canEdit(Mockito.anyString(), Mockito.anyString())).thenReturn(true);
+        // 测试上下文提供业务操作权限，字段仍须逐个验证。
+        var user = Mockito.mock(RequestUser.class);
+        Mockito.when(user.getAdministratorFlag()).thenReturn(true);
+        Mockito.when(user.getDepartmentId()).thenReturn(3L);
+        var service = new PerformanceService(null, accounts, null, null, null, staff, null,
+                null, null, resolver, fields, null, null, null, null);
+        try {
+            // 同一份旧版请求先不填期次，再填第二期，依次核对实际占用条件。
+            RequestUtil.setRequestUser(user);
+            var input = new PerformanceAccountDTO();
+            input.setEmployeeId(7L);
+            input.setPeriod("2026-12");
+            assertThrows(BusinessException.class, () -> service.createAccount(input));
+            input.setBonusTerm(2);
+            assertThrows(BusinessException.class, () -> service.createAccount(input));
+            assertEquals(List.of(1, 2), terms);
+            // 失去新增权之后，即使拥有业务操作权也不得查询指定期次的占用情况。
+            Mockito.when(fields.canEdit("performanceAccountCreate", "bonusTerm")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.createAccount(input));
+            assertEquals(List.of(1, 2), terms);
+        } finally {
+            // 释放测试登录上下文，避免污染其他授权用例。
+            RequestUtil.remove();
+        }
+    }
+
     /** 注册查看、新增与导出 -> 验证映射完整，定位字段不会生成写权。 */
     @Test
     void permissionCatalogIsComplete() {
@@ -133,6 +257,10 @@ class PerformanceServiceTest {
         var service = new PerformanceService(null, null, null, null, null, null, null, null, null, null,
                 null, null, null, null, null);
         var command = new PerformanceActionDTO(12L, 1);
+        // 新入口同样必须先检查批量授权。
+        assertThrows(BusinessException.class, () -> service.approveBatch(new PerformanceActionDTO.Batch(List.of(command))));
+        assertThrows(BusinessException.class, () -> service.createBonusBatch(new PerformanceAccountDTO.Batch(List.of())));
+        assertThrows(BusinessException.class, () -> service.generateBatch(new PerformanceAccountDTO.Batch(List.of())));
         assertThrows(BusinessException.class, () -> service.approveAccount(command));
         assertThrows(BusinessException.class, () -> service.unapproveAccount(command));
         assertThrows(BusinessException.class, () -> service.reopenAccount(command));

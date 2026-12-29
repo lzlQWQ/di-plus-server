@@ -47,6 +47,9 @@ public class PerformanceAccountEntity extends BaseEntity {
     /** 核算月份。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String period;
+    /** 同一月份内的奖励期次，节点绩效不填。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Integer bonusTerm;
     /** 款号工时。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private BigDecimal hours;

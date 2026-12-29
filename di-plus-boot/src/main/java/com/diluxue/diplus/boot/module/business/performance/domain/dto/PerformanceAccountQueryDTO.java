@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.performance.domain.dto;
 
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.boot.module.system.design.ExtensionQuery;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import jakarta.validation.groups.Default;
 import lombok.Data;
@@ -17,7 +18,7 @@ import com.diluxue.diplus.boot.module.business.performance.constant.PerformanceS
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "performanceAccount", value = {"number", "kind", "period", "actualAmount", "status", "remark", "createTime", "productionNo", "adjustRate", "completedAt"})
+@PageParam.Headers(resource = "performanceAccount", value = {"number", "kind", "period", "bonusTerm", "actualAmount", "status", "remark", "createTime", "productionNo", "adjustRate", "completedAt"})
 public class PerformanceAccountQueryDTO extends ExtensionQuery {
     /** 按核算单号筛选。 */
     @Size(max = 80, groups = {Default.class, PageParam.Filter.class})
@@ -32,4 +33,7 @@ public class PerformanceAccountQueryDTO extends ExtensionQuery {
     /** 月份条件与工资月结口径一致。 */
     @Size(max = 7, groups = {Default.class, PageParam.Filter.class})
     private String period;
+    /** 精确筛选额外奖励期次。 */
+    @Positive(groups = {Default.class, PageParam.Filter.class})
+    private Integer bonusTerm;
 }

@@ -51,6 +51,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -65,7 +66,7 @@ import static com.diluxue.diplus.boot.module.business.performance.constant.Perfo
 import static com.diluxue.diplus.boot.module.business.performance.constant.PerformanceStatus.*;
 
 /**
- * 绩效结算。一个已完成节点至多占用一次，一个员工每月只有一张有效奖扣单。
+ * 绩效结算。一个已完成节点至多占用一次，一个员工每月每期只有一张有效奖扣单。
  * @author DiPlus
  * @since 2026/12/29
  */
@@ -84,6 +85,8 @@ public class PerformanceService {
     private static final String ACCOUNT_ROUTE = "GET /openapi/performance/account/page";
     /** 默认调整比例，百分制。 */
     private static final BigDecimal FULL = BigDecimal.valueOf(100);
+    /** 兼容未指定期次的旧客户端及升级前每月唯一的奖励。 */
+    private static final int FIRST_TERM = 1;
     /** 单次授权导出的最大行数。 */
     private static final int EXPORT_LIMIT = 1000;
     /** 不在报错中区分越权、失效及版本变动。 */
@@ -500,6 +503,11 @@ public class PerformanceService {
             permit(fields.canView(ACCOUNT, "period"));
             query.eq(PerformanceAccountEntity::getPeriod, input.getPeriod());
         }
+        if (input.getBonusTerm() != null) {
+            // 节点单无期次，查询期次时仅返回对应的额外奖励。
+            permit(fields.canView(ACCOUNT, "bonusTerm"));
+            query.eq(PerformanceAccountEntity::getBonusTerm, input.getBonusTerm());
+        }
         // 删除日志与普通查询、导出不能互通。
         if (deleted) query.eq(PerformanceAccountEntity::getStatus, VOID.name());
         else query.ne(PerformanceAccountEntity::getStatus, VOID.name());
@@ -510,6 +518,7 @@ public class PerformanceService {
                 Map.entry("number", PerformanceAccountEntity::getNumber),
                 Map.entry("kind", PerformanceAccountEntity::getKind),
                 Map.entry("period", PerformanceAccountEntity::getPeriod),
+                Map.entry("bonusTerm", PerformanceAccountEntity::getBonusTerm),
                 Map.entry("actualAmount", PerformanceAccountEntity::getActualAmount),
                 Map.entry("status", PerformanceAccountEntity::getStatus),
                 Map.entry("remark", PerformanceAccountEntity::getRemark),
@@ -851,12 +860,57 @@ public class PerformanceService {
         return department;
     }
 
-    /** 新增额外奖励 -> 校验支持的列 -> 计算本月净额。 */
+    /**
+     * 对同一批的员工、来源任务或核算单按稳定主键顺序加锁，降低反向选择产生的锁冲突。
+     * 执行流程：检查定位 -> 排序后逐行调用原动作，异常交外层事务回滚 -> 按请求顺序还原主键。
+     */
+    static <T> List<String> submitBatch(List<T> rows, Function<T, Long> key, Function<T, Long> submit) {
+        // 缺少员工或来源任务时禁止访问本批中其他数据。
+        check(rows.stream().allMatch(row -> key.apply(row) != null), "请补全每行的员工或来源任务");
+        // 行对象只用于还原响应顺序，不能使用可能相同的员工编号替代。
+        var result = new IdentityHashMap<T, Long>();
+        for (var row : rows.stream().sorted(Comparator.comparing(key)).toList()) {
+            // 审计回调在整批提交后才生效。任意业务异常不得吞掉或跳过。
+            result.put(row, submit.apply(row));
+        }
+        // 只记数量，不输出核算金额或员工身份。
+        log.info("绩效核算 - 批量核对通过, 条数: {}", rows.size());
+        // 各端约定主键均为字符串，小主键和大主键不能根据数值范围改变返回类型。
+        return rows.stream().map(result::get).map(Object::toString).toList();
+    }
+
+    /** 校验批量登记权 -> 按员工顺序逐单核算，整批只建奖励草稿。 */
+    public List<String> createBonusBatch(PerformanceAccountDTO.Batch input) {
+        // 批量能力和原单笔授权缺一不可。
+        require(ACCOUNT, "batchAdd");
+        RequestUtil.requireOpenRoute("POST /openapi/performance/account");
+        return submitBatch(input.rows(), PerformanceAccountDTO::getEmployeeId, this::createAccount);
+    }
+
+    /** 校验批量生成权 -> 逐单复核任务、员工、工时与规则版本 -> 建立节点占用。 */
+    public List<String> generateBatch(PerformanceAccountDTO.Batch input) {
+        // 外部应用还要有单笔生成、待核算及各业务来源授权。
+        require(ACCOUNT, "batchGenerate");
+        RequestUtil.requireOpenRoute("POST /openapi/performance/account/generations");
+        return submitBatch(input.rows(), PerformanceAccountDTO::getTaskId, this::generateAccount);
+    }
+
+    /** 校验批量审核权 -> 逐单复核原状态、版本与工资月结占用 -> 只更新内部审批状态。 */
+    public List<String> approveBatch(PerformanceActionDTO.Batch input) {
+        // 单笔审核会重新检查来源、金额与规则更新，失败则整批回滚。
+        require(ACCOUNT, "batchApprove");
+        RequestUtil.requireOpenRoute("PUT /openapi/performance/account/approvals");
+        return submitBatch(input.rows(), PerformanceActionDTO::id, this::approveAccount);
+    }
+
+    /** 新增额外奖励 -> 校验支持的列 -> 计算本期净额。 */
     public Long createAccount(PerformanceAccountDTO input) {
         // 仅额外奖励可自选月份。
         require(ACCOUNT, "add");
         check(input.getTaskVersion() == null && input.supplied().stream().allMatch(key -> BONUS_FIELDS.contains(key)
-                || Set.of("employeeId", "period").contains(key)), "额外奖励不能填写节点字段");
+                || Set.of("employeeId", "period", "bonusTerm").contains(key)), "额外奖励不能填写节点字段");
+        // 省略保留旧客户端行为，显式清空无效。
+        check(!input.supplied().contains("bonusTerm") || input.getBonusTerm() != null, "奖励期次必须为正整数");
         return create(input, false, null);
     }
 
@@ -902,8 +956,19 @@ public class PerformanceService {
                     .eq(PerformanceAccountEntity::getTaskId, task.getId())
                     .notIn(PerformanceAccountEntity::getStatus, VOID.name(), RELEASED.name())), "该任务当前不可核算，请刷新待结列表");
         }
+        // 奖励单兼容旧客户端。任务单的月份来自任务，不分奖励期次。
+        if (task == null && row.getBonusTerm() == null) row.setBonusTerm(FIRST_TERM);
         // 关单记录没有员工，不能参与月结。
         if (!close) calculate(row, task);
+        if (task == null) {
+            // 计算已锁定有权员工。按全部占用检查，不能靠记录范围之外的单据重复登记，不暴露原记录。
+            check(!accounts.exists(Wrappers.lambdaQuery(PerformanceAccountEntity.class)
+                    .eq(PerformanceAccountEntity::getEmployeeId, row.getEmployeeId())
+                    .eq(PerformanceAccountEntity::getPeriod, row.getPeriod())
+                    .eq(PerformanceAccountEntity::getBonusTerm, row.getBonusTerm())
+                    .eq(PerformanceAccountEntity::getKind, BONUS.name())
+                    .ne(PerformanceAccountEntity::getStatus, VOID.name())), "该员工本月本期已有奖励，请核对月份与期次");
+        }
         design.validateRequired(ACCOUNT, row, null);
         RequestUtil.verifyCurrentSession();
         row.setNumber(numbers.generateOrderNo(BizOrderTypeEnum.PERFORMANCE_ACCOUNT));
@@ -966,6 +1031,15 @@ public class PerformanceService {
         calculate(test, row.getTaskId() == null ? null : source(row.getTaskId(), null, true));
         check(sameCalculation(row, test), "核算来源或规则已变化，请先更新草稿");
         wages.getObject().requireOpen(row.getEmployeeId(), row.getPeriod());
+        if (Boolean.TRUE.equals(row.getIncludeTenure())) {
+            // 月结与审核共用员工锁，同月多期不能把月度工龄奖重复计入工资。
+            check(!accounts.exists(Wrappers.lambdaQuery(PerformanceAccountEntity.class)
+                    .eq(PerformanceAccountEntity::getEmployeeId, row.getEmployeeId())
+                    .eq(PerformanceAccountEntity::getPeriod, row.getPeriod())
+                    .eq(PerformanceAccountEntity::getIncludeTenure, true)
+                    .eq(PerformanceAccountEntity::getStatus, APPROVED.name())), "本月工龄奖已计入其他期次，请取消重复计入");
+        }
+        // 只更新核算单，付款及工资过账仍由各自流程处理。
         row.setStatus(APPROVED.name());
         row.setApprovedAt(DateUtil.now());
         row.setApprovedBy(RequestUtil.getRequestUserId());
@@ -1004,7 +1078,7 @@ public class PerformanceService {
         return persist(row, CLOSED, "恢复待结节点");
     }
 
-    /** 删除未审核核算单 -> 保留审计记录并释放任务或月度奖励唯一键。 */
+    /** 删除未审核核算单 -> 保留审计记录并释放任务或当月本期奖励唯一键。 */
     public Long removeAccount(PerformanceActionDTO input) {
         // 作废后的旧行只允许通过独立删除日志查询。
         require(ACCOUNT, "remove");

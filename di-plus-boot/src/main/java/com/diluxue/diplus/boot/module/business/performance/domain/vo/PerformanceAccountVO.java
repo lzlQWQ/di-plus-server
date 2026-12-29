@@ -75,6 +75,10 @@ public class PerformanceAccountVO implements PageDesignService.Row, UserService.
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核算月份", editable = false, order = 8)
     private String period;
+    /** 同一月份内的奖励期次，节点绩效不填。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "奖励期次", editable = false, order = 40)
+    private Integer bonusTerm;
     /** 款号工时。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @SerializeAsString
@@ -240,6 +244,9 @@ public class PerformanceAccountVO implements PageDesignService.Row, UserService.
         /** 核算月份。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "核算月份", editable = true, order = 8)
         private Boolean period;
+        /** 奖励期次仅在登记时指定。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "奖励期次", editable = true, order = 40)
+        private Boolean bonusTerm;
         /** 订单类别比例。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "订单类别比例", editable = true, order = 12)
         private Boolean classRate;

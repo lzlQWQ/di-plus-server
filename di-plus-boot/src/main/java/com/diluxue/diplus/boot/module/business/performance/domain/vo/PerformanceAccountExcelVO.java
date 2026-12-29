@@ -50,6 +50,10 @@ public class PerformanceAccountExcelVO {
     @ExcelProperty("核算月份")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "period")
     private String period;
+    /** 同一月份内的奖励期次，节点绩效不填。 */
+    @ExcelProperty("奖励期次")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "bonusTerm")
+    private Integer bonusTerm;
     /** 款号工时。 */
     @ExcelProperty("款号工时")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "hours")

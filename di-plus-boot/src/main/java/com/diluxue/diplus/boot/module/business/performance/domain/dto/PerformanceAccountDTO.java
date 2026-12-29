@@ -5,6 +5,7 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.boot.module.business.performance.constant.PerformanceKind;
 import com.diluxue.diplus.boot.module.business.performance.constant.PerformanceStatus;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
 import java.util.*;
@@ -73,6 +74,18 @@ public class PerformanceAccountDTO {
         // 仅服务端固定键参与授权。
         supplied.add("period");
         period = value;
+    }
+
+    /** 奖励期次，省略沿用旧客户端的第一期。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Getter @Positive
+    private Integer bonusTerm;
+
+    /** 记录本次提交 -> 仅新增奖励入口可指定期次。 */
+    public void setBonusTerm(Integer value) {
+        // 记录主动清空，不能以空值绕过期次授权。
+        supplied.add("bonusTerm");
+        bonusTerm = value;
     }
 
     /** 订单类别比例。 */
@@ -303,4 +316,9 @@ public class PerformanceAccountDTO {
     /** 待结来源版本，生成与关单必填。 */
     @Getter @Setter @PositiveOrZero
     private Integer taskVersion;
+
+    /** 多员工奖扣或多任务绩效采用逐行原单模型，避免另辟跳过单行校验的入口。 */
+    public record Batch(@NotEmpty @Size(max = 100) @AuditField(policy = AuditFieldPolicy.IGNORE)
+                        List<@NotNull @Valid PerformanceAccountDTO> rows) {
+    }
 }

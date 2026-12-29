@@ -63,6 +63,38 @@ public class PerformanceAccountController {
         return ResponseDTO.ok(service.createAccount(input));
     }
 
+    /** 绑定奖励清单 -> 复核每行员工、月份和期次 -> 返回全部草稿主键。 */
+    @PostMapping("/bonus-batches")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"performance:account:query", "performance:account:add", "performance:account:batchAdd"}, type = "admin")
+    @Operation(summary = "绩效与额外奖励·批量登记奖励")
+    public ResponseDTO<List<String>> createBonusBatch(@Valid @RequestBody PerformanceAccountDTO.Batch input) {
+        // 单批一笔事务，所有奖励仅登记为草稿。
+        return ResponseDTO.ok(service.createBonusBatch(input));
+    }
+
+    /** 绑定任务清单 -> 校验每项来源 -> 按选择顺序返回生成的绩效单主键。 */
+    @PostMapping("/generation-batches")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"performance:account:query", "performance:account:pending",
+            "performance:account:generate", "performance:account:batchGenerate"}, type = "admin")
+    @Operation(summary = "绩效与额外奖励·批量生成绩效")
+    public ResponseDTO<List<String>> generateBatch(@Valid @RequestBody PerformanceAccountDTO.Batch input) {
+        // 复用领域服务原有节点校验和占用。
+        return ResponseDTO.ok(service.generateBatch(input));
+    }
+
+    /** 绑定核算单版本清单 -> 逐单复核 -> 全部审核成功才提交。 */
+    @PutMapping("/approval-batches")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"performance:account:query", "performance:account:approve",
+            "performance:account:batchApprove"}, type = "admin")
+    @Operation(summary = "绩效与额外奖励·批量审核")
+    public ResponseDTO<List<String>> executeApproveBatch(@Valid @RequestBody PerformanceActionDTO.Batch input) {
+        // 只改变内部审核状态，绝不发起外部支付。
+        return ResponseDTO.ok(service.approveBatch(input));
+    }
+
     /** 修改，绑定请求 -> 服务复核授权及范围 -> 返回处理单号对应的主键。 */
     @PutMapping
     @RepeatSubmit
