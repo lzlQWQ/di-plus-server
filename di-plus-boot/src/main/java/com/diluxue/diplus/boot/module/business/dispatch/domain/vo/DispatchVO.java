@@ -85,10 +85,18 @@ public class DispatchVO implements PageDesignService.Row {
     /** 交接签收时间。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "交接签收时间", order = 18)
     private LocalDateTime receivedAt;
+    /** 本次交接累计签收，按实际件数查看权输出。 */
+    @FieldProperty("quantity")
+    @SerializeAsString
+    private BigDecimal receivedQuantity;
     /** 本次返工件数。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "本次返工件数", order = 19, editable = true)
     @SerializeAsString
     private BigDecimal reworkQuantity;
+    /** 本轮返工累计修复，按返工件数查看权输出。 */
+    @FieldProperty("reworkQuantity")
+    @SerializeAsString
+    private BigDecimal repairedQuantity;
     /** 最近操作原因。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "最近操作原因", order = 20, editable = true)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

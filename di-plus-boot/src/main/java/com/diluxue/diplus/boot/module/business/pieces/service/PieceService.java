@@ -164,6 +164,13 @@ public class PieceService {
             visible("number");
             q.like(PieceEntity::getNumber, input.getKeyword().strip());
         }
+        // 收货箱码必须逐字匹配，筛选前验证查询人有权查看标签。
+        if (input.getBoxCode() != null && !input.getBoxCode().isBlank()) {
+            // 同一过滤条件用于分页和完整导出。
+            visible("boxCode");
+            // 与新增时保持相同的首尾空白处理。
+            q.eq(PieceEntity::getBoxCode, input.getBoxCode().strip());
+        }
         if (input.getKind() != null) {
             visible("kind");
             q.eq(PieceEntity::getKind, input.getKind());
@@ -174,6 +181,7 @@ public class PieceService {
         }
         // 只允许使用服务端白名单排序。
         var headers = Map.<String, SFunction<PieceEntity, ?>>of("number", PieceEntity::getNumber,
+                "boxCode", PieceEntity::getBoxCode,
                 "kind", PieceEntity::getKind, "status", PieceEntity::getStatus, "quantity", PieceEntity::getQuantity,
                 "createTime", PieceEntity::getCreateTime);
         PageUtil.applyHeaders(input, q, headers).orderByDesc(PieceEntity::getCreateTime, PieceEntity::getId);
@@ -384,6 +392,108 @@ public class PieceService {
         return ticket;
     }
 
+    /**
+     * 按箱收货，保持单据、库存、动态字段与审计的一票一单关系。
+     * 执行流程：按实际入口校验权限 -> 核对同仓工票 -> 按来源锁序建单 -> 还原输入顺序。
+     * @param kind 裁片或半成品入库
+     * @param rows 本次同仓收货的独立工票
+     * @return 按提交顺序排列的草稿主键，重复、越权或超额时整批拒绝
+     */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public List<String> createReceipts(PieceKind kind, List<PieceAddDTO> rows) {
+        // 在查询工票前复核实际入库权限及箱码填写权限。
+        access(kind.name());
+        writable(true, "boxCode");
+        // 开放平台必须同时开通对应的单票收货路径。
+        RequestUtil.requireOpenRoute("POST /openapi/pieces/stock/" + kind.name());
+        // 校验同仓和工票唯一性，避免在一次提交中拆散同一张工票。
+        var receipts = byTicket(kind, rows);
+        // 锁序与客户提交顺序独立，返回前按工票主键恢复关联。
+        var order = cutting.orderedTicketIds(receipts.keySet());
+        // 任一来源不可读、未扫码或已失效时，停止整批。
+        check(order.size() == receipts.size(), STALE);
+        // 每次 create 使用外层事务，保留原有来源、预占、动态值和审计校验。
+        var ids = new HashMap<Long, Long>();
+        for (Long ticketId : order) {
+            // 只有所有草稿均成功，提交后才发布逐张审计摘要。
+            ids.put(ticketId, create(kind, receipts.get(ticketId)));
+        }
+        // 不向调用者暴露内部锁顺序。
+        return rows.stream().map(row -> ids.get(row.getTicketId()).toString()).toList();
+    }
+
+    /**
+     * 核对整批箱票。
+     * 执行流程：限定收货入口 -> 拒绝跨仓和缺码 -> 按工票去重。
+     * @param kind 由路由指定的入库类型
+     * @param rows 已完成参数校验的收货工票
+     * @return 工票到草稿的唯一映射，非法组合抛出业务异常
+     */
+    static Map<Long, PieceAddDTO> byTicket(PieceKind kind, List<PieceAddDTO> rows) {
+        // 批量建单不允许切换到调拨、调整、红单或委外动作。
+        check(kind.receipt(), "仅裁片和半成品入库可按箱收货");
+        // 第一张票指定本批仓库，仓库权限仍在每张工票锁内校验。
+        var warehouseId = rows.getFirst().getWarehouseId();
+        // 以工票为实物唯一键，同一箱可以包含多张不同工票。
+        var receipts = new HashMap<Long, PieceAddDTO>();
+        for (var row : rows) {
+            // 同一批必须能由同一收货仓复核。
+            check(warehouseId.equals(row.getWarehouseId()), "同一批请使用同一个收货仓库");
+            // 箱码是收货标签，不能推断或替代工票。
+            check(row.getBoxCode() != null && !row.getBoxCode().isBlank(), "请填写每张工票的收货箱码");
+            // 重复输入不能自动求和，避免重复扫码加量。
+            check(receipts.putIfAbsent(row.getTicketId(), row) == null, "同一张工票不能重复收货，请核对箱码");
+        }
+        return receipts;
+    }
+
+    /**
+     * 跨工票批办，禁止按前端勾选顺序交叉等待裁剪计划。
+     * 执行流程：复核动作权限和单据范围 -> 拒绝重复单据及工票 -> 按来源锁序推进 -> 返回原序主键。
+     * @param action 由批办路由确定的单一动作
+     * @param rows 单据和版本
+     * @return 全部成功的单据主键，错误时所有库存与状态一并回滚
+     */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public List<String> transitionBatch(PieceAction action, List<PieceAddDTO.Action> rows) {
+        // 使用与单笔相同的独立权限，禁止按前端按钮显示推断授权。
+        access(action == PieceAction.cancel ? "void" : action.name());
+        // 批量操作不可绕过原单笔应用路径，作废动作使用原 void 端点。
+        RequestUtil.requireOpenRoute("PUT /openapi/pieces/stock/" + (action == PieceAction.cancel ? "void" : action.name()));
+        // 操作前验证工票查看权，避免重复工票提示透露隐藏关联。
+        visible("ticketId");
+        // 输入只允许定位单据，由数据库读取不可更换的工票关系。
+        var ids = rows.stream().map(PieceAddDTO.Action::getId).toList();
+        // 请求中的重复主键应直接拒绝，不能通过自动去重部分执行。
+        check(new HashSet<>(ids).size() == rows.size(), "勾选的单据重复");
+        // 批量按操作范围查单，排除仅有查看权的记录。
+        var documentsById = documents.selectList(scoped(criteria().in(PieceEntity::getId, ids), false)).stream()
+                .collect(Collectors.toMap(PieceEntity::getId, doc -> doc));
+        // 缺任一目标整批拒绝，不暴露其他范围的主键。
+        require(documentsById.size() == rows.size());
+        // 只允许不同工票一起办理，同票的先后依赖必须由经办人确认。
+        var tickets = new HashMap<Long, PieceAddDTO.Action>();
+        for (var row : rows) {
+            // 先筛掉失效版本，最终更新仍以锁内条件命中为准。
+            var doc = documentsById.get(row.getId());
+            check(row.getVersion().equals(doc.getVersion()), STALE);
+            // 不自动变更同票上下游单据的处理顺序。
+            check(tickets.putIfAbsent(doc.getTicketId(), row) == null, "同一工票的多张单据请按业务先后分别办理");
+        }
+        // 预先检查工票范围完整，再按父计划与工票顺序加锁。
+        var order = cutting.orderedTicketIds(tickets.keySet());
+        // 所有来源必须仍处于可办理状态。
+        check(order.size() == tickets.size(), STALE);
+        for (Long ticketId : order) {
+            // 使用已按权限批取的原单，避免每张单据重新枚举全部授权工票。
+            var request = tickets.get(ticketId);
+            // 单据在原状态机中再次复核版本和来源，影响行数不符立即回滚。
+            advance(action, request, documentsById.get(request.getId()));
+        }
+        // 字符串主键避免前端在数组元素处丢失精度。
+        return ids.stream().map(Object::toString).toList();
+    }
+
     /** 建单 -> 固化工票及仓库 -> 锁内核量 -> 保存与审计，任何步骤失败均回滚。 */
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public Long create(PieceKind kind, PieceAddDTO input) {
@@ -399,9 +509,17 @@ public class PieceService {
         if (input.getFactoryId() != null) writable(true, "factoryId");
         if (input.getSourceId() != null) writable(true, "sourceId");
         if (input.getRemark() != null) writable(true, "remark");
+        if (input.getBoxCode() != null) {
+            // 只允许收货填写实箱标签，保留原有单票不装箱的用法。
+            writable(true, "boxCode");
+            // 非入库业务不接受无归属的箱码。
+            check(kind.receipt() && !input.getBoxCode().isBlank(), "仅收货时允许填写有效箱码");
+        }
         // 新增归属仅取当前登录用户。
         var doc = new PieceEntity();
         BeanUtils.copyProperties(input, doc);
+        // 只裁剪扫码首尾空白，保留箱码大小写与前导零。
+        if (input.getBoxCode() != null) doc.setBoxCode(input.getBoxCode().strip());
         doc.setKind(kind.name());
         doc.setDepartmentId(RequestUtil.getRequestUser().getDepartmentId());
         check(doc.getDepartmentId() != null, "请先配置建档部门");
@@ -486,16 +604,36 @@ public class PieceService {
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public Long transition(PieceAction action, PieceAddDTO.Action input) {
         access(action == PieceAction.cancel ? "void" : action.name());
-        var doc = read(input.getId(), false);
+        // 读取可操作单据，单张与批办使用相同的状态机、库存和审计逻辑。
+        return advance(action, input, read(input.getId(), false));
+    }
+
+    /**
+     * 对已按操作范围取得的单据推进状态。
+     * 执行流程：核验前态与版本 -> 锁来源 -> 作废与撤审释放或保留预占，其他动作核量 -> 原子更新和审计。
+     * @param action 本次经授权的操作
+     * @param input 单据版本
+     * @param doc 授权范围内的原始单据
+     * @return 办理成功的主键，原状态、范围或版本已失效则回滚
+     */
+    private Long advance(PieceAction action, PieceAddDTO.Action input, PieceEntity doc) {
+        // 原状态与版本共同保护条件更新，防止锁等待期间发生重复过账。
         var old = doc.getStatus();
+        // 只允许从当前状态到达原业务定义的下一状态。
         var target = next(PieceStatus.valueOf(old), action);
+        // 过期输入不参与库存核对。
         check(input.getVersion().equals(doc.getVersion()), STALE);
+        // 源工票、来源单和实际仓库均需再次授权。
         var ticket = lockSources(doc);
-        // 作废和撤审不生成库存副作用，旧盘点允许作废后重盘。
+        // 冲销需要按原流水逆向复核库存。
         boolean reverse = action == PieceAction.reverse;
+        // 作废和撤审不生成库存副作用，旧盘点允许作废后重盘。
         if (action != PieceAction.cancel && action != PieceAction.unapprove) verify(doc, ticket, reverse);
+        // 先命中原状态、版本和授权，再追加原向或反向流水。
         recordTransition(doc, target);
+        // 审计随整批成功提交后发布。
         audit(doc, old, action.getTitle());
+        // 调用方只需要已操作对象主键。
         return doc.getId();
     }
 
@@ -598,6 +736,13 @@ public class PieceService {
     /** 不得超过本工票本账本额度，原入库红单按有效单据逐笔限退。 */
     static void verifyCapacity(PieceEntity doc, List<PieceEntity> others, int limit, boolean reverse) {
         var kind = PieceKind.valueOf(doc.getKind());
+        // 即使仓库允许同票多次入库，也不能在同一张工票、同仓和同箱重复记收。
+        if (kind.receipt() && !reverse && doc.getBoxCode() != null) {
+            // 已作废和已冲销的单据由上游排除，仍有效的同箱草稿与正式入库均占用。
+            check(others.stream().noneMatch(row -> kind.name().equals(row.getKind())
+                    && doc.getWarehouseId().equals(row.getWarehouseId()) && doc.getBoxCode().equals(row.getBoxCode())),
+                    "该工票已在本仓按相同箱码收货，请核对原单");
+        }
         // 已过账红单释放入库额度，草稿红单不能提前抵消入库额度。
         long received = others.stream().filter(row -> PieceKind.valueOf(row.getKind()).receipt()
                         || PieceKind.cutReturn.name().equals(row.getKind()) && POSTED.name().equals(row.getStatus()))

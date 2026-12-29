@@ -29,7 +29,7 @@ import lombok.Setter;
 @PageParam.Headers(resource = "dispatchJob", value = {
         "number", "status", "planDate", "ticketNumber:ticketId", "employeeName:employeeId", "processName:processId",
         "planQuantity", "quantity", "onlineAt", "offlineAt", "sentAt", "receivedAt", "receiverName:receiverId",
-        "reworkQuantity", "reason", "remark", "createTime", "updateTime"})
+        "receivedQuantity:quantity", "reworkQuantity", "repairedQuantity:reworkQuantity", "reason", "remark", "createTime", "updateTime"})
 public class DispatchQueryDTO extends ExtensionQuery {
     /** 生产订单进度下钻，仅按真实制单配码行定位工票。 */
     @Positive
@@ -64,6 +64,8 @@ public class DispatchQueryDTO extends ExtensionQuery {
                 Map.entry("offlineAt", DispatchEntity::getOfflineAt),
                 Map.entry("sentAt", DispatchEntity::getSentAt),
                 Map.entry("receivedAt", DispatchEntity::getReceivedAt),
+                Map.entry("receivedQuantity", DispatchEntity::getReceivedQuantity),
+                Map.entry("repairedQuantity", DispatchEntity::getRepairedQuantity),
                 Map.entry("receiverName", DispatchEntity::getReceiverName),
                 Map.entry("reworkQuantity", DispatchEntity::getReworkQuantity),
                 Map.entry("reason", DispatchEntity::getReason),

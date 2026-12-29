@@ -439,6 +439,44 @@ public class CuttingService {
                 row.bizDate, row.quantity.intValueExact(), null, null, null, null, null, null, null));
     }
 
+    /** 复核批转及单张新增权 -> 依次锁排产和配码 -> 逐行调用原转入流程 -> 返回原输入顺序的主键。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public List<String> createBatch(CuttingDTO.Batch input) {
+        // 显式验证应用授权。批量能力不能代替原单新增能力。
+        authorize("batch");
+        authorize("add");
+        RequestUtil.requireOpenRoute("POST /openapi/cutting/plan");
+        // 先按稳定顺序判重，并在任何配码占用之前锁完本批排产。
+        var ordered = batchOrder(input.plans());
+        // 锁定前校验来源填写权，避免通过批量入口探测无权来源。
+        writable("mpsLineId", true);
+        if (ordered.stream().anyMatch(item -> item.scheduleId() != null)) writable("scheduleId", true);
+        // 后续逐张校验时复用同一事务内持有的排产锁。
+        ordered.stream().filter(item -> item.scheduleId() != null).sorted(Comparator.comparing(CuttingDTO::scheduleId))
+                .forEachOrdered(item -> schedule(item.scheduleId(), item.mpsLineId()));
+        // 配码主键与新增计划主键一一对应。代理调用保留每张计划的审计和动态字段校验。
+        Map<Long, String> created = new HashMap<>();
+        for (var item : ordered) {
+            // 任一行来源失效、版本或余量冲突时回滚全批。
+            created.put(item.mpsLineId(), self.getObject().create(item).toString());
+        }
+        // 依据用户提交顺序返回，不能将内部加锁顺序当作响应顺序。
+        return input.plans().stream().map(item -> created.get(item.mpsLineId())).toList();
+    }
+
+    /** 按配码主键判重 -> 排产与直接转入共享一条配码上限 -> 返回稳定加锁顺序。 */
+    static List<CuttingDTO> batchOrder(List<CuttingDTO> plans) {
+        // 同一配码即使来源排产不同也不能复用同一轮可裁余量。
+        Map<Long, CuttingDTO> ordered = new TreeMap<>();
+        for (var item : plans) {
+            // 在发号前拒绝整批中缺失或重复的配码行。
+            check(item.mpsLineId() != null && ordered.putIfAbsent(item.mpsLineId(), item) == null,
+                    "请为每行选择不同的制单配码，同一配码不能同时直接转入和按排产转入");
+        }
+        // 不重排请求体，以便按原顺序返回。
+        return List.copyOf(ordered.values());
+    }
+
     /** 按排产和制单锁顺序复核身份 -> 锁有效占量 -> 保存草稿和动态值。 */
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.CUTTING_PLAN_VALUE,
@@ -885,6 +923,29 @@ public class CuttingService {
                 .in(CuttingTicketEntity::getPlanId, parents).in(ids != null, CuttingTicketEntity::getId, ids)
                 .like(keyword != null && !keyword.isBlank(), CuttingTicketEntity::getTicketNo, keyword)
                 .orderByDesc(CuttingTicketEntity::getCreateTime, CuttingTicketEntity::getId));
+    }
+
+    /**
+     * 按计划和工票排序，供一次锁定多张工票的专账使用。
+     * 执行流程：复核来源权限 -> 限定可见计划和指定工票 -> 返回锁定顺序，执行时仍须逐票锁定复核。
+     * @param ids 本次待锁定的工票主键
+     * @return 按父计划、工票主键升序排列的授权子集，来源缺失时由调用方整批拒绝
+     */
+    public List<Long> orderedTicketIds(Collection<Long> ids) {
+        // 未授权工票与制单字段时不提供任何可执行标识。
+        require(ticketVisible());
+        // 仅允许使用已授权的工票来源接口。
+        RequestUtil.requireOpenRoute("GET /openapi/cutting/plan/tickets");
+        // 仅从有效计划定位来源，查询不持锁，调用方按此顺序调用 ticket 加锁。
+        var parents = visibleIds(null);
+        // 未指定候选主键或无授权计划时不放开查询。
+        if (parents.isEmpty() || ids.isEmpty()) return List.of();
+        // 工票来自同一计划时必须相邻，否则拆扎后补发的票可能导致锁顺序倒置。
+        return cards.selectList(Wrappers.lambdaQuery(CuttingTicketEntity.class)
+                        .select(CuttingTicketEntity::getId).in(CuttingTicketEntity::getPlanId, parents)
+                        .in(CuttingTicketEntity::getId, ids).eq(CuttingTicketEntity::getTicketStatus, SCANNED.name())
+                        .orderByAsc(CuttingTicketEntity::getPlanId, CuttingTicketEntity::getId))
+                .stream().map(CuttingTicketEntity::getId).toList();
     }
 
     /** 扫码搜索 -> 限定有效计划与已扫码工票 -> 返回下游最小投影。 */

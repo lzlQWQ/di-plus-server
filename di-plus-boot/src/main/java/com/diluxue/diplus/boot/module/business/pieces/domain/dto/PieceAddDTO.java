@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.pieces.domain.dto;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
 import java.util.List;
@@ -22,6 +23,11 @@ public class PieceAddDTO {
     @Positive
     @SerializeAsString
     private Long ticketId;
+    /** 收货时的箱码快照，普通入库可省略，批量收货每张票均须提供。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 64)
+    @Pattern(regexp = "[^\\p{Cc}]+", message = "箱码不能包含控制字符")
+    private String boxCode;
     /** 仓库。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @NotNull
@@ -66,6 +72,26 @@ public class PieceAddDTO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @Size(max = 200)
     private Map<String, List<String>> extensions;
+
+    /** 同仓多箱收货只承载各张独立入库草稿，明细沿用原校验和动态字段。 */
+    @Data
+    public static class Receipts {
+        /** 限制同一事务持有的工票锁数量，逐票执行新增校验。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @NotNull
+        @Size(min = 1, max = 50)
+        private List<@NotNull @Valid PieceAddDTO> rows;
+    }
+
+    /** 批量状态动作与新增隔离，避免接受数量、仓库等建单参数。 */
+    @Data
+    public static class Actions {
+        /** 只收单据标识和预期版本，不接受客户端传入工票关系。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @NotNull
+        @Size(min = 1, max = 50)
+        private List<@NotNull @Valid Action> rows;
+    }
 
     /** 状态推进只接收主键和原版本，禁止夹带业务字段。 */
     @Data

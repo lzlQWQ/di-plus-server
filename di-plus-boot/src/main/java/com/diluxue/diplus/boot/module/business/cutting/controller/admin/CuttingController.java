@@ -85,6 +85,16 @@ public class CuttingController {
         return ResponseDTO.ok(service.create(input));
     }
 
+    /** 校验批量授权及每行入参 -> 同事务逐行转入 -> 按提交顺序返回单据主键。 */
+    @PostMapping("/batches")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"cutting:plan:query", "cutting:plan:add", "cutting:plan:batch"}, type = "admin")
+    @Operation(summary = "批量转裁剪计划")
+    public ResponseDTO<List<String>> createBatch(@Valid @RequestBody CuttingDTO.Batch input) {
+        // 整批共享一次请求号，逐张计划产生独立审计。
+        return ResponseDTO.ok(service.createBatch(input));
+    }
+
     /** 校验输入 -> 同事务执行修改并返回主单主键。 */
     @PutMapping
     @RepeatSubmit

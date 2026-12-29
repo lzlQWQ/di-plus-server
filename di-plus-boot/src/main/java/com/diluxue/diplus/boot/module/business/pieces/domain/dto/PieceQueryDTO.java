@@ -14,7 +14,7 @@ import lombok.Setter;
  */
 @Getter
 @Setter
-@PageParam.Headers(resource = "pieceStock", value = {"number", "kind", "status", "quantity", "createTime"})
+@PageParam.Headers(resource = "pieceStock", value = {"number", "boxCode", "kind", "status", "quantity", "createTime"})
 public class PieceQueryDTO extends ExtensionQuery {
     /** 单号关键字。 */
     @Size(max = 50, groups = {Default.class, PageParam.Filter.class})
@@ -22,6 +22,9 @@ public class PieceQueryDTO extends ExtensionQuery {
     /** 工票号只由裁剪服务按来源范围过滤。 */
     @Size(max = 50, groups = {Default.class, PageParam.Filter.class})
     private String ticketNo;
+    /** 核对整箱时按完整实箱标签查找，避免相似前缀混入。 */
+    @Size(max = 64, groups = {Default.class, PageParam.Filter.class})
+    private String boxCode;
     /** 业务类型。 */
     @Size(max = 50, groups = {Default.class, PageParam.Filter.class})
     private String kind;

@@ -56,6 +56,18 @@ public class DispatchActionDTO {
     @Digits(integer = 12, fraction = 6)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private BigDecimal reworkQuantity;
+    /** 单次签收件数。省略表示签收全部余量。 */
+    @FieldProperty("quantity")
+    @Positive
+    @Digits(integer = 12, fraction = 6)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private BigDecimal receiptQuantity;
+    /** 单次修复件数。省略表示修复本轮剩余件数。 */
+    @FieldProperty("reworkQuantity")
+    @Positive
+    @Digits(integer = 12, fraction = 6)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private BigDecimal repairQuantity;
     /** 最近操作原因。 */
     @FieldProperty
     @Size(max = 255)

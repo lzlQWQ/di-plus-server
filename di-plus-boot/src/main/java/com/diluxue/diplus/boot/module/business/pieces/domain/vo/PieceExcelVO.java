@@ -32,6 +32,10 @@ public class PieceExcelVO {
     @ExcelProperty("工票")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "ticketId")
     private String ticketNo;
+    /** 收货箱码按原始文本导出。 */
+    @ExcelProperty("收货箱码")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "boxCode")
+    private String boxCode;
     /** 仓库。 */
     @ExcelProperty("仓库")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "warehouseId")

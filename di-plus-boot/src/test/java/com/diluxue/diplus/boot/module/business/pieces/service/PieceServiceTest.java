@@ -1,6 +1,10 @@
 package com.diluxue.diplus.boot.module.business.pieces.service;
 
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.cutting.service.CuttingService;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.pieces.dao.PieceDao;
 import com.diluxue.diplus.boot.module.business.pieces.dao.PieceFlowDao;
@@ -10,6 +14,7 @@ import static org.mockito.Mockito.*;
 import com.diluxue.diplus.boot.module.business.pieces.constant.*;
 import com.diluxue.diplus.boot.module.business.pieces.domain.entity.*;
 import com.diluxue.diplus.boot.module.business.pieces.domain.vo.PieceVO;
+import com.diluxue.diplus.boot.module.business.pieces.domain.dto.PieceAddDTO;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import static com.diluxue.diplus.boot.module.business.pieces.constant.PieceStatus.*;
@@ -79,6 +84,90 @@ class PieceServiceTest {
         assertEquals(2, PieceService.movement(semiCount, 11, 9));
         assertEquals(-1, PieceService.movement(semiAdjust, -1, 9));
         assertThrows(BusinessException.class, () -> PieceService.movement(semiAdjust, 0, 9));
+    }
+
+    /** 模拟锁序与输入相反 -> 核实返回主键顺序 -> 缺工票或撤权时禁止写入。 */
+    @Test
+    void batchUsesSourceOrderAndRejectsMissingPermissions() {
+        // 隔离工票、字段和当前请求，仅模拟已验证的单张写入边界。
+        var cutting = mock(CuttingService.class);
+        var fields = mock(FieldAccess.class);
+        var service = spy(new PieceService(null, null, cutting, null, null, null, null, null, null, null, fields, null, null, null, null));
+        var user = mock(RequestUser.class);
+        // 管理员也必须逐字段复核箱码授权。
+        when(user.getAdministratorFlag()).thenReturn(true);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canEdit("pieceStockCreate", "boxCode")).thenReturn(true);
+        // 输入顺序和首个锁序相反，第二次模拟一张工票撤权。
+        var first = receipt(111L, "001");
+        var second = receipt(222L, "002");
+        when(cutting.orderedTicketIds(anyCollection())).thenReturn(List.of(222L, 111L)).thenReturn(List.of(111L));
+        // 用长主键验证前端所需的字符串数组契约。
+        doReturn(999999999999999999L).when(service).create(cutIn, first);
+        doReturn(200L).when(service).create(cutIn, second);
+        try {
+            // 绑定独立请求用户，执行批量入口。
+            RequestUtil.setRequestUser(user);
+            assertEquals(List.of("999999999999999999", "200"), service.createReceipts(cutIn, List.of(first, second)));
+            // 顺序由来源决定，返回值按原勾选顺序。
+            var order = inOrder(service);
+            order.verify(service).create(cutIn, second);
+            order.verify(service).create(cutIn, first);
+            // 缺来源、缺箱码新增权均不得再次建单。
+            assertThrows(BusinessException.class, () -> service.createReceipts(cutIn, List.of(first, second)));
+            when(fields.canEdit("pieceStockCreate", "boxCode")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.createReceipts(cutIn, List.of(first, second)));
+            verify(service, times(2)).create(eq(cutIn), any());
+            verify(cutting, times(2)).orderedTicketIds(anyCollection());
+        } finally {
+            // 不向同线程后续测试保留身份。
+            RequestUtil.setRequestUser(null);
+        }
+    }
+
+    /** 同仓收货按票去重 -> 允许同箱多票和多箱 -> 拒绝跨仓、空码或非入库类型。 */
+    @Test
+    void receiptBatchIsOneWarehouseAndUniqueTickets() {
+        // 首个箱中有两张不同工票，第二箱单独扫码。
+        var first = receipt(10L, "0001");
+        var second = receipt(11L, "0001");
+        var third = receipt(12L, "0002");
+        // 校验两本账均可处理合法的同仓多箱工票。
+        assertEquals(3, PieceService.byTicket(cutIn, List.of(first, second, third)).size());
+        assertEquals(2, PieceService.byTicket(semiIn, List.of(first, second)).size());
+        // 重复工票不能自动合并，非收货不能借箱码建单。
+        assertThrows(BusinessException.class, () -> PieceService.byTicket(cutIn, List.of(first, first)));
+        assertThrows(BusinessException.class, () -> PieceService.byTicket(semiOut, List.of(first, second)));
+        // 空白箱码和跨仓输入均使整批失败。
+        assertThrows(BusinessException.class, () -> PieceService.byTicket(cutIn, List.of(first, receipt(14L, "   "))));
+        third.setWarehouseId(2L);
+        assertThrows(BusinessException.class, () -> PieceService.byTicket(semiIn, List.of(first, third)));
+    }
+
+    /** 构造收货清单 -> 绑定同一仓库与本次测试的工票、箱码。 */
+    private PieceAddDTO receipt(Long ticketId, String box) {
+        // 只设置整批约束所需的业务属性。
+        var item = new PieceAddDTO();
+        item.setTicketId(ticketId);
+        item.setWarehouseId(1L);
+        item.setBoxCode(box);
+        return item;
+    }
+
+    /** 模拟有剩余工票额度 -> 同箱重复拒绝 -> 换箱可收且不突破原额度。 */
+    @Test
+    void boxReplayFailsEvenWhenTicketHasCapacity() {
+        // 已收两件，原工票共十件。
+        var earlier = doc(1, cutIn, POSTED, 2);
+        earlier.setBoxCode("0001");
+        // 第二次同仓同箱重复扫码，即使数量未超额也应拒绝。
+        var current = doc(2, cutIn, DRAFT, 2);
+        current.setBoxCode("0001");
+        assertThrows(BusinessException.class, () -> PieceService.verifyCapacity(current, List.of(earlier), 10, false));
+        // 不同箱仍必须复核工票原数量。
+        current.setBoxCode("0002");
+        PieceService.verifyCapacity(current, List.of(earlier), 10, false);
+        assertThrows(BusinessException.class, () -> PieceService.verifyCapacity(current, List.of(earlier), 3, false));
     }
 
     /** 已过账不能重复扣减，冲销和作废均为终态。 */

@@ -29,6 +29,8 @@ public class PieceEntity extends BaseEntity {
     private Long ticketId;
     /** 工票版本。 */
     private Integer ticketVersion;
+    /** 入库时记录的实箱标签，按原文保留前导零。 */
+    private String boxCode;
     /** 配码行。 */
     private Long mpsLineId;
     /** 仓库。 */

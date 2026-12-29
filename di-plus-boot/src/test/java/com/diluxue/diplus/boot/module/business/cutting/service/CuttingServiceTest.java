@@ -18,6 +18,23 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 核对裁剪件数、尾扎、异常卡与重复扫码。 */
 class CuttingServiceTest {
+    /** 不同配码按主键顺序加锁 -> 请求顺序不变 -> 排产与直接来源重复占用被拒。 */
+    @Test
+    void batchesLockDistinctLinesInOrder() throws Exception {
+        // 验证大主键字符串及批量包装反序列化。
+        var mapper = new ObjectMapper();
+        var batch = mapper.readValue("""
+                {"plans":[{"mpsLineId":"9007199254740993","quantity":3},{"mpsLineId":"2","quantity":1}]}
+                """, CuttingDTO.Batch.class);
+        // 服务内部排序不影响响应映射。
+        assertEquals(2L, CuttingService.batchOrder(batch.plans()).getFirst().mpsLineId());
+        assertEquals(9007199254740993L, batch.plans().getFirst().mpsLineId());
+        // 同一制单配码行不能在一批中重复使用。
+        var scheduled = mapper.readValue("{\"mpsLineId\":\"2\",\"scheduleId\":\"34\"}", CuttingDTO.class);
+        assertThrows(BusinessException.class, () -> CuttingService.batchOrder(List.of(batch.plans().getLast(), scheduled)));
+        assertThrows(BusinessException.class, () -> CuttingService.batchOrder(List.of(scheduled, mapper.readValue("{}", CuttingDTO.class))));
+    }
+
     /** 反序列化边界拒绝小数件和小数版本。 */
     @Test
     void rejectsFractionalTicketInput() throws Exception {

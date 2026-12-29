@@ -64,9 +64,15 @@ public class DispatchEntity extends BaseEntity {
     /** 交接签收时间。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private LocalDateTime receivedAt;
+    /** 当前交接累计签收件数，全部签收后才允许向下游传递。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal receivedQuantity;
     /** 本次返工件数。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private BigDecimal reworkQuantity;
+    /** 本轮返工累计修复件数，与质检任务同事务更新。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal repairedQuantity;
     /** 关联返工质检任务。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long qualityId;

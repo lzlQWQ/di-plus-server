@@ -48,6 +48,10 @@ public class PieceVO implements UserService.AuditRow, PageDesignService.Row {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Long ticketId;
+    /** 收货时绑定的箱码，保存后只读。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "收货箱码", editable = false, order = 25)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String boxCode;
     /** 工票显示名称。 */
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "ticketId")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -169,6 +173,9 @@ public class PieceVO implements UserService.AuditRow, PageDesignService.Row {
         /** 工票。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工票", editable = true, order = 1)
         private Boolean ticketId;
+        /** 仅收货时填写实箱标签。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "收货箱码", editable = true, order = 8)
+        private Boolean boxCode;
         /** 仓库。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "仓库", editable = true, order = 2)
         private Boolean warehouseId;

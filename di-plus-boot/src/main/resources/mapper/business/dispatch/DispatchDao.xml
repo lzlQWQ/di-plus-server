@@ -5,7 +5,8 @@
     <select id="lockJob" resultType="com.diluxue.diplus.boot.module.business.dispatch.domain.entity.DispatchEntity">
         SELECT id, number, status, department_id, ticket_id, ticket_number, process_id, process_name,
                employee_id, employee_name, plan_date, plan_quantity, quantity, online_at, offline_at,
-               receiver_id, receiver_name, sent_at, received_at, rework_quantity, quality_id, reason,
+               receiver_id, receiver_name, sent_at, received_at, received_quantity,
+               rework_quantity, repaired_quantity, quality_id, reason,
                remark, version, create_by, create_time, update_by, update_time
         FROM dispatch_job WHERE id = #{id}
         <choose>

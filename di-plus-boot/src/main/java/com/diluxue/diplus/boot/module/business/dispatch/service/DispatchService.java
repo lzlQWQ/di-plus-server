@@ -301,7 +301,8 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
         // 来源部门及人员权限由 read 与工票服务双重校验。
         var result = new DispatchVO();
         BeanUtils.copyProperties(row, result, "reason", "receiverId", "receiverName", "remark", "sentAt", "receivedAt",
-                "onlineAt", "offlineAt", "reworkQuantity", "planDate", "planQuantity", "createTime", "updateTime");
+                "onlineAt", "offlineAt", "reworkQuantity", "planDate", "planQuantity", "createTime", "updateTime",
+                "receivedQuantity", "repairedQuantity");
         result.setMpsId(ticket.mpsId());
         result.setMpsLineId(ticket.mpsLineId());
         return result;
@@ -448,6 +449,9 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
         view("status");
         var row = read(input.getId(), true);
         check(row.getVersion().equals(input.getVersion()), CONFLICT);
+        // 分批参数必须对应专用动作，不能让误用接口的调用方以为已办理。
+        check((input.getReceiptQuantity() == null || action == DispatchAction.RECEIVE)
+                && (input.getRepairQuantity() == null || action == DispatchAction.REPAIR), "请在对应的签收或返工操作中填写本批件数");
         var previous = copy(row);
         // 退回及取消允许清理已停用来源的占用，正向动作必须仍能执行。
         switch (action) {
@@ -479,6 +483,8 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
             }
             case RECEIVE -> {
                 view("receiverId", "quantity");
+                // 手工指定签收件数需额外具备数量修改权，原整单签收仍按原操作授权。
+                if (input.getReceiptQuantity() != null) edit("quantity");
                 check(row.getReceiverId() != null, "当前派工尚未交接");
                 employee(row.getReceiverId());
                 quality.getObject().requireTransferable(row.getId());
@@ -490,17 +496,30 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
             }
             case REPAIR -> {
                 view("reworkQuantity");
-                if (row.getQualityId() != null) quality.getObject().repaired(row.getId(), row.getQualityId());
+                // 只有明确填写分批完成数的请求需要返工数量修改权。
+                if (input.getRepairQuantity() != null) edit("reworkQuantity");
             }
             case REVERSE -> {
                 edit("reason");
+                // 签收进度决定退回层级，撤销前必须能核对本人将清除的数量。
+                if (PENDING.name().equals(row.getStatus()) || RECEIVED.name().equals(row.getStatus())) view("quantity");
                 verifyReversal(row);
             }
             default -> { }
         }
         // 统一状态表拒绝任意跳级、重复扫码及质检返工的人工撤销。
         apply(row, input, action);
-        persist(row, previous, action.getDesc());
+        // 先核定本次合法进度，再按锁定前的质检关联回写。末批已清除派工上的质检编号。
+        if (action == DispatchAction.REPAIR && previous.getQualityId() != null) {
+            // 原任务的总不良与累计修复都须和本单一致，冲突时整笔回滚。
+            quality.getObject().repaired(row.getId(), previous.getQualityId(), previous.getReworkQuantity(),
+                    previous.getRepairedQuantity(), row.getRepairedQuantity());
+        }
+        // 分批签收和返修过程只登记进度，不在日志中提前标记本单完成。
+        String operation = action == DispatchAction.REPAIR && REWORK.name().equals(row.getStatus()) ? "分批修复"
+                : action == DispatchAction.RECEIVE && PENDING.name().equals(row.getStatus()) ? "分批签收" : action.getDesc();
+        // 在同一次版本更新中保存动作和进度。
+        persist(row, previous, operation);
     }
 
     /** 根据冲销层级 -> 复核工资、成品入库和质检的所有部门占用。 */
@@ -531,7 +550,8 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
         if (reverse) {
             // 只接受原质检单原数量退回，不允许替换或冲销已完成返工。
             check(REWORK.name().equals(row.getStatus()) && Objects.equals(row.getQualityId(), qualityId)
-                    && row.getReworkQuantity().compareTo(quantity) == 0, "原质检返工已变化，请先核对返修结果");
+                    && row.getRepairedQuantity() == null && row.getReworkQuantity().compareTo(quantity) == 0,
+                    "原质检返工已变化，请先核对返修结果");
             clearRework(row);
         } else {
             validatePlan(row);
@@ -547,7 +567,23 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
         check(amount != null && amount.signum() > 0 && amount.stripTrailingZeros().scale() <= 0
                 && amount.compareTo(row.getQuantity()) <= 0, "返工件数须为正整数，且不得超过下线件数");
         row.setReworkQuantity(amount);
+        // 新一轮不得带入上次修复进度。
+        row.setRepairedQuantity(null);
         row.setStatus(REWORK.name());
+    }
+
+    /** 根据上次进度取剩余量 -> 缺省办理全部余量，否则校验本批整件及上限 -> 返回新的累计量。 */
+    private static BigDecimal progress(BigDecimal limit, BigDecimal done, BigDecimal batch) {
+        // 首批及历史在途单尚无累计数量。
+        BigDecimal previous = done == null ? BigDecimal.ZERO : done;
+        // 全部完成或源单异常时不允许再签收或再计返工。
+        check(limit != null && previous.compareTo(limit) < 0, "没有待办理的剩余件数");
+        if (batch == null) return limit;
+        // 允许 1.000000 一类整件传值，拒绝零、负数、小数和超额。
+        check(batch.signum() > 0 && batch.stripTrailingZeros().scale() <= 0
+                && batch.compareTo(limit.subtract(previous)) <= 0, "本批件数须为正整数，且不得超过剩余件数");
+        // 按数据库精度保留十进制数，不改写原完工量。
+        return previous.add(batch);
     }
 
     /** 完成或冲销返工 -> 清零在修量并恢复原下线量。 */
@@ -568,10 +604,17 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
     private static void reverse(DispatchEntity row, DispatchStatus state) {
         switch (state) {
             case RECEIVED -> {
+                // 整体撤销本轮全部签收，保留送出记录，原下游占用检查不可跳过。
+                row.setReceivedQuantity(null);
                 row.setReceivedAt(null);
                 row.setStatus(PENDING.name());
             }
             case PENDING -> {
+                // 只要已有部分签收，本次仅冲销签收，需再次冲销才能撤回送出。
+                if (row.getReceivedQuantity() != null) {
+                    row.setReceivedQuantity(null);
+                    return;
+                }
                 row.setReceiverId(null);
                 row.setReceiverName(null);
                 row.setSentAt(null);
@@ -579,9 +622,13 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
             }
             case REWORK -> {
                 check(row.getQualityId() == null, "质检返工请从原质检任务撤销");
+                // 手工返工撤销时同步撤销本轮累计修复数。
+                row.setRepairedQuantity(null);
                 clearRework(row);
             }
             case OFFLINE -> {
+                // 撤销下线时不保留失去来源的已修复数量。
+                row.setRepairedQuantity(null);
                 row.setQuantity(null);
                 row.setOfflineAt(null);
                 row.setStatus(ONLINE.name());
@@ -650,6 +697,9 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
             }
             case ADJUST -> {
                 check(state == OFFLINE, CONFLICT);
+                // 已完成返修的数量不能超过调整后的产量。
+                check(row.getRepairedQuantity() == null || input.getQuantity() != null
+                        && input.getQuantity().compareTo(row.getRepairedQuantity()) >= 0, "调整后件数不能少于本轮已修复件数");
                 check(input.getQuantity() != null && input.getQuantity().compareTo(row.getQuantity()) != 0, "调整件数没有变化");
                 completed(row, input.getQuantity());
             }
@@ -661,6 +711,9 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
             }
             case RECEIVE -> {
                 check(state == PENDING, CONFLICT);
+                // 未足量时保持待收，禁止提前关联工资或入库。
+                row.setReceivedQuantity(progress(row.getQuantity(), row.getReceivedQuantity(), input.getReceiptQuantity()));
+                if (row.getReceivedQuantity().compareTo(row.getQuantity()) < 0) return;
                 row.setReceivedAt(now);
                 row.setStatus(RECEIVED.name());
             }
@@ -670,6 +723,9 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
             }
             case REPAIR -> {
                 check(state == REWORK, CONFLICT);
+                // 在修期间保留质检关联，修完才允许交接。
+                row.setRepairedQuantity(progress(row.getReworkQuantity(), row.getRepairedQuantity(), input.getRepairQuantity()));
+                if (row.getRepairedQuantity().compareTo(row.getReworkQuantity()) < 0) return;
                 clearRework(row);
             }
             case REVERSE -> reverse(row, state);
@@ -740,6 +796,13 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
             }
             if (!Objects.equals(old.getReworkQuantity(), row.getReworkQuantity())) {
                 changes.add(AuditFieldChange.builder().field("reworkQuantity").label("本次返工件数").after("已变更").build());
+            }
+            // 分批状态不变时仍需保留数量变更事实，沿用原字段权且不记录明文。
+            if (!Objects.equals(old.getReceivedQuantity(), row.getReceivedQuantity())) {
+                changes.add(AuditFieldChange.builder().field("quantity").label("累计签收件数").after("已变更").build());
+            }
+            if (!Objects.equals(old.getRepairedQuantity(), row.getRepairedQuantity())) {
+                changes.add(AuditFieldChange.builder().field("reworkQuantity").label("本轮已修复件数").after("已变更").build());
             }
             if (!Objects.equals(old.getReason(), row.getReason())) {
                 changes.add(AuditFieldChange.builder().field("reason").label("最近操作原因").after("已变更").build());

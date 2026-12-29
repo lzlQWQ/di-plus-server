@@ -125,6 +125,73 @@ class DispatchServiceTest {
         DispatchService.apply(row, input(), action);
     }
 
+    /** 分批签收 -> 拒绝小数和超余量 -> 冲销签收后保留送出 -> 默认签清余量。 */
+    @Test
+    void receiptWaitsForEveryPiece() {
+        // 下线十件后先签收四件。
+        var row = ready();
+        for (var action : List.of(ONLINE, OFFLINE, HANDOVER)) run(row, action);
+        var batch = input();
+        batch.setReceiptQuantity(BigDecimal.valueOf(4));
+        DispatchService.apply(row, batch, RECEIVE);
+        assertEquals("PENDING", row.getStatus());
+        assertNull(row.getReceivedAt());
+        // 非法批次不得改变已签收数量。
+        for (var amount : List.of("0", "-1", "0.1", "7")) {
+            batch.setReceiptQuantity(new BigDecimal(amount));
+            assertThrows(BusinessException.class, () -> DispatchService.apply(row, batch, RECEIVE));
+            assertEquals(BigDecimal.valueOf(4), row.getReceivedQuantity());
+        }
+        // 退回签收保留收件人，下一次可重新分批。
+        run(row, REVERSE);
+        assertNull(row.getReceivedQuantity());
+        assertEquals(12L, row.getReceiverId());
+        assertEquals("PENDING", row.getStatus());
+        DispatchService.apply(row, batch, RECEIVE);
+        run(row, RECEIVE);
+        assertEquals("RECEIVED", row.getStatus());
+        assertEquals(BigDecimal.TEN, row.getReceivedQuantity());
+        assertNotNull(row.getReceivedAt());
+        // 全部签收后禁止重入，冲销也不减少原下线数。
+        assertThrows(BusinessException.class, () -> run(row, RECEIVE));
+        run(row, REVERSE);
+        assertNull(row.getReceivedQuantity());
+        assertEquals(BigDecimal.TEN, row.getQuantity());
+    }
+
+    /** 多批修复 -> 下线件数不变 -> 新一轮重新计量，未完工时不允许签收。 */
+    @Test
+    void partialRepairsKeepQualityAndNeverAddProduction() {
+        // 十件中的五件进入本轮返修。
+        var row = ready();
+        for (var action : List.of(ONLINE, OFFLINE)) run(row, action);
+        var batch = input();
+        batch.setReworkQuantity(BigDecimal.valueOf(5));
+        DispatchService.apply(row, batch, REWORK);
+        row.setQualityId(33L);
+        batch.setRepairQuantity(BigDecimal.valueOf(2));
+        DispatchService.apply(row, batch, REPAIR);
+        // 超量、越级交接和从派工反冲质检返工均拒绝。
+        assertEquals("REWORK", row.getStatus());
+        assertEquals(33L, row.getQualityId());
+        batch.setRepairQuantity(BigDecimal.valueOf(4));
+        assertThrows(BusinessException.class, () -> DispatchService.apply(row, batch, REPAIR));
+        assertThrows(BusinessException.class, () -> run(row, HANDOVER));
+        assertThrows(BusinessException.class, () -> run(row, REVERSE));
+        assertEquals(BigDecimal.valueOf(2), row.getRepairedQuantity());
+        // 末批恰好补满可完成返工，下一轮不能继承上次的累计量。
+        batch.setRepairQuantity(BigDecimal.valueOf(3));
+        DispatchService.apply(row, batch, REPAIR);
+        assertEquals("OFFLINE", row.getStatus());
+        assertNull(row.getQualityId());
+        assertEquals(BigDecimal.TEN, row.getQuantity());
+        assertEquals(BigDecimal.valueOf(5), row.getRepairedQuantity());
+        run(row, REWORK);
+        assertNull(row.getRepairedQuantity());
+        run(row, REPAIR);
+        assertEquals(BigDecimal.ONE, row.getRepairedQuantity());
+    }
+
     /** 同票工序分配 -> 同员工和超量均被拒绝 -> 允许正好用满。 */
     @Test
     void sharedTicket() {

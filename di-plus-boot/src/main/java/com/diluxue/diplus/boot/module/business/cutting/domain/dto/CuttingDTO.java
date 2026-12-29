@@ -7,6 +7,7 @@ import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.DeserializationContext;
 import com.fasterxml.jackson.databind.JsonDeserializer;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -54,4 +55,8 @@ public record CuttingDTO(
                          @Size(max = 300) @AuditField(policy = AuditFieldPolicy.IGNORE) String reason) {}
     /** 从来源选择器按制单或排产号检索。 */
     public record Search(@Size(max = 100) String keyword, @Positive Long mpsId) {}
+
+    /** 每项沿用单笔草稿校验。批量头不接收可覆盖行来源的额外参数。 */
+    public record Batch(@NotNull @Size(min = 2, max = 50) @AuditField(policy = AuditFieldPolicy.IGNORE)
+                        List<@NotNull @Valid CuttingDTO> plans) {}
 }

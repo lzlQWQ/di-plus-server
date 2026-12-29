@@ -243,6 +243,111 @@ public class PieceController {
         return ResponseDTO.ok(service.update(input));
     }
 
+    /**
+     * 按箱批量创建半成品入库草稿。
+     * 执行流程：校验整批参数 -> 同一事务复核来源并逐张办理 -> 返回与输入顺序一致的主键。
+     * @param input 同仓工票与箱码
+     * @return 专账单据主键，任一单据失败则整批回滚
+     */
+    @PostMapping("/semiIn/batches")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"pieces:stock:query", "pieces:stock:semiIn"}, type = "admin")
+    @Operation(summary = "按箱批量创建半成品入库草稿")
+    public ResponseDTO<List<String>> createSemiInBatch(@Valid @RequestBody PieceAddDTO.Receipts input) {
+        // 操作类型由路由确定，不接受请求体覆盖。
+        return ResponseDTO.ok(service.createReceipts(PieceKind.semiIn, input.getRows()));
+    }
+
+    /**
+     * 按箱批量创建裁片入库草稿。
+     * 执行流程：校验整批参数 -> 同一事务复核来源并逐张办理 -> 返回与输入顺序一致的主键。
+     * @param input 同仓工票与箱码
+     * @return 专账单据主键，任一单据失败则整批回滚
+     */
+    @PostMapping("/cutIn/batches")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"pieces:stock:query", "pieces:stock:cutIn"}, type = "admin")
+    @Operation(summary = "按箱批量创建裁片入库草稿")
+    public ResponseDTO<List<String>> createCutInBatch(@Valid @RequestBody PieceAddDTO.Receipts input) {
+        // 操作类型由路由确定，不接受请求体覆盖。
+        return ResponseDTO.ok(service.createReceipts(PieceKind.cutIn, input.getRows()));
+    }
+
+    /**
+     * 批量审核专账单据。
+     * 执行流程：校验整批参数 -> 同一事务复核来源并逐张办理 -> 返回与输入顺序一致的主键。
+     * @param input 单据与预期版本
+     * @return 专账单据主键，任一单据失败则整批回滚
+     */
+    @PutMapping("/approve/batches")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"pieces:stock:query", "pieces:stock:approve"}, type = "admin")
+    @Operation(summary = "批量审核专账单据")
+    public ResponseDTO<List<String>> updateApproveBatch(@Valid @RequestBody PieceAddDTO.Actions input) {
+        // 操作类型由路由确定，不接受请求体覆盖。
+        return ResponseDTO.ok(service.transitionBatch(PieceAction.approve, input.getRows()));
+    }
+
+    /**
+     * 批量撤审专账单据。
+     * 执行流程：校验整批参数 -> 同一事务复核来源并逐张办理 -> 返回与输入顺序一致的主键。
+     * @param input 单据与预期版本
+     * @return 专账单据主键，任一单据失败则整批回滚
+     */
+    @PutMapping("/unapprove/batches")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"pieces:stock:query", "pieces:stock:unapprove"}, type = "admin")
+    @Operation(summary = "批量撤审专账单据")
+    public ResponseDTO<List<String>> updateUnapproveBatch(@Valid @RequestBody PieceAddDTO.Actions input) {
+        // 操作类型由路由确定，不接受请求体覆盖。
+        return ResponseDTO.ok(service.transitionBatch(PieceAction.unapprove, input.getRows()));
+    }
+
+    /**
+     * 批量过账专账单据。
+     * 执行流程：校验整批参数 -> 同一事务复核来源并逐张办理 -> 返回与输入顺序一致的主键。
+     * @param input 单据与预期版本
+     * @return 专账单据主键，任一单据失败则整批回滚
+     */
+    @PutMapping("/post/batches")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"pieces:stock:query", "pieces:stock:post"}, type = "admin")
+    @Operation(summary = "批量过账专账单据")
+    public ResponseDTO<List<String>> updatePostBatch(@Valid @RequestBody PieceAddDTO.Actions input) {
+        // 操作类型由路由确定，不接受请求体覆盖。
+        return ResponseDTO.ok(service.transitionBatch(PieceAction.post, input.getRows()));
+    }
+
+    /**
+     * 批量冲销专账单据。
+     * 执行流程：校验整批参数 -> 同一事务复核来源并逐张办理 -> 返回与输入顺序一致的主键。
+     * @param input 单据与预期版本
+     * @return 专账单据主键，任一单据失败则整批回滚
+     */
+    @PutMapping("/reverse/batches")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"pieces:stock:query", "pieces:stock:reverse"}, type = "admin")
+    @Operation(summary = "批量冲销专账单据")
+    public ResponseDTO<List<String>> updateReverseBatch(@Valid @RequestBody PieceAddDTO.Actions input) {
+        // 操作类型由路由确定，不接受请求体覆盖。
+        return ResponseDTO.ok(service.transitionBatch(PieceAction.reverse, input.getRows()));
+    }
+
+    /**
+     * 批量作废专账单据。
+     * 执行流程：校验整批参数 -> 同一事务复核来源并逐张办理 -> 返回与输入顺序一致的主键。
+     * @param input 单据与预期版本
+     * @return 专账单据主键，任一单据失败则整批回滚
+     */
+    @PutMapping("/void/batches")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"pieces:stock:query", "pieces:stock:void"}, type = "admin")
+    @Operation(summary = "批量作废专账单据")
+    public ResponseDTO<List<String>> updateVoidBatch(@Valid @RequestBody PieceAddDTO.Actions input) {
+        // 操作类型由路由确定，不接受请求体覆盖。
+        return ResponseDTO.ok(service.transitionBatch(PieceAction.cancel, input.getRows()));
+    }
+
     /** 按列表全部筛选条件导出已授权记录。 */
     @GetMapping("/exports")
     @SaCheckPermission(value = {"pieces:stock:query", "pieces:stock:export"}, type = "admin")
