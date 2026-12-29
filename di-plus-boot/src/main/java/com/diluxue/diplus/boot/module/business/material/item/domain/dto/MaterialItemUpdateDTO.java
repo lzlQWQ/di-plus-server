@@ -113,6 +113,13 @@ public class MaterialItemUpdateDTO {
     @Positive(message = "请检查主键")
     private Long id;
 
+    /** 仅已获编码修改权的编辑可提交，省略沿用原码。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @NotBlank(message = "物料编码不能为空", groups = FieldAccess.Update.class)
+    @Size(max = 80, message = "物料编码最多 80 字符", groups = FieldAccess.Update.class)
+    private String code;
+
     /** 物料图片。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

@@ -248,17 +248,17 @@ public class MaterialCategoryServiceImpl extends ServiceImpl<MaterialCategoryDao
         var old = lock(input.getId(), input.getVersion());
         var original = BeanUtil.copy(old, MaterialCategoryUpdateDTO.class);
         var row = BeanUtil.copy(fields.merge(original, input), MaterialCategoryEntity.class);
-        // 自动编码只读，来源以锁定的数据库记录为准。
-        if (Boolean.TRUE.equals(old.getAutoCode()) && !Objects.equals(old.getCode(), row.getCode())) {
-            throw new BusinessException(UserErrorCode.NO_PERMISSION, "自动生成的编码不能修改");
-        }
         normalize(row);
+        // 其他字段的修改不能改变历史原码。
+        if (!fields.submitted(input, "code")) row.setCode(old.getCode());
         validate(row, old);
         // 只更新改变的列，包括显式清空。
         var update = Wrappers.lambdaUpdate(MaterialCategoryEntity.class).eq(MaterialCategoryEntity::getId, old.getId());
         var patch = new MaterialCategoryEntity();
-        // 分类编码按合并结果比较。
-        update.set(!Objects.equals(old.getCode(), row.getCode()), MaterialCategoryEntity::getCode, row.getCode());
+        // 按授权合并后的编码发生变化时才转为手填。
+        if (!Objects.equals(old.getCode(), row.getCode())) {
+            update.set(MaterialCategoryEntity::getCode, row.getCode()).set(MaterialCategoryEntity::getAutoCode, false);
+        }
         // 分类名称按合并结果比较。
         update.set(!Objects.equals(old.getName(), row.getName()), MaterialCategoryEntity::getName, row.getName());
         update.set(!Objects.equals(old.getNameEn(), row.getNameEn()), MaterialCategoryEntity::getNameEn, row.getNameEn());

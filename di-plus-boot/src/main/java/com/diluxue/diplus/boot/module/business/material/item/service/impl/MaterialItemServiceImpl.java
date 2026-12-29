@@ -668,8 +668,9 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         var merged = fields.merge(original, input);
         var row = BeanUtil.copy(merged, MaterialItemEntity.class);
         normalize(row);
-        // 编辑 DTO 不接受编码和归属；事件的原档记录范围必须取自已锁定的物料。
-        row.setCode(old.getCode());
+        // 只规范化已授权提交的编码，保留未提交的历史原码、条码和来源快照。
+        if (fields.submitted(input, "code")) row.setCode(row.getCode().strip());
+        // 事件的原档记录范围取自已锁定的物料。
         row.setDepartmentId(old.getDepartmentId());
         row.setCreateBy(old.getCreateBy());
         resolveSupplier(row, old);
@@ -708,6 +709,10 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         if (!Objects.equals(old.getImageIds(), row.getImageIds())) {
             if (row.getImageIds() == null) update.set(MaterialItemEntity::getImageIds, null);
             else patch.setImageIds(row.getImageIds());
+        }
+        // 只有编码实际改变时将当前编码标记为手填，仍由同一版本和唯一键保护。
+        if (!Objects.equals(old.getCode(), row.getCode())) {
+            update.set(MaterialItemEntity::getCode, row.getCode()).set(MaterialItemEntity::getAutoCode, false);
         }
         // 物料名称按合并结果比较。
         update.set(!Objects.equals(old.getName(), row.getName()), MaterialItemEntity::getName, row.getName());

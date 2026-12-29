@@ -190,7 +190,7 @@ public class MaterialItemVO implements UserService.AuditRow, PageDesignService.R
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物料编码", editable = true, order = 2)
     private String code;
 
-    /** 由服务端发号的编码存档后只读。 */
+    /** 当前编码是否由系统发放，手动改码后转为否。 */
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "code")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Boolean autoCode;

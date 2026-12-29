@@ -126,11 +126,26 @@ class MaterialActionsTest {
         assertThrows(BusinessException.class, () -> service.mergeMaterial(input));
     }
 
+    /** 只按更新分组检查改码 -> 允许真实旧码 -> 拒绝空白及超长编码。 */
+    @Test
+    void validatesArchiveCodeOnlyOnExplicitUpdate() {
+        try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+            // 和字段权限合并阶段一致，只校验明确提交的字段。
+            var validator = factory.getValidator();
+            assertTrue(validator.validateValue(MaterialItemUpdateDTO.class, "code", "0001-原码", FieldAccess.Update.class).isEmpty());
+            assertTrue(validator.validateValue(MaterialItemUpdateDTO.class, "code", "0".repeat(80), FieldAccess.Update.class).isEmpty());
+            assertFalse(validator.validateValue(MaterialItemUpdateDTO.class, "code", "0".repeat(81), FieldAccess.Update.class).isEmpty());
+            assertFalse(validator.validateValue(MaterialItemUpdateDTO.class, "code", "  ", FieldAccess.Update.class).isEmpty());
+            assertFalse(validator.validateValue(MaterialItemUpdateDTO.class, "code", null, FieldAccess.Update.class).isEmpty());
+        }
+    }
+
     /** 主档和新增字段独立登记，派生状态与条码只读。 */
     @Test
     void registration() {
         var registry = new FieldAccess(MaterialItemVO.class, MaterialItemVO.CreateFields.class,
                 MaterialItemAddDTO.class, MaterialItemUpdateDTO.class);
+        assertTrue(registry.definition("materialItem", "code").editable());
         assertFalse(registry.definition("materialItem", "barcodes").editable());
         assertFalse(registry.definition("materialItem", "changeState").editable());
         assertTrue(registry.definition("materialItemCreate", "changeReason").editable());

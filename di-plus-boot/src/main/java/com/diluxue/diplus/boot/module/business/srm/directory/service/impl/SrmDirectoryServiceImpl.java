@@ -168,7 +168,7 @@ public class SrmDirectoryServiceImpl extends ServiceImpl<SrmDirectoryDao, SrmDir
         var grouped = nodes.selectList(Wrappers.lambdaQuery(SrmDirectoryNodeEntity.class)
                         .in(SrmDirectoryNodeEntity::getCategoryId, ids).orderByAsc(SrmDirectoryNodeEntity::getId))
                 .stream().collect(Collectors.groupingBy(SrmDirectoryNodeEntity::getCategoryId));
-        // 对已使用的手工编码保留禁改标识，自动编码永久只读。
+        // 已有供货组合或询价的分类保留引用锁，发号来源不决定修改权。
         var used = new HashSet<>(super.baseMapper.usedIds(ids));
         // 每种档案身份至多核验一次来源权限，避免逐行查询应用授权。
         var permissions = new HashMap<Boolean, Boolean>();
@@ -190,7 +190,7 @@ public class SrmDirectoryServiceImpl extends ServiceImpl<SrmDirectoryDao, SrmDir
             // 裁剪前恢复完整映射，保证视图不会改变持久化对象。
             SrmDirectorySnapshotProvider.hydrate(row, grouped.getOrDefault(row.getId(), List.of()));
             var view = BeanUtil.copy(row, SrmDirectoryVO.class);
-            view.setCodeLocked(row.getAutoCode() || used.contains(row.getId()));
+            view.setCodeLocked(used.contains(row.getId()));
             if (permissions.get(isFactory(row))) {
                 // SQL 结果缺行表示关系为零，权限不足不进入这个分支。
                 var count = counts.get(row.getId());
@@ -305,7 +305,7 @@ public class SrmDirectoryServiceImpl extends ServiceImpl<SrmDirectoryDao, SrmDir
         boolean codeChanged = !Objects.equals(old.getCode(), row.getCode());
         boolean mainChanged = !Objects.equals(old.getMainName(), row.getMainName());
         if (codeChanged || mainChanged) {
-            check(!codeChanged || (!old.getAutoCode() && StringUtils.isNotEmpty(row.getCode())), "自动编码不可改，手工编码不可清空");
+            check(!codeChanged || StringUtils.isNotEmpty(row.getCode()), "规范二级编码不可清空");
             // 分类锁之前可能已经读取过审计快照，必须重新读取已提交的使用情况。
             check(!super.baseMapper.referenced(row.getId()), "已有供货组合或询价，不能变更编码或主分类");
         }
@@ -322,6 +322,7 @@ public class SrmDirectoryServiceImpl extends ServiceImpl<SrmDirectoryDao, SrmDir
         var update = Wrappers.lambdaUpdate(SrmDirectoryEntity.class)
                 .eq(SrmDirectoryEntity::getId, old.getId())
                 .set(codeChanged, SrmDirectoryEntity::getCode, row.getCode())
+                .set(codeChanged, SrmDirectoryEntity::getAutoCode, false)
                 .set(mainChanged, SrmDirectoryEntity::getMainName, row.getMainName())
                 .set(!Objects.equals(old.getName(), row.getName()), SrmDirectoryEntity::getName, row.getName())
                 .set(!Objects.equals(old.getFirstName(), row.getFirstName()), SrmDirectoryEntity::getFirstName, row.getFirstName())

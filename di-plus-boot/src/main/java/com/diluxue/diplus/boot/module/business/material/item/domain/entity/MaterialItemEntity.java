@@ -82,7 +82,7 @@ public class MaterialItemEntity extends BaseEntity {
     /** 物料编码。 */
     private String code;
 
-    /** 由服务端发号的编码存档后只读。 */
+    /** 当前编码是否由系统发放，手动改码后转为否。 */
     private Boolean autoCode;
 
     /** 物料图片。 */
