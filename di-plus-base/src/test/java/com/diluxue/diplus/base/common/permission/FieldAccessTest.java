@@ -58,6 +58,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -149,6 +150,39 @@ class FieldAccessTest {
         assertFalse(access.canView("sample", "amount"));
         assertFalse(access.canEdit("sample", "amount"));
         assertTrue(access.canView("sample", "remark"));
+    }
+
+    /** 指定目标专属金额 -> 切换三个入口 -> 核对管理员、旧授权及错误配置。 */
+    @Test
+    void exclusiveFieldCanOnlyBeUsedInItsDeclaredVariant() {
+        // 一个模型同时承载默认、指定和其他三个入口。
+        var active = new AtomicInteger();
+        var variants = List.of(
+                new FieldAccess.Variant("sample", "first", "第一入口", () -> active.get() == 1),
+                new FieldAccess.Variant("sample", "other", "其他入口", () -> active.get() == 2));
+        // 共用模型的字段必须保留映射，但只登记指定目标的授权键。
+        var access = new FieldAccess(variants, Map.of("first", Set.of("amount")), SampleVO.class);
+        assertNull(access.definition("sample", "amount"));
+        assertNull(access.definition("other", "amount"));
+        assertTrue(access.definition("first", "amount").editable());
+        assertEquals(List.of("first"), access.catalog().stream().filter(d -> d.fieldCode().equals("amount"))
+                .map(FieldAccess.Definition::resourceCode).toList());
+        // 旧授权不能使专属字段回到来源入口。
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(new UserPermission.FieldGrant("sample", "amount", true, true))));
+        assertFalse(access.canEdit("sample", "amount"));
+        // 管理员也只能在目标入口查看和修改。
+        RequestUtil.setRequestUser(new StubRequestUser(1L, true));
+        for (int index = 0; index <= 2; index++) {
+            active.set(index);
+            assertEquals(index == 1, access.canView("sample", "amount"));
+            assertEquals(index == 1, access.canEdit("sample", "amount"));
+            assertTrue(access.canEdit("sample", "remark"));
+        }
+        // 错误的字段、目标或相互冲突的专属声明均应中止启动。
+        assertThrows(IllegalStateException.class, () -> new FieldAccess(variants, Map.of("unknown", Set.of("amount")), SampleVO.class));
+        assertThrows(IllegalStateException.class, () -> new FieldAccess(variants, Map.of("first", Set.of("unknown")), SampleVO.class));
+        assertThrows(IllegalStateException.class, () -> new FieldAccess(variants,
+                Map.of("first", Set.of("amount"), "other", Set.of("amount")), SampleVO.class));
     }
 
     /** 登记固定及动态人员关联 -> 按字段核对目录与实际查看权 -> 即使是管理员也不能授予关联修改权。 */

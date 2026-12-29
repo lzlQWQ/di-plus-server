@@ -124,7 +124,22 @@ public class FieldAccess {
         return code;
     }
 
+    /** 保留既有入口的授权范围，未指定目标专属字段时仅应用原排除项。 */
     public FieldAccess(List<Variant> variants, Class<?>... types) {
+        this(variants, Map.of(), types);
+    }
+
+    /**
+     * 登记共用模型及各入口的专属字段。
+     * 执行流程：校验字段定义 -> 核对目标入口及专属列 -> 生成各入口目录 ->
+     * 校验共用模型的映射 -> 移除仅供映射使用的来源定义，避免非目标入口获得权限。
+     *
+     * @param variants 共用模型的实际业务入口
+     * @param targetOnly 按目标资源指定仅能在该入口授权的字段
+     * @param types 共用的输入、输出及导出模型
+     * @throws IllegalStateException 专属字段缺失、冲突或没有匹配的入口
+     */
+    public FieldAccess(List<Variant> variants, Map<String, Set<String>> targetOnly, Class<?>... types) {
         this.variants = List.copyOf(variants);
         if (types == null) {
             throw new IllegalStateException("字段权限注册类型数组不能为空");
@@ -210,6 +225,21 @@ public class FieldAccess {
         for (OrderedDefinition ordered : orderedDefinitions) {
             sortedCatalog.add(ordered.definition());
         }
+        // 同一来源字段只能归属一个目标，保留原始定义用于下方共用 DTO 和导出模型的映射校验。
+        Map<FieldKey, String> owners = new LinkedHashMap<>();
+        for (var entry : targetOnly.entrySet()) {
+            // 目标必须是已声明的业务入口，错误名称不能导致专属字段被全部入口继承。
+            var owner = variants.stream().filter(v -> v.target().equals(entry.getKey())).findFirst()
+                    .orElseThrow(() -> new IllegalStateException("未知专属字段入口 " + entry.getKey()));
+            for (String field : entry.getValue()) {
+                // 复用同一原始定义，禁止专属字段缺失、被目标排除或同时声明给其他目标。
+                var key = new FieldKey(owner.source(), field);
+                if (!definitions.containsKey(key) || owner.excludedFields().contains(field)
+                        || owners.putIfAbsent(key, owner.target()) != null) {
+                    throw new IllegalStateException("专属字段配置冲突 " + owner.target() + "." + field);
+                }
+            }
+        }
         for (var variant : variants) {
             var originals = sortedCatalog.stream().filter(d -> d.resourceCode().equals(variant.source())).toList();
             if (originals.isEmpty()) throw new IllegalStateException("缺少复用字段来源 " + variant.source());
@@ -221,8 +251,9 @@ public class FieldAccess {
                 }
             }
             for (var field : originals) {
-                // 未复制到目标目录的专用字段，查看与写入均按未知字段拒绝。
-                if (variant.excludedFields().contains(field.fieldCode())) {
+                // 仅指定入口继承专属字段，其他入口包括以后新增的入口均不能查看或写入。
+                String owner = owners.get(new FieldKey(variant.source(), field.fieldCode()));
+                if (variant.excludedFields().contains(field.fieldCode()) || (owner != null && !owner.equals(variant.target()))) {
                     continue;
                 }
                 var definition = new Definition(variant.target(), variant.name(), field.fieldCode(), field.fieldName(), field.editable());
@@ -232,16 +263,20 @@ public class FieldAccess {
                 sortedCatalog.add(definition);
             }
         }
-        this.catalog = Collections.unmodifiableList(sortedCatalog);
-        this.definitionMap = Collections.unmodifiableMap(definitions);
-
         // 第二遍逐类校验全部实例属性分类、别名唯一性、未知字段与只读字段写入口约束。
         Map<Class<?>, TypeMetadata> metadataMap = new LinkedHashMap<>();
         for (Map.Entry<Class<?>, List<Field>> entry : typeFields.entrySet()) {
             Class<?> type = entry.getKey();
-            TypeMetadata metadata = buildTypeMetadata(type, entry.getValue(), this.definitionMap);
+            TypeMetadata metadata = buildTypeMetadata(type, entry.getValue(), definitions);
             metadataMap.put(type, metadata);
         }
+        // 共用输入和输出的映射已校验完毕。移除来源入口的专属字段，旧授权和管理员均不能绕过。
+        if (!owners.isEmpty()) {
+            definitions.keySet().removeAll(owners.keySet());
+            sortedCatalog.removeIf(field -> owners.containsKey(new FieldKey(field.resourceCode(), field.fieldCode())));
+        }
+        this.catalog = Collections.unmodifiableList(sortedCatalog);
+        this.definitionMap = Collections.unmodifiableMap(definitions);
         this.typeMetadataMap = Collections.unmodifiableMap(metadataMap);
 
         // 按资源汇总已注册类型中全部受控（DEFINE/MAP）属性的 JSON 主名与别名，供写入口识别并忽略不可写业务字段。
