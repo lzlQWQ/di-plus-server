@@ -353,13 +353,25 @@ public class PackingService {
     /** 预装柜锁定库存来源后重读计划 -> 只接受已扫码过账的装箱量。 */
     @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
     public PackingVO loadForTransport(Long id) {
+        var plan = transportPlan(id);
+        check(Stage.POSTED.name().equals(plan.status), "请选择已扫码过账的装箱计划");
+        return header(plan);
+    }
+
+    /** 仅供已作废柜单按原键回查计划号，冲销后不能作为新柜单的装运来源。 */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public String transportHistoryLabel(Long id) {
+        require(id != null && id > 0);
+        return transportPlan(id).number;
+    }
+
+    /** 历史标签与有效计划均需通过同一操作范围、原库存单和仓库权限。 */
+    private PackingEntity transportPlan(Long id) {
         permit(Operation.query);
         visible("number", "status", "quantity");
         var plan = read(id, false);
         source(StockKind.valueOf(plan.kind), plan.documentId, true);
-        plan = read(id, false);
-        check(Stage.POSTED.name().equals(plan.status), "请选择已扫码过账的装箱计划");
-        return header(plan);
+        return read(id, false);
     }
 
     /** 校验同仓与来源权限 -> 绑定托盘前锁定来源 -> 仅返回已封箱的箱贴。 */

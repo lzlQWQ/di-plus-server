@@ -4,6 +4,9 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.boot.module.business.stock.packing.service.PackingService;
+import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import com.diluxue.diplus.boot.module.business.stock.service.StockService;
+import com.diluxue.diplus.boot.module.business.stock.transport.domain.entity.Transport;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.springframework.test.util.ReflectionTestUtils;
 import java.util.List;
@@ -32,6 +35,42 @@ import static org.junit.jupiter.api.Assertions.*;
  * @since 2026/12/29
  */
 class TransportServiceTest {
+    /** 原单逆向后仅允许已作废单据读取原有行，其他状态和写入仍须通过有效来源校验。 */
+    @Test
+    void voidHistoryUsesOnlyItsOwnStoredSources() {
+        var packing = mock(PackingService.class);
+        var stock = mock(StockService.class);
+        var service = new TransportService(null, null, null, null, null, null, stock, null, null,
+                null, packing, null, null, null, null);
+        var doc = new Transport();
+        doc.setId(7L);
+        doc.setStatus("VOID");
+        doc.setKind("PLAN");
+        var row = source("ALLOCATE", 9L);
+        row.setTransportId(doc.getId());
+        when(stock.transportHistoryLabel(StockKind.allocate, 9L)).thenReturn("PH1");
+        when(stock.transportHistoryLabel(StockKind.sale, 9L)).thenReturn("XS1");
+        when(packing.transportHistoryLabel(9L)).thenReturn("ZX1");
+        assertEquals("PH1", ReflectionTestUtils.invokeMethod(service, "historyLabel", doc, row, false));
+        row.setSourceType("SALE");
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "historyLabel", doc, row, false));
+        doc.setKind("CABINET");
+        assertEquals("XS1", ReflectionTestUtils.invokeMethod(service, "historyLabel", doc, row, false));
+        row.setSourceType("PACKING");
+        assertEquals("ZX1", ReflectionTestUtils.invokeMethod(service, "historyLabel", doc, row, false));
+        row.setTransportId(6L);
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "historyLabel", doc, row, false));
+        verify(packing).transportHistoryLabel(9L);
+        row.setTransportId(doc.getId());
+        row.setSourceType("SALE");
+        ReflectionTestUtils.invokeMethod(service, "historyLabel", doc, row, true);
+        verify(stock).transportSources(StockKind.sale, null, 9L, true);
+        doc.setStatus("DRAFT");
+        ReflectionTestUtils.invokeMethod(service, "historyLabel", doc, row, false);
+        verify(stock).transportSources(StockKind.sale, null, 9L, false);
+        verify(stock).transportHistoryLabel(StockKind.sale, 9L);
+    }
+
     /** 柜单占量复核只需要计划与来源两条读路径。 */
     private TransportService cabinet(TransportLineDao lines, PackingService packing) {
         return new TransportService(null, lines, null, null, null, null, null, null, null, null,

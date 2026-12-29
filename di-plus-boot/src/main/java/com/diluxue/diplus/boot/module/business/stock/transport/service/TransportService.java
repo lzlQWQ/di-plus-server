@@ -407,6 +407,15 @@ public class TransportService {
 
     /** 按已存来源复核关联权限 -> 库存批次和报工可用量归零后仍允许查询。 */
     private String historyLabel(Transport doc, TransportLine row, boolean writing) {
+        // 作废后允许来源逆向。仅限读取当前柜单或发货计划的原行，不改变选单、编辑或流转条件。
+        if (!writing && State.VOID.name().equals(doc.getStatus())
+                && Set.of("SALE", "ALLOCATE", "PACKING").contains(row.getSourceType())) {
+            require(doc.getId() != null && doc.getId().equals(row.getTransportId())
+                    && row.getSourceId() != null && Kind.valueOf(doc.getKind()).sources.contains(row.getSourceType()));
+            if ("PACKING".equals(row.getSourceType())) return packing.transportHistoryLabel(row.getSourceId());
+            var kind = "SALE".equals(row.getSourceType()) ? StockKind.sale : StockKind.allocate;
+            return stock.transportHistoryLabel(kind, row.getSourceId());
+        }
         // 只按已授权的原始主键取历史标签，不回退到存储的自由文本。
         if (Set.of("LOT", "PROGRESS").contains(row.getSourceType())) {
             var kind = warehouseKind(doc);

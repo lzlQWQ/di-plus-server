@@ -36,6 +36,39 @@ import static org.mockito.Mockito.*;
  * @since 2026/12/29
  */
 class PackingServiceTest {
+    /** 已撤销计划可按原范围回查单号。现办选单、字段撤权或原库存单失权均拒绝。 */
+    @Test
+    void cancelledPackingLabelsRetainSourceAndFieldChecks() {
+        var plans = mock(PackingDao.class);
+        var stock = mock(StockService.class);
+        var fields = mock(FieldAccess.class);
+        var service = new PackingService(plans, null, null, stock, null, null, null,
+                mock(DataScopeOperations.class), null, null, null, fields, null, null);
+        var plan = new PackingEntity();
+        plan.id = 1L;
+        plan.documentId = 2L;
+        plan.kind = "otherin";
+        plan.status = "CANCELLED";
+        plan.number = "ZX1";
+        when(plans.selectOne(any())).thenReturn(plan);
+        when(fields.canView(eq("stockPacking"), anyString())).thenReturn(true);
+        when(stock.packingSources(StockKind.otherin, List.of(2L), true)).thenReturn(List.of(new StockDocument()));
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            assertEquals("ZX1", service.transportHistoryLabel(1L));
+            assertThrows(BusinessException.class, () -> service.loadForTransport(1L));
+            when(stock.packingSources(StockKind.otherin, List.of(2L), true)).thenReturn(List.of());
+            assertThrows(BusinessException.class, () -> service.transportHistoryLabel(1L));
+            when(fields.canView("stockPacking", "number")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.transportHistoryLabel(1L));
+            verify(stock, times(3)).packingSources(StockKind.otherin, List.of(2L), true);
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
     /** 扫码开始时有权 -> 等待库存来源锁时撤权 -> 在任何箱贴和件码变更前阻断。 */
     @Test
     void rejectsScanAfterRevocationDuringSourceLock() {

@@ -151,6 +151,17 @@ public class StockService {
 
     /** 查询已过账原单 -> 指定单据时按仓库与单据顺序锁定 -> 裁剪为可拼柜或排运的单号和合计。 */
     public List<StockDocument> transportSources(StockKind kind, String keyword, Long id, boolean lock) {
+        return transportDocuments(kind, keyword, id, lock, true);
+    }
+
+    /** 已作废装运单回查原单号，不提供候选、可用量或库存实体。 */
+    public String transportHistoryLabel(StockKind kind, Long id) {
+        require(id != null && id > 0);
+        return transportDocuments(kind, null, id, false, false).getFirst().number;
+    }
+
+    /** 历史精确回查只取消过账状态限制，单据、仓库、原始行及字段仍按同一操作范围核验。 */
+    private List<StockDocument> transportDocuments(StockKind kind, String keyword, Long id, boolean lock, boolean active) {
         // 明细、数量和派生合计同时授权，仓库及上游引用由原单据服务核对。
         require((kind == sale || kind == allocate) && authorized(kind, "number") && authorized(kind, "status")
                 && authorized(kind, "totalQuantity") && authorized(kind, "unit") && authorized(kind, "warehouseId"));
@@ -159,7 +170,7 @@ public class StockService {
             lockDocuments(kind, List.of(id), null);
         }
         // 模糊条件只作用于可见单号，不能借人员关联取得其他部门的单据。
-        var query = scoped(kind, criteria(kind).eq(StockDocument::getStatus, POSTED)
+        var query = scoped(kind, criteria(kind).eq(active, StockDocument::getStatus, POSTED)
                 .gt(StockDocument::getTotalQuantity, ZERO)
                 .eq(id != null, StockDocument::getId, id)
                 .like(keyword != null && !keyword.isBlank(), StockDocument::getNumber, keyword)

@@ -116,7 +116,8 @@ class StockServiceTest {
         when(refs.visible(any(), anyString())).thenReturn(true);
         when(refs.canSeeLot(any(), anyLong())).thenReturn(true);
         when(refs.canSeeDimension(any(), any(), eq("unit"))).thenReturn(true);
-        var service = new StockService(documents, lines, fields, null, mock(DataScopeOperations.class), resolver,
+        var scopes = mock(DataScopeOperations.class, org.mockito.AdditionalAnswers.returnsFirstArg());
+        var service = new StockService(documents, lines, fields, null, scopes, resolver,
                 null, refs, null, null, null, null);
         // 同仓不同批次的两行，只能在计量基准一致时整单取数。
         var doc = new StockDocument();
@@ -145,12 +146,29 @@ class StockServiceTest {
             doc.totalQuantity = null;
             assertTrue(service.transportSources(sale, null, null, false).isEmpty());
             doc.totalQuantity = BigDecimal.TWO;
+            // 模拟配货冲销后的精确查询，现办入口仍须限定已过账状态。
+            doc.status = "APPROVED";
+            doc.number = "PH9";
+            doAnswer(call -> {
+                com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<StockDocument> query = call.getArgument(1);
+                var sql = query.getSqlSegment();
+                assertTrue(sql.contains("kind =") && sql.contains("id ="));
+                assertTrue(query.getParamNameValuePairs().containsValue(doc.id));
+                return sql.contains("status =") ? new Page<StockDocument>() : page;
+            }).when(documents).selectPage(any(), any());
+            assertThrows(BusinessException.class, () -> service.transportSources(allocate, null, doc.id, false));
+            assertEquals("PH9", service.transportHistoryLabel(allocate, doc.id));
+            assertThrows(BusinessException.class, () -> service.transportHistoryLabel(allocate, null));
+            doReturn(page).when(documents).selectPage(any(), any());
             when(refs.canSeeDimension(sale, other, "unit")).thenReturn(false);
             assertTrue(service.transportSources(sale, null, null, false).isEmpty());
+            assertThrows(BusinessException.class, () -> service.transportHistoryLabel(sale, doc.id));
             when(refs.canSeeLot(allocate, first.lotId)).thenReturn(false);
             assertTrue(service.transportSources(allocate, null, null, false).isEmpty());
+            assertThrows(BusinessException.class, () -> service.transportHistoryLabel(allocate, doc.id));
             when(fields.canView(anyString(), eq("unit"))).thenReturn(false);
             assertThrows(BusinessException.class, () -> service.transportSources(sale, null, null, false));
+            assertThrows(BusinessException.class, () -> service.transportHistoryLabel(allocate, doc.id));
         } finally {
             RequestUtil.remove();
         }
