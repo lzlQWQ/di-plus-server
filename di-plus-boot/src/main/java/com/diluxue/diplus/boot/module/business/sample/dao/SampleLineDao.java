@@ -31,6 +31,22 @@ public interface SampleLineDao extends BaseMapper<SampleLine> {
     @Update("UPDATE sample_line SET active_work_line_id=NULL WHERE document_id=#{id} AND active_work_line_id IS NOT NULL")
     int releaseWork(Long id);
 
+    /** 批量返回给定工作号中的已占用项，不返回其他工资单内容。 */
+    @Select("<script>SELECT work_key FROM sample_work_claim WHERE wage_id!=#{exclude} "
+            + "AND work_key IN <foreach collection='keys' item='key' open='(' separator=',' close=')'>#{key}</foreach></script>")
+    java.util.Set<String> claimedWork(@Param("keys") java.util.Set<String> keys, @Param("exclude") long exclude);
+
+    /** 当前工资单持锁并写入明细后才登记，工资行主键复用原明细主键。 */
+    @Insert("<script>INSERT INTO sample_work_claim(wage_line_id,wage_id,work_key,create_by,create_time) VALUES "
+            + "<foreach collection='rows' item='row' separator=','>"
+            + "(#{row.id},#{wageId},#{row.activeWorkKey},#{operator},#{time})</foreach></script>")
+    int claimWork(@Param("wageId") Long wageId,@Param("rows") List<SampleLine> rows,
+                  @Param("operator") Long operator,@Param("time") LocalDateTime time);
+
+    /** 仅删除当前工资单临时占用，历史来源、工作号及工资金额仍留在原记录。 */
+    @Delete("DELETE FROM sample_work_claim WHERE wage_id=#{wageId}")
+    int releaseClaims(@Param("wageId") Long wageId);
+
     /** 只追加归还记录，借单和来源样品订单已在同一事务内加锁。 */
     @Insert("<script>INSERT INTO sample_return(id,document_id,document_version,line_id,quantity,create_by,create_time) VALUES "
             + "<foreach collection='rows' item='r' separator=','>"

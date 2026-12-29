@@ -28,7 +28,7 @@ public class SampleDetail extends BaseEntity implements DetailColumn {
     /** 面辅料。 */
     @TableField(updateStrategy=FieldStrategy.ALWAYS)
     public Long materialId;
-    /** 单耗。 */
+    /** 每件用料单耗或报价工序用量，按明细组互斥，独立于参考工时。 */
     @TableField(updateStrategy=FieldStrategy.ALWAYS)
     public BigDecimal quantity;
     /** 规格。 */

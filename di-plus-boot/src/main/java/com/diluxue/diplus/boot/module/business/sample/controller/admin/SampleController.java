@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.sample.controller.admin;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
+import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleQueryDTO;
@@ -82,14 +83,20 @@ public class SampleController {
         return ResponseDTO.ok(service.history(kind,id));
     }
 
-    /** 只对评审返回已授权的条码、意见及实际图片，先生成完整工作簿再开始响应。 */
+    /** 默认按当前评审下载，汇总时由服务端按同一样单取数，权限与图片全部核验后才开始响应。 */
     @GetMapping("/{id}/evidence-export")
+    @SaCheckPermission(value={"sample:review:query","sample:review:exportEvidence","sample:order:query","product:item:query"},type="admin")
     @Operation(summary="导出带图样衣评审")
     public void exportEvidence(@PathVariable SampleKind kind, @PathVariable Long id,
-                               @RequestParam Integer version, HttpServletResponse response) throws IOException {
-        var bytes=service.exportEvidence(kind,id,version);
+                               @RequestParam Integer version, @RequestParam(defaultValue="false") boolean allReviews,
+                               HttpServletResponse response) throws IOException {
+        // 以当前版本为锚点，来源、字段与文件均从同一读快照核实。
+        var bytes=service.exportEvidence(kind,id,version,allReviews);
+        // 区分单次与汇总文件，避免二者以同名保存。
+        var prefix=allReviews?"sample-reviews-":"sample-review-";
+        // 文件包含授权图片及意见，禁止缓存。
         response.setContentType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-        response.setHeader("Content-Disposition","attachment; filename=\"sample-review-"+id+".xlsx\"");
+        response.setHeader("Content-Disposition","attachment; filename=\""+prefix+id+".xlsx\"");
         response.setHeader("Cache-Control","no-store");
         response.getOutputStream().write(bytes);
     }

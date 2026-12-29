@@ -259,6 +259,49 @@ class SampleServiceTest {
         assertThrows(BusinessException.class,()->SampleService.checkWork(sheet,batch,source,Set.of()));
     }
 
+    /** 同一排期从进度、产能或手工计薪时共享工作占用，不同任务批次分别核算。 */
+    @Test void oneWorkAcrossProgressCapacityAndManualWage() {
+        var sheet=new SampleDocument();
+        sheet.employeeId=11L;
+        var header=new SampleDocument();
+        header.sourceId=9L;
+        var progressLine=sample(null,null,"8");
+        progressLine.employeeId=11L;
+        progressLine.workCode="YP-1";
+        var capacityLine=sample(null,null,"8");
+        capacityLine.employeeId=11L;
+        capacityLine.workCode="YP-1";
+        var sources=Map.of(22L,new SampleService.WorkSource(header,progressLine,"车缝"),
+                23L,new SampleService.WorkSource(header,capacityLine,"产能登记"));
+        var first=sample(null,null,"8");
+        first.sourceId=9L;
+        first.workName="车缝";
+        first.workLineId=22L;
+        var second=sample(null,null,"8");
+        second.sourceId=9L;
+        second.workName="产能登记";
+        second.workLineId=23L;
+        var manual=sample(null,null,"8");
+        manual.workCode="YP-1";
+        assertThrows(BusinessException.class,()->SampleService.checkWork(sheet,List.of(manual),Map.of(),Set.of()));
+        manual.sourceId=9L;
+        assertThrows(BusinessException.class,()->SampleService.checkWork(sheet,List.of(first,second),sources,Set.of()));
+        assertThrows(BusinessException.class,()->SampleService.checkWork(sheet,List.of(manual,second),sources,Set.of()));
+        assertThrows(BusinessException.class,()->SampleService.checkWork(sheet,List.of(first,manual),sources,Set.of()));
+        // 分次完工使用不同后缀。同名任务可在另一张样品单独立核算。
+        capacityLine.workCode="YP-2";
+        manual.sourceId=10L;
+        SampleService.checkWork(sheet,List.of(first,second,manual),sources,Set.of());
+        assertEquals("9:11:YP-1",first.activeWorkKey);
+        assertEquals("9:11:YP-2",second.activeWorkKey);
+        assertEquals("10:11:YP-1",manual.activeWorkKey);
+        first.workCode="伪造来源";
+        assertThrows(BusinessException.class,()->SampleService.checkWork(sheet,List.of(first),sources,Set.of()));
+        manual.workCode=null;
+        SampleService.checkWork(sheet,List.of(manual),Map.of(),Set.of());
+        assertNull(manual.activeWorkKey);
+    }
+
     /** 来源权限消失、来源不一致时，不能通过筛选记录数反查工资。 */
     @Test void wageFilterMatchesOnlyVisibleSourceRows() {
         var source=new SampleDocument();

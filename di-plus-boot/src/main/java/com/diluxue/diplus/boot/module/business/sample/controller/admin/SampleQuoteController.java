@@ -34,6 +34,20 @@ public class SampleQuoteController {
         return ResponseDTO.ok(samples.reprice(input));
     }
 
+    /**
+     * 校验单据标识和版本 -> 按已保存的工序核算草稿工费 -> 返回报价主键。
+     * @param input 报价标识与当前版本，不接受前端金额
+     * @return 已重算的报价主键，权限不足、资料不全或版本变化时整单拒绝
+     */
+    @PutMapping("/labor-cost")
+    @SaCheckPermission(value={"sample:quote:query","sample:quote:update","sample:quote:applyLabor"},type="admin")
+    @RepeatSubmit
+    @Operation(summary="按工序重算工费")
+    public ResponseDTO<String> updateLaborCost(@Valid @RequestBody SampleUpdateDTO.Transition input) {
+        // 工费、利润与各币种金额在同一报价版本上核算。
+        return ResponseDTO.ok(samples.applyLabor(input));
+    }
+
     /** 已审来源仅提供工序快照，绝不改写样单。 */
     @PostMapping("/craft-copies")
     @SaCheckPermission(value={"sample:quote:query","sample:quote:update","sample:quote:copyCrafts","sample:order:query"},type="admin")

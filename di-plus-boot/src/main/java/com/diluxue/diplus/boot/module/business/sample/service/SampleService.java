@@ -27,6 +27,7 @@ import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderAddDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
@@ -39,9 +40,12 @@ import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
 import com.diluxue.diplus.boot.module.business.product.item.dao.*;
+import com.diluxue.diplus.boot.module.business.product.application.dao.ProductApplicationDao;
+import com.diluxue.diplus.boot.module.business.product.application.domain.entity.ProductApplicationEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.*;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleQueryDTO;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleWageBatchDTO;
+import com.diluxue.diplus.boot.module.business.product.pattern.service.ProductPatternService;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.boot.module.business.sample.dao.*;
@@ -61,6 +65,7 @@ import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.BeanWrapperImpl;
 import org.springframework.stereotype.Service;
@@ -88,6 +93,9 @@ public class SampleService {
     @Resource
     private SampleStockService stock;
     @Resource
+    @Lazy
+    private ProductPatternService patternPricing;
+    @Resource
     private SampleDetailDao detailRows;
     private final FieldAccess fields;
     private final PageDesignService design;
@@ -103,6 +111,9 @@ public class SampleService {
     private final ProductItemColorDao colors;
     private final ProductItemSizeDao sizes;
     private final ProductItemMaterialDao styleMaterials;
+    /** 仅检查报价的反向锁定，不从报价查询返回申请信息。 */
+    @Resource
+    private ProductApplicationDao productApplications;
     private final MaterialItemDao materials;
     private final CustomerArchiveService customers;
     @Resource
@@ -125,7 +136,11 @@ public class SampleService {
     private static final String DRAFT="DRAFT", APPROVED="APPROVED", RETURNED="RETURNED", VOID="VOID";
     /** 工资金额与单价即使有字段权限也单独控制。 */
     private static final Set<String> MONEY=Set.of("amount","price","lineAmount");
+    /** 单个样板订单的节点对照一次最多核算五千条计划和报工明细，超出时禁止截断计算。 */
+    private static final int MAX_TRACK_ROWS = 5000;
     private static final List<String> REVIEW_PICTURES=List.of("reviewImageId","reviewImage2Id","reviewImage3Id","reviewImage4Id");
+    /** 双表在内存中生成，同时限制汇总的意见行数及样衣逐件码数量。 */
+    private static final int MAX_EVIDENCE_ROWS=5000;
     /** 关联选项的值一律为字符串，员工只展示可见名称。 */
     public record Option(String id, String label) {}
 
@@ -200,6 +215,32 @@ public class SampleService {
         var doc=documents.selectOne(display ? scopes.read(where,k.scope,SampleDocument::getDepartmentId,SampleDocument::getCreateBy) : scopes.query(where,k.scope,SampleDocument::getDepartmentId,SampleDocument::getCreateBy));
         require(doc!=null);
         return doc;
+    }
+
+    /** 执行流程：申请传入已授权的关联键 -> 核实报价操作与字段 -> 仅返回本次可见单号。 */
+    public Map<Long,String> applicationQuoteNumbers(Set<Long> ids) {
+        // 关联投影不向缺少报价权限的账号透露报价是否存在。
+        if (ids.isEmpty() || !granted(quote.permission+"query") || !authorized(quote,"number")
+                || !authorized(quote,"styleId")) return Map.of();
+        // 开放入口读取关联报价时同样检查应用授权。
+        RequestUtil.requireOpenRoute("GET /openapi/sample/quote/{id}");
+        // 无需取回价格、客户或明细，不把申请范围当作报价范围。
+        var filter=Wrappers.lambdaQuery(SampleDocument.class).select(SampleDocument::getId,SampleDocument::getNumber)
+                .eq(SampleDocument::getKind,quote.name()).in(SampleDocument::getId,ids);
+        // 键只用于内部回填，外部仅收到授权的报价单号。
+        return documents.selectList(scopes.read(filter,quote.scope,SampleDocument::getDepartmentId,SampleDocument::getCreateBy))
+                .stream().collect(Collectors.toMap(SampleDocument::getId,SampleDocument::getNumber));
+    }
+
+    /** 执行流程：撤回前锁定当前报价 -> 复核状态、款号与客户 -> 任一不符拒绝解除关联。 */
+    public void requireVoidedApplicationQuote(Long id, Long styleId, Long customerId) {
+        // 状态与双方来源均须有权复核。
+        require(authorized(quote,"status") && authorized(quote,"styleId") && authorized(quote,"customerId"));
+        // 使用标准报价范围而非本人关联查看权限。
+        var source=read(quote,id,true);
+        // 作废由报价页面独立授权，送审撤回不修改任何历史报价。
+        check(VOID.equals(source.status) && styleId.equals(source.styleId) && customerId.equals(source.customerId),
+                "请先在报价单中作废本次送审生成的报价，再撤回送审");
     }
 
     /** 子行只由已校验的单头主键读取，借还占用附加条件在专用 DAO 汇总。 */
@@ -726,6 +767,28 @@ public class SampleService {
         return save(quote,input,false);
     }
 
+    /**
+     * 锁定报价草稿 -> 检查工序计价字段及单头工费修改权 -> 整组重算并替换工费 -> 沿用保存流程复核来源和方案。
+     * @param request 报价标识与确认时的版本
+     * @return 保存后的报价主键，缺权、工序不全或金额越界时回滚
+     */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public String applyLabor(SampleUpdateDTO.Transition request) {
+        // 先在单据可写范围内锁定当前版本，防止重算时被其他人的工序变更覆盖。
+        var doc=read(quote,request.id(),true);
+        // 校验独立操作权、草稿状态和款号来源，构造仅包含标识和版本的更新。
+        var input=quoteChange(doc,request.version(),"applyLabor");
+        // 工价与用量沿用报价明细权限，仅允许在可核对工序和金额时覆盖单头工费。
+        require(List.of("crafts","operationName","quantity","price","lineAmount","laborCost","amount").stream()
+                .allMatch(key -> authorized(quote,key)) && fields.canEdit(quote.resource,"laborCost"));
+        // 仅从已保存的行核算，不接受客户端传入的汇总，也不再次叠加原工费。
+        input.put("laborCost",craftCost(details(doc.id,"crafts")).toPlainString());
+        // 按单据主键记录操作，不在日志中复制工价与成本。
+        log.info("报价单 - 按工序重算工费, 单据标识: {}",doc.id);
+        // 原保存流程复核全部用料，重算利润并校验方案金额和扩展列。
+        return save(quote,input,false);
+    }
+
     /** 已审样单提供工序快照。仅接受空目标组，禁止覆盖报价已有行或夹带源单自定义内容。 */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String copyCrafts(SampleQuoteDTO.CraftCopy request) {
@@ -744,6 +807,8 @@ public class SampleService {
             var item=new SampleUpdateDTO.Item();
             var bean=new BeanWrapperImpl(row);
             for (var key:quote.sections().get("crafts")) {
+                // 样单件数不等于每件工序用量，只复制两类工序实际共有的字段。
+                if (!order.sections().get("crafts").contains(key)) continue;
                 if (!authorized(order,key) || !authorized(quote,key) || !fields.canEdit(quote.resource,key)) continue;
                 var value=bean.getPropertyValue(key);
                 if (value!=null) item.put(key,value instanceof BigDecimal n ? n.toPlainString() : value.toString());
@@ -934,6 +999,125 @@ public class SampleService {
         return project(k,id,false);
     }
 
+    /**
+     * 复核样单和三端字段 -> 分别筛选已审单头 -> 批量读取行和名称 -> 按节点、人员统计件数。
+     * 缺少行来源权限时不输出该组，未安排的报工和未报工的安排均保留。
+     * @param orderId 已审核样品订单主键
+     * @return 可见范围内的节点跟踪表
+     * @throws BusinessException 缺权、订单未审核或明细超过限制
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<SampleVO.ProgressRow> trackProgress(Long orderId) {
+        // 读取双方的明细、人员、件数和业务日期前先核验操作与字段的交集。
+        require(granted(progress.permission + "track") && authorized(schedule, "startDate")
+                && authorized(schedule, "endDate") && authorized(progress, "date"));
+        // 各自的来源、员工、节点同时受样单查询、员工姓名与字典查询限制。
+        for (var kind : List.of(schedule, progress)) {
+            // 按单据类型分别校验操作及来源字段，不借用某一侧的授权。
+            require(granted(kind.permission + "query") && List.of("sourceId", "status", "lines", "nodeId", "employeeId", "quantity")
+                    .stream().allMatch(key -> authorized(kind, key)));
+        }
+        // 开放应用必须同时取得三种来源的详情授权。
+        RequestUtil.requireOpenRoute("GET /openapi/sample/order/{id}");
+        RequestUtil.requireOpenRoute("GET /openapi/sample/schedule/{id}");
+        RequestUtil.requireOpenRoute("GET /openapi/sample/progress/{id}");
+        // 已作废或撤审的样单不可再作为进度核对依据。
+        var sample = read(order, orderId, false);
+        check(APPROVED.equals(sample.status), "请选择已审核的样品订单");
+        // 生产订单转入的样品继承原生产订单、款号和调整状态检查，手工样品不受影响。
+        verifyProduction(sample, null, false);
+        // 单头主键决定明细归属，保留业务日期供查最近上报，不依赖创建时间。
+        var sources = new HashMap<Long, SampleDocument>();
+        // 排期和上报的部门、本人及关联读取范围独立应用。
+        for (var kind : List.of(schedule, progress)) {
+            // 仅已审单有效，已关闭的进度仍计入，撤审和作废后自动退出。
+            var query = Wrappers.lambdaQuery(SampleDocument.class)
+                    .select(SampleDocument::getId, SampleDocument::getKind, SampleDocument::getDate)
+                    .eq(SampleDocument::getSourceId, orderId).eq(SampleDocument::getKind, kind.name())
+                    .eq(SampleDocument::getStatus, APPROVED).orderByDesc(SampleDocument::getCreateTime, SampleDocument::getId);
+            // 明细仅按已获授权的单据读取，严禁来源键为空时放开全表。
+            documents.selectList(scopes.read(query, kind.scope, SampleDocument::getDepartmentId, SampleDocument::getCreateBy))
+                    .forEach(doc -> sources.put(doc.id, doc));
+        }
+        // 仅记录订单标识，不记录员工、节点和工作量。
+        log.info("样板生产进度 - 核对节点计划与上报, orderId: {}", orderId);
+        // 没有已审来源时不执行 IN 查询。
+        if (sources.isEmpty()) return List.of();
+        // 每张业务单至少一行，先限制单据数，避免大范围 IN 条件。
+        check(sources.size() <= MAX_TRACK_ROWS, "单张样品订单的排期与进度记录超过跟踪上限");
+        // 在同一事务内先核对总行数，不允许只取前几页作为完整产量。
+        check(lines.selectCount(Wrappers.lambdaQuery(SampleLine.class).in(SampleLine::getDocumentId, sources.keySet()))
+                <= MAX_TRACK_ROWS, "单张样品订单的排期与进度明细超过跟踪上限");
+        // 只读计划日期与整数件数，排除工资、金额、进度百分比及其他无关列。
+        var rows = lines.selectList(Wrappers.lambdaQuery(SampleLine.class)
+                .select(SampleLine::getId, SampleLine::getDocumentId, SampleLine::getEmployeeId, SampleLine::getNodeId,
+                        SampleLine::getStartDate, SampleLine::getEndDate, SampleLine::getQuantity)
+                .in(SampleLine::getDocumentId, sources.keySet()).orderByAsc(SampleLine::getSeq, SampleLine::getId));
+        // 两端共享同一节点字典及员工范围，复用批量来源裁剪，不按同名合并。
+        return progressRows(rows, sources, labels(progress, rows, List.of("nodeId", "employeeId"), false), DateUtil.today());
+    }
+
+    /**
+     * 按节点与员工主键分组 -> 跳过不可见来源 -> 归集排期区间和已报件数 -> 计算可见范围内的达成率。
+     * @param rows 已授权的排期和进度行
+     * @param sources 主键对应的已审单头
+     * @param names 可见的字典和员工名称
+     * @param today 上海业务日期
+     * @return 只读节点统计，未排期时不计算达成率
+     */
+    static List<SampleVO.ProgressRow> progressRows(List<SampleLine> rows, Map<Long, SampleDocument> sources,
+                                                   Map<String, Map<String, String>> names, LocalDate today) {
+        // 保留查询时的行序，避免把同名员工或不同节点混算。
+        var groups = rows.stream().collect(Collectors.groupingBy(row -> List.of(row.nodeId, row.employeeId),
+                LinkedHashMap::new, Collectors.toList()));
+        // 汇总表只保留双方字段都可见的组，不把人员主键作为展示值。
+        var result = new ArrayList<SampleVO.ProgressRow>();
+        // 每个组可能只有计划、只有上报或同时存在两方记录。
+        for (var group : groups.values()) {
+            // 从本组任意一行取得共同的节点和员工主键。
+            var first = group.getFirst();
+            // 字典项停用或人员不在查看范围时不计入对应工作量。
+            var node = names.getOrDefault("nodeId", Map.of()).get(first.nodeId.toString());
+            var employee = names.getOrDefault("employeeId", Map.of()).get(first.employeeId.toString());
+            if (node == null || employee == null) continue;
+            // 取组内最小明细键作为只读表格的唯一行标识。
+            var id = first.id;
+            // 同一员工在同一节点的计划件数与上报件数分别累加。
+            var planned = ZERO;
+            var reported = ZERO;
+            // 分段排期只标明起止边界，最近上报取业务日期，不依赖输入顺序。
+            LocalDate start = null;
+            LocalDate end = null;
+            LocalDate last = null;
+            // 每条已审明细只归集一次，返修不按同名或同日去重。
+            for (var row : group) {
+                // 根据已授权单头的类型判断计划或完成量。
+                var source = sources.get(row.documentId);
+                if (row.id < id) id = row.id;
+                // 计划取最早起日和最迟止日，进度取最后一次报工业务日期。
+                if (schedule.name().equals(source.kind)) {
+                    // 每个计划分段都有独立工作量。
+                    planned = planned.add(row.quantity);
+                    if (start == null || row.startDate.isBefore(start)) start = row.startDate;
+                    if (end == null || row.endDate.isAfter(end)) end = row.endDate;
+                } else {
+                    // 进度单件数指本次已完成数量，不累计人工百分数。
+                    reported = reported.add(row.quantity);
+                    if (last == null || source.date.isAfter(last)) last = source.date;
+                }
+            }
+            // 向下保留两位，接近完成不能提前显示为已完成，超量如实显示。
+            var rate = planned.signum() == 0 ? null : reported.movePointRight(2)
+                    .divide(planned, 2, RoundingMode.DOWN).stripTrailingZeros().toPlainString();
+            // 仅未达计划且已过最后截止日的组合标记逾期。
+            boolean overdue = end != null && today.isAfter(end) && reported.compareTo(planned) < 0;
+            // 以十进制字符串跨端传递，避免大件数丢失精度。
+            result.add(new SampleVO.ProgressRow(id.toString(), node, employee, start, end, planned.stripTrailingZeros().toPlainString(),
+                    reported.stripTrailingZeros().toPlainString(), last, rate, overdue));
+        }
+        return result;
+    }
+
     /** 单据与状态授权核对后，只读当前业务和主键的最近一百条摘要。 */
     @Transactional(readOnly=true)
     public List<SampleVO.History> history(SampleKind kind,Long id) {
@@ -961,6 +1145,78 @@ public class SampleService {
         return project(k,id,false,true);
     }
 
+    /**
+     * 执行流程：检查查询和来源字段 -> 按操作范围读取单头 -> 核实状态及来源档案。
+     * 已转产后的写入也要重新判断样单权限，不能用额外的本人只读范围代替。
+     * @param id 样品订单主键
+     * @param creating 首次转产需与其他转单、撤审和作废共用原样单锁
+     * @return 当前已审样单，仅供转产领域校验
+     */
+    private SampleDocument productionSource(Long id, boolean creating) {
+        // 开放应用必须能读取样品订单，用户还需查看客户、款号及所有配码维度。
+        RequestUtil.requireOpenRoute("GET /openapi/sample/order/{id}");
+        require(List.of("status","styleId","customerId","lines","color","size","quantity").stream()
+                .allMatch(key -> authorized(order,key)));
+        // 既有订单有唯一占用保护，原样单不能撤审。编辑和作废不再反向加锁，以免与目标单行锁互相等待。
+        var source = read(order,id,creating);
+        check(APPROVED.equals(source.status) && source.productionOrderId == null, "仅支持已审且非生产转入的样品订单");
+        // 复核款号档案范围和客户可见性，不依赖预览时的权限。
+        require(sourceStyleVisible(source) && source.customerId != null
+                && !lookup("customerId",Set.of(source.customerId),null,false).isEmpty());
+        return source;
+    }
+
+    /**
+     * 执行流程：校验转产及目标字段 -> 锁定已审样单 -> 对照版本、客户、款号和配码。
+     * @param id 样单主键
+     * @param version 预览版本
+     * @param input 生产订单新增正文
+     */
+    public void lockForProduction(Long id, Integer version, TradeOrderAddDTO input) {
+        // 新增所用字段必须在两端均可见且目标可填，禁止绕过预览直接改挂。
+        require(granted(order.permission+"transferProduction") && granted("order:productionorder:query")
+                && granted("order:productionorder:add") && List.of("lines","partyId").stream().allMatch(key ->
+                fields.canView("productionOrder",key) && fields.canEdit("productionOrderCreate",key))
+                && List.of("itemId","color","sizeName","quantity").stream().allMatch(key ->
+                fields.canView("productionOrderLine",key) && fields.canEdit("productionOrderLineCreate",key)));
+        // 同一样单最多一张有效生产订单，已作废或删除的历史关系不计入。
+        var source = productionSource(id,true);
+        check(Objects.equals(source.version,version), "样品订单版本已变化，请刷新后再转产");
+        check(!documents.productionTaken(id), "样品订单已转产，请先核对已有生产订单");
+        // 生产数量可以放大，款色、尺码及每个配码的重复行数必须保持一致。
+        checkProductionLines(source,children(id),input);
+    }
+
+    /**
+     * 执行流程：检查客户款号 -> 对比色码行多重集合；允许换序和调整生产批量。
+     * @param source 已锁定样单
+     * @param rows 原始样单配码
+     * @param input 生产草稿
+     */
+    static void checkProductionLines(SampleDocument source, List<SampleLine> rows, TradeOrderAddDTO input) {
+        // 不以分隔符拼接业务文本，避免含分隔符的颜色和尺码错误合并。
+        check(source.customerId.equals(input.getPartyId()) && !rows.isEmpty() && input.getLines()!=null
+                && rows.size()==input.getLines().size(), "样单转产须保留原客户和全部配码");
+        // 每行仅可被匹配一次，允许不同数量的同色同码重复行。
+        var pairs = new HashMap<List<String>,Integer>();
+        for (var row:rows) pairs.merge(Arrays.asList(row.color,row.size),1,Integer::sum);
+        for (var line:input.getLines()) {
+            // 在同一款号内逐项核对，负值表示提交了额外的配码。
+            check(source.styleId.equals(line.getItemId()) && line.getColor()!=null && line.getSizeName()!=null
+                    && pairs.merge(List.of(line.getColor(),line.getSizeName()),-1,Integer::sum)>=0,
+                    "样单转产不可更换款号、颜色或尺码");
+        }
+    }
+
+    /**
+     * 执行流程：目标已获写权 -> 反查样单操作范围 -> 验证样单状态，撤权时中止写入。
+     * @param id 从生产订单关联表取得的样单主键
+     */
+    public void requireProductionSource(Long id) {
+        // 无需重新授予转单动作，但必须保留原样单及来源档案的查询权。
+        productionSource(id,false);
+    }
+
     /** 手工参照仅返回目标可新增的可见字段。来源使用操作范围，不能通过个人关联的只读记录派工。 */
     private Map<String,Object> referencePreview(SampleKind k,Long id) {
         var targets=k==order ? List.of(review,schedule,loan,quote) : List.of(progress,capacity);
@@ -970,7 +1226,8 @@ public class SampleService {
         boolean production=k==order && granted(order.permission+"transferProduction")
                 && granted("order:productionorder:query") && granted("order:productionorder:add")
                 && fields.canView("productionOrder","lines") && fields.canEdit("productionOrderCreate","lines")
-                && List.of("styleId","lines","color","size","quantity").stream().allMatch(key -> authorized(order,key))
+                && fields.canView("productionOrder","partyId") && fields.canEdit("productionOrderCreate","partyId")
+                && List.of("styleId","customerId","lines","color","size","quantity").stream().allMatch(key -> authorized(order,key))
                 && List.of("itemId","color","sizeName","quantity").stream().allMatch(key ->
                 fields.canView("productionOrderLine",key) && fields.canEdit("productionOrderLineCreate",key));
         require((production || !possible.isEmpty()) && authorized(k,"status"));
@@ -980,7 +1237,12 @@ public class SampleService {
         var permitted=new HashSet<>(List.of("id","version","status"));
         if (k==order) {
             if (possible.stream().anyMatch(target -> target!=quote)) permitted.add("number");
-            if (production && head.containsKey("styleId")) {
+            if (production && head.containsKey("styleId") && head.containsKey("customerId")
+                    && (doc.productionOrderId!=null || documents.productionTaken(id))) {
+                // 禁止通过样单把生产单转回自身，不泄露原生产单编号。
+                permitted.add("productionBlocked");
+                head.put("productionBlocked",true);
+            } else if (production && head.containsKey("styleId") && head.containsKey("customerId")) {
                 var query=Wrappers.lambdaQuery(ProductItemEntity.class).select(ProductItemEntity::getId,
                                 ProductItemEntity::getCode,ProductItemEntity::getName)
                         .eq(ProductItemEntity::getId,doc.styleId).eq(ProductItemEntity::getDisabledFlag,false)
@@ -1015,9 +1277,13 @@ public class SampleService {
             var rows=children(doc.id);
             var keys=possible.contains(progress) ? List.of("employeeId","quantity","nodeId") : List.of("employeeId","quantity");
             var names=labels(k,rows,keys,true);
+            // 只有能查看任务条码并能在生产记录中登记工作号时才提供预填值。
+            boolean carryCode=authorized(schedule,"taskCode") && possible.stream().anyMatch(target ->
+                    authorized(target,"workCode") && fields.canEdit(target.resource+"Create","workCode"));
             head.put("lines",rows.stream().map(row -> {
                 var output=visible(k,row,keys,names,false);
                 output.remove("id");
+                if (carryCode) output.put("taskCode",doc.number+"-"+row.id);
                 return output;
             }).toList());
         }
@@ -1066,7 +1332,11 @@ public class SampleService {
             var rows=children(id);
             if (transfer && k!=quote && !rows.isEmpty()) {
                 var occupied=lines.occupied(rows.stream().map(SampleLine::getId).collect(Collectors.toSet()),0L);
-                rows=rows.stream().filter(r -> !occupied.contains(r.id)).toList();
+                // 进度和产能可能登记同一份工作，预览排除另一入口已占用的工作号。
+                var claimed=claimedWork(rows.stream().map(row -> workKey(doc.sourceId,row.employeeId,row.workCode))
+                        .filter(Objects::nonNull).collect(Collectors.toSet()),0L);
+                rows=rows.stream().filter(r -> !occupied.contains(r.id)
+                        && (r.workCode==null || !claimed.contains(workKey(doc.sourceId,r.employeeId,r.workCode)))).toList();
             }
             var keys=new ArrayList<>(k.columns);
             if (k==wage || k==quote) keys.add("lineAmount");
@@ -1142,6 +1412,11 @@ public class SampleService {
                     : Map.<Long,FileVO>of();
             result.put(group,rows.stream().map(row -> {
                 var data=visible(k,row,projected,names,strict);
+                // 只有工序组及两个输入和行金额均可见时才返回工费，历史参考行保持空白。
+                if (k==quote && "crafts".equals(group) && data.containsKey("quantity") && data.containsKey("price")
+                        && authorized(quote,"lineAmount")) {
+                    data.put("lineAmount",craftAmount(row).stripTrailingZeros().toPlainString());
+                }
                 if ("schemes".equals(group) && authorized(quote,"amount")
                         && data.containsKey("currency") && data.containsKey("exchangeRate")) {
                     var price=schemePrice(doc.amount,row);
@@ -1210,12 +1485,16 @@ public class SampleService {
             var row=item.getId()==null ? new SampleLine() : existing.remove(item.getId());
             check(row!=null,"明细行重复或不属于当前单据");
             var previousWork=row.workLineId;
+            var previousCodeOwner=row.sourceId;
             var previousImage=row.reviewImageId;
             var previousExtras=new Long[]{row.reviewImage2Id,row.reviewImage3Id,row.reviewImage4Id};
             var previousRepair=row.repairLineId;
             // 未扫码的历史借样行继续按件数填写，变更已绑定标签另验扫码操作权。
             var previousCode=row.pieceCode;
             patch(k,row,item.getValues(),add);
+            // 手工工资移到其他样品时会改变占用范围，不能通过只改样品绕过工作号授权。
+            if (k==wage && row.workCode!=null && !Objects.equals(previousCodeOwner,row.sourceId))
+                require(authorized(k,"workCode") && fields.canEdit(k.resource+(add?"Create":""),"workCode"));
             if (!Objects.equals(previousRepair,row.repairLineId)) require(granted(review.permission+"dispatch"));
             if (k==review) {
                 var extras=new Long[]{row.reviewImage2Id,row.reviewImage3Id,row.reviewImage4Id};
@@ -1248,6 +1527,7 @@ public class SampleService {
             boolean coded=existing.values().stream().anyMatch(row -> row.pieceCode!=null);
             if (coded && k==loan) require(granted(loan.permission+"scan"));
             require(k.columns.stream().filter(key -> linked || !key.equals("workLineId"))
+                    .filter(key -> !key.equals("workCode") || existing.values().stream().anyMatch(row -> row.workCode!=null))
                     .filter(key -> coded || !key.equals("pieceCode"))
                     .filter(key -> !key.equals("lossRate") || existing.values().stream().anyMatch(row -> row.lossRate!=null))
                     .filter(key -> !key.equals("teamName") || existing.values().stream().anyMatch(row -> row.teamName!=null))
@@ -1307,7 +1587,13 @@ public class SampleService {
                 check(!lines.hasBorrowedPiece(source.id,doc.id==null?0:doc.id,codes),"逐件码已被占用，请核对借出与归还状态");
             }
         }
-        if (k==wage) validateWork(doc,rows);
+        if (k==wage) {
+            // 工资单头可单独提交。已有手工占用时须先移除原行，避免只换员工留下旧占用。
+            if (previous!=null && !Objects.equals(previous.employeeId,doc.employeeId))
+                check(rows.stream().noneMatch(row -> row.id!=null && row.workCode!=null),
+                        "变更计件员工前请移除已占用的工作行");
+            validateWork(doc,rows);
+        }
         if (k==review && rows.stream().anyMatch(row -> row.pieceCode!=null)) {
             require(authorized(review,"pieceCode"));
             var source=read(order,doc.sourceId,false);
@@ -1464,6 +1750,8 @@ public class SampleService {
         if (k==review) check(Set.of("通过","返修","不通过").contains(doc.result),"请选择有效评审结论");
         BigDecimal sum=ZERO;
         for (var row:rows) {
+            // 评审不接受手填件数。扫码意见对应一件样衣，移除条码后清空派生值，保持与逐件码数据库约束一致。
+            if (k==review) row.quantity=row.pieceCode==null?null:BigDecimal.ONE;
             if (row.quantity!=null) {
                 check(row.quantity.signum()>0,"数量必须大于零");
                 if (k!=quote) check(row.quantity.stripTrailingZeros().scale()<=0,"件数须为整数");
@@ -1488,6 +1776,31 @@ public class SampleService {
             doc.amount=amount(cost.multiply(BigDecimal.ONE.add(Objects.requireNonNullElse(doc.profitRate,ZERO).movePointLeft(2))));
             doc.profitAmount=amount(doc.amount.subtract(cost));
         }
+    }
+
+    /**
+     * 核实每件用量及人民币工价 -> 乘积按报价精度四舍五入，参考工时不参与金额。
+     * @param row 本报价的一道工序
+     * @return 单件工费，缺值、非正用量或金额越界时拒绝
+     */
+    private static BigDecimal craftAmount(SampleDetail row) {
+        // 允许明确的零工价，缺价不能按免费处理。
+        check(row.quantity!=null && row.quantity.signum()>0 && row.price!=null && row.price.signum()>=0,
+                "请为每道报价工序填写正数用量和非负工价");
+        // 保存、展示及汇总使用相同的行级精度。
+        return amount(row.quantity.multiply(row.price));
+    }
+
+    /**
+     * 排除空组 -> 逐道核算单件工费 -> 汇总并复核单头存储范围。
+     * @param rows 当前版本全部报价工序
+     * @return 人民币工费合计，任一行无法计价时拒绝覆盖原工费
+     */
+    static BigDecimal craftCost(List<SampleDetail> rows) {
+        // 尚未维护工序的旧草稿不得被误清零。
+        check(!rows.isEmpty(),"请先保存报价工序");
+        // 先逐行舍入再合计，使结果与明细表可见金额一致。
+        return amount(rows.stream().map(SampleService::craftAmount).reduce(ZERO,BigDecimal::add));
     }
 
     /** 以人民币为基准，先取八位小数方案单价，再乘报价件数检查总额上限。 */
@@ -1571,6 +1884,8 @@ public class SampleService {
             check(!rows.isEmpty() && count<=500,"请选择有明细的生产记录，每批最多 500 行");
             var work=workSources(rows.stream().map(SampleLine::getId).collect(Collectors.toSet()));
             require(work.size()==rows.size());
+            // 版单仅提供本批工资草稿的单价，产量和人员仍逐行复核实际进度。
+            var prices = batchPrices(src, source);
             for (var row:rows) {
                 // 员工来自实际生产行，不接受客户端改挂。
                 var draft=drafts.computeIfAbsent(row.employeeId,employee -> {
@@ -1587,12 +1902,51 @@ public class SampleService {
                 item.put("sourceId",source.sourceId.toString());
                 item.put("workName",work.get(row.id).workName());
                 item.put("quantity",row.quantity.toPlainString());
-                item.put("price",src.price().toPlainString());
+                // 未命中或歧义节点禁止自动代入其他价格。
+                item.put("price", batchPrice(src, work.get(row.id).workName(), prices).toPlainString());
                 draft.getLines().add(item);
             }
         }
         // 保存路径会重验计件行占用，事务提交后才投递各工资单审计。
         return drafts.values().stream().map(draft -> save(wage,draft,true)).toList();
+    }
+
+    /** 区分手填和版单计价 -> 按原订单核对款号 -> 仅保留样板节点字典中唯一对应的已审核单价。 */
+    private Map<String, BigDecimal> batchPrices(SampleWageBatchDTO.Source src, SampleDocument source) {
+        // 手填与版单模式不能混用，防止版单失效后意外采用客户端报价。
+        if (!usesPattern(src)) return Map.of();
+        // 复核关联样品单、款号权限及记录范围，应用必须拥有样品订单详情。
+        require(granted("sample:wage:pattern") && authorized(order, "styleId") && authorized(order, "status"));
+        RequestUtil.requireOpenRoute("GET /openapi/sample/order/{id}");
+        var sample = read(order, source.sourceId, true);
+        check(APPROVED.equals(sample.status) && sample.styleId != null, "需要已审核且有款号的样品订单");
+        // 版单保存工艺节点名，生产行使用字典主键，重名时禁止推定对应关系。
+        var counts = documents.nodes().stream().collect(Collectors.groupingBy(Option::label, Collectors.counting()));
+        // 版单服务在同一事务内检查策略、授权、版次、工时和来源锁。
+        return patternPricing.wagePrices(src.patternId(), src.patternVersion(), sample.styleId).entrySet().stream()
+                .filter(entry -> counts.getOrDefault(entry.getKey(), 0L) == 1L)
+                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+    }
+
+    /** 按是否实际提交版次判定模式 -> 排除不完整版本和没有工艺节点的产能来源。 */
+    static boolean usesPattern(SampleWageBatchDTO.Source src) {
+        // 同一生产单只允许一个计价来源。
+        if (src.price() != null) {
+            check(src.patternId() == null && src.patternVersion() == null, "手填工价与版单取价只能选择一种");
+            return false;
+        }
+        // 手填单价为空时，必须显式选择完整的版单版本。
+        check(src.kind() == progress && src.patternId() != null && src.patternVersion() != null, "请核准工价或为样板进度选择已审版单");
+        return true;
+    }
+
+    /** 按生产节点原名取工价 -> 校验工资单价精度和上限，禁止零价、漏行或改按整件合计计费。 */
+    static BigDecimal batchPrice(SampleWageBatchDTO.Source src, String node, Map<String, BigDecimal> prices) {
+        // 版单的同节点多动作只计一次合价，手填仍按生产单统一取价。
+        var price = src.price() == null ? prices.get(node) : src.price();
+        check(price != null && price.signum() > 0 && price.precision() - price.scale() <= 10 && price.scale() <= 8,
+                "请核对版单节点名称、字典重名及工价，每个进度节点须有唯一有效正工价");
+        return price;
     }
 
     /** 工资来源行只在投影、锁定和核对期间使用，不直接作为响应返回。 */
@@ -1637,19 +1991,41 @@ public class SampleService {
         return result;
     }
 
+    /** 仅在确有共同工作号时跨单识别，不按人员、日期或产量猜测历史归属。 */
+    private static String workKey(Long orderId,Long employeeId,String code) {
+        if (code==null) return null;
+        check(orderId!=null && employeeId!=null,"填写计件工作号时必须指定样品订单与员工");
+        return orderId+":"+employeeId+":"+code;
+    }
+
+    /** 持有订单锁时批量取回占用交集，不返回其他工资单的记录或人员信息。 */
+    private Set<String> claimedWork(Set<String> keys,long exclude) {
+        return keys.isEmpty() ? Set.of() : lines.claimedWork(keys,exclude);
+    }
+
     /** 计件单价由用户独立核准，锁定来源后逐行校验已审数据和跨单占用。 */
     private void validateWork(SampleDocument doc,List<SampleLine> rows) {
         var ids=rows.stream().map(SampleLine::getWorkLineId).filter(Objects::nonNull).collect(Collectors.toSet());
-        if (ids.isEmpty()) return;
-        require(List.of("workLineId","sourceId","employeeId","quantity","workName").stream().allMatch(key -> authorized(wage,key)));
-        checkWork(doc,rows,workSources(ids),lines.occupied(ids,doc.id==null?0L:doc.id));
+        if (!ids.isEmpty())
+            require(List.of("workLineId","sourceId","employeeId","quantity","workName").stream().allMatch(key -> authorized(wage,key)));
+        long exclude=doc.id==null?0L:doc.id;
+        checkWork(doc,rows,workSources(ids),ids.isEmpty() ? Set.of() : lines.occupied(ids,exclude));
+        var keys=rows.stream().map(SampleLine::getActiveWorkKey).filter(Objects::nonNull).collect(Collectors.toSet());
+        check(claimedWork(keys,exclude).isEmpty(),"同一样品和员工的计件工作号已占用，请核对进度、产能及手工工资");
     }
 
     /** 不允许将同一进度行或产能行记给其他人、跨订单拆分或重复记账。 */
     static void checkWork(SampleDocument doc,List<SampleLine> rows,Map<Long,WorkSource> sources,Set<Long> occupied) {
         var used=new HashSet<>(occupied);
+        var claimed=new HashSet<String>();
         for (var row:rows) {
-            if (row.workLineId==null) continue;
+            // 带入记录始终读取原生产行，不能用客户端工作号替换已审核的工作。
+            if (row.workLineId==null) {
+                row.activeWorkKey=workKey(row.sourceId,doc.employeeId,row.workCode);
+                check(row.activeWorkKey==null || claimed.add(row.activeWorkKey),"同一样品和员工的计件工作号在本单重复");
+                continue;
+            }
+            check(row.workCode==null,"带入行使用原生产记录的工作号，请勿另填手工工作号");
             var source=sources.get(row.workLineId);
             require(source!=null);
             check(used.add(row.workLineId),"计件来源已被占用或在本单重复，请重新选择");
@@ -1657,6 +2033,8 @@ public class SampleService {
                     && source.line.quantity.compareTo(row.quantity)==0 && Objects.equals(row.workName,source.workName),
                     "计件员工、样品订单、工作内容和数量须与来源一致");
             row.activeWorkLineId=row.workLineId;
+            row.activeWorkKey=workKey(row.sourceId,doc.employeeId,source.line.workCode);
+            check(row.activeWorkKey==null || claimed.add(row.activeWorkKey),"同一样品和员工的计件工作号在本单重复");
         }
     }
 
@@ -1686,6 +2064,13 @@ public class SampleService {
                 row.deleted=false;
                 check(lines.insert(row)==1,"新建明细失败");
             } else check(lines.updateById(row)==1,"明细已变化，请刷新");
+        }
+        if (k==wage) {
+            // 只有提交完整工资明细才重建本单占用，允许两行交换工作号，行主键或工作号冲突整单回滚。
+            if (!add) lines.releaseClaims(doc.id);
+            var claimed=rows.stream().filter(row -> row.activeWorkKey!=null).toList();
+            if (!claimed.isEmpty()) check(lines.claimWork(doc.id,claimed,RequestUtil.getRequestUserId(),DateUtil.now())==claimed.size(),
+                    "工作号占用发生变化，请重新核对计件记录");
         }
         design.saveRows(k.resource,doc.id,"lines",rows,oldKeys,rows.stream().map(SampleLine::getId).toList(),add);
     }
@@ -1844,7 +2229,10 @@ public class SampleService {
 
     /** 单耗与工时必须为正数，包装数量和实验次数按正整数存储。 */
     static void checkDetail(SampleDetail row) {
-        if (row.quantity!=null) check(row.quantity.signum()>0,"用料单耗必须为正数");
+        // 样单材料和报价工序分别使用单耗列，均允许小数用量。
+        if (row.quantity!=null) check(row.quantity.signum()>0,"用料或工序用量必须为正数");
+        // 未核价的参考工序可暂存，完整计价行在保存时即校验行金额上限。
+        if ("crafts".equals(row.detailGroup) && row.quantity!=null && row.price!=null) craftAmount(row);
         if (row.hours!=null) check(row.hours.signum()>0,"工时必须为正数");
         if (row.lossRate!=null) check(row.lossRate.compareTo(BigDecimal.valueOf(100))<=0,"损耗率不能超过 100%");
         for (var n:Arrays.asList(row.packQuantity,row.verifyFrequency)) {
@@ -1878,6 +2266,8 @@ public class SampleService {
                 && granted("order:productionorder:transfer"));
         doc.productionOrderId = id;
         verifyProduction(doc, input.getProductionOrderVersion(), false);
+        // 已由样品转入的生产订单不能再次回转样单。
+        check(kind != order || productionOrders.sampleOrigin(id)==null, "样单转入的生产订单不能再次转回样品订单");
     }
 
     /** 编辑或审批既有关联时按当前操作人重新核对生产单范围及款号，不能沿用转入时的授权。 */
@@ -1922,6 +2312,13 @@ public class SampleService {
         }
         patch(k,doc,input.getValues(),add);
         bindProduction(k, input, doc, add);
+        // 只在修改报价来源时查唯一反向引用，不允许将申请的草稿转挂给其他客户或款号。
+        if (!add && k==quote && (!Objects.equals(previous.styleId,doc.styleId)
+                || !Objects.equals(previous.customerId,doc.customerId))) {
+            // 已持有报价单锁，申请解除关系前须同样锁定并验证作废状态。
+            check(!productApplications.exists(Wrappers.lambdaQuery(ProductApplicationEntity.class)
+                    .eq(ProductApplicationEntity::getQuoteId,doc.id)),"申请送审生成的报价不能改换款号或客户");
+        }
         if (!add && (k==quote || k==order)) projects.checkTarget(doc.id,doc.styleId,doc.customerId,"update");
         check(add || previous.productionOrderId == null || Objects.equals(previous.styleId,doc.styleId),
                 "生产订单转入的报价或样品订单不能修改款号");
@@ -1972,33 +2369,98 @@ public class SampleService {
     }
 
     /**
+     * 根据选中的评审反查同一样单的有效评审。单次导出不要求额外查看单号和状态。
+     * 汇总沿用导出范围，按创建时间及主键稳定排序，超限时整批拒绝。
+     */
+    private List<SampleDocument> evidenceDocuments(SampleDocument selected,boolean allReviews) {
+        // 旧入口保持原单范围，包括查看历史作废单的能力。
+        if (!allReviews) return List.of(selected);
+        // 汇总要求可区分各次评审，且不可通过已作废的入口追查其他记录。
+        require(authorized(review,"number") && authorized(review,"status"));
+        check(!VOID.equals(selected.status),"请选择未作废的评审单汇总");
+        // 不接受客户端传入的样单主键。多查一条用于检测超限，禁止静默截断。
+        var where=Wrappers.lambdaQuery(SampleDocument.class)
+                .select(SampleDocument::getId,SampleDocument::getNumber,SampleDocument::getDate,
+                        SampleDocument::getStatus,SampleDocument::getRevisionCount,SampleDocument::getEmployeeId,SampleDocument::getResult)
+                .eq(SampleDocument::getKind,review.name()).eq(SampleDocument::getSourceId,selected.sourceId)
+                .in(SampleDocument::getStatus,DRAFT,APPROVED)
+                .orderByDesc(SampleDocument::getCreateTime,SampleDocument::getId).last("LIMIT "+(MAX_EVIDENCE_ROWS+1));
+        // 各次评审的部门和创建人可能不同，不能从同一样单推断所有评审可见。
+        var reviews=documents.selectList(scopes.query(where,review.scope,SampleDocument::getDepartmentId,SampleDocument::getCreateBy));
+        // 每张有效单至少一条意见，先限制表头数，再按实际明细合计复核。
+        check(reviews.size()<=MAX_EVIDENCE_ROWS,"单次最多汇总 5000 条评审意见");
+        require(reviews.stream().anyMatch(item -> selected.id.equals(item.id)));
+        return reviews;
+    }
+
+    /** 按评审单批量取人名和可见表头列。姓名超出范围时留空，避免后续意见和图片错列。 */
+    private Map<Long,Map<String,String>> evidenceHeaders(List<SampleDocument> reviews,String sourceNumber,boolean allReviews) {
+        // 关联标签由用户目录权限裁剪，禁止用人员主键补位。
+        var names=labels(review,reviews,List.of("employeeId"),false).getOrDefault("employeeId",Map.of());
+        // 表头字段权限只需核验一次，各评审保持相同列序。
+        var visible=List.of("number","date","employeeId","result","revisionCount").stream()
+                .filter(key -> authorized(review,key)).collect(Collectors.toSet());
+        // 用评审单主键关联意见，人员、日期或样衣码均可能重复。
+        var heads=new LinkedHashMap<Long,Map<String,String>>();
+        for (var doc:reviews) {
+            // 先写入已通过来源校验的样品单号，再按可见字段组装各次评审的独立信息。
+            var head=new LinkedHashMap<String,String>();
+            head.put("样品订单",sourceNumber);
+            if (visible.contains("number")) head.put("评审单号",doc.number);
+            if (allReviews) {
+                // 仅汇总草稿和已审核单，复议次数表示当前记录的累计复议，不展开历史快照。
+                head.put("评审状态",APPROVED.equals(doc.status)?"已审核":"草稿");
+                if (visible.contains("revisionCount")) head.put("复议次数",Objects.toString(doc.revisionCount,"0"));
+            }
+            if (visible.contains("date")) head.put("评审日期",Objects.toString(doc.date,""));
+            if (visible.contains("employeeId")) head.put("评审人",names.getOrDefault(Objects.toString(doc.employeeId,""),""));
+            if (visible.contains("result")) head.put("评审结果",doc.result);
+            heads.put(doc.id,head);
+        }
+        return heads;
+    }
+
+    /**
      * 在同一读快照核对评审版本、来源订单和款号范围。只读取裁剪后可见的意见及关联图片。
      * @param kind 固定为样衣评审
      * @param id 评审主键
      * @param version 页面当前版本
+     * @param allReviews 是否按来源样单汇总多张评审单
      * @return 条码与评审意见两张工作表
      */
     @Transactional(readOnly=true, isolation=Isolation.REPEATABLE_READ)
-    public byte[] exportEvidence(SampleKind kind,Long id,Integer version) throws IOException {
+    public byte[] exportEvidence(SampleKind kind,Long id,Integer version,boolean allReviews) throws IOException {
+        // 单张与汇总共用同一套操作、字段及来源限制。
         require(kind==review && granted(review.permission+"exportEvidence") && authorized(review,"sourceId")
                 && authorized(review,"lines") && authorized(review,"issue")
                 && List.of("styleId","lines","pieceCode","color","size","quantity").stream().allMatch(key -> authorized(order,key)));
+        // 选中单必须仍在授权范围内，禁止旧版本继续导出。
         var doc=read(review,id,false);
         check(Objects.equals(doc.version,version),"评审版本已更新，请刷新后导出");
+        // 核对样单与款号的授权交集，条码每件只生成一次。
         var source=read(order,doc.sourceId,false);
         require(sourceStyleVisible(source));
         check(APPROVED.equals(source.status),"请选择已审核的样品订单");
+        // 生产单转入的样品仍须处于可核验状态，不能绕过生产订单的记录范围。
+        verifyProduction(source,null,false);
+        // 读取逐件码前先确认评审分组权限及单据状态。
+        var reviews=evidenceDocuments(doc,allReviews);
+        // 件数按原配码数量计算，与评审次数无关。
         var codes=pieceRows(source.number,children(source.id));
         check(codes.values().stream().map(SampleLine::getQuantity).reduce(ZERO,BigDecimal::add)
-                .compareTo(BigDecimal.valueOf(5000))<=0,"单次带图导出最多支持 5000 件样衣");
-        var head=new LinkedHashMap<String,String>();
-        head.put("样品订单",source.number);
-        if (authorized(review,"number")) head.put("评审单号",doc.number);
-        if (authorized(review,"date")) head.put("评审日期",Objects.toString(doc.date,""));
-        if (authorized(review,"employeeId") && doc.employeeId!=null) {
-            lookup("employeeId",Set.of(doc.employeeId),null,false).stream().findFirst().ifPresent(v -> head.put("评审人",v.label()));
-        }
-        if (authorized(review,"result")) head.put("评审结果",doc.result);
+                .compareTo(BigDecimal.valueOf(MAX_EVIDENCE_ROWS))<=0,"单次带图导出最多支持 5000 件样衣");
+        // 表头有序，单内依照原行序排列；一次查询全部意见并对总行数设限。
+        var heads=evidenceHeaders(reviews,source.number,allReviews);
+        var opinions=lines.selectList(Wrappers.lambdaQuery(SampleLine.class).in(SampleLine::getDocumentId,heads.keySet())
+                .orderByAsc(SampleLine::getDocumentId,SampleLine::getSeq,SampleLine::getId).last("LIMIT "+(MAX_EVIDENCE_ROWS+1)));
+        // 拒绝空表和部分导出，按表头顺序恢复跨单排序。
+        check(!opinions.isEmpty(),"没有可导出的评审意见");
+        check(opinions.size()<=MAX_EVIDENCE_ROWS,"单次最多汇总 5000 条评审意见");
+        // 先按单据归组，避免对每次评审单独查询图片和明细。
+        var byDocument=opinions.stream().collect(Collectors.groupingBy(SampleLine::getDocumentId));
+        check(byDocument.keySet().equals(heads.keySet()),"评审意见与单据不一致，请核对后重新导出");
+        var rows=heads.keySet().stream().flatMap(key -> byDocument.get(key).stream()).toList();
+        // 图片和批注按当前字段权限裁剪。
         var keys=new LinkedHashMap<String,String>();
         keys.put("pieceCode","样衣逐件码");
         keys.put("part","部位");
@@ -2013,7 +2475,7 @@ public class SampleService {
         keys.put("annotation","图片批注");
         keys.put("lineRemark","明细备注");
         keys.keySet().removeIf(key -> !authorized(review,key));
-        var rows=children(doc.id);
+        // 同一图片跨评审共用文件字节，全工作簿合并计算下载总量。
         var pictures=new HashMap<Long,byte[]>();
         if (keys.keySet().stream().anyMatch(REVIEW_PICTURES::contains)) {
             var ids=pictureIds(rows,keys.keySet());
@@ -2035,7 +2497,8 @@ public class SampleService {
                 require(pictures.size()==ids.size());
             }
         }
-        var bytes=evidenceBook(codes,rows,keys,pictures,head);
+        // 工作簿生成后、输出前再次确认当前会话。
+        var bytes=evidenceBook(codes,rows,keys,pictures,heads);
         RequestUtil.verifyCurrentSession();
         log.info("样衣评审 - 导出带图双表, id: {}",id);
         return bytes;
@@ -2043,7 +2506,7 @@ public class SampleService {
 
     /** 仅使用服务端逐件算法和已授权列。文本按字符串写入，重复关联同一图片时复用工作簿内的图片对象。 */
     static byte[] evidenceBook(Map<String,SampleLine> codes,List<SampleLine> rows,Map<String,String> keys,
-                               Map<Long,byte[]> pictures, Map<String,String> head) throws IOException {
+                               Map<Long,byte[]> pictures, Map<Long,Map<String,String>> heads) throws IOException {
         try (var book=new XSSFWorkbook(); var out=new ByteArrayOutputStream()) {
             var labels=book.createSheet("样品条码");
             sheetHeader(labels,List.of("逐件码","颜色","尺码"));
@@ -2058,7 +2521,8 @@ public class SampleService {
                 }
             }
             var reviews=book.createSheet("评审意见");
-            var titles=new ArrayList<>(head.keySet());
+            // 每次评审的列序相同，按首单生成表头。
+            var titles=new ArrayList<>(heads.values().iterator().next().keySet());
             titles.addAll(keys.values());
             sheetHeader(reviews,titles);
             var indexes=new HashMap<Long,Integer>();
@@ -2067,7 +2531,8 @@ public class SampleService {
                 var row=reviews.createRow(reviews.getLastRowNum()+1);
                 row.setHeightInPoints(92);
                 int col=0;
-                for (var value:head.values()) row.createCell(col++).setCellValue(value);
+                // 按原单主键匹配表头，不能把后一次意见写到前一次评审人名下。
+                for (var value:heads.get(line.documentId).values()) row.createCell(col++).setCellValue(value);
                 for (var key:keys.keySet()) {
                     var value=values.getPropertyValue(key);
                     if (REVIEW_PICTURES.contains(key)) {
@@ -2361,6 +2826,8 @@ public class SampleService {
                         require(workSources(work).size()==work.size());
                         lines.releaseWork(doc.id);
                     }
+                    // 纯手工工资也可能占用共同工作号。
+                    lines.releaseClaims(doc.id);
                 }
                 doc.status=VOID;
             }

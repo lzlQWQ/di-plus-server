@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.sample.dao.SampleDocumentDao">
+    <!-- 来源已按操作范围查询，保护跨部门有效占用，不返回其他部门的单号和主键。 -->
+    <select id="productionTaken" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS (SELECT 1 FROM sample_production_link WHERE active_sample_id=#{sampleId})
+    </select>
+    <!-- 撤审、作废前持有原样单行锁。作废或已删除的生产草稿已释放，归还完毕的样衣仍留有历史。 -->
+    <select id="referenced" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS (
+            SELECT 1 FROM sample_document h LEFT JOIN sample_line l ON l.document_id=h.id AND l.deleted=0
+            WHERE h.deleted=0 AND h.status IN ('DRAFT','APPROVED','RETURNED') AND (h.source_id=#{id} OR l.source_id=#{id})
+        ) OR EXISTS (
+            SELECT 1 FROM sample_production_link WHERE active_sample_id=#{id}
+        ) OR EXISTS (
+            SELECT 1 FROM finished_inspection
+            WHERE mps_id IS NULL AND sample_id=#{id} AND deleted=0 AND status IN ('DRAFT','APPROVED')
+        )
+    </select>
+</mapper>

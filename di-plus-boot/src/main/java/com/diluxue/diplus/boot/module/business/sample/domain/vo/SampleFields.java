@@ -640,6 +640,8 @@ public final class SampleFields {
     /** 样板生产进度可授权列。 */
     @FieldResource(value = "sampleProgress", name = "样板生产进度", purpose = FieldResource.Purpose.OUTPUT)
     public static class Progress {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "计件工作号", editable = true, order = 15)
+        private Boolean workCode;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "关闭时间", editable = false, order = 30)
         private Boolean closedTime;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
@@ -673,6 +675,8 @@ public final class SampleFields {
     /** 样板生产进度·新增可授权列。 */
     @FieldResource(value = "sampleProgressCreate", name = "样板生产进度·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class ProgressCreate {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "计件工作号", editable = true, order = 10)
+        private Boolean workCode;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 1)
         private Boolean date;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样品订单", editable = true, order = 2)
@@ -696,6 +700,8 @@ public final class SampleFields {
     /** 样衣产能登记可授权列。 */
     @FieldResource(value = "sampleCapacity", name = "样衣产能登记", purpose = FieldResource.Purpose.OUTPUT)
     public static class Capacity {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "计件工作号", editable = true, order = 13)
+        private Boolean workCode;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
         private Boolean number;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)
@@ -725,6 +731,8 @@ public final class SampleFields {
     /** 样衣产能登记·新增可授权列。 */
     @FieldResource(value = "sampleCapacityCreate", name = "样衣产能登记·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class CapacityCreate {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "计件工作号", editable = true, order = 9)
+        private Boolean workCode;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 1)
         private Boolean date;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样品订单", editable = true, order = 2)
@@ -746,6 +754,8 @@ public final class SampleFields {
     /** 样衣工工资可授权列。 */
     @FieldResource(value = "sampleWage", name = "样衣工工资", purpose = FieldResource.Purpose.OUTPUT)
     public static class Wage {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "手工工作号", editable = true, order = 18)
+        private Boolean workCode;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
         private Boolean number;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 2)
@@ -783,6 +793,8 @@ public final class SampleFields {
     /** 样衣工工资·新增可授权列。 */
     @FieldResource(value = "sampleWageCreate", name = "样衣工工资·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class WageCreate {
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "手工工作号", editable = true, order = 11)
+        private Boolean workCode;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 1)
         private Boolean date;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "员工", editable = true, order = 2)

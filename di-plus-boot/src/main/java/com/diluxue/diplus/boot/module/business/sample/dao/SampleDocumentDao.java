@@ -14,6 +14,13 @@ public interface SampleDocumentDao extends BaseMapper<SampleDocument> {
     @Select("SELECT id FROM sample_document WHERE id=#{id} AND deleted=0 FOR UPDATE")
     Long lock(Long id);
 
+    /**
+     * 样品订单的有效转产占用。不得用占用判断泄露生产订单编号。
+     * @param sampleId 已授权的样单主键
+     * @return 草稿至结案始终占用，作废或删除后不再占用
+     */
+    boolean productionTaken(@Param("sampleId") Long sampleId);
+
     /** 持有评审行锁后检查占用。仅用于互斥校验，不能将结果返回给调用者。 */
     @Select("SELECT schedule_id FROM sample_repair_link WHERE review_id=#{reviewId}")
     Long repairOwner(Long reviewId);
@@ -52,8 +59,5 @@ public interface SampleDocumentDao extends BaseMapper<SampleDocument> {
     List<Option> nodes();
 
     /** 仅判断占用是否存在，不返回其他部门的业务号。 */
-    @Select("SELECT EXISTS (SELECT 1 FROM sample_document h LEFT JOIN sample_line l ON l.document_id=h.id AND l.deleted=0 "
-            + "WHERE h.deleted=0 AND h.status IN ('DRAFT','APPROVED','RETURNED') AND (h.source_id=#{id} OR l.source_id=#{id})) "
-            + "OR EXISTS (SELECT 1 FROM finished_inspection WHERE mps_id IS NULL AND sample_id=#{id} AND deleted=0 AND status IN ('DRAFT','APPROVED'))")
-    boolean referenced(Long id);
+    boolean referenced(@Param("id") Long id);
 }

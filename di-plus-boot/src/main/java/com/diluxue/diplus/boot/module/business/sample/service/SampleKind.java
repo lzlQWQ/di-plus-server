@@ -20,11 +20,11 @@ public enum SampleKind {
     loan("样衣借还", "sampleLoan", "date sourceId employeeId dueDate remark",
             "pieceCode color size quantity lineRemark", "date sourceId employeeId dueDate color size quantity"),
     progress("样板生产进度", "sampleProgress", "date sourceId remark",
-            "nodeId employeeId quantity progress lineRemark", "date sourceId nodeId employeeId quantity progress"),
+            "nodeId employeeId quantity progress workCode lineRemark", "date sourceId nodeId employeeId quantity progress"),
     capacity("样衣产能登记", "sampleCapacity", "date sourceId remark",
-            "employeeId hours quantity lineRemark", "date sourceId employeeId hours quantity"),
+            "employeeId hours quantity workCode lineRemark", "date sourceId employeeId hours quantity"),
     wage("样衣工工资", "sampleWage", "date employeeId remark",
-            "sourceId workLineId workName quantity price lineRemark", "date employeeId workName quantity price");
+            "sourceId workLineId workName quantity price workCode lineRemark", "date employeeId workName quantity price");
 
     /** 业务中文标题和权限资源。 */
     public final String title, resource, permission;
@@ -52,7 +52,7 @@ public enum SampleKind {
         return switch(this) {
             case quote -> Map.of(
                     "schemes",List.of("schemeName currency exchangeRate projectQty lineRemark".split(" ")),
-                    "crafts",List.of("operationName part hours price lineRemark".split(" ")),
+                    "crafts",List.of("operationName part hours quantity price lineRemark".split(" ")),
                     "pictures",List.of("photoId photoCaption lineRemark".split(" ")));
             case order -> Map.of(
                     "materials",List.of("materialId quantity spec usageName lossRate lineRemark".split(" ")),

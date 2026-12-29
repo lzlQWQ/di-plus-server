@@ -5,6 +5,7 @@ import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SamplePlanDTO;
+import com.diluxue.diplus.boot.module.business.sample.domain.vo.SampleVO;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -22,6 +23,19 @@ import java.util.List;
 @OperateLog(recordResponseData=false)
 public class SamplePlanController {
     private final SampleService service;
+
+    /**
+     * 接收样品订单主键 -> 核对排期与进度的可读范围 -> 返回按人和节点归集的计划与上报对照。
+     * @param id 已审核样品订单主键
+     * @return 仅含授权员工和节点的统计，无排期或上报时返回空列表
+     */
+    @GetMapping("/orders/{id}/progress")
+    @SaCheckPermission(value={"sample:progress:track","sample:progress:query","sample:schedule:query","sample:order:query"},type="admin")
+    @Operation(summary="按样品订单跟踪样板节点进度")
+    public ResponseDTO<List<SampleVO.ProgressRow>> queryProgress(@PathVariable Long id) {
+        // 汇总和来源复核均在同一个只读事务中完成。
+        return ResponseDTO.ok(service.trackProgress(id));
+    }
 
     /** 校验试算请求 -> 复核来源及字段 -> 仅返回各工序建议日期，不创建单据。 */
     @PostMapping("/plans")

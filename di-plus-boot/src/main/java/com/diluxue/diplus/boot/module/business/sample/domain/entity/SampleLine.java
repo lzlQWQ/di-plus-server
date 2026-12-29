@@ -117,6 +117,14 @@ public class SampleLine extends BaseEntity implements DetailColumn {
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     public Long activeWorkLineId;
+    /** 进度、产能及手工工资登记的同一批工作编号。 */
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String workCode;
+    /** 仅由工资服务从已校验的订单、员工和工作号构造，作废或移除时释放。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String activeWorkKey;
     /** 工作内容。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public String workName;

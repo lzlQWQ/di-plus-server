@@ -84,6 +84,7 @@ class SampleRepairTest {
         sample.color="藏青";
         sample.size="M";
         var opinion=new SampleLine();
+        opinion.documentId=10L;
         opinion.issue="=2+1";
         opinion.reviewImageId=9L;
         opinion.reviewImage2Id=10L;
@@ -98,7 +99,7 @@ class SampleRepairTest {
         assertEquals(java.util.Set.of(9L),SampleService.pictureIds(List.of(opinion),keys.keySet()));
         assertEquals(java.util.Set.of(10L),SampleService.pictureIds(List.of(opinion),List.of("reviewImage2Id")));
         var picture=java.util.Base64.getDecoder().decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/w8AAgMBAp6lmV8AAAAASUVORK5CYII=");
-        var bytes=SampleService.evidenceBook(Map.of("YP-A-2",sample),List.of(opinion,opinion),keys,Map.of(9L,picture),Map.of("评审单号","PS01"));
+        var bytes=SampleService.evidenceBook(Map.of("YP-A-2",sample),List.of(opinion,opinion),keys,Map.of(9L,picture),Map.of(10L,Map.of("评审单号","PS01")));
         try (var book=new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
             assertEquals(2,book.getNumberOfSheets());
             assertEquals("YP-A-2-2",book.getSheet("样品条码").getRow(2).getCell(0).getStringCellValue());
@@ -110,7 +111,7 @@ class SampleRepairTest {
             assertEquals(1,book.getAllPictures().size());
             assertArrayEquals(picture,book.getAllPictures().getFirst().getData());
         }
-        assertThrows(BusinessException.class,() -> SampleService.evidenceBook(Map.of(),List.of(opinion),keys,Map.of(9L,new byte[0]),Map.of()));
+        assertThrows(BusinessException.class,() -> SampleService.evidenceBook(Map.of(),List.of(opinion),keys,Map.of(9L,new byte[0]),Map.of(10L,Map.of())));
     }
 
     /** 缺少来源关键字段或目标新增权限时，在访问任何单据之前拒绝。 */
@@ -120,8 +121,9 @@ class SampleRepairTest {
         assertTrue(service.authorized(loan,"pieceCode"));
         when(fields.canView("sampleOrder","pieceCode")).thenReturn(false);
         assertFalse(service.authorized(loan,"pieceCode"));
-        assertThrows(BusinessException.class,() -> service.exportEvidence(review,8L,0));
-        assertThrows(BusinessException.class,() -> service.exportEvidence(order,8L,0));
+        assertThrows(BusinessException.class,() -> service.exportEvidence(review,8L,0,false));
+        assertThrows(BusinessException.class,() -> service.exportEvidence(review,8L,0,true));
+        assertThrows(BusinessException.class,() -> service.exportEvidence(order,8L,0,false));
         assertThrows(BusinessException.class,() -> service.transferSource(order,8L));
         assertThrows(BusinessException.class,() -> service.transferSource(schedule,8L));
         verifyNoInteractions(documents,lines);
@@ -153,6 +155,7 @@ class SampleRepairTest {
         sku.seq=1;
         sku.quantity=BigDecimal.ONE;
         var issue=new SampleLine();
+        issue.documentId=10L;
         issue.issue="左袖过长";
         issue.reviewImageId=9L;
         issue.reviewImage2Id=10L;
@@ -164,7 +167,7 @@ class SampleRepairTest {
         when(fields.canView("sampleReview","reviewImage2Id")).thenReturn(false);
         when(fields.canView("sampleReview","reviewImage3Id")).thenReturn(false);
         when(fields.canView("sampleReview","reviewImage4Id")).thenReturn(false);
-        var data=service.exportEvidence(review,10L,0);
+        var data=service.exportEvidence(review,10L,0,false);
         try (var book=new XSSFWorkbook(new ByteArrayInputStream(data))) {
             assertEquals("YP-1-1",book.getSheetAt(0).getRow(1).getCell(0).getStringCellValue());
             assertTrue(book.getAllPictures().isEmpty());
@@ -172,6 +175,145 @@ class SampleRepairTest {
             assertFalse(book.getSheetAt(1).getRow(1).toString().contains("越权文字"));
         }
         verifyNoInteractions(files);
+        verify(documents,never()).selectList(any());
+    }
+
+    /** 同一订单的多次评审只展开一次条码，意见按授权表头顺序导出，不混用其他评审单的人员和结果。 */
+    @Test void orderEvidenceMatchesRowsToScopedReviews() throws Exception {
+        // 使用真实导出，仅模拟样衣、款号和评审读取。
+        var service=service();
+        var styles=mock(ProductItemDao.class);
+        ReflectionTestUtils.setField(service,"styles",styles);
+        var item=new ProductItemEntity();
+        item.setId(55L);
+        item.setCode("KH01");
+        item.setName("试样");
+        when(styles.selectPage(any(),any())).thenReturn(new Page<ProductItemEntity>().setRecords(List.of(item)));
+        // 模拟同一来源样单的初审与复审。
+        var sample=new SampleDocument();
+        sample.id=11L;
+        sample.styleId=55L;
+        sample.number="YP";
+        sample.status="APPROVED";
+        var first=new SampleDocument();
+        first.id=10L;
+        first.sourceId=sample.id;
+        first.number="PS01";
+        first.employeeId=23L;
+        first.status="APPROVED";
+        first.version=0;
+        first.result="返修";
+        var second=new SampleDocument();
+        second.id=12L;
+        second.sourceId=sample.id;
+        second.number="PS02";
+        second.status="DRAFT";
+        second.revisionCount=2;
+        second.version=3;
+        second.result="通过";
+        // 创建时间倒序，与明细主键顺序相反。人员不可见时也不得回显主键。
+        when(fields.canView("sampleReview","employeeId")).thenReturn(false);
+        when(fields.canView("sampleReview","date")).thenReturn(false);
+        when(documents.selectOne(any())).thenReturn(first,sample);
+        when(documents.selectList(any())).thenReturn(List.of(second,first));
+        var sku=new SampleLine();
+        sku.seq=1;
+        sku.quantity=BigDecimal.ONE;
+        var left=new SampleLine();
+        left.documentId=first.id;
+        left.issue="左袖过长";
+        var right=new SampleLine();
+        right.documentId=second.id;
+        right.issue="已改短";
+        when(lines.selectList(any())).thenReturn(List.of(sku),List.of(left,right));
+        // 复读生成的工作簿，校验逐件码、表头、意见位置与权限。
+        var data=service.exportEvidence(review,first.id,first.version,true);
+        try (var book=new XSSFWorkbook(new ByteArrayInputStream(data))) {
+            assertEquals(1,book.getSheet("样品条码").getLastRowNum());
+            var sheet=book.getSheet("评审意见");
+            assertEquals(2,sheet.getLastRowNum());
+            assertFalse(sheet.getRow(0).toString().contains("评审人"));
+            assertEquals("PS02",sheet.getRow(1).getCell(1).getStringCellValue());
+            assertEquals("草稿",sheet.getRow(1).getCell(2).getStringCellValue());
+            assertEquals("2",sheet.getRow(1).getCell(3).getStringCellValue());
+            assertEquals("通过",sheet.getRow(1).getCell(4).getStringCellValue());
+            assertEquals("已改短",sheet.getRow(1).getCell(7).getStringCellValue());
+            assertEquals("PS01",sheet.getRow(2).getCell(1).getStringCellValue());
+            assertEquals("已审核",sheet.getRow(2).getCell(2).getStringCellValue());
+            assertEquals("左袖过长",sheet.getRow(2).getCell(7).getStringCellValue());
+        }
+    }
+
+    /** 锚点版本过期时禁止扫描该样单的评审单和图片。 */
+    @Test void staleReviewCannotExportSiblings() {
+        // 旧版本请求应在读取来源之前被拦截。
+        var service=service();
+        var current=new SampleDocument();
+        current.version=3;
+        when(documents.selectOne(any())).thenReturn(current);
+        assertThrows(BusinessException.class,() -> service.exportEvidence(review,10L,2,true));
+        verify(documents,never()).selectList(any());
+        verifyNoInteractions(lines);
+    }
+
+    /** 汇总需额外可见单号和状态；原生产单撤权时，两种下载均不得暴露样衣码。 */
+    @Test void reviewSummaryChecksGroupingFieldsAndProductionAccess() {
+        // 未授权分组字段时，不发起跨单查询。
+        var service=service();
+        var selected=new SampleDocument();
+        selected.id=10L;
+        var styles=mock(ProductItemDao.class);
+        ReflectionTestUtils.setField(service,"styles",styles);
+        var style=new ProductItemEntity();
+        style.setId(55L);
+        style.setCode("KH01");
+        style.setName("试样");
+        when(styles.selectPage(any(),any())).thenReturn(new Page<ProductItemEntity>().setRecords(List.of(style)));
+        selected.status="APPROVED";
+        selected.version=0;
+        selected.sourceId=11L;
+        var source=new SampleDocument();
+        source.id=11L;
+        source.kind="order";
+        source.status="APPROVED";
+        source.styleId=55L;
+        when(documents.selectOne(any())).thenReturn(selected,source,selected,source,selected,source,selected,source,selected,source);
+        when(fields.canView("sampleReview","number")).thenReturn(false);
+        assertThrows(BusinessException.class,() -> service.exportEvidence(review,selected.id,0,true));
+        when(fields.canView("sampleReview","number")).thenReturn(true);
+        when(fields.canView("sampleReview","status")).thenReturn(false);
+        assertThrows(BusinessException.class,() -> service.exportEvidence(review,selected.id,0,true));
+        when(fields.canView("sampleReview","status")).thenReturn(true);
+        selected.status="VOID";
+        assertThrows(BusinessException.class,() -> service.exportEvidence(review,selected.id,0,true));
+
+        // 评审与样单可见，生产来源的款号字段已经撤权。
+        selected.status="APPROVED";
+        source.productionOrderId=21L;
+        when(fields.canView("productionOrderLine","itemId")).thenReturn(false);
+        assertThrows(BusinessException.class,() -> service.exportEvidence(review,selected.id,0,false));
+        assertThrows(BusinessException.class,() -> service.exportEvidence(review,selected.id,0,true));
+        verify(documents,never()).selectList(any());
+        verifyNoInteractions(lines);
+    }
+
+    /** 评审扫码后每条意见对应一件，允许同件多条意见，删除条码时不留虚构数量。 */
+    @Test void reviewPieceQuantityTracksCodeWithoutBorrowingThePiece() {
+        // 新增意见的数量由服务端生成，评审界面没有数量输入。
+        var assessment=new SampleDocument();
+        assessment.result="返修";
+        var first=new SampleLine();
+        first.pieceCode="YP-1-1";
+        var second=new SampleLine();
+        second.pieceCode=first.pieceCode;
+        SampleService.calculate(review,assessment,List.of(first,second));
+        assertEquals(BigDecimal.ONE,first.quantity);
+        assertEquals(BigDecimal.ONE,second.quantity);
+        // 只有取消了逐件码的意见才清空派生数量。
+        first.pieceCode=null;
+        SampleService.calculate(review,assessment,List.of(first,second));
+        assertNull(first.quantity);
+        assertEquals(BigDecimal.ONE,second.quantity);
     }
 
     /** 补充照片不能替代主图承载坐标或文字。 */
