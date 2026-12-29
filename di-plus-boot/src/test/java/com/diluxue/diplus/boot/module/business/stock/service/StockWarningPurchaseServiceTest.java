@@ -48,7 +48,7 @@ import static org.mockito.Mockito.*;
  * @since 2026/12/28
  */
 class StockWarningPurchaseServiceTest {
-    private static final Safety RULE = new Safety(10L, 20L, 30L, 40L, null, "米", TEN, valueOf(20));
+    private static final Safety RULE = new Safety(10L, 20L, 30L, 40L, null, "米", TEN, valueOf(20), null, null, null);
     private final StockReportSources sources = mock(StockReportSources.class);
     private final StockReferences references = mock(StockReferences.class);
     private final StockLots lots = mock(StockLots.class);
@@ -159,7 +159,7 @@ class StockWarningPurchaseServiceTest {
     @Test
     void lowerThresholdAndPrecision() {
         assertEquals(ZERO, totals(List.of(row(1, "DRAFT", 7, null)), Map.of(), RULE, valueOf(3), null).suggestion());
-        var rule = new Safety(1L, 2L, 3L, 4L, null, "米", TEN, null);
+        var rule = new Safety(1L, 2L, 3L, 4L, null, "米", TEN, null, null, null, null);
         assertEquals(new BigDecimal("0.00000001"),
                 totals(List.of(), Map.of(), rule, new BigDecimal("9.99999999"), null).suggestion());
     }
@@ -177,12 +177,12 @@ class StockWarningPurchaseServiceTest {
     void createsThroughOrderServiceAndChecksBinding() {
         var draft = draft();
         when(orders.create(draft)).thenReturn("111");
-        when(dao.bind(eq(111L), eq(10L), eq(30L), eq("A · 原料仓"), eq(40L), eq("米"), eq(valueOf(20)), any()))
+        when(dao.bind(eq(111L), eq(10L), eq(30L), eq("A · 原料仓"), eq(40L), eq("米"), isNull(), eq(valueOf(20)), any()))
                 .thenReturn(1).thenReturn(0);
         try (var current = mockStatic(OrderKind.class)) {
             current.when(OrderKind::current).thenReturn(OrderKind.FABRIC_PURCHASE);
-            assertEquals("111", service.create(10L, draft));
-            assertThrows(BusinessException.class, () -> service.create(10L, draft));
+            assertEquals("111", service.create(10L, null, draft));
+            assertThrows(BusinessException.class, () -> service.create(10L, null, draft));
         }
         verify(fields, times(2)).requireEdit("fabricPurchaseLineCreate", "quantity");
     }
@@ -232,19 +232,22 @@ class StockWarningPurchaseServiceTest {
     void rejectsSubstitutionAndMixedSources() {
         var input = draft();
         var preview = service.preview(10L);
-        assertDoesNotThrow(() -> validate(input, preview));
+        assertDoesNotThrow(() -> validate(input, List.of(preview)));
         var line = input.getLines().getFirst();
+        line.setColorCode("X1");
+        assertThrows(BusinessException.class, () -> validate(input, List.of(preview)));
+        line.setColorCode(null);
         line.setProcessingLineId(99L);
-        assertThrows(BusinessException.class, () -> validate(input, preview));
+        assertThrows(BusinessException.class, () -> validate(input, List.of(preview)));
         line.setProcessingLineId(null);
         line.setRequisitionLineId(1L);
-        assertThrows(BusinessException.class, () -> validate(input, preview));
+        assertThrows(BusinessException.class, () -> validate(input, List.of(preview)));
         line.setRequisitionLineId(null);
         line.setUnitName("公斤");
-        assertThrows(BusinessException.class, () -> validate(input, preview));
+        assertThrows(BusinessException.class, () -> validate(input, List.of(preview)));
         line.setUnitName("米");
         line.setQuantity(ONE);
-        assertThrows(BusinessException.class, () -> validate(input, preview));
+        assertThrows(BusinessException.class, () -> validate(input, List.of(preview)));
     }
 
     /** 旧采购释放后重新转单，再恢复旧单必须核对新占用。 */
@@ -259,11 +262,11 @@ class StockWarningPurchaseServiceTest {
     /** 无仓库操作权或停用仓禁止在锁内转单或恢复，且不得先锁业务单据。 */
     @Test
     void requiresWarehouseWriteAccessBeforeDocumentLock() {
-        when(dao.source(1L)).thenReturn(10L);
+        when(dao.sources(1L)).thenReturn(List.of(10L));
         doThrow(BusinessException.class).when(references).lockWarningWarehouse(30L);
         try (var current = mockStatic(OrderKind.class)) {
             current.when(OrderKind::current).thenReturn(OrderKind.FABRIC_PURCHASE);
-            assertThrows(BusinessException.class, () -> service.create(10L, draft()));
+            assertThrows(BusinessException.class, () -> service.create(10L, null, draft()));
             assertThrows(BusinessException.class, () -> service.guardRestore(1L));
         }
         verify(references, times(2)).lockWarningWarehouse(30L);
@@ -280,13 +283,128 @@ class StockWarningPurchaseServiceTest {
                 .thenReturn(List.of(row(1, "DRAFT", 20, 10L)));
         try (var current = mockStatic(OrderKind.class)) {
             current.when(OrderKind::current).thenReturn(OrderKind.FABRIC_PURCHASE);
-            assertThrows(BusinessException.class, () -> service.create(10L, draft));
+            assertThrows(BusinessException.class, () -> service.create(10L, null, draft));
         }
         var sequence = inOrder(references, documents, dao);
         sequence.verify(references).lockWarningWarehouse(30L);
         sequence.verify(documents).lock(20L);
         sequence.verify(dao).purchases("FABRIC_PURCHASE", 30L, 40L, "米", 10L, null);
         verifyNoInteractions(orders);
+    }
+
+    /** 直接验证生产 XML。预警关联、测算和档案投影不允许把物料规格条码当成卷号或跨仓复用。 */
+    @Test
+    void safetyRulesAndDraftBindingShareTheSameVariant() throws Exception {
+        var configuration = new org.apache.ibatis.session.Configuration();
+        for (var name : List.of("stock/StockLineDao", "stock/StockReportDao", "order/WarningPurchaseDao")) {
+            String path = "mapper/business/" + name + ".xml";
+            try (var file = org.apache.ibatis.io.Resources.getResourceAsStream(path)) {
+                new org.apache.ibatis.builder.xml.XMLMapperBuilder(file, configuration, path, configuration.getSqlFragments()).parse();
+            }
+        }
+        var rules = configuration.getMappedStatement(com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao.class
+                .getName() + ".limits").getBoundSql(Map.of("warehouses", Set.of(1L))).getSql();
+        assertTrue(rules.contains("mb.color_code = COALESCE(l.color, '')") && rules.contains("mb.spec = COALESCE(l.spec, '')"));
+        assertTrue(rules.contains("m.disabled_flag = 0") && rules.contains("mb.deleted = 0"));
+        var sql = configuration.getMappedStatement(WarningPurchaseDao.class.getName() + ".purchases")
+                .getBoundSql(Map.of()).getSql();
+        assertTrue(sql.contains("w.line_id = l.id") && sql.contains("r.spec = l.spec"));
+        assertTrue(sql.contains("COALESCE(NULLIF(TRIM(l.color_code), ''), l.color)"));
+        assertTrue(sql.contains("'SUBMITTED'") && sql.contains("v.other_count = 0"));
+        var binding = configuration.getMappedStatement(WarningPurchaseDao.class.getName() + ".bind")
+                .getBoundSql(Map.of()).getSql();
+        assertTrue(binding.contains("l.color <=> r.color") && binding.contains("l.spec <=> r.spec"));
+    }
+
+    /** 待签批采购继续占用缺口，审核后才进入在途。 */
+    @Test
+    void submittedPurchaseRemainsReserved() {
+        var result = totals(List.of(row(1, "SUBMITTED", 10, 10L)), Map.of(), RULE, ZERO, null);
+        assertEquals(TEN, result.draft());
+        assertEquals(ZERO, result.transit());
+        assertEquals(ZERO, result.suggestion());
+    }
+
+    /** 同仓同物料选两种规格，只建一个采购头，关联与复核始终按明细进行。 */
+    @Test
+    void combinesDistinctRulesAndRejectsReorderingAndRepeatedSources() {
+        var first = new Safety(10L, 20L, 30L, 40L, null, "米", TEN, valueOf(20), "蓝", "60", null);
+        var second = new Safety(11L, 21L, 30L, 40L, null, "米", TEN, valueOf(20), "蓝", "70", null);
+        when(sources.safety(Set.of(30L))).thenReturn(List.of(second, first));
+        when(documents.lock(21L)).thenReturn(21L);
+        var order = draft();
+        var line = order.getLines().getFirst();
+        line.setColor("蓝");
+        line.setSpec("60");
+        var next = draft().getLines().getFirst();
+        next.setColor("蓝");
+        next.setSpec("70");
+        order.setLines(List.of(line, next));
+        when(orders.create(order)).thenReturn("111");
+        when(dao.bind(eq(111L), anyLong(), eq(30L), eq("A · 原料仓"), eq(40L), eq("米"), isNull(), eq(valueOf(20)), any()))
+                .thenReturn(1);
+        try (var current = mockStatic(OrderKind.class)) {
+            current.when(OrderKind::current).thenReturn(OrderKind.FABRIC_PURCHASE);
+            assertThrows(BusinessException.class, () -> service.create(10L, List.of(10L), order));
+            assertThrows(BusinessException.class, () -> service.create(11L, List.of(10L), order));
+            assertEquals("111", service.create(10L, List.of(11L), order));
+        }
+        verify(orders).create(order);
+        verify(dao).bind(eq(111L), eq(10L), eq(30L), eq("A · 原料仓"), eq(40L), eq("米"), isNull(), eq(valueOf(20)), any());
+        verify(dao).bind(eq(111L), eq(11L), eq(30L), eq("A · 原料仓"), eq(40L), eq("米"), isNull(), eq(valueOf(20)), any());
+    }
+
+    /** 仅同色同规格的可用量参与补货。撤销采购规格查看权限时拒绝透露对应占用。 */
+    @Test
+    void scopesAvailableQuantityAndRequiresVariantAccess() {
+        var variant = new Safety(10L, 20L, 30L, 40L, null, "米", TEN, valueOf(20), "蓝", "60", "BC01");
+        when(sources.safety(Set.of(30L))).thenReturn(List.of(variant));
+        var lot = new Lot();
+        lot.materialId = 40L;
+        lot.warehouseId = 30L;
+        lot.unit = "米";
+        lot.balance = TEN;
+        lot.available = ONE;
+        lot.color = "蓝";
+        lot.spec = "70";
+        when(lots.list(Set.of(30L), false)).thenReturn(List.of(lot));
+        assertEquals("20", service.preview(10L).suggestedQuantity());
+        lot.spec = "60";
+        assertEquals("19", service.preview(10L).suggestedQuantity());
+        var preview = service.preview(10L);
+        assertEquals("BC01", preview.materialBarcode());
+        var input = draft();
+        var line = input.getLines().getFirst();
+        line.setQuantity(valueOf(19));
+        line.setColor("蓝");
+        line.setSpec("60");
+        assertThrows(BusinessException.class, () -> validate(input, List.of(preview)));
+        line.setColorCode("蓝");
+        assertDoesNotThrow(() -> validate(input, List.of(preview)));
+        when(fields.canView("fabricPurchaseLine", "colorCode")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.preview(10L));
+        when(fields.canView("fabricPurchaseLine", "colorCode")).thenReturn(true);
+        when(fields.canView("fabricPurchaseLine", "spec")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.preview(10L));
+    }
+
+    /** 恢复任一行缺口已被占用的合并单，整单失败。 */
+    @Test
+    void rejectsRestoreWhenSecondRuleAlreadyReplenished() {
+        var first = new Safety(10L, 20L, 30L, 40L, null, "米", TEN, valueOf(20), "蓝", null, null);
+        var second = new Safety(11L, 20L, 30L, 40L, null, "米", TEN, valueOf(20), "红", null, null);
+        when(dao.sources(1L)).thenReturn(List.of(10L, 11L));
+        when(sources.safety(Set.of(30L))).thenReturn(List.of(first, second));
+        when(dao.purchases("FABRIC_PURCHASE", 30L, 40L, "米", 10L, null))
+                .thenReturn(List.of(row(1, "CANCELLED", 20, 10L)));
+        when(dao.purchases("FABRIC_PURCHASE", 30L, 40L, "米", 11L, null))
+                .thenReturn(List.of(row(1, "CANCELLED", 20, 11L), row(2, "DRAFT", 20, 11L)));
+        try (var current = mockStatic(OrderKind.class)) {
+            current.when(OrderKind::current).thenReturn(OrderKind.FABRIC_PURCHASE);
+            assertThrows(BusinessException.class, () -> service.guardRestore(1L));
+        }
+        verify(dao).purchases("FABRIC_PURCHASE", 30L, 40L, "米", 11L, null);
+        verify(documents).lock(20L);
     }
 
     /** 编辑时允许调整资料或价格，不允许任意改变占用数量和来源。 */
@@ -300,7 +418,7 @@ class StockWarningPurchaseServiceTest {
         before.setItemId(40L);
         before.setUnitName("米");
         before.setQuantity(TEN);
-        when(dao.source(1L)).thenReturn(10L);
+        when(dao.sources(1L)).thenReturn(List.of(10L));
         assertDoesNotThrow(() -> service.guardUpdate(old, old, List.of(before), List.of(before)));
         var after = new OrderLineEntity();
         after.setId(11L);

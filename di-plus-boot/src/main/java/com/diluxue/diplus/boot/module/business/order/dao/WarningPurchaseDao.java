@@ -38,7 +38,7 @@ public interface WarningPurchaseDao {
      * @param id 已授权采购单
      * @return 绑定的安全库存明细主键，普通采购为空
      */
-    Long source(@Param("id") Long id);
+    List<Long> sources(@Param("id") Long id);
 
     /**
      * 在同一事务内复核实际写入的行和仓库后建立不可改写的关联。
@@ -48,11 +48,12 @@ public interface WarningPurchaseDao {
      * @param warehouseName 仓库完整名称
      * @param itemId 物料主键
      * @param unit 采购与安全库存共用的单位
+     * @param colorCode 物料规格条码对应的原色号，没有条码映射时为空
      * @param quantity 锁内重算的采购数量
      * @param userId 本次转单人
      * @return 应为一条，否则整体回滚
      */
     int bind(@Param("id") Long id, @Param("safetyLineId") Long safetyLineId, @Param("warehouseId") Long warehouseId,
              @Param("warehouseName") String warehouseName, @Param("itemId") Long itemId, @Param("unit") String unit,
-             @Param("quantity") BigDecimal quantity, @Param("userId") Long userId);
+             @Param("colorCode") String colorCode, @Param("quantity") BigDecimal quantity, @Param("userId") Long userId);
 }

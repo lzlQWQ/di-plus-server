@@ -9,7 +9,8 @@ import java.util.List;
  * @since 2026/12/28
  */
 public record StockWarningPurchaseVO(String id, String category, String itemId, String itemCode, String itemName,
-                                     String warehouseName, String unit, String balance, String reserved, String available,
+                                     String warehouseName, String unit, String color, String spec, String materialBarcode,
+                                     String balance, String reserved, String available,
                                      String lowerQuantity, String upperQuantity, String draftQuantity,
                                      String transitQuantity, String suggestedQuantity, List<History> purchaseHistory) {
     /** 仅列出当前规则转出的采购，删除的草稿以 DELETED 保留追溯。 */
