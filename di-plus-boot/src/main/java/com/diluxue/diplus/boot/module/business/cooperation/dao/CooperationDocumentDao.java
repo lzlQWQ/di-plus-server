@@ -51,6 +51,13 @@ public interface CooperationDocumentDao extends BaseMapper<CooperationDocument> 
     List<OrderLineEntity> boundPurchases(@Param("ids") Collection<Long> ids);
 
     /**
+     * 从已授权的库存批次沿调拨、拆卷、装框追到原加工入库，再递归查该加工单的有效领料。
+     * @param ids 仅含已核验仓库和物料的内部批次，非空
+     * @return 按 stockId、documentId 去重的起始批次和上游加工单，仅供内部防循环检查，失败时终止领料
+     */
+    List<CooperationLine> processingAncestors(@Param("ids") Collection<Long> ids);
+
+    /**
      * 反审和作废校验有效采购。删除时同时保护作废单的历史来源。
      * @param id 原加工单主键
      * @param deleting 是否删除原单

@@ -211,6 +211,8 @@ class NoticeAllotTest {
         // 本仓匹配复用实际规则，跨仓仍由调拨内部校验。
         var matcher = mock(NoticeStock.class);
         when(matcher.compatible(any(), eq(local))).thenReturn(true);
+        // 生产计划不使用外协加工批次追溯，按通知原始维度匹配。
+        when(matcher.eligible(any(), any(), any())).thenReturn(matcher::compatible);
         var service = new NoticeAllot(settings, warehouse, fields, lots, supply, matcher, transfers, stock);
         var draft = new StockDocument();
         draft.version = 3;

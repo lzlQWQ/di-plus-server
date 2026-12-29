@@ -5,10 +5,14 @@ import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockLotDao;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.stock.service.StockPeriodGuard;
+import com.diluxue.diplus.boot.module.business.stock.service.StockLots;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
@@ -16,9 +20,14 @@ import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
 import java.math.BigDecimal;
 import java.util.Map;
 import java.util.List;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.io.Resources;
+import org.apache.ibatis.session.Configuration;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -29,6 +38,106 @@ import static org.mockito.Mockito.*;
  * @since 2026/12/28
  */
 class CooperationStockTest {
+    /** 同时注册真实库存服务及同名候选 -> 启动 Spring 容器 -> 核实外协批次依赖的是库存映射器。 */
+    @Test
+    void resolvesLotMapperEvenWhenStockLotsServiceIsPresent() {
+        // 保留真实组件默认 bean 名，隔离数据库和库存写入依赖。
+        try (var context = new AnnotationConfigApplicationContext()) {
+            // 使用与应用一致的 Mapper 名称和类型。
+            var beans = context.getBeanFactory();
+            beans.registerSingleton("stockLotDao", lineage);
+            beans.registerSingleton("cooperationDocumentDao", documents);
+            // 补齐两个实际服务的其余构造依赖，测试不启动外部连接。
+            beans.registerSingleton("supplyService", supply);
+            beans.registerSingleton("supplyDao", dao);
+            beans.registerSingleton("fieldAccess", fields);
+            beans.registerSingleton("snowflakeIdGenerator", ids);
+            beans.registerSingleton("bizNoUtil", numbers);
+            beans.registerSingleton("stockPeriodGuard", months);
+            // 使用注解处理器实际装配，保证同名服务不会被误当成 DAO 注入。
+            context.register(StockLots.class, CooperationStock.class);
+            context.refresh();
+            assertSame(context.getBean(StockLots.class), context.getBean("stockLots"));
+            assertSame(lineage, ReflectionTestUtils.getField(context.getBean(CooperationStock.class), "stockLotDao"));
+        }
+    }
+
+    /** 两种追溯映射同时装载 -> 批量绑定首尾参数 -> 验证库存换批和二次加工使用同一出库方向。 */
+    @Test
+    void recursiveLotMappersBindOnlyRequestedLots() throws Exception {
+        // 复用实际 MyBatis 资源，核对跨域 SQL 片段与逻辑删除保护。
+        var config = new Configuration();
+        for (var name : List.of("stock/StockLotDao", "cooperation/CooperationDocumentDao")) {
+            // 只解析被测映射，其他业务的跨域引用由应用正常启动时装配。
+            var path = "mapper/business/" + name + ".xml";
+            try (var stream = Resources.getResourceAsStream(path)) {
+                new XMLMapperBuilder(stream, config, path, config.getSqlFragments()).parse();
+            }
+        }
+        // 不同加工行、库存行的参数只能经绑定进入 SQL。
+        for (var statement : List.of(StockLotDao.class.getName() + ".processingPurchases",
+                CooperationDocumentDao.class.getName() + ".processingAncestors",
+                CooperationDocumentDao.class.getName() + ".processingOverlap")) {
+            // 采购抵扣额外按同一原料行再筛选一次。
+            var bound = config.getMappedStatement(statement, false).getBoundSql(Map.of("ids", List.of(11L, 12L)));
+            assertEquals(statement.endsWith("processingOverlap") ? 4 : 2, bound.getParameterMappings().size());
+            // 改批、拆卷与装框均只能上溯已过账的真实出库行，不能通过批号猜测。
+            var sql = bound.getSql();
+            assertTrue(sql.contains("WITH RECURSIVE") && sql.contains("UNION DISTINCT") && sql.contains("p.id=l.lot_id"));
+            assertTrue(sql.contains("'transfer','roll','frame'") && sql.contains("d.status='POSTED' AND d.deleted=0"));
+            if (statement.endsWith("processingAncestors")) {
+                // 草稿及审核未过账领料同样占用，忽略会允许两张待审单互相引用。
+                assertTrue(sql.contains("i.source_id=h.source_id") && sql.contains("i.status IN ('DRAFT','APPROVED','POSTED')"));
+            }
+        }
+    }
+
+    /** 领料预览过滤自身 -> 等锁期间新增第二层回流 -> 拒绝过账且不记流水 -> 保留冲销出口。 */
+    @Test
+    void rejectRecursiveProcessingAfterLockRefresh() {
+        // 领料单使用另一加工单生成的批次，后者并发引用当前单的产出。
+        lot.kind = SupplyRecord.PROCESSED_LOT;
+        doc.sourceId = 61L;
+        // 两条路径共享同一份实物库存。
+        var other = line(1, 1);
+        other.documentId = 62L;
+        var self = line(2, 1);
+        self.documentId = doc.sourceId;
+        // 预览直接回领，以及提交时等锁前后不同的多级上游。
+        when(documents.processingAncestors(List.of(lot.id))).thenReturn(List.of(self))
+                .thenReturn(List.of(other)).thenReturn(List.of(other, self));
+        when(documents.lock(other.documentId)).thenReturn(other.documentId);
+        when(supply.cooperationLots(MaterialArchive.FABRIC, doc.warehouseId, lot.materialId, null)).thenReturn(List.of(lot));
+        assertTrue(service.options(CooperationKind.fabricissue, null, doc.warehouseId, lot.materialId, 4L, doc.sourceId).isEmpty());
+        // 即使可用库存足够，闭环仍不得记账。
+        assertThrows(BusinessException.class, () -> service.verify(CooperationKind.fabricissue, doc, List.of(line(3, 1)), "post"));
+        verify(documents).lock(62L);
+        verify(dao, never()).event(anyLong(), any(), any(), any(), any(), any());
+        // 历史问题单可由原权限和流水反向退出，不受正向新限制阻断。
+        service.verify(CooperationKind.fabricissue, doc, List.of(line(3, 1)), "reverse");
+        verify(documents, times(3)).processingAncestors(any());
+    }
+
+    /** 调拨批次追到专供采购 -> 原加工用料允许选批 -> 其他行和外协不得误用，原库存镜像不变。 */
+    @Test
+    void derivedLotsRetainProcessingOwnership() {
+        // 调拨后的批次没有复制采购键，实际归属只通过链路取得。
+        lot.kind = SupplyRecord.STOCK_LOT;
+        var origin = new SupplyRecord();
+        origin.id = lot.id;
+        origin.purchaseId = 99L;
+        var purchase = new OrderLineEntity();
+        purchase.setId(99L);
+        purchase.setProcessingLineId(25L);
+        // 对应加工用料 25 领用，其他行和同物料外协均不能占用。
+        when(lineage.processingPurchases(List.of(lot.id))).thenReturn(List.of(origin));
+        when(documents.boundPurchases(any())).thenReturn(List.of(purchase));
+        var permitted = service.eligible(CooperationKind.fabricissue, List.of(lot), 83L, true);
+        assertTrue(permitted.test(25L, lot));
+        assertFalse(permitted.test(26L, lot));
+        assertFalse(service.eligible(CooperationKind.fabricpick, List.of(lot), null, false).test(25L, lot));
+        assertNull(lot.purchaseId);
+    }
     /** 采购专用批次只允许原加工行领用 -> 同物料其他加工、成品外协不许代领 -> 普通批继续可用。 */
     @Test
     void respectProcessingPurchaseOwner() {
@@ -55,8 +164,12 @@ class CooperationStockTest {
     private final BizNoUtil numbers = mock(BizNoUtil.class);
     /** 外协成品与仓储共用的期间限制。 */
     private final StockPeriodGuard months = mock(StockPeriodGuard.class);
-    /** 本轮被测的跨模块库存编排。 */
-    private final CooperationStock service = new CooperationStock(supply,dao,fields,ids,numbers,months);
+    /** 加工采购与批次上游关系查询。 */
+    private final CooperationDocumentDao documents = mock(CooperationDocumentDao.class);
+    /** 派生批次追溯映射器。 */
+    private final StockLotDao lineage = mock(StockLotDao.class);
+    /** 通过生产构造函数注入所有依赖。 */
+    private final CooperationStock service = new CooperationStock(documents, lineage, supply, dao, fields, ids, numbers, months);
     /** 同一仓库下的外协单。 */
     private final CooperationDocument doc = new CooperationDocument();
     /** 供领料选择的已入库批次。 */

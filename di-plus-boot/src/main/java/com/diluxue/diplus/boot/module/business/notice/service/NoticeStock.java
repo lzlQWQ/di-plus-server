@@ -7,6 +7,7 @@ import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.dto.CooperationUpdateDTO;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationStock;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.notice.dao.NoticeAllocationDao;
 import com.diluxue.diplus.boot.module.business.notice.domain.dto.NoticeUpdateDTO.Allocation;
@@ -20,9 +21,11 @@ import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
+import jakarta.annotation.Resource;
 import java.math.BigDecimal;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -47,6 +50,9 @@ import static com.diluxue.diplus.boot.module.business.notice.service.NoticeServi
 @Component
 @RequiredArgsConstructor
 class NoticeStock {
+    /** 物料加工批次专用归属及多级加工防回流。 */
+    @Resource
+    private CooperationStock processing;
     /** 批次锁与物料采购单位。 */
     private final SupplyDao lots;
     /** 共用批次鉴权、可用余额和生产领料。 */
@@ -103,14 +109,36 @@ class NoticeStock {
                 && fields.canView(archive(k).resource,"specifications") && fields.canView(archive(k).resource,"colors"));
     }
 
+    /**
+     * 普通计划沿用原匹配 -> 外协及加工额外按真实用料行限制专供批次和循环来源。
+     * @param k 当前通知的面辅料类别
+     * @param doc 已核实原始单据和仓库范围的通知
+     * @param lots 经过物料及仓库授权的候选
+     * @return 配库匹配条件，转单仍在实际领料事务中重新锁定并复核
+     */
+    BiPredicate<Demand, SupplyRecord> eligible(NoticeKind k, NoticeDocument doc, Collection<SupplyRecord> lots) {
+        // 生产通知没有外协原料行，沿用生产领料的原始来源校验。
+        if (NoticeKind.Source.plan.name().equals(doc.sourceType)) return this::compatible;
+        // 外协加工不允许使用物料加工的专属采购，面辅料按通知类别选对应目标。
+        var material = NoticeKind.Source.material.name().equals(doc.sourceType);
+        // 目标单据类型与实际转领料一致，候选不能提前替代转单的权限检查。
+        var kind = CooperationKind.valueOf(k.name() + (material ? "issue" : "pick"));
+        // 仅在本次已授权的需求和候选内匹配，专供批次以用料主键区分。
+        var bound = processing.eligible(kind, lots, material ? doc.sourceId : null, false);
+        return (need, lot) -> compatible(need, lot) && bound.test(Long.valueOf(need.key()), lot);
+    }
+
     /** 可用数只做选批提示，提交后重新锁定。 */
     List<Map<String,Object>> options(NoticeKind k, NoticeDocument doc, Demand demand, String keyword) {
         access(k);
         var result = new ArrayList<Map<String,Object>>();
-        for (var lot : supply.cooperationLots(archive(k),doc.warehouseId,demand.materialId(),keyword)) {
+        // 一次性核对本页全部候选，避免逐个批次查询加工链。
+        var candidates = supply.cooperationLots(archive(k),doc.warehouseId,demand.materialId(),keyword);
+        var match = eligible(k, doc, candidates);
+        for (var lot : candidates) {
             // 合作批次候选只投影库存维度，物料由 SQL 的精确条件决定。
             lot.materialId = demand.materialId();
-            if (!compatible(demand,lot)) continue;
+            if (!match.test(demand,lot)) continue;
             if (demand.unit()==null && !Objects.equals(lot.unit,lots.cooperationUnit(lot.materialId))) continue;
             var amount = usable(supply.availableForStock(lot,null));
             if (amount.signum()>0) result.add(Map.of("value",lot.id.toString(),"label",lot.batch,
@@ -303,8 +331,10 @@ class NoticeStock {
             pool.put(id,lot);
             free.put(id,supply.availableForStock(lot,null));
         }
-        var selected = manual!=null ? manual : distribute(doc.lines,needs,pool,new HashMap<>(free),this::compatible);
-        verify(doc.lines,needs,selected,pool,free,this::compatible);
+        // 手选和自动分摊共用真实批次来源，避免先占到无法转出的专供或循环批次。
+        var match = eligible(k, doc, pool.values());
+        var selected = manual!=null ? manual : distribute(doc.lines,needs,pool,new HashMap<>(free),match);
+        verify(doc.lines,needs,selected,pool,free,match);
         for (var row : selected) {
             var claim = new NoticeAllocation();
             claim.id=ids.nextLongId();
@@ -370,6 +400,11 @@ class NoticeStock {
             check(row.targetId==null && lots.lock(row.lotId)!=null,"批次不可用或已转单");
             var lot = lots.selectById(row.lotId);
             require(supply.canUseLot(lot,archive(k),true) && doc.warehouseId.equals(lot.warehouseId));
+            // 强制复核和普通转单都用持锁后的真实批号复核现场扫码记录，防止配库后换批错发。
+            if (row.scanCode != null) {
+                require(fields.canView(k.resource, "scanCode"));
+                check(row.scanCode.equals(lot.batch), "所扫批号与当前库存不符，请撤回强制申请或重新配库");
+            }
             pool.put(row.lotId,lot);
             free.put(row.lotId,supply.availableForStock(lot,null));
         }

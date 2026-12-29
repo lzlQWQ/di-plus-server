@@ -500,10 +500,20 @@ public class CooperationAdjustmentService {
         return page.getRecords().isEmpty() ? null : page.getRecords().getFirst().adjustmentData;
     }
 
-    /** 复核原单及导入动作 -> 仅读取当前已批准的拆价与分期 -> 按组授权装填工作簿动态值。 */
-    @Transactional(readOnly = true)
+    /**
+     * 复核原单及动作 -> 读取已批准的调整 -> 导入时锁定校验关联档案，导出时跳过 -> 装填授权行键及动态值。
+     * 导入预览沿用审批的关联校验，其中加工厂、款号和物料使用锁定读，MySQL 只读事务会拒绝该查询。
+     *
+     * @param kind 外协加工或物料加工
+     * @param id 已审加工单主键
+     * @param group 调整工序、费用或付款分期
+     * @param writing 是否为导入预览
+     * @return 带稳定行键和授权动态列的单据
+     * @throws BusinessException 无权访问、单据状态或关联失效时拒绝整组预览
+     */
+    @Transactional(rollbackFor = Exception.class)
     public CooperationDocument workbook(CooperationKind kind, Long id, String group, boolean writing) {
-        // 导入仅预览。使用写入范围但不加行锁，实际提交在写事务中重读版本和占用。
+        // 预览不修改原单、不生成申请，正式提交仍须锁定原单并重查版本和占用。
         var doc = adjustmentSource(kind, id);
         orders.require(kind, writing ? "import" : "export");
         check(APPROVED.equals(doc.status), "请先审核加工单");

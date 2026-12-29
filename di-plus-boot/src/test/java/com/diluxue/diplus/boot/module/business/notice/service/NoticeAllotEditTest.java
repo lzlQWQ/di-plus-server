@@ -18,7 +18,7 @@ import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReferences;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
-import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
+import com.diluxue.diplus.boot.module.business.supply.dao.DeliverySignatureDao;
 import com.diluxue.diplus.boot.module.business.supply.service.DeliverySignatureGuard;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
@@ -91,6 +91,29 @@ class NoticeAllotEditTest {
         assertTrue(failure.getMessage().contains(message), failure.getMessage());
     }
 
+    /** 进入已配库待复核 -> 拦截本人强审及旁路 -> 检查撤权和旧版本，均不得进入领料步骤。 */
+    @Test
+    void forcedIssueCannotBeSelfReviewedOrReleasedBeforeReview() {
+        // 按持锁的通知记录识别申请人，不能在审核正文中覆盖。
+        notice.status = "ALLOCATED";
+        notice.forceReason = "急件领料";
+        notice.forceBy = 91L;
+        when(RequestUtil.getRequestUser().getUserId()).thenReturn(notice.forceBy);
+        var input = new NoticeUpdateDTO.Transition(notice.id, notice.version, null);
+        blocked("申请人不能复核", () -> notices.transition(NoticeKind.fabric, "forceReview", input));
+        // 处于待审时，普通转单、二次发起、作废或直接释放均不得改变原配库预占。
+        for (var action : List.of("transfer", "forceOut", "release", "void")) {
+            blocked("强制出库待审状态", () -> notices.transition(NoticeKind.fabric, action, input));
+        }
+        // 即使换成他人复核，也要求最新版本及原因查看权。
+        when(RequestUtil.getRequestUser().getUserId()).thenReturn(92L);
+        var stale = new NoticeUpdateDTO.Transition(notice.id, notice.version - 1, null);
+        blocked("通知已变化", () -> notices.transition(NoticeKind.fabric, "forceReview", stale));
+        when(fields.canView(NoticeKind.fabric.resource, "forceReason")).thenReturn(false);
+        blocked("权限", () -> notices.transition(NoticeKind.fabric, "forceReview", input));
+        verifyNoInteractions(sources, warehouses, transfers);
+    }
+
     @Test
     void lockedTransferRejectsFormHeaderExtensionAndLineWorkbook() {
         var transfer = new StockDocument();
@@ -152,7 +175,7 @@ class NoticeAllotEditTest {
         beans.addBean("notices", notices);
         ReflectionTestUtils.setField(stock, "notices", beans.getBeanProvider(NoticeService.class));
         // 删除必须先通过真实签收保护，再复核通知权限。普通调拨默认未签收。
-        var deliveries = mock(SupplyDao.class);
+        var deliveries = mock(DeliverySignatureDao.class);
         ReflectionTestUtils.setField(stock, "deliverySignatures", new DeliverySignatureGuard(deliveries));
         var input = new StockUpdateDTO.Transition(transfer.id, transfer.version);
         for (var action : List.of("approve", "post", "unapprove", "reverse", "void", "delete")) {

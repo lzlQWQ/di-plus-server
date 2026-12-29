@@ -32,6 +32,7 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 
 import static com.diluxue.diplus.boot.module.business.cooperation.service.CooperationAdjustmentService.*;
 import static com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind.*;
@@ -301,6 +302,44 @@ class CooperationAdjustmentServiceTest {
         assertFalse(line.has("price") || line.has("oldPrice") || line.path("crafts").get(0).has("price"));
         assertEquals("缝制", line.path("crafts").get(0).path("name").asText());
         assertFalse(history.path("installments").get(0).has("amount"));
+    }
+
+    /**
+     * 读取 Spring 事务属性 -> 模拟已审分期 -> 预览时复用关联锁定校验 -> 核对仅返回行键且不写申请。
+     *
+     * @throws NoSuchMethodException 工作簿入口签名发生变化
+     */
+    @Test
+    void adjustmentPreviewAllowsLockingReadsWithoutPersistingChanges() throws NoSuchMethodException {
+        // MySQL 拒绝在只读事务中执行加工厂关联校验所需的 SELECT FOR UPDATE。
+        var method = CooperationAdjustmentService.class.getMethod("workbook",
+                CooperationKind.class, Long.class, String.class, boolean.class);
+        // 与业务代理使用同一事务属性解析器，防止只修改某个 DAO 而遗漏外围只读事务。
+        var transaction = new AnnotationTransactionAttributeSource()
+                .getTransactionAttribute(method, CooperationAdjustmentService.class);
+        // 关联锁的生命周期必须由业务事务覆盖。
+        assertNotNull(transaction);
+        assertFalse(transaction.isReadOnly());
+
+        // 采用与原单金额相等的已批准分期，提供真实的稳定行键。
+        var previous = new CooperationAdjustment();
+        previous.adjustmentData = new CooperationAdjustmentBO(null,
+                List.of(new Installment("2027-01-01", TEN, "尾款", 71L, null)), List.of(),
+                null, null, TEN, TEN, Set.of("installmentAmount"), List.of(), null, null);
+        // 查询最新已批准申请时返回这一版分期。
+        var page = new Page<CooperationAdjustment>();
+        page.setRecords(List.of(previous));
+        when(adjustments.selectPage(any(Page.class), any())).thenReturn(page);
+        // 预览复用审批的整单试算和档案校验，工作簿只接收可定位的行键。
+        var result = service.workbook(process, doc.id, "adjustmentTerms", true);
+        verify(orders).verify(eq(process), same(doc), anyList(), eq("approve"));
+        assertEquals(71L, result.adjustmentTerms.getFirst().id());
+        assertNull(result.adjustmentTerms.getFirst().amount());
+        // 预览不得推进原单版本、修改明细或发起新申请。
+        assertEquals(4, doc.version);
+        verify(orders, never()).persist(any(), any(), any());
+        verifyNoInteractions(lines);
+        verify(adjustments, never()).insert(any(CooperationAdjustment.class));
     }
 
     /** 动态工序按产出行核验身份，待审期间新增占用、失去列权时不允许批准，也不能提前发布。 */

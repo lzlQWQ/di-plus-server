@@ -320,7 +320,12 @@ public class CooperationService {
                     require(k, "transfer");
                     require((k == fabricissue || k == accessoryissue) && allocation.label(k, "sourceLineId", parent) != null);
                 }
-                yield stock.options(k, keyword, warehouseId, materialId, parent);
+                // 只能从已通过来源范围校验的真实用料行取得加工单号，不信任另传的根单参数。
+                var raw = parent == null ? null : lines.selectById(parent);
+                // 原料是否相同本身也属于受控信息，撤销原单物料权限后不能以候选列表探测。
+                require(parent == null || raw != null && authorized(material, "materialId")
+                        && "BOM".equals(raw.lineType) && Objects.equals(raw.materialId, materialId));
+                yield stock.options(k, keyword, warehouseId, materialId, parent, raw == null ? null : raw.documentId);
             }
             default -> {
                 // 行库位只能在本次入库的主仓下选择。

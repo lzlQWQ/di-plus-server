@@ -7,6 +7,7 @@ import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.dto.CooperationUpdateDTO;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationStock;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.notice.dao.NoticeAllocationDao;
 import com.diluxue.diplus.boot.module.business.notice.domain.dto.NoticeUpdateDTO.Allocation;
@@ -27,6 +28,7 @@ import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -331,6 +333,27 @@ class NoticeStockTest {
         }
     }
 
+    /** 撤销扫码查看权限或改批后拒绝转出 -> 恢复原批号后才允许移交预占。 */
+    @Test
+    void scannedLotRequiresCurrentCodeAndReadAccess() {
+        // 现场批号保留前导零和大小写，不能使用相似批号或只按主键取用。
+        claim.scanCode = "000a";
+        red.batch = "000A";
+        assertThrows(BusinessException.class, () -> stock.transfer(NoticeKind.fabric, doc, source()));
+        // 已匹配但扫码字段撤权，不能通过复核动作使用历史扫码值。
+        red.batch = claim.scanCode;
+        when(fields.canView(NoticeKind.fabric.resource, "scanCode")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> stock.transfer(NoticeKind.fabric, doc, source()));
+        verify(supply, never()).execute(any(), any(), any());
+        verify(claims, never()).updateById(claim);
+        // 恢复查看权后由原领料动作接管预占，批号本身不写入目标单。
+        when(fields.canView(NoticeKind.fabric.resource, "scanCode")).thenReturn(true);
+        when(supply.execute(eq(SupplyKind.Issue), eq("add"), any())).thenReturn("101");
+        when(claims.updateById(claim)).thenReturn(1);
+        stock.transfer(NoticeKind.fabric, doc, source());
+        assertEquals(101L, claim.targetId);
+    }
+
     /** 转单前可用数变少 -> 禁止生成下游 -> 恢复额度后只生成一次生产领料。 */
     @Test
     void transferRechecksCapacityAndBindsProductionIssueExactlyOnce() {
@@ -411,6 +434,29 @@ class NoticeStockTest {
         // 两次都要检查被释放的库存批次，不调用实际扣减。
         verify(lots, times(2)).lock(red.id);
         verifyNoInteractions(cooperation, supply);
+    }
+
+    /** 同物料两条加工需求 -> 专供批次仅给原用料行 -> 面料、辅料与外协分别调用目标策略。 */
+    @Test
+    void allocationRequiresMatchingProcessingSource() {
+        // 原单号与用料键由来源服务校验，需求键必须与库批所属的加工行一致。
+        var processing = mock(CooperationStock.class);
+        ReflectionTestUtils.setField(stock, "processing", processing);
+        doc.sourceType = NoticeKind.Source.material.name();
+        var owned = new Demand("25", "原料", red.materialId, "棉布", red.spec, red.color, red.unit, BigDecimal.TEN);
+        var other = new Demand("26", "原料", red.materialId, "棉布", red.spec, red.color, red.unit, BigDecimal.TEN);
+        var pool = List.of(red);
+        // 选项、手工和自动配库均使用该匹配条件。
+        when(processing.eligible(CooperationKind.fabricissue, pool, doc.sourceId, false)).thenReturn((raw, lot) -> raw == 25L);
+        var match = stock.eligible(NoticeKind.fabric, doc, pool);
+        assertTrue(match.test(owned, red));
+        assertFalse(match.test(other, red));
+        // 跨仓计划采用辅料的领用策略，不能把外协加工来源号当作物料加工单。
+        when(processing.eligible(CooperationKind.accessoryissue, pool, doc.sourceId, false)).thenReturn((raw, lot) -> false);
+        assertFalse(stock.eligible(NoticeKind.accessory, doc, pool).test(owned, red));
+        doc.sourceType = NoticeKind.Source.process.name();
+        when(processing.eligible(CooperationKind.fabricpick, pool, null, false)).thenReturn((raw, lot) -> false);
+        assertFalse(stock.eligible(NoticeKind.fabric, doc, pool).test(owned, red));
     }
 
     /** 物料相同而颜色或可用量不符 -> 隐藏不可选批次 -> 仅返回可见且满足维度的可用量。 */

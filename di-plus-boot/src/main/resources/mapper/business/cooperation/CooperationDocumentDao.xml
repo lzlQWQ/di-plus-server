@@ -40,9 +40,42 @@
           AND l.requisition_line_id IS NULL AND l.processing_line_id IS NOT NULL AND l.id IN
           <foreach collection="ids" item="key" open="(" separator="," close=")">#{key}</foreach>
     </select>
+    <!-- 加工批次沿入库行回到实际加工单。追溯中不输出其他部门的单号、用量或档案。 -->
+    <sql id="processedRoot">
+        JOIN supply_record b ON b.id=a.lot_id AND b.kind='CooperationLot' AND b.deleted=0 AND b.status='POSTED'
+        JOIN cooperation_line r ON r.id=b.source_id AND r.deleted=0 AND r.material_id=b.material_id
+        JOIN cooperation_document h ON h.id=r.document_id AND h.deleted=0 AND h.status='POSTED'
+          AND h.kind IN ('fabricin','accessoryin') AND h.source_id IS NOT NULL
+    </sql>
+    <!-- 每一层沿换批或加工领料继续上溯。草稿也占量，作废和删除的领料不再构成路径。 -->
+    <select id="processingAncestors" useCache="false" flushCache="true"
+            resultType="com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine">
+        WITH RECURSIVE trace(seed,lot_id) AS (
+            SELECT id,id FROM supply_record WHERE deleted=0 AND status='POSTED' AND id IN
+            <foreach collection="ids" item="key" open="(" separator="," close=")">#{key}</foreach>
+            <include refid="com.diluxue.diplus.boot.module.business.stock.dao.StockLotDao.processingStep"/>
+            UNION DISTINCT
+            SELECT a.seed,l.stock_id FROM trace a
+            <include refid="processedRoot"/>
+            JOIN cooperation_document i ON i.source_id=h.source_id AND i.deleted=0
+              AND i.kind IN ('fabricissue','accessoryissue') AND i.status IN ('DRAFT','APPROVED','POSTED')
+            JOIN cooperation_line l ON l.document_id=i.id AND l.deleted=0 AND l.stock_id IS NOT NULL
+        )
+        SELECT DISTINCT a.seed AS stock_id, h.source_id AS document_id FROM trace a
+        <include refid="processedRoot"/>
+    </select>
     <!-- 先按同一加工用料、采购明细计算净领用，再以该采购行数量为限。避免跨采购批次错抵。 -->
     <select id="processingOverlap" flushCache="true" useCache="false"
             resultType="com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine">
+        WITH RECURSIVE trace(seed,lot_id) AS (
+            SELECT DISTINCT l.stock_id,l.stock_id
+            FROM cooperation_line l
+            JOIN cooperation_document d ON d.id=l.document_id AND d.deleted=0
+              AND d.kind IN ('fabricissue','accessoryissue') AND d.status IN ('DRAFT','APPROVED','POSTED')
+            WHERE l.deleted=0 AND l.stock_id IS NOT NULL AND l.source_line_id IN
+              <foreach collection="ids" item="key" open="(" separator="," close=")">#{key}</foreach>
+            <include refid="com.diluxue.diplus.boot.module.business.stock.dao.StockLotDao.processingStep"/>
+        )
         SELECT covered.processing_line_id AS id, SUM(covered.qty) AS quantity
         FROM (
             SELECT p.processing_line_id, p.id,
@@ -56,7 +89,8 @@
             JOIN cooperation_line l ON l.source_line_id=p.processing_line_id AND l.deleted=0
             JOIN cooperation_document d ON d.id=l.document_id AND d.deleted=0
               AND d.kind IN ('fabricissue','accessoryissue') AND d.status IN ('DRAFT','APPROVED','POSTED')
-            JOIN supply_record b ON b.id=l.stock_id AND b.deleted=0 AND b.status='POSTED' AND b.purchase_id=p.id
+            JOIN trace a ON a.seed=l.stock_id
+            JOIN supply_record b ON b.id=a.lot_id AND b.deleted=0 AND b.status='POSTED' AND b.purchase_id=p.id
             WHERE p.deleted=0 AND p.requisition_line_id IS NULL AND p.processing_line_id IN
                 <foreach collection="ids" item="key" open="(" separator="," close=")">#{key}</foreach>
             <if test="except != null">AND p.order_id != #{except}</if>

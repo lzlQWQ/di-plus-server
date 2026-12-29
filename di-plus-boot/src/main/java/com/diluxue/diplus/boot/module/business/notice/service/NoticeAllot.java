@@ -152,7 +152,8 @@ class NoticeAllot {
             free.put(lot.id, balance);
             pool.put(lot.id, lot);
         }
-        var groups = plan(doc, source, pool, free, leftovers, matcher::compatible);
+        // 跨仓移库前先核对加工专供和循环来源，不能调来领料单不可使用的批次。
+        var groups = plan(doc, source, pool, free, leftovers, matcher.eligible(kind, doc, pool.values()));
         boolean approve = automation.get(NoticeAllotPolicies.APPROVE);
         boolean post = automation.get(NoticeAllotPolicies.POST);
         check(!post || approve, "过账前必须先启用自动审核");
