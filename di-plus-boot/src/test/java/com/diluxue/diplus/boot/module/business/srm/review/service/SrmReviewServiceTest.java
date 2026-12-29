@@ -10,6 +10,9 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.message.domain.dto.BusinessMessageSendDTO;
 import com.diluxue.diplus.base.module.support.message.service.BusinessMessageService;
 import com.diluxue.diplus.boot.module.business.srm.relation.domain.bo.RelationEvent;
+import com.diluxue.diplus.boot.module.business.srm.relation.domain.vo.RelationVO;
+import com.diluxue.diplus.boot.module.business.srm.relation.service.RelationService;
+import com.diluxue.diplus.boot.module.business.srm.review.domain.dto.SrmReviewRetryDTO;
 import com.diluxue.diplus.boot.module.business.srm.review.constant.ReviewEnums.Status;
 import com.diluxue.diplus.boot.module.business.srm.review.dao.SrmReviewDao;
 import com.diluxue.diplus.boot.module.business.srm.review.dao.SrmReviewResultDao;
@@ -33,6 +36,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionStatus;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -86,7 +90,8 @@ class SrmReviewServiceTest {
     /** 清理测试上下文 -> 不影响同线程后续授权用例。 */
     @AfterEach
     void after() {
-        RequestUtil.setRequestUser(null);
+        // 同时释放测试绑定的身份与会话复核器，避免污染后续调度线程。
+        RequestUtil.remove();
     }
 
     /** 选择自然半年 -> 核对元旦与七月分界、未配置时不派周期单。 */
@@ -228,6 +233,31 @@ class SrmReviewServiceTest {
         verifyNoInteractions(messages);
     }
 
+    /** 人工补扫进入组合锁等待 -> 会话被撤销 -> 拒绝当前组合及同一页尚未处理的组合。 */
+    @Test
+    void revokedDuringLockWaitStopsBeforeWritingOrScanningNextRelation() {
+        // 两个组合来自同一页，不能等到读取下一页时才重新核实。
+        when(tasks.candidates(0L)).thenReturn(List.of(7L, 8L));
+        // 第一个组合等待行锁期间模拟真实授权代次失效。
+        when(tasks.lockRelation(7L)).thenAnswer(call -> {
+            // 绑定被撤销的权限复核，直到清理本次请求前持续拒绝。
+            RequestUtil.setSessionVerifier(() -> {
+                throw new BusinessException("会话已失效");
+            });
+            return 7L;
+        });
+        // 使用真实事务模板，事务边界由测试管理器记录。
+        when(transactions.getTransaction(any())).thenAnswer(call -> mock(TransactionStatus.class));
+        // 撤权须明确中止人工请求，不能当作普通的单组合失败后继续。
+        assertThrows(BusinessException.class, service::scan);
+        // 业务写入和下一组合锁定都不应发生。
+        verify(tasks, never()).insert(any(SrmReviewEntity.class));
+        verify(tasks, never()).lockRelation(8L);
+        // 拒绝发生在首个事务中，确保回滚且没有提醒或完成凭据。
+        verify(transactions).rollback(any());
+        verifyNoInteractions(messages, results);
+    }
+
     /** 重复扫描 -> 站内信只有首次领取成功时投递。 */
     @Test
     void duplicateNotificationIsSkipped() {
@@ -347,6 +377,138 @@ class SrmReviewServiceTest {
         assertTrue(access.canEdit("srmReview", "reason"));
         assertFalse(access.canEdit("srmReview", "scoreVersion"));
         assertFalse(access.canEdit("srmReview", "status"));
+    }
+
+    /** 未建任务前出现应用异常 -> 原事务回滚 -> 独立登记组合失败；后续成功补扫刷新标记。 */
+    @Test
+    void failedScanWithoutTaskKeepsOneRelationKey() {
+        // 缺少分类来源时未能生成任何任务，第二轮修复来源后可重新处理。
+        when(tasks.source(7L)).thenReturn(null, source);
+        when(transactions.getTransaction(any())).thenAnswer(invocation -> mock(TransactionStatus.class));
+        when(tasks.candidates(0L)).thenReturn(List.of(7L));
+        // 失败只能记在组合级，不能构造虚假任务。
+        assertEquals(new SrmReviewVO.Scan(0, 1, 0), service.scan());
+        verify(tasks).recordScan(eq(7L), eq(true), any(), isNull());
+        verify(tasks, never()).insert(any(SrmReviewEntity.class));
+        // 同一个业务键在补扫成功后更正，不会卡在失败列表。
+        assertEquals(new SrmReviewVO.Scan(1, 0, 0), service.scan());
+        verify(tasks).recordScan(eq(7L), eq(false), any(), isNull());
+    }
+
+    /** 未获授权 -> 拒绝扫描和重发 -> 不读取来源或调用站内信。 */
+    @Test
+    void retryRequiresAnAuthorizedIdentity() {
+        // 直接调用服务也不能越过账号校验。
+        var input = retryInput(19L);
+        assertThrows(BusinessException.class, () -> service.retryNotice(input));
+        assertThrows(BusinessException.class, () -> service.retryScan(input));
+        verifyNoInteractions(tasks, messages);
+    }
+
+    /** 定向重试已解决的组合 -> 拒绝重复认领；未解决的组合只扫描当前一组。 */
+    @Test
+    void scanRetryClaimsOnlyAnOutstandingFailure() {
+        // 使用同一组合与版本，不允许从定向入口执行全量查询。
+        var retry = authorizedRetry();
+        var relation = new RelationVO();
+        relation.setId(7L);
+        relation.setVersion(0);
+        // 组合查询仍由真实鉴权服务入口承担，此处只提供可见组合。
+        var sourceService = mock(RelationService.class);
+        when(sourceService.queryDetail(7L)).thenReturn(relation);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<RelationService> provider = mock(ObjectProvider.class);
+        when(provider.getObject()).thenReturn(sourceService);
+        ReflectionTestUtils.setField(retry, "relations", provider);
+        when(transactions.getTransaction(any())).thenAnswer(invocation -> mock(TransactionStatus.class));
+        when(tasks.claimScan(eq(7L), eq(3L), any())).thenReturn(1, 0);
+        // 首次成功后即使组合版本未变，重复请求也不得生成第二对任务。
+        assertEquals(new SrmReviewVO.Scan(1, 0, 0), retry.retryScan(retryInput(7L)));
+        assertThrows(BusinessException.class, () -> retry.retryScan(retryInput(7L)));
+        verify(tasks, times(2)).insert(any(SrmReviewEntity.class));
+        verify(tasks, never()).candidates(anyLong());
+        verifyNoInteractions(messages);
+    }
+
+    /** 任务已办、无异常、过期、无有效接收人、开关关闭均拒绝 -> 修复后仅可按当前接收人发送一次。 */
+    @Test
+    void noticeRetryChecksLiveSourceAndClaimsOnlyOnce() {
+        // 固定同一行触发不同的实时校验分支。
+        var retry = authorizedRetry();
+        var input = retryInput(19L);
+        var line = task("DEV");
+        when(tasks.selectOne(any())).thenReturn(line);
+        when(rules.enabled("REVIEW_REMINDER")).thenReturn(true);
+        // 正常待办不是消息重发入口。
+        assertThrows(BusinessException.class, () -> retry.retryNotice(input));
+        line.setNoticeFailed(true);
+        line.setStatus("APPROVED");
+        assertThrows(BusinessException.class, () -> retry.retryNotice(input));
+        line.setStatus("PENDING");
+        input.setVersion(1);
+        assertThrows(BusinessException.class, () -> retry.retryNotice(input));
+        input.setVersion(0);
+        source.setReceiverId(null);
+        assertThrows(BusinessException.class, () -> retry.retryNotice(input));
+        source.setReceiverId(3L);
+        when(rules.enabled("REVIEW_REMINDER")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> retry.retryNotice(input));
+        verifyNoInteractions(messages);
+        // 认领失败对应抢占或送达，不得再发。
+        when(rules.enabled("REVIEW_REMINDER")).thenReturn(true);
+        when(tasks.markNotice(line, 1, false)).thenReturn(1, 0);
+        assertEquals(new SrmReviewVO.Scan(1, 0, 1), retry.retryNotice(input));
+        assertThrows(BusinessException.class, () -> retry.retryNotice(input));
+        verify(messages).sendMessage(any(BusinessMessageSendDTO.class));
+        verifyNoInteractions(results);
+    }
+
+    /** 旧任务无人接收 -> 从服务端重新匹配 -> 只向有效人员投递，不覆盖另一中心。 */
+    @Test
+    void unclaimedNoticeMatchesCurrentReceiver() {
+        // 模拟分派版本由乐观锁插件更新，收件人必须来自最新来源。
+        var retry = authorizedRetry();
+        var line = task("DEV");
+        line.setReceiverId(null);
+        source.setReceiverId(9L);
+        when(tasks.selectOne(any())).thenReturn(line);
+        when(rules.enabled("REVIEW_REMINDER")).thenReturn(true);
+        when(tasks.update(any(SrmReviewEntity.class), any())).thenAnswer(call -> {
+            // 框架成功更新后原对象持有新版本。
+            SrmReviewEntity patch = call.getArgument(0);
+            patch.setVersion(1);
+            return 1;
+        });
+        when(tasks.markNotice(line, 1, false)).thenReturn(1);
+        // 只给数据库匹配结果发送站内信。
+        retry.retryNotice(retryInput(19L));
+        var captured = ArgumentCaptor.forClass(BusinessMessageSendDTO.class);
+        verify(messages).sendMessage(captured.capture());
+        assertEquals(9L, captured.getValue().getReceiverUserId());
+        assertEquals(1, line.getVersion());
+        verify(tasks, never()).selectList(any());
+    }
+
+    /** 绑定有权身份 -> 使用实际字段注册和待办操作逻辑。 */
+    private SrmReviewService authorizedRetry() {
+        // 管理员仍需有效任务、开关和当前版本。
+        var actor = mock(RequestUser.class);
+        when(actor.getUserId()).thenReturn(3L);
+        when(actor.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(actor);
+        // 同时验证重试模型不会为评估新增可写业务字段。
+        var access = new FieldAccess(SrmReviewVO.class, SrmReviewUpdateDTO.class, SrmReviewRetryDTO.class);
+        return new SrmReviewService(tasks, results, rules, access, mock(PageDesignService.class), null,
+                messages, transactions, null, null);
+    }
+
+    /** 选择业务主键 -> 只提交原始版本，无人员和消息内容。 */
+    private SrmReviewRetryDTO retryInput(long id) {
+        // 组合或任务主键由各自测试指定。
+        var input = new SrmReviewRetryDTO();
+        input.setId(id);
+        input.setVersion(0);
+        return input;
     }
 
     /** 构造当前起次已存在的中心记录 -> 固定评分版本用于比较。 */

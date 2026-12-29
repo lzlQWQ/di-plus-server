@@ -61,4 +61,27 @@
         WHERE id = #{row.id} AND status = 'PENDING' AND version = #{row.version}
           AND receiver_id = #{row.receiverId} AND notice_stage &lt; #{stage}
     </update>
+
+    <!-- 失败登记在回滚后独立提交，先按发起时刻判断是否过期，再更新顺序依据。同刻成功优先。 -->
+    <insert id="recordScan">
+        INSERT INTO partner_srm_review_scan
+            (relation_id, failed, attempt_time, create_by, create_time, update_by, update_time)
+        VALUES
+            (#{relationId}, #{failed}, #{attemptTime}, COALESCE(#{actor}, 0), #{attemptTime},
+             COALESCE(#{actor}, 0), #{attemptTime})
+        ON DUPLICATE KEY UPDATE
+            update_by = IF(attempt_time &lt; #{attemptTime} OR (attempt_time = #{attemptTime} AND #{failed} = 0),
+                           COALESCE(#{actor}, 0), update_by),
+            update_time = IF(attempt_time &lt; #{attemptTime}, #{attemptTime}, update_time),
+            failed = IF(attempt_time &lt; #{attemptTime} OR (attempt_time = #{attemptTime} AND #{failed} = 0),
+                        #{failed}, failed),
+            attempt_time = GREATEST(attempt_time, #{attemptTime})
+    </insert>
+
+    <!-- 必须在同一事务内重建或核实评估待办，不接受外部指定的补扫结果。 -->
+    <update id="claimScan">
+        UPDATE partner_srm_review_scan
+        SET failed = 0, attempt_time = #{attemptTime}, update_by = #{actor}, update_time = #{attemptTime}
+        WHERE relation_id = #{relationId} AND failed = 1 AND attempt_time &lt;= #{attemptTime}
+    </update>
 </mapper>

@@ -28,6 +28,7 @@ import com.diluxue.diplus.boot.module.business.srm.migration.constant.MigrationS
 import com.diluxue.diplus.boot.module.business.srm.migration.domain.bo.SrmMigrationSourceBO;
 import com.diluxue.diplus.boot.module.business.srm.migration.domain.dto.SrmMigrationAddDTO;
 import com.diluxue.diplus.boot.module.business.srm.migration.domain.dto.SrmMigrationLineAddDTO;
+import com.diluxue.diplus.boot.module.business.srm.migration.domain.dto.SrmMigrationQueryDTO;
 import com.diluxue.diplus.boot.module.business.srm.migration.domain.dto.SrmMigrationUpdateDTO;
 import com.diluxue.diplus.boot.module.business.srm.migration.domain.entity.SrmMigrationEntity;
 import com.diluxue.diplus.boot.module.business.srm.migration.domain.entity.SrmMigrationLineEntity;
@@ -63,6 +64,24 @@ import static org.mockito.Mockito.when;
  * @since 2026/12/29
  */
 class SrmMigrationServiceTest {
+
+    /** 缺少失败行查看权时拒绝筛选 -> 授权查询在数据库分页前过滤。 */
+    @Test
+    void failedBatchFilterRequiresItsOwnField() {
+        // 默认不授予行数查看权，分页总数也不可探测。
+        var fields = mock(FieldAccess.class);
+        var service = new SrmMigrationServiceImpl(null, fields, null, null, null, null,
+                null, null, null, null, null, null, null, null, null, null, null, null);
+        var query = new SrmMigrationQueryDTO();
+        query.setFailedOnly(true);
+        assertThrows(BusinessException.class, () -> service.queryPage(query));
+        // 使用真实表元数据确认仅显式开启时追加大于零的条件。
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "migration-incidents");
+        TableInfoHelper.initTableInfo(assistant, SrmMigrationEntity.class);
+        assertTrue(query.toWrapper().getSqlSegment().contains("fail_count >"));
+        query.setFailedOnly(false);
+        assertFalse(query.toWrapper().getSqlSegment().contains("fail_count >"));
+    }
 
     /** 开关默认关闭 -> 三个执行入口拒绝、历史可读 -> 重新启用后继续执行版本验证。 */
     @Test

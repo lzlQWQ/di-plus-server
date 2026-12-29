@@ -5,6 +5,10 @@ import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
+import com.diluxue.diplus.boot.module.business.srm.relation.domain.dto.query.RelationQueryDTO;
+import com.diluxue.diplus.boot.module.business.srm.relation.domain.vo.RelationVO;
+import com.diluxue.diplus.boot.module.business.srm.relation.service.RelationService;
+import com.diluxue.diplus.boot.module.business.srm.review.domain.dto.SrmReviewRetryDTO;
 import com.diluxue.diplus.boot.module.business.srm.review.domain.dto.SrmReviewUpdateDTO;
 import com.diluxue.diplus.boot.module.business.srm.review.domain.dto.query.SrmReviewQueryDTO;
 import com.diluxue.diplus.boot.module.business.srm.review.domain.vo.SrmReviewVO;
@@ -36,6 +40,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class SrmReviewController {
 
     private final SrmReviewService service;
+    private final RelationService relations;
 
     /** 校验条件 -> 在当前任务范围内查询，查询错误由统一异常处理。 */
     @GetMapping("/page")
@@ -84,5 +89,36 @@ public class SrmReviewController {
     public ResponseDTO<SrmReviewVO.Scan> executeScan() {
         // 不接受外部指定日期、接收人或强制开关。
         return ResponseDTO.ok(service.scan());
+    }
+
+    /** 校验异常与来源操作权 -> 在原组合台账范围内筛选补扫失败的记录。 */
+    @GetMapping("/incidents/page")
+    @SaCheckPermission(value = {"srm:incident:query", "srm:review:query", "srm:review:exceptions", "srm:relation:query"}, type = "admin")
+    @Operation(summary = "分页查询供应商评估补扫失败组合")
+    public ResponseDTO<PageResult<RelationVO>> queryIncidents(@Valid @ModelAttribute RelationQueryDTO query) {
+        // 复用原组合分页与档案身份限制，异常不构成新授权来源。
+        return ResponseDTO.ok(relations.queryScanIncidents(query));
+    }
+
+    /** 核验重试和补扫权限 -> 按版本补扫一个异常组合 -> 返回评估与提醒的实际处理数。 */
+    @PostMapping("/scan-retries")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"srm:incident:query", "srm:incident:retry", "srm:review:query",
+            "srm:review:exceptions", "srm:review:scan", "srm:relation:query"}, type = "admin")
+    @Operation(summary = "重试指定供应商评估补扫")
+    public ResponseDTO<SrmReviewVO.Scan> executeScanRetry(@Valid @RequestBody SrmReviewRetryDTO input) {
+        // 无失败记录或版本冲突时拒绝，不扩大到其他组合。
+        return ResponseDTO.ok(service.retryScan(input));
+    }
+
+    /** 核验提醒重试权限 -> 按当前来源重新匹配接收人 -> 返回指定提醒的实际投递数。 */
+    @PostMapping("/retries")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"srm:incident:query", "srm:incident:retry", "srm:review:query",
+            "srm:review:exceptions", "srm:review:scan"}, type = "admin")
+    @Operation(summary = "重试指定供应商评估提醒")
+    public ResponseDTO<SrmReviewVO.Scan> executeNoticeRetry(@Valid @RequestBody SrmReviewRetryDTO input) {
+        // 服务端校验提醒阶段、公司开关和实际活动人员。
+        return ResponseDTO.ok(service.retryNotice(input));
     }
 }

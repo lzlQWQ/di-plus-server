@@ -17,12 +17,14 @@ import com.diluxue.diplus.base.module.support.message.service.BusinessMessageSer
 import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
 import com.diluxue.diplus.boot.module.business.srm.relation.constant.CooperationState;
 import com.diluxue.diplus.boot.module.business.srm.relation.domain.bo.RelationEvent;
+import com.diluxue.diplus.boot.module.business.srm.relation.service.RelationService;
 import com.diluxue.diplus.boot.module.business.srm.score.constant.SrmScoreCenter;
 import com.diluxue.diplus.boot.module.business.srm.review.constant.ReviewEnums.Kind;
 import com.diluxue.diplus.boot.module.business.srm.review.constant.ReviewEnums.Mode;
 import com.diluxue.diplus.boot.module.business.srm.review.constant.ReviewEnums.Status;
 import com.diluxue.diplus.boot.module.business.srm.review.dao.SrmReviewDao;
 import com.diluxue.diplus.boot.module.business.srm.review.dao.SrmReviewResultDao;
+import com.diluxue.diplus.boot.module.business.srm.review.domain.dto.SrmReviewRetryDTO;
 import com.diluxue.diplus.boot.module.business.srm.review.domain.dto.SrmReviewUpdateDTO;
 import com.diluxue.diplus.boot.module.business.srm.review.domain.dto.query.SrmReviewQueryDTO;
 import com.diluxue.diplus.boot.module.business.srm.review.domain.entity.SrmReviewEntity;
@@ -38,6 +40,7 @@ import com.diluxue.diplus.base.module.support.datachangelog.aop.DataChangeLogSna
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogActionEnum;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import jakarta.validation.Validator;
@@ -88,6 +91,8 @@ public class SrmReviewService implements DataChangeLogSnapshotProvider {
     private final PlatformTransactionManager manager;
     private final Validator validator;
     private final ObjectProvider<SrmReviewService> proxy;
+    @Autowired
+    private ObjectProvider<RelationService> relations;
 
     /** 检查当前用户 -> 判断实际权限列表，未绑定身份一律拒绝。 */
     private boolean granted(String key) {
@@ -669,9 +674,21 @@ public class SrmReviewService implements DataChangeLogSnapshotProvider {
             }
             for (Long relationId : ids) {
                 cursor = relationId;
+                // 失败回执会晚于原事务回滚，记录发起时间以免覆盖后来已解决的组合。
+                var attemptTime = DateUtil.now();
                 try {
-                    // 组合失败只影响当前行，失败任务下次按数据库状态重试。
-                    var pending = transaction.execute(status -> reconcile(locked(relationId), false));
+                    // 同页组合逐个提交，等锁期间可能撤销手工补扫授权。
+                    var pending = transaction.execute(status -> {
+                        // 锁定组合及当前评分，拒绝沿用分页前的会话状态写入。
+                        var source = locked(relationId);
+                        // 定时补扫未绑定请求回调，人工请求在写入前核实身份。
+                        RequestUtil.verifyCurrentSession();
+                        // 待办与成功状态原子提交；通知阶段另由任务本身标记。
+                        var rows = reconcile(source, false);
+                        // 同一组合只保留最新一次补扫结论。
+                        tasks.recordScan(relationId, false, attemptTime, RequestUtil.getRequestUserId());
+                        return rows;
+                    });
                     processed++;
                     if (remind) {
                         for (var row : pending) {
@@ -685,14 +702,159 @@ public class SrmReviewService implements DataChangeLogSnapshotProvider {
                         }
                     }
                 } catch (RuntimeException ex) {
+                    // 会话已失效时终止人工请求，不能记成业务异常并继续补扫。
+                    RequestUtil.verifyCurrentSession();
                     // 不因个别异常阻止其他组合的例行补扫。
                     log.error("供应商评估 - 补扫失败, relationId: {}", relationId, ex);
+                    try {
+                        // 已回滚的任务可能尚无主键，按组合记录异常，绝不登记原始错误或消息。
+                        transaction.executeWithoutResult(status ->
+                                tasks.recordScan(relationId, true, attemptTime, RequestUtil.getRequestUserId()));
+                    } catch (RuntimeException recording) {
+                        // 数据库故障仍计入失败汇总，日志可通过组合键定位。
+                        log.error("供应商评估 - 补扫异常登记失败, relationId: {}", relationId, recording);
+                    }
                     failed++;
                 }
             }
         }
         log.info("供应商评估 - 补扫完成, processed: {}", processed);
         return new SrmReviewVO.Scan(processed, failed, sent);
+    }
+
+    /** 校验当前执行人与原补扫权限 -> 额外核验异常中心及应用来源权限。 */
+    private void requireRetry() {
+        // 仅允许已有补扫能力且另获异常处理权的账号，不能通过新入口提权。
+        check(RequestUtil.getRequestUserId() != null && granted("srm:incident:query") && granted("srm:incident:retry")
+                && granted("srm:review:query") && granted("srm:review:exceptions") && granted("srm:review:scan"),
+                "请检查供应商异常处理和评估补扫权限");
+        // 开放应用必须能查看对应来源任务，重试授权不能转化为全量补扫权。
+        RequestUtil.requireOpenRoute("GET /openapi/srm/review/page");
+    }
+
+    /**
+     * 复核组合来源及版本 -> 加锁后再次校验并认领未解决的异常 -> 原子补扫 ->
+     * 按独立提醒开关投递，失败留在提醒队列。业务冲突和补扫错误不关闭异常。
+     * @param input 供货组合主键与版本
+     * @return 成功补扫的组合数和另行投递的失败、成功条数
+     */
+    public SrmReviewVO.Scan retryScan(SrmReviewRetryDTO input) {
+        // 先验证原业务授权，再读取可见档案，不使用任务授权代替组合授权。
+        requireRetry();
+        // 限制外部调用者必须有异常源和原组合的查看权。
+        RequestUtil.requireOpenRoute("GET /openapi/srm/review/incidents/page");
+        RequestUtil.requireOpenRoute("GET /openapi/srm/relation/page");
+        // 组合身份授权来自原组合服务，失败和不存在用同一个拒绝路径。
+        var sourceService = relations.getObject();
+        // 进入锁之前拒绝已失权或版本过期的记录。
+        check(input.getVersion().equals(sourceService.queryDetail(input.getId()).getVersion()), "组合已变化，请刷新");
+        // 先锁组合，再锁异常标记，顺序与日常补扫一致。
+        var pending = isolated().execute(tx -> {
+            // 锁后重读有效来源，不把客户端的组合状态带入评估逻辑。
+            var source = locked(input.getId());
+            // 复查等待锁期间的组合和主档权限。
+            check(input.getVersion().equals(sourceService.queryDetail(input.getId()).getVersion()), "组合已变化，请刷新");
+            // 更新前复核身份，避免离职、撤权后仍继续执行。
+            RequestUtil.verifyCurrentSession();
+            // 未命中失败标记时禁止把此入口用作任意组合的补扫。
+            check(tasks.claimScan(input.getId(), RequestUtil.getRequestUserId(), DateUtil.now()) == 1,
+                    "该组合没有待处理的补扫异常，请刷新");
+            // 失败时回滚认领及新建的所有任务。
+            return reconcile(source, false);
+        });
+        // 提醒总数与补扫组合数分别计算，未开启提醒时只补任务。
+        int sent = 0;
+        // 提醒失败在原任务上继续跟踪，不能给出全部成功的回执。
+        int failed = 0;
+        if (rules.enabled(SrmSwitchEnum.REVIEW_REMINDER.name())) {
+            for (var task : pending) {
+                // 已发送、任务状态变化或无接收人时不计成功。
+                int count = deliver(task);
+                if (count < 0) {
+                    failed++;
+                } else {
+                    sent += count;
+                }
+            }
+        }
+        // 定向补扫始终只处理一组，不记录消息内容。
+        log.info("供应商评估 - 异常组合补扫完成, relationId: {}", input.getId());
+        return new SrmReviewVO.Scan(1, failed, sent);
+    }
+
+    /**
+     * 复核提醒异常范围 -> 锁组合、任务和当前有效接收人 -> 必要时更新分派 ->
+     * 同事务认领并发送当前阶段的站内提醒，失败恢复原异常；不变更评分和其他中心。
+     * @param input 评估任务主键与版本
+     * @return 实际成功补发一条的回执，失权、不可送达、已发送或版本冲突均拒绝
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED, rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.SRM_REVIEW_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "重试供应商评估提醒")
+    public SrmReviewVO.Scan retryNotice(SrmReviewRetryDTO input) {
+        // 重试必须有权查看目标异常的判别字段，不能利用提示探测其他任务。
+        requireRetry();
+        check(fields.canView(RESOURCE, "status") && fields.canView(RESOURCE, "unclaimed")
+                && fields.canView(RESOURCE, "noticeFailed"), "请检查评估异常字段权限");
+        // 只查已授权任务所属组合，保持与原评估业务相同的加锁顺序。
+        var allowed = centers();
+        // 未命中时不披露任务是否存在。
+        var key = tasks.selectOne(scope(allowed).select(SrmReviewEntity::getRelationId)
+                .eq(SrmReviewEntity::getId, input.getId()));
+        check(key != null, "任务不存在或不可访问");
+        // 从组合和原档案确定真实接收人，不允许提交任意收件人。
+        var source = locked(key.getRelationId());
+        // 锁内复核任务归属、状态和当前版本，已处理的记录不能重复发送。
+        var task = tasks.selectOne(scope(allowed).eq(SrmReviewEntity::getId, input.getId())
+                .eq(SrmReviewEntity::getRelationId, source.getRelationId()).last("FOR UPDATE"));
+        check(task != null && input.getVersion().equals(task.getVersion()) && Status.PENDING.equalsValue(task.getStatus())
+                && target(source, task) == Status.PENDING
+                && (task.getReceiverId() == null || Boolean.TRUE.equals(task.getNoticeFailed())),
+                "任务已变化或无待处理的提醒异常，请刷新");
+        // 停用提醒不得通过手工重试绕过。
+        check(rules.enabled(SrmSwitchEnum.REVIEW_REMINDER.name()), "公司尚未开启评估提醒");
+        check(source.getReceiverId() != null, "没有有效接收人，请先核实引入人和供货组合维护人");
+        // 等锁后再次复查身份与授权。
+        RequestUtil.verifyCurrentSession();
+        if (!Objects.equals(source.getReceiverId(), task.getReceiverId())) {
+            // 仅变更所选任务的提醒对象；原有维护人交接仍走原流程。
+            var patch = new SrmReviewEntity();
+            patch.setReceiverId(source.getReceiverId());
+            patch.setNoticeStage(0);
+            patch.setVersion(task.getVersion());
+            // 业务版本由乐观锁插件递增，旧版本或不再待评时整次回滚。
+            check(tasks.update(patch, Wrappers.lambdaUpdate(SrmReviewEntity.class)
+                    .eq(SrmReviewEntity::getId, task.getId()).eq(SrmReviewEntity::getStatus, Status.PENDING.name())) == 1,
+                    "评估任务已变化，请刷新");
+            // 原子认领使用更新后的接收人、阶段和新版本。
+            task.setReceiverId(patch.getReceiverId());
+            task.setNoticeStage(0);
+            task.setVersion(patch.getVersion());
+        }
+        // 仅认领成功且站内信实际写入才返回成功，任何失败都保留原异常。
+        check(sendNotice(task, overdue(task, DateUtil.today()) ? 2 : 1) == 1, "提醒已发送或任务已变化，请刷新");
+        log.info("供应商评估 - 异常提醒补发完成, id: {}", input.getId());
+        return new SrmReviewVO.Scan(1, 0, 1);
+    }
+
+    /** 在调用方事务中原子认领 -> 阶段已送达则跳过，否则写入无敏感正文的站内信。 */
+    private int sendNotice(SrmReviewEntity row, int stage) {
+        // 双节点竞争时由版本、状态、接收人和阶段共同保证只有一条消息。
+        if (tasks.markNotice(row, stage, false) != 1) {
+            return 0;
+        }
+        // 站内信仅导航到受保护页面，阅读消息不改变任务状态。
+        var message = new BusinessMessageSendDTO();
+        message.setBusinessType(BusinessMessageBusinessTypeEnum.GENERAL.getValue());
+        message.setMessageChannel(BusinessMessageChannelEnum.MAIL.getValue());
+        message.setReceiverUserType(UserTypeEnum.ADMIN_USER.getValue());
+        message.setReceiverUserId(row.getReceiverId());
+        message.setDataId(row.getId());
+        message.setTitle(stage == 2 ? "供应商评估已逾期" : "供应商评估待办");
+        message.setContent("请进入「供应商管理 → 供应商待办」查看，按当前授权办理。");
+        // 消息写入失败时原子回滚认领，不得直接报告送达。
+        messages.sendMessage(message);
+        return 1;
     }
 
     /** 跳过无对象与重复通知 -> 原子认领后写站内信 -> 失败另记待重试标记。 */
@@ -704,22 +866,7 @@ public class SrmReviewService implements DataChangeLogSnapshotProvider {
         }
         try {
             // 任务和接收人变更、其他节点已发送时不能重复投递。
-            return isolated().execute(status -> {
-                if (tasks.markNotice(row, stage, false) != 1) {
-                    return 0;
-                }
-                // 站内信仅导航到受保护页面，阅读消息不改变任务状态。
-                var message = new BusinessMessageSendDTO();
-                message.setBusinessType(BusinessMessageBusinessTypeEnum.GENERAL.getValue());
-                message.setMessageChannel(BusinessMessageChannelEnum.MAIL.getValue());
-                message.setReceiverUserType(UserTypeEnum.ADMIN_USER.getValue());
-                message.setReceiverUserId(row.getReceiverId());
-                message.setDataId(row.getId());
-                message.setTitle(stage == 2 ? "供应商评估已逾期" : "供应商评估待办");
-                message.setContent("请进入供应商管理「我的待办」查看，按当前授权办理。");
-                messages.sendMessage(message);
-                return 1;
-            });
+            return isolated().execute(status -> sendNotice(row, stage));
         } catch (RuntimeException ex) {
             // 原子领用和消息回滚后再登记失败，下次补扫按原业务版本重新领取。
             log.error("供应商评估 - 站内通知失败, id: {}", row.getId(), ex);

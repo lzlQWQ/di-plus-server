@@ -38,6 +38,9 @@ public class SrmMigrationQueryDTO extends ExtensionQuery {
     /** 处理阶段，见 {@link MigrationState}。 */
     private MigrationState state;
 
+    /** 异常中心仅列出仍有未处理失败行的批次。 */
+    private Boolean failedOnly;
+
     /** 固定业务条件 -> 白名单表头 -> 追加稳定分页顺序。 */
     public LambdaQueryWrapper<SrmMigrationEntity> toWrapper() {
         // 服务端先核查主动筛选项的字段查看权限。
@@ -45,7 +48,8 @@ public class SrmMigrationQueryDTO extends ExtensionQuery {
                 .like(StringUtils.isNotBlank(batchNo), SrmMigrationEntity::getBatchNo, batchNo)
                 .eq(sourceSystem != null, SrmMigrationEntity::getSourceSystem, sourceSystem)
                 .eq(objectType != null, SrmMigrationEntity::getObjectType, objectType)
-                .eq(state != null, SrmMigrationEntity::getState, state);
+                .eq(state != null, SrmMigrationEntity::getState, state)
+                .gt(Boolean.TRUE.equals(failedOnly), SrmMigrationEntity::getFailCount, 0);
         // 只使用已登记列，预检版本号不作为统计维度。
         var columns = Map.<String, SFunction<SrmMigrationEntity, ?>>ofEntries(
                 Map.entry("batchNo", SrmMigrationEntity::getBatchNo),

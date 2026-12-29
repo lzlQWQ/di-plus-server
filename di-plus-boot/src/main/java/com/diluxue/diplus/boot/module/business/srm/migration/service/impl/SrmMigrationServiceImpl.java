@@ -137,6 +137,8 @@ public class SrmMigrationServiceImpl extends ServiceImpl<SrmMigrationDao, SrmMig
         require(query.getSourceSystem() == null || fields.canView(RESOURCE, "sourceSystem"));
         require(query.getObjectType() == null || fields.canView(RESOURCE, "objectType"));
         require(query.getState() == null || fields.canView(RESOURCE, "state"));
+        // 异常筛选在批次权限和原记录范围内执行，防止通过页总数推断隐藏的失败行数。
+        require(!Boolean.TRUE.equals(query.getFailedOnly()) || fields.canView(RESOURCE, "failCount"));
         // 仅有单独对账权限时才能检索旧系统差异。
         var wrapper = design.restrict(query.toWrapper(), RESOURCE, query.getExtensionFilter());
         wrapper.ne(!granted(RECONCILE), SrmMigrationEntity::getObjectType, MigrationObject.RECONCILE);
