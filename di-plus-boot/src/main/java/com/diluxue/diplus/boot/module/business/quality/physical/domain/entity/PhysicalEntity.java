@@ -31,7 +31,7 @@ public class PhysicalEntity extends BaseEntity implements PageDesignService.Row 
     private Long departmentId;
     /** 来源类型，见 {@link Source}。 */
     private String sourceType;
-    /** 送货、检验、入库主键或制单配码行主键。 */
+    /** 采购、送货、检验、入库主键，或生产订单色行、制单配码的真实明细键。 */
     private Long sourceId;
     /** 原单版本，转单及审核时核对。 */
     private Integer sourceVersion;
@@ -57,8 +57,9 @@ public class PhysicalEntity extends BaseEntity implements PageDesignService.Row 
     /** 受支持且具备独立权限校验的单据来源。 */
     @RequiredArgsConstructor
     public enum Source {
+        FabricPurchase("面料采购明细"), AccessoryPurchase("辅料采购明细"),
         FabricDelivery("面料送货"), AccessoryDelivery("辅料送货"), FabricQuality("面料检验"),
-        AccessoryQuality("辅料检验"), Inbound("采购入库"), MpsLine("成品制单配码");
+        AccessoryQuality("辅料检验"), Inbound("采购入库"), MpsLine("成品制单配码"), OrderColor("生产订单色行");
         /** 导出中文类型。 */
         public final String title;
     }
@@ -85,6 +86,11 @@ public class PhysicalEntity extends BaseEntity implements PageDesignService.Row 
         }
         /** 检测项目名称。 */
         private String testName;
+        /** 默认项目来自检验参数，仅用于内部追溯，不接受客户端指定。 */
+        @SerializeAsString
+        private Long criterionId;
+        /** 取值时的项目版本。后续在报告中调整界限不回写参数。 */
+        private Integer criterionVersion;
         /** 最小允许值，含端点。 */
         private BigDecimal lowerLimit;
         /** 最大允许值，含端点。 */

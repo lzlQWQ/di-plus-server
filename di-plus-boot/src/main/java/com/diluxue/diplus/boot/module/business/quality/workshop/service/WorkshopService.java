@@ -595,19 +595,31 @@ public class WorkshopService {
         return new Piece(source.getEmployeeId(), source.getProcessName(), row.number, row.acceptedQty.add(row.repairedQty), row.mpsId);
     }
 
-    /** 由派工修复事务回调 -> 复核记录归属及实际返工 -> 同步修复件数。 */
+    /** 由派工修复事务回调 -> 复核记录归属和上次进度 -> 同步本轮累计修复件数。 */
     @Transactional(rollbackFor = Exception.class)
-    public void repaired(Long dispatchId, Long qualityId) {
+    public void repaired(Long dispatchId, Long qualityId, BigDecimal expectedBad, BigDecimal previous, BigDecimal repaired) {
         // 派工完成返修操作权和质检本单权限同时生效。
         RequestUtil.requireOpenRoute("GET /openapi/quality/workshop/{id}");
         require("query");
         permit(granted("dispatch:job:repair") && view("badQty") && view("status") && view("repairedQty"));
+        // 锁定原任务并复核当前用户的记录范围。
         var row = find(qualityId, true);
-        check(row.dispatchId != null && row.dispatchId.equals(dispatchId) && WorkshopStatus.RESULT.name().equals(row.status)
-                && row.badQty.signum() > 0 && row.repairedQty.signum() == 0, "请核对质检任务及待返修件数");
-        // 修复只补记已修复量，不覆盖首次检验。
-        row.repairedQty = row.badQty;
+        // 使用锁定任务和原派工进度验证本批，拒绝超量与重复写回。
+        applyRepair(row, dispatchId, expectedBad, previous, repaired);
+        // 与派工共用事务，版本不符时不能只更新其中一张。
         persist(row, row.status, Action.repair);
+    }
+
+    /** 比对来源和前次累计 -> 限定修复上限 -> 仅改变累计修复数。 */
+    static void applyRepair(Workshop row, Long dispatchId, BigDecimal expectedBad, BigDecimal previous, BigDecimal repaired) {
+        // 派工首次返工未设置已修复件数，质检任务初始进度为零。
+        BigDecimal prior = previous == null ? BigDecimal.ZERO : previous;
+        // 两端累计量或返工基数不一致时整笔拒绝，不能用本次进度覆盖旧差异。
+        check(row.dispatchId != null && row.dispatchId.equals(dispatchId) && WorkshopStatus.RESULT.name().equals(row.status)
+                && row.badQty.compareTo(expectedBad) == 0 && row.repairedQty.compareTo(prior) == 0
+                && repaired.compareTo(prior) > 0 && repaired.compareTo(row.badQty) <= 0, "请核对质检任务及待返修件数");
+        // 修复只补记已修复量，不覆盖首次检验。
+        row.repairedQty = repaired;
     }
 
     /** 构建任务 -> 锁定派工 -> 按制单配码固定来源快照。 */
@@ -843,7 +855,7 @@ public class WorkshopService {
         confirm("确认", DataChangeLogActionEnum.UPDATE),
         result("生成结果", DataChangeLogActionEnum.UPDATE),
         reverse("撤回上一步", DataChangeLogActionEnum.UPDATE),
-        repair("完成返修", DataChangeLogActionEnum.UPDATE),
+        repair("登记返修进度", DataChangeLogActionEnum.UPDATE),
         cancel("作废", DataChangeLogActionEnum.UPDATE);
 
         /** 中文操作标题。 */

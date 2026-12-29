@@ -26,6 +26,29 @@ class WorkshopServiceTest {
         return row;
     }
 
+    /** 首批修复 -> 拒绝重复、超量及错误来源 -> 末批才可交接，原不良不减少。 */
+    @Test
+    void repairProgressRequiresMatchingTotals() {
+        // 六件中三件不良，首次只修好一件。
+        var row = row("蓝", "S");
+        row.status = WorkshopStatus.RESULT.name();
+        row.dispatchId = 10L;
+        row.badQty = BigDecimal.valueOf(3);
+        WorkshopService.applyRepair(row, 10L, row.badQty, null, BigDecimal.ONE);
+        assertFalse(WorkshopService.ready(row));
+        assertThrows(BusinessException.class, () -> WorkshopService.next(row, Action.reverse));
+        // 错误的历史基数、派工来源或进度都不得覆盖第一次结果。
+        assertThrows(BusinessException.class, () -> WorkshopService.applyRepair(row, 10L, row.badQty, null, BigDecimal.ONE));
+        assertThrows(BusinessException.class, () -> WorkshopService.applyRepair(row, 11L, row.badQty, BigDecimal.ONE, row.badQty));
+        assertThrows(BusinessException.class, () -> WorkshopService.applyRepair(row, 10L, row.badQty, BigDecimal.ONE, BigDecimal.TEN));
+        assertThrows(BusinessException.class, () -> WorkshopService.applyRepair(row, 10L, BigDecimal.TEN, BigDecimal.ONE, row.badQty));
+        assertEquals(BigDecimal.ONE, row.repairedQty);
+        // 第二批全部修复后原不良不变，累计返修达到计划。
+        WorkshopService.applyRepair(row, 10L, row.badQty, row.repairedQty, BigDecimal.valueOf(3));
+        assertEquals(BigDecimal.valueOf(3), row.badQty);
+        assertTrue(WorkshopService.ready(row));
+    }
+
     /** 校验负数、超量及漏填说明 -> 核对合格数量。 */
     @Test
     void confirmsOnlyMeasuredPieces() {

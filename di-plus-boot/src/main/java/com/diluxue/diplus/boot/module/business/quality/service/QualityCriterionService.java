@@ -29,12 +29,14 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import com.diluxue.diplus.boot.module.business.quality.constant.CriterionKind;
+import com.diluxue.diplus.boot.module.business.quality.constant.PhysicalType;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 
@@ -55,6 +57,8 @@ public class QualityCriterionService {
     private final PageDesignService design;
     private final UserService users;
     private final DataChangeLogDao logs;
+    /** 下级逐项经过新增代理，共享事务并保留独立变更记录。 */
+    private final ObjectProvider<QualityCriterionService> self;
 
     /** 公司共享参数，先验证筛选权限，再筛选、计数和分页。 */
     @Transactional(readOnly = true)
@@ -75,7 +79,7 @@ public class QualityCriterionService {
     /** 成品检验只引用项目名称。一次按主键排序锁定全部项目，避免逐行查询值域、人员和动态列。 */
     @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
     public Map<Long, String> verifyItems(Map<Long, Integer> versions) {
-        require(granted(QUERY) && view("parentId") && view("disabledFlag") && view("accepted"));
+        require(canSelectItems());
         check(versions != null && !versions.isEmpty() && versions.size() <= 2000
                 && versions.entrySet().stream().allMatch(e -> e.getKey() != null && e.getValue() != null), EXPIRED);
         var items = dao.selectList(Wrappers.lambdaQuery(QualityCriterionEntity.class)
@@ -87,6 +91,40 @@ public class QualityCriterionService {
         check(items.size() == versions.size()
                 && items.stream().allMatch(item -> Objects.equals(item.getVersion(), versions.get(item.getId()))), EXPIRED);
         return items.stream().collect(Collectors.toMap(QualityCriterionEntity::getId, QualityCriterionEntity::getName));
+    }
+
+    /**
+     * 面辅料检验复核关联来源权限。检查查询权 -> 核对类型、名称、上级、启用状态和合格级别。
+     * @return 当前执行身份能否选用和查看项目及级别
+     */
+    public boolean canSelectItems() {
+        // 上级关联同时校验名称和类型，规则与选用接口一致。
+        return granted(QUERY) && view("parentId") && view("disabledFlag") && view("accepted");
+    }
+
+    /**
+     * 面辅料检验保存、提交和审核复核启用值域。
+     * 复核参数权限 -> 按选择接口顺序锁定启用级别 -> 按项目归组，缺少级别的项目按数值录入。
+     * @param itemIds 同一事务已通过 verifyItems 锁定并核验版本的项目
+     * @return 仅含已授权的级别名称、合格标志及归属
+     */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public Map<Long, List<QualityCriterionEntity>> verifyLevels(Set<Long> itemIds) {
+        // 内部批量调用同样检查来源操作和字段授权。
+        require(canSelectItems());
+        // 未指定项目时不可扩大到整张参数表。
+        check(!itemIds.isEmpty(), EXPIRED);
+        // 不将当前人无权查看的说明、人员等内容带出参数领域。
+        var levels = Wrappers.lambdaQuery(QualityCriterionEntity.class)
+                .select(QualityCriterionEntity::getParentId, QualityCriterionEntity::getName, QualityCriterionEntity::getAccepted)
+                .in(QualityCriterionEntity::getParentId, itemIds)
+                .eq(QualityCriterionEntity::getKind, CriterionKind.LEVEL.getValue())
+                .eq(QualityCriterionEntity::getDisabledFlag, false)
+                .orderByAsc(QualityCriterionEntity::getParentId)
+                .orderByAsc(view("sortOrder"), QualityCriterionEntity::getSortOrder)
+                .orderByAsc(QualityCriterionEntity::getId).last("FOR SHARE");
+        // 同一批次的级别不能在复核后、检验事务提交前被停用或改判。
+        return dao.selectList(levels).stream().collect(Collectors.groupingBy(QualityCriterionEntity::getParentId));
     }
 
     /** 选用时在同一读视图复核主记录版本与启用值域，顺序遵循项目定义。 */
@@ -110,6 +148,28 @@ public class QualityCriterionService {
         return views(selected);
     }
 
+    /** 复核默认项目查看权 -> 读锁同类有效项目 -> 按检验顺序返回受控快照的来源。 */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public List<QualityCriterionEntity> physicalDefaults(PhysicalType type) {
+        // 不能因缺少部分授权而生成不完整的物测模板。
+        require(granted(QUERY) && view("kind") && view("disabledFlag") && view("sortOrder") && view("name")
+                && view("physicalType") && view("physicalMin") && view("physicalMax"));
+        // 读锁持续到转单事务提交，只读取快照所需列；多读一条以识别超过物测单上限的模板。
+        var templates = dao.selectList(Wrappers.lambdaQuery(QualityCriterionEntity.class)
+                .select(QualityCriterionEntity::getId, QualityCriterionEntity::getVersion, QualityCriterionEntity::getName,
+                        QualityCriterionEntity::getPhysicalMin, QualityCriterionEntity::getPhysicalMax)
+                .eq(QualityCriterionEntity::getKind, CriterionKind.ITEM.getValue())
+                .eq(QualityCriterionEntity::getPhysicalType, type.getValue())
+                .eq(QualityCriterionEntity::getDisabledFlag, false)
+                .orderByAsc(QualityCriterionEntity::getSortOrder, QualityCriterionEntity::getId)
+                .last("LIMIT 101 FOR SHARE"));
+        // 同类跨上级可能重名，禁止默默合并或截断。
+        check(templates.size() <= 100, "同类默认物测项目超过 100 项，请先调整检验项目");
+        check(templates.stream().map(QualityCriterionEntity::getName).distinct().count() == templates.size(),
+                "同类默认物测项目重名，请先调整检验项目");
+        return templates;
+    }
+
     /** 名称、上级反查、状态和表头均与导出共用。 */
     private LambdaQueryWrapper<QualityCriterionEntity> filtered(QualityCriterionQueryDTO input) {
         require(granted(QUERY));
@@ -128,12 +188,15 @@ public class QualityCriterionService {
         }
         if (input.getParentId() != null) {
             require(view("parentId"));
-            q.eq(QualityCriterionEntity::getParentId, input.getParentId());
+            // 没有其他上级的查看权时，不能按隐藏关系反查行数。
+            under(q, input.getParentId(), view("extraParentIds"));
         }
         var columns = Map.<String, SFunction<QualityCriterionEntity, ?>>of(
                 "kind", QualityCriterionEntity::getKind, "name", QualityCriterionEntity::getName,
                 "nameEn", QualityCriterionEntity::getNameEn, "remark", QualityCriterionEntity::getRemark,
                 "accepted", QualityCriterionEntity::getAccepted, "disabledFlag", QualityCriterionEntity::getDisabledFlag,
+                "physicalType", QualityCriterionEntity::getPhysicalType, "physicalMin", QualityCriterionEntity::getPhysicalMin,
+                "physicalMax", QualityCriterionEntity::getPhysicalMax,
                 "sortOrder", QualityCriterionEntity::getSortOrder);
         PageUtil.applyHeaders(input, q, columns);
         if (view("sortOrder")) q.orderByAsc(QualityCriterionEntity::getSortOrder);
@@ -143,6 +206,7 @@ public class QualityCriterionService {
 
     /** 上级名称和上级标识成对输出，避免借用关联字段恢复已撤销的名称。 */
     private boolean view(String key) {
+        if ("extraParentIds".equals(key)) return fields.canView(RESOURCE, key) && view("parentId");
         return fields.canView(RESOURCE, key) && (!"parentId".equals(key)
                 || fields.canView(RESOURCE, "name") && fields.canView(RESOURCE, "kind"));
     }
@@ -155,10 +219,14 @@ public class QualityCriterionService {
             BeanUtils.copyProperties(row, value);
             if (!view("kind")) value.setKind(null);
             if (!view("parentId")) value.setParentId(null);
+            if (!view("extraParentIds")) value.setExtraParentIds(null);
             if (!view("name")) value.setName(null);
             if (!view("nameEn")) value.setNameEn(null);
             if (!view("sortOrder")) value.setSortOrder(null);
             if (!view("accepted")) value.setAccepted(null);
+            if (!view("physicalType")) value.setPhysicalType(null);
+            if (!view("physicalMin")) value.setPhysicalMin(null);
+            if (!view("physicalMax")) value.setPhysicalMax(null);
             if (!view("remark")) value.setRemark(null);
             if (!view("disabledFlag")) value.setDisabledFlag(null);
             if (!view("createBy")) value.setCreateBy(null);
@@ -167,13 +235,24 @@ public class QualityCriterionService {
             if (!view("updateTime")) value.setUpdateTime(null);
             return value;
         }).toList();
-        var parents = values.stream().map(QualityCriterionVO::getParentId).filter(Objects::nonNull).distinct().toList();
+        // 同批解析已授权的主上级和其他上级，避免逐行加载名称。
+        var parents = new HashSet<Long>();
+        for (var value : values) {
+            if (value.getParentId() != null) parents.add(value.getParentId());
+            if (value.getExtraParentIds() != null) parents.addAll(value.getExtraParentIds());
+        }
         if (!parents.isEmpty()) {
             var names = dao.selectList(Wrappers.lambdaQuery(QualityCriterionEntity.class)
                     .select(QualityCriterionEntity::getId, QualityCriterionEntity::getName)
                     .in(QualityCriterionEntity::getId, parents)).stream()
                     .collect(Collectors.toMap(QualityCriterionEntity::getId, QualityCriterionEntity::getName));
-            for (var value : values) value.setParentName(names.get(value.getParentId()));
+            for (var value : values) {
+                // 失效引用保留位置，禁止使用主键作为名称。
+                value.setParentName(names.get(value.getParentId()));
+                if (value.getExtraParentIds() != null) {
+                    value.setExtraParentNames(value.getExtraParentIds().stream().map(key -> names.getOrDefault(key, "已失效")).toList());
+                }
+            }
         }
         design.fill(RESOURCE, values);
         users.fillAuditNames(values, RESOURCE, false);
@@ -193,8 +272,13 @@ public class QualityCriterionService {
             var value = new QualityCriterionExcelVO();
             BeanUtils.copyProperties(row, value);
             if (row.getKind() != null) value.setKind(CriterionKind.valueOf(row.getKind()).getDesc());
+            if (row.getExtraParentNames() != null) value.setExtraParentNames(String.join("、", row.getExtraParentNames()));
             if (row.getDisabledFlag() != null) value.setDisabledFlag(row.getDisabledFlag() ? "停用" : "启用");
             if (row.getAccepted() != null) value.setAccepted(row.getAccepted() ? "是" : "否");
+            // 授权列按中文类别和十进制原值输出，避免 Excel 丢失有效位。
+            if (row.getPhysicalType() != null) value.setPhysicalType(PhysicalType.valueOf(row.getPhysicalType()).getDesc());
+            if (row.getPhysicalMin() != null) value.setPhysicalMin(row.getPhysicalMin().toPlainString());
+            if (row.getPhysicalMax() != null) value.setPhysicalMax(row.getPhysicalMax().toPlainString());
             return value;
         }).toList();
         // 检验参数按公司列表布局裁剪授权列，保留以井号开头的原始文本。
@@ -224,7 +308,91 @@ public class QualityCriterionService {
     public Long create(QualityCriterionDTO input) {
         writable("add");
         check(input.getId() == null && input.getVersion() == null, "新参数不能指定主键或版本");
-        return save(input, null);
+        return input.getCopyTree() == null ? save(input, null) : copyTree(input);
+    }
+
+    /** 校验新增范围 -> 锁定并核对整树 -> 按层重建上级，任何一行失败均回滚。 */
+    private Long copyTree(QualityCriterionDTO input) {
+        check(input.supplied().equals(Set.of("name")) && input.getExtensions() == null,
+                "复制整树只能提交新根名称与完整来源版本");
+        // 来源只接受标识与版本，业务字段始终从服务器读取。
+        var sources = input.getCopyTree();
+        check(!sources.isEmpty() && sources.size() <= 200, "请选择一棵不超过 200 项的参数树");
+        require(view("disabledFlag"));
+        for (var key : List.of("kind", "name", "parentId", "nameEn", "sortOrder", "remark")) require(edit(key, true));
+        var versions = new LinkedHashMap<Long, Integer>();
+        for (var source : sources) {
+            check(source != null && source.id() != null && source.version() != null
+                    && versions.putIfAbsent(source.id(), source.version()) == null, "来源参数重复或缺少版本");
+        }
+        // 在任何新增之前校验全部层级，写入次序独立于提交顺序。
+        var rows = lockTree(versions);
+        var root = rows.getFirst();
+        check(!root.getName().equalsIgnoreCase(StringUtils.strip(input.getName())), "新根名称不能与来源相同");
+        // 使用已有查询投影过滤隐藏的公司列，逐行保存时再核对新增授权和必填规则。
+        var projected = views(rows);
+        var newIds = new HashMap<Long, Long>();
+        for (var source : projected) {
+            var draft = copyNode(source, newIds);
+            if (root.getId().equals(source.getId())) {
+                // 本层入口已带新增审计，直接保存，避免根节点重复记账。
+                draft.setName(input.getName());
+                newIds.put(source.getId(), save(draft, null));
+            } else {
+                newIds.put(source.getId(), self.getObject().create(draft));
+            }
+        }
+        writable("add");
+        return newIds.get(root.getId());
+    }
+
+    /** 按主键顺序锁定 -> 校验每条边与来源版本 -> 反查所有下级，防止漏选或并发新增。 */
+    private List<QualityCriterionEntity> lockTree(LinkedHashMap<Long, Integer> versions) {
+        var rows = dao.selectList(Wrappers.lambdaQuery(QualityCriterionEntity.class)
+                .in(QualityCriterionEntity::getId, versions.keySet())
+                .orderByAsc(QualityCriterionEntity::getId).last("FOR UPDATE"));
+        check(rows.size() == versions.size(), EXPIRED);
+        // 每条边必须指向同一棵树内的上一层。固定三层结构同时排除自引用、循环和另一棵根。
+        var kinds = rows.stream().collect(Collectors.toMap(QualityCriterionEntity::getId, row -> kind(row.getKind())));
+        var rootId = versions.firstEntry().getKey();
+        var rootKind = kinds.get(rootId);
+        check(rootKind == CriterionKind.CATEGORY || rootKind == CriterionKind.CRAFT, "请选择项目类别或工艺节点");
+        require(edit(rootKind == CriterionKind.CRAFT ? "extraParentIds" : "accepted", true));
+        for (var row : rows) {
+            check(Objects.equals(versions.get(row.getId()), row.getVersion()), EXPIRED);
+            check(Boolean.FALSE.equals(row.getDisabledFlag()), "来源含停用参数，请启用后再复制");
+            var type = kinds.get(row.getId());
+            validate(row, type);
+            check(rootId.equals(row.getId()) == (type.getParent() == null), "仅可复制一棵完整的参数树");
+            if (type.getParent() == null) continue;
+            check(kinds.get(row.getParentId()) == type.getParent() && (row.getExtraParentIds() == null
+                    || row.getExtraParentIds().stream().allMatch(id -> kinds.get(id) == type.getParent())),
+                    "来源含树外上级或层级不符，请检查共享关系");
+        }
+        // 此时除根以外的每一项都已证明属于集合。新增和移动均须锁上级，数量相等即无漏项。
+        check(dao.countChildren(List.copyOf(versions.keySet())) == rows.size() - 1, EXPIRED);
+        return rows.stream().sorted(Comparator.comparingInt(row -> switch (kinds.get(row.getId())) {
+            case CATEGORY, CRAFT -> 0;
+            case ITEM, CONTENT -> 1;
+            case LEVEL, BAD -> 2;
+        })).toList();
+    }
+
+    /** 仅取可见业务字段 -> 替换主上级和共享上级。物测模板跨类别按名称取值，不能复制同名默认项目。 */
+    private static QualityCriterionDTO copyNode(QualityCriterionVO source, Map<Long, Long> newIds) {
+        var draft = new QualityCriterionDTO();
+        draft.setKind(source.getKind());
+        draft.setName(source.getName());
+        draft.setNameEn(source.getNameEn());
+        draft.setSortOrder(source.getSortOrder());
+        draft.setRemark(source.getRemark());
+        if (source.getAccepted() != null) draft.setAccepted(source.getAccepted());
+        if (source.getParentId() != null) draft.setParentId(newIds.get(source.getParentId()));
+        if (source.getExtraParentIds() != null) {
+            draft.setExtraParentIds(source.getExtraParentIds().stream().map(newIds::get).toList());
+        }
+        draft.setExtensions(source.getExtensions());
+        return draft;
     }
 
     /** 位置调整和字段编辑共用版本、来源和整单事务。 */
@@ -233,6 +401,7 @@ public class QualityCriterionService {
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#input.id", operation = "修改检验参数")
     public Long update(QualityCriterionDTO input) {
         writable("update");
+        check(input.getCopyTree() == null, "仅新增支持复制整树");
         return save(input, lock(input.getId(), input.getVersion(), true));
     }
 
@@ -282,8 +451,13 @@ public class QualityCriterionService {
                 case "kind" -> row.setKind(input.getKind());
                 case "nameEn" -> row.setNameEn(StringUtils.stripToNull(input.getNameEn()));
                 case "parentId" -> row.setParentId(input.getParentId());
+                case "extraParentIds" -> row.setExtraParentIds(input.getExtraParentIds() == null || input.getExtraParentIds().isEmpty()
+                        ? null : List.copyOf(input.getExtraParentIds()));
                 case "remark" -> row.setRemark(StringUtils.stripToNull(input.getRemark()));
                 case "accepted" -> row.setAccepted(input.getAccepted());
+                case "physicalType" -> row.setPhysicalType(input.getPhysicalType() == null ? null : input.getPhysicalType().getValue());
+                case "physicalMin" -> row.setPhysicalMin(input.getPhysicalMin());
+                case "physicalMax" -> row.setPhysicalMax(input.getPhysicalMax());
                 case "sortOrder" -> row.setSortOrder(input.getSortOrder());
                 default -> throw new BusinessException(UserErrorCode.PARAM_ERROR, "存在不可写字段");
             }
@@ -305,7 +479,21 @@ public class QualityCriterionService {
         check(StringUtils.isNotBlank(row.getName()) && row.getName().length() <= 64, "名称不能为空或超过 64 字");
         check(row.getSortOrder() != null && row.getSortOrder() >= 0 && row.getSortOrder() <= 999999, "顺序须为 0 至 999999 的整数");
         check((kind.getParent() == null) == (row.getParentId() == null), "请按类型选择所属上级，顶级无需指定");
+        // 仅在两段指定关系中允许复用，上级不能重复，也不能指向自己。
+        var others = row.getExtraParentIds();
+        if (others != null) {
+            check(kind == CriterionKind.CONTENT || kind == CriterionKind.BAD, "仅检验内容和不良定义可关联其他上级");
+            check(!others.contains(row.getParentId()) && new HashSet<>(others).size() == others.size(),
+                    "其他上级不能重复或包含主上级");
+            check(row.getId() == null || !others.contains(row.getId()), "不能选用自身作为其他上级");
+        }
         check((kind == CriterionKind.LEVEL) == (row.getAccepted() != null), "仅级别值域可以设置且必须指定合格标识");
+        // 配置默认物测时必须为检验项目，允许仅指定下限或上限。
+        var low = row.getPhysicalMin();
+        var high = row.getPhysicalMax();
+        check(row.getPhysicalType() == null || kind == CriterionKind.ITEM, "仅检验项目可设置默认物测类别");
+        check((row.getPhysicalType() != null) == (low != null || high != null), "默认物测类别与至少一个物测界限须一并设置或清空");
+        check(low == null || high == null || low.compareTo(high) <= 0, "物测下限不能高于上限");
         if (kind == CriterionKind.LEVEL) {
             check(row.getName().length() <= 32 && !StringUtils.containsAny(row.getName(), ',', '，'),
                     "级别最多 32 字且不能含逗号");
@@ -316,10 +504,28 @@ public class QualityCriterionService {
     private void verifyParent(QualityCriterionEntity row, CriterionKind kind) {
         if (kind.getParent() == null) return;
         require(view("parentId") && view("disabledFlag"));
+        // 多个上级统一按主键升序加锁，阻止其他事务在核对后停用或写入同名子项。
+        if (row.getExtraParentIds() != null) {
+            var parents = new ArrayList<>(row.getExtraParentIds());
+            parents.add(row.getParentId());
+            var active = dao.selectList(Wrappers.lambdaQuery(QualityCriterionEntity.class)
+                    .select(QualityCriterionEntity::getId)
+                    .in(QualityCriterionEntity::getId, parents)
+                    .eq(QualityCriterionEntity::getKind, kind.getParent().getValue())
+                    .eq(QualityCriterionEntity::getDisabledFlag, false)
+                    .orderByAsc(QualityCriterionEntity::getId).last("FOR UPDATE"));
+            check(active.size() == parents.size(), "上级不存在、已停用或类型不符");
+            check(!dao.nameConflict(row, parents), "同级存在重名记录，请核对已停用项目");
+            return;
+        }
         var parent = dao.selectOne(Wrappers.lambdaQuery(QualityCriterionEntity.class)
                 .eq(QualityCriterionEntity::getId, row.getParentId()).last("FOR UPDATE"));
         check(parent != null && kind.getParent().equalsValue(parent.getKind()) && Boolean.FALSE.equals(parent.getDisabledFlag()),
                 "上级不存在、已停用或类型不符");
+        if (kind == CriterionKind.CONTENT || kind == CriterionKind.BAD) {
+            // 仅选主上级时也要检查其他记录通过共享关系占用的名称。
+            check(!dao.nameConflict(row, List.of(row.getParentId())), "同级存在重名记录，请核对已停用项目");
+        }
         if (kind != CriterionKind.LEVEL) return;
         // 同一上级已串行化。读取最新启用值域，以 20 项、合并 300 字为上限。
         var others = dao.selectList(children(parent.getId()).select(QualityCriterionEntity::getName)
@@ -328,7 +534,18 @@ public class QualityCriterionService {
                 + row.getName().length() <= 300, "一个项目最多 20 个启用级别，含分隔符总长不得超过 300 字");
     }
 
-    /** 反查直接下级，依赖只能在启用上级下生效。 */
+    /** 限定上级归属 -> 合并有权展开的共享关系 -> 其余筛选继续作用于两组。 */
+    private void under(LambdaQueryWrapper<QualityCriterionEntity> query, Long id, boolean shared) {
+        // 公司级参数统一通过原主表的合法类型和未删除条件回查。
+        var extra = shared ? dao.extraChildren(id) : List.<Long>of();
+        if (extra.isEmpty()) {
+            query.eq(QualityCriterionEntity::getParentId, id);
+            return;
+        }
+        query.and(q -> q.eq(QualityCriterionEntity::getParentId, id).or().in(QualityCriterionEntity::getId, extra));
+    }
+
+    /** 反查直接下级，级别等单上级关系不需要查询共享配置。 */
     private LambdaQueryWrapper<QualityCriterionEntity> children(Long id) {
         return Wrappers.lambdaQuery(QualityCriterionEntity.class)
                 .eq(QualityCriterionEntity::getParentId, id).eq(QualityCriterionEntity::getDisabledFlag, false);
@@ -343,7 +560,12 @@ public class QualityCriterionService {
         require(edit("disabledFlag", false) && view("kind") && view("parentId"));
         var row = lock(input.id(), input.version(), false);
         check(!Objects.equals(row.getDisabledFlag(), input.disabledFlag()), EXPIRED);
-        if (input.disabledFlag()) check(!dao.exists(children(row.getId())), "仍有启用的下级，请先移动或停用下级");
+        if (input.disabledFlag()) {
+            // 停用保护不随操作员的共享关系查看权限而减弱。
+            var active = Wrappers.lambdaQuery(QualityCriterionEntity.class).eq(QualityCriterionEntity::getDisabledFlag, false);
+            under(active, row.getId(), CriterionKind.CRAFT.equalsValue(row.getKind()) || CriterionKind.CONTENT.equalsValue(row.getKind()));
+            check(!dao.exists(active), "仍有启用的下级，请先移动或停用下级");
+        }
         else verifyParent(row, kind(row.getKind()));
         row.setDisabledFlag(input.disabledFlag());
         write(row, false);

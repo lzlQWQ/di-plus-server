@@ -8,19 +8,30 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
 import com.diluxue.diplus.boot.module.business.quality.constant.CriterionKind;
+import com.diluxue.diplus.boot.module.business.quality.constant.PhysicalType;
 import com.diluxue.diplus.boot.module.business.quality.dao.QualityCriterionDao;
 import com.diluxue.diplus.boot.module.business.quality.domain.dto.QualityCriterionDTO;
 import com.diluxue.diplus.boot.module.business.quality.domain.dto.QualityCriterionQueryDTO;
 import com.diluxue.diplus.boot.module.business.quality.domain.entity.QualityCriterionEntity;
+import com.diluxue.diplus.boot.module.business.quality.domain.vo.QualityCriterionExcelVO;
+import com.diluxue.diplus.boot.module.business.quality.domain.vo.QualityCriterionVO;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.junit.jupiter.api.*;
+import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -34,8 +45,10 @@ class QualityCriterionServiceTest {
     private final QualityCriterionDao dao = mock(QualityCriterionDao.class);
     private final FieldAccess fields = mock(FieldAccess.class);
     private final PageDesignService design = mock(PageDesignService.class);
+    @SuppressWarnings("unchecked")
+    private final ObjectProvider<QualityCriterionService> self = mock(ObjectProvider.class);
     private final QualityCriterionService service = new QualityCriterionService(dao, fields, design,
-            mock(UserService.class), mock(DataChangeLogDao.class));
+            mock(UserService.class), mock(DataChangeLogDao.class), self);
 
     @BeforeAll
     static void metadata() {
@@ -51,6 +64,7 @@ class QualityCriterionServiceTest {
         RequestUtil.setRequestUser(user);
         when(fields.canView(anyString(), anyString())).thenReturn(true);
         when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+        when(self.getObject()).thenReturn(service);
     }
 
     @AfterEach
@@ -75,6 +89,294 @@ class QualityCriterionServiceTest {
         input.setName("B");
         input.setParentId(5L);
         return input;
+    }
+
+    /** 创建指定层级的来源节点。 */
+    private static QualityCriterionEntity child(String type, long id, long parent) {
+        var child = row(type);
+        child.setId(id);
+        child.setParentId(parent);
+        child.setName("子项" + id);
+        return child;
+    }
+
+    /** 用传入的顺序模拟预览请求。 */
+    private static QualityCriterionDTO copy(Long... ids) {
+        var copy = new QualityCriterionDTO();
+        copy.setName("新类别");
+        copy.setCopyTree(java.util.Arrays.stream(ids).map(id -> new QualityCriterionDTO.Source(id, 1)).toList());
+        return copy;
+    }
+
+    /** 解析共享关系 SQL -> 核对主上级、数字和字符串形式的其他上级均使用绑定参数。 */
+    @Test
+    void treeAndConflictReadTheSameRelations() throws Exception {
+        var path = "mapper/business/quality/QualityCriterionDao.xml";
+        var config = new org.apache.ibatis.session.Configuration();
+        try (var stream = getClass().getClassLoader().getResourceAsStream(path)) {
+            assertNotNull(stream);
+            new XMLMapperBuilder(stream, config, path, config.getSqlFragments()).parse();
+        }
+        for (var method : List.of("countChildren", "nameConflict")) {
+            var stmt = config.getMappedStatement(QualityCriterionDao.class.getName() + "." + method);
+            var sql = stmt.getBoundSql(Map.of("parents", List.of(5L, 6L), "item", row("CONTENT")));
+            assertTrue(sql.getSql().contains("c.deleted = 0"));
+            assertTrue(sql.getSql().contains("c.parent_id IN"));
+            assertTrue(sql.getSql().contains("JSON_OVERLAPS(c.extra_parent_ids"));
+            assertEquals(6, sql.getParameterMappings().stream().filter(p -> p.getProperty().startsWith("__frch")).count());
+        }
+    }
+
+    /** 以模拟连接验证真实事务拦截器，子项重名和撤权都必须回滚根节点。 */
+    @Test
+    void childFailureRollsBackTheWholeCopy() throws Exception {
+        // 代理从生产方法读取事务注解，不连接实际数据库。
+        var dataSource = mock(javax.sql.DataSource.class);
+        var connection = mock(java.sql.Connection.class);
+        when(dataSource.getConnection()).thenReturn(connection);
+        when(connection.getAutoCommit()).thenReturn(true);
+        when(connection.getTransactionIsolation()).thenReturn(java.sql.Connection.TRANSACTION_READ_COMMITTED);
+        var interceptor = new TransactionInterceptor();
+        interceptor.setTransactionManager(new DataSourceTransactionManager(dataSource));
+        interceptor.setTransactionAttributeSource(new AnnotationTransactionAttributeSource());
+        var factory = new ProxyFactory(service);
+        factory.addAdvice(interceptor);
+        var proxy = (QualityCriterionService) factory.getProxy();
+        when(self.getObject()).thenReturn(proxy);
+        var source = List.of(row("CATEGORY"), child("ITEM", 7, 5));
+        when(dao.selectList(any())).thenReturn(source);
+        when(dao.countChildren(anyList())).thenReturn(1L);
+        var parent = row("CATEGORY");
+        parent.setId(100L);
+        when(dao.selectOne(any())).thenReturn(parent);
+        // 第一次模拟子项唯一索引冲突，第二次在根写入后立即撤销名称新增权。
+        var revoke = new java.util.concurrent.atomic.AtomicBoolean();
+        when(dao.insert(any(QualityCriterionEntity.class))).thenAnswer(call -> {
+            QualityCriterionEntity row = call.getArgument(0);
+            if (row.getParentId() != null) throw new DuplicateKeyException("重复");
+            row.setId(100L);
+            if (revoke.get()) when(fields.canEdit("qualityCriterionCreate", "name")).thenReturn(false);
+            return 1;
+        });
+        assertThrows(BusinessException.class, () -> proxy.create(copy(5L, 7L)));
+        revoke.set(true);
+        assertThrows(BusinessException.class, () -> proxy.create(copy(5L, 7L)));
+        verify(dao, times(3)).insert(any(QualityCriterionEntity.class));
+        verify(connection, times(2)).rollback();
+        verify(connection, never()).commit();
+    }
+
+    /** 检查来源完整性 -> 拒绝伪造字段、漏项、版本变化、停用和失权。 */
+    @Test
+    void treeRequiresCompleteCurrentSourcesAndRights() {
+        var root = row("CATEGORY");
+        var item = child("ITEM", 8, 5);
+        when(dao.selectList(any())).thenReturn(List.of(root, item));
+        when(dao.countChildren(anyList())).thenReturn(2L);
+        var input = copy(5L, 8L);
+        assertThrows(BusinessException.class, () -> service.create(input));
+        when(dao.countChildren(anyList())).thenReturn(1L);
+        assertThrows(BusinessException.class, () -> service.create(copy(5L, 8L, 8L)));
+        assertThrows(BusinessException.class, () -> service.create(copy(8L, 5L)));
+        assertThrows(BusinessException.class, () -> service.update(input));
+        item.setVersion(2);
+        assertThrows(BusinessException.class, () -> service.create(input));
+        item.setVersion(1);
+        item.setDisabledFlag(true);
+        assertThrows(BusinessException.class, () -> service.create(input));
+        item.setDisabledFlag(false);
+        input.setName(" A ");
+        assertThrows(BusinessException.class, () -> service.create(input));
+        input.setName("新类别");
+        input.setExtensions(Map.of("x", List.of("1")));
+        assertThrows(BusinessException.class, () -> service.create(input));
+        input.setExtensions(null);
+        input.setRemark("夹带");
+        assertThrows(BusinessException.class, () -> service.create(input));
+        when(fields.canEdit("qualityCriterionCreate", "accepted")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.create(copy(5L, 8L)));
+        verify(dao, never()).insert(any(QualityCriterionEntity.class));
+    }
+
+    /** 检查共享关系 -> 拒绝树外上级、回指和跨层。 */
+    @Test
+    void treeRejectsExternalOrCyclicParents() {
+        var content = child("CONTENT", 8, 5);
+        var bad = child("BAD", 9, 8);
+        when(dao.selectList(any())).thenReturn(List.of(row("CRAFT"), content, bad));
+        when(dao.countChildren(anyList())).thenReturn(2L);
+        var input = copy(5L, 8L, 9L);
+        bad.setExtraParentIds(List.of(6L));
+        assertThrows(BusinessException.class, () -> service.create(input));
+        bad.setExtraParentIds(List.of(5L));
+        assertThrows(BusinessException.class, () -> service.create(input));
+        bad.setExtraParentIds(null);
+        content.setParentId(9L);
+        assertThrows(BusinessException.class, () -> service.create(input));
+        content.setParentId(5L);
+        when(fields.canView("qualityCriterion", "extraParentIds")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.create(input));
+        verify(dao, never()).insert(any(QualityCriterionEntity.class));
+    }
+
+    /** 重建共享关系 -> 同一不良只写一次，主上级和其他上级均指向新内容。 */
+    @Test
+    void treeRebuildsSharedLinksOnlyOnce() {
+        var bad = child("BAD", 3, 7);
+        bad.setExtraParentIds(List.of(8L));
+        var source = List.of(bad, row("CRAFT"), child("CONTENT", 7, 5), child("CONTENT", 8, 5));
+        var saved = new java.util.ArrayList<QualityCriterionEntity>();
+        when(dao.selectList(any())).thenReturn(source).thenReturn(source).thenReturn(source.subList(2, 4));
+        when(dao.countChildren(anyList())).thenReturn(3L);
+        when(dao.selectOne(any())).thenAnswer(call -> saved.getFirst());
+        when(dao.insert(any(QualityCriterionEntity.class))).thenAnswer(call -> {
+            QualityCriterionEntity row = call.getArgument(0);
+            row.setId(100L + saved.size());
+            saved.add(row);
+            return 1;
+        });
+        assertEquals(100L, service.create(copy(5L, 3L, 8L, 7L)));
+        assertEquals(4, saved.size());
+        assertEquals("新类别", saved.getFirst().getName());
+        assertEquals(100L, saved.get(1).getParentId());
+        assertEquals(100L, saved.get(2).getParentId());
+        assertEquals(101L, saved.getLast().getParentId());
+        assertEquals(List.of(102L), saved.getLast().getExtraParentIds());
+        verify(self, times(3)).getObject();
+    }
+
+    /** 复制理化参数 -> 保留零值、否和备注，排除自动转单默认项。 */
+    @Test
+    void treePreservesLevelsWithoutReusingPhysicalDefaults() {
+        var item = child("ITEM", 7, 5);
+        item.setPhysicalType("FABRIC");
+        item.setPhysicalMin(BigDecimal.ZERO);
+        var level = child("LEVEL", 8, 7);
+        level.setAccepted(false);
+        level.setSortOrder(0);
+        level.setRemark("不合格");
+        var source = List.of(row("CATEGORY"), item, level);
+        var saved = new java.util.ArrayList<QualityCriterionEntity>();
+        when(dao.selectList(any())).thenReturn(source).thenReturn(source).thenReturn(List.of());
+        when(dao.countChildren(anyList())).thenReturn(2L);
+        when(dao.selectOne(any())).thenAnswer(call -> saved.getLast());
+        when(dao.insert(any(QualityCriterionEntity.class))).thenAnswer(call -> {
+            QualityCriterionEntity row = call.getArgument(0);
+            row.setId(100L + saved.size());
+            saved.add(row);
+            return 1;
+        });
+        assertEquals(100L, service.create(copy(5L, 8L, 7L)));
+        assertNull(saved.get(1).getPhysicalType());
+        assertNull(saved.get(1).getPhysicalMin());
+        assertEquals(false, saved.getLast().getAccepted());
+        assertEquals(0, saved.getLast().getSortOrder());
+        assertEquals("不合格", saved.getLast().getRemark());
+    }
+
+    /** 同时加载新增、查看和导出 -> 确认只有真实业务字段可以授权，名称不单列。 */
+    @Test
+    void extraAndPhysicalColumnsHaveSeparatePermissions() {
+        // 实际注册过程会核对 MAP 和 DEFINE 之间的可追溯关系。
+        var access = new FieldAccess(QualityCriterionVO.class, QualityCriterionVO.Create.class, QualityCriterionExcelVO.class);
+        var keys = access.catalog().stream().map(field -> field.resourceCode() + "." + field.fieldCode()).toList();
+        for (var key : List.of("extraParentIds", "physicalType", "physicalMin", "physicalMax")) {
+            assertTrue(keys.contains("qualityCriterion." + key));
+            assertTrue(keys.contains("qualityCriterionCreate." + key));
+        }
+        assertFalse(keys.contains("qualityCriterion.extraParentNames"));
+    }
+
+    /** 多上级编辑 -> 保留省略值 -> 拒绝重复、同级重名及无权引用。 */
+    @Test
+    void sharedParentsRequireDistinctActiveRecordsAndTheirOwnRights() {
+        // 主上级为 5，其他上级不得重复或跨层。
+        var change = input("CONTENT");
+        change.setExtraParentIds(List.of(5L));
+        assertThrows(BusinessException.class, () -> service.create(change));
+        change.setExtraParentIds(List.of(6L, 6L));
+        assertThrows(BusinessException.class, () -> service.create(change));
+        change.setExtraParentIds(List.of(6L));
+        var row = QualityCriterionService.merge(change, null);
+        assertEquals(List.of(6L), QualityCriterionService.merge(new QualityCriterionDTO(), row).getExtraParentIds());
+        var clear = new QualityCriterionDTO();
+        clear.setExtraParentIds(List.of());
+        assertNull(QualityCriterionService.merge(clear, row).getExtraParentIds());
+        // 模拟上级停用、名称占用和字段撤权，均不允许插入。
+        when(dao.selectList(any())).thenReturn(List.of(row("CRAFT")));
+        assertThrows(BusinessException.class, () -> service.create(change));
+        when(dao.selectList(any())).thenReturn(List.of(row("CRAFT"), row("CRAFT")));
+        when(dao.nameConflict(any(), anyList())).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.create(change));
+        when(dao.nameConflict(any(), anyList())).thenReturn(false);
+        when(fields.canEdit("qualityCriterionCreate", "extraParentIds")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.create(change));
+        verify(dao, never()).insert(any(QualityCriterionEntity.class));
+    }
+
+    /** 撤销其他上级查看 -> 不下发关联名称和标识 -> 停用仍核验真实占用。 */
+    @Test
+    void sharedParentRevocationHidesLinksButStillPreventsDisable() {
+        // 当前内容共享工艺节点 9。
+        var content = row("CONTENT");
+        content.setExtraParentIds(List.of(9L));
+        when(dao.selectById(5L)).thenReturn(content);
+        when(fields.canView("qualityCriterion", "extraParentIds")).thenReturn(false);
+        var detail = service.detail(5L);
+        assertNull(detail.getExtraParentIds());
+        assertNull(detail.getExtraParentNames());
+        // 停用节点时不能根据当前人的查询权限跳过共享引用。
+        var craft = row("CRAFT");
+        craft.setId(9L);
+        when(dao.selectOne(any())).thenReturn(craft);
+        when(dao.extraChildren(9L)).thenReturn(List.of(5L));
+        when(dao.exists(any())).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.status(new QualityCriterionDTO.Status(9L, 1, true)));
+        verify(dao).exists(argThat(q -> q.getCustomSqlSegment().contains(" OR ") && q.getCustomSqlSegment().contains("id IN")));
+    }
+
+    /** 维护物测模板 -> 校验单边和倒置区间 -> 验证清空不影响未提交的项目属性。 */
+    @Test
+    void physicalIntervalIsOptionalAndSigned() throws Exception {
+        // 输入使用和管理端相同的十进制字符串。
+        var mapper = new ObjectMapper();
+        var input = mapper.readValue("{\"kind\":\"ITEM\",\"name\":\"缩水率\",\"parentId\":\"5\","
+                + "\"physicalType\":\"FABRIC\",\"physicalMin\":\"-0.000001\"}", QualityCriterionDTO.class);
+        var row = QualityCriterionService.merge(input, null);
+        QualityCriterionService.validate(row, CriterionKind.ITEM);
+        assertEquals(new BigDecimal("-0.000001"), row.getPhysicalMin());
+        // 不允许把模板写入工艺检验内容。
+        assertThrows(BusinessException.class, () -> QualityCriterionService.validate(row, CriterionKind.CONTENT));
+        row.setPhysicalMax(new BigDecimal("-0.000002"));
+        assertThrows(BusinessException.class, () -> QualityCriterionService.validate(row, CriterionKind.ITEM));
+        // 清空类别需要同时移除上下限。
+        var patch = mapper.readValue("{\"physicalType\":null,\"physicalMin\":null,\"physicalMax\":null}", QualityCriterionDTO.class);
+        var cleared = QualityCriterionService.merge(patch, row);
+        QualityCriterionService.validate(cleared, CriterionKind.ITEM);
+        assertEquals("缩水率", cleared.getName());
+        assertNull(cleared.getPhysicalType());
+        assertNull(cleared.getPhysicalMin());
+        assertNull(cleared.getPhysicalMax());
+    }
+
+    /** 模板检索 -> 验证锁、状态、类别和数量限制 -> 禁止重名与撤权后部分带入。 */
+    @Test
+    void physicalDefaultsRequireAllSourceFieldsAndRejectAmbiguity() {
+        // 同一类别的默认项目最多一百项。
+        var single = row("ITEM");
+        when(dao.selectList(any())).thenReturn(List.of(single));
+        assertEquals(List.of(single), service.physicalDefaults(PhysicalType.FABRIC));
+        verify(dao).selectList(argThat(q -> q.getCustomSqlSegment().contains("physical_type")
+                && q.getCustomSqlSegment().contains("disabled_flag") && q.getCustomSqlSegment().endsWith("LIMIT 101 FOR SHARE")));
+        // 跨类别同名时整单拒绝。
+        when(dao.selectList(any())).thenReturn(List.of(single, row("ITEM")));
+        assertThrows(BusinessException.class, () -> service.physicalDefaults(PhysicalType.ACCESSORY));
+        when(dao.selectList(any())).thenReturn(Collections.nCopies(101, single));
+        assertThrows(BusinessException.class, () -> service.physicalDefaults(PhysicalType.FINISHED));
+        // 缺少上限授权不能通过转单获取界限。
+        when(dao.selectList(any())).thenReturn(List.of());
+        when(fields.canView("qualityCriterion", "physicalMax")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.physicalDefaults(PhysicalType.FABRIC));
     }
 
     /** 发布上表和隐藏列 -> 回填主档值 -> 核对普通导出只保留上表列及原文，可回写模板仍转义。 */

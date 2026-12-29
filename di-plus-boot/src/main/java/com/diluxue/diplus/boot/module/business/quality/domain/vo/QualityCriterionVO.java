@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.quality.domain.vo;
 
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
@@ -8,6 +9,8 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.diluxue.diplus.boot.module.business.quality.constant.PhysicalType;
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +52,15 @@ public class QualityCriterionVO implements UserService.AuditRow, PageDesignServi
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "parentId")
     private String parentName;
+    /** 其他上级，保留选取顺序。 */
+    @SerializeElementsAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "其他上级", editable = true, order = 16)
+    private List<Long> extraParentIds;
+    /** 受控上级名称，与其他上级标识逐项对应。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "extraParentIds")
+    private List<String> extraParentNames;
     /** 名称。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "名称", editable = true, order = 3)
@@ -65,6 +77,20 @@ public class QualityCriterionVO implements UserService.AuditRow, PageDesignServi
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "合格级别", editable = true, order = 6)
     private Boolean accepted;
+    /** 默认物测类别，见 {@link PhysicalType}。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "默认物测类别", editable = true, order = 13)
+    private String physicalType;
+    /** 物测下限，含端点。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物测下限", editable = true, order = 14)
+    @SerializeAsString
+    private BigDecimal physicalMin;
+    /** 物测上限，含端点。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物测上限", editable = true, order = 15)
+    @SerializeAsString
+    private BigDecimal physicalMax;
     /** 备注。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 7)
@@ -111,6 +137,9 @@ public class QualityCriterionVO implements UserService.AuditRow, PageDesignServi
         /** 所属上级。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "所属上级", editable = true, order = 2)
         private Boolean parentId;
+        /** 其他上级新增权限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "其他上级", editable = true, order = 11)
+        private Boolean extraParentIds;
         /** 名称。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "名称", editable = true, order = 3)
         private Boolean name;
@@ -126,5 +155,14 @@ public class QualityCriterionVO implements UserService.AuditRow, PageDesignServi
         /** 备注。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 7)
         private Boolean remark;
+        /** 默认物测类别新增权限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "默认物测类别", editable = true, order = 8)
+        private Boolean physicalType;
+        /** 物测下限新增权限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物测下限", editable = true, order = 9)
+        private Boolean physicalMin;
+        /** 物测上限新增权限。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物测上限", editable = true, order = 10)
+        private Boolean physicalMax;
     }
 }

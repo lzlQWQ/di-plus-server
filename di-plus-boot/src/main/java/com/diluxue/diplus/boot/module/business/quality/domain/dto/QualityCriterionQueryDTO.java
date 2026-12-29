@@ -19,7 +19,8 @@ import lombok.Setter;
  */
 @Getter
 @Setter
-@PageParam.Headers(resource = "qualityCriterion", value = {"name", "kind", "sortOrder", "disabledFlag", "nameEn", "accepted", "remark"})
+@PageParam.Headers(resource = "qualityCriterion", value = {"name", "kind", "sortOrder", "disabledFlag", "nameEn",
+        "accepted", "remark", "physicalType", "physicalMin", "physicalMax"})
 public class QualityCriterionQueryDTO extends ExtensionQuery {
     /** 名称关键字。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

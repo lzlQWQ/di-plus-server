@@ -29,12 +29,23 @@ import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
+import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.mps.dao.MpsLineDao;
 import com.diluxue.diplus.boot.module.business.mps.dao.MpsOrderDao;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
+import com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao;
+import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
+import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.quality.physical.dao.PhysicalDao;
+import com.diluxue.diplus.boot.module.business.quality.constant.PhysicalType;
+import com.diluxue.diplus.boot.module.business.quality.domain.entity.QualityCriterionEntity;
+import com.diluxue.diplus.boot.module.business.quality.service.QualityCriterionService;
 import com.diluxue.diplus.boot.module.business.quality.physical.domain.dto.PhysicalAddDTO;
 import com.diluxue.diplus.boot.module.business.quality.physical.domain.dto.PhysicalAddDTO.Action;
 import com.diluxue.diplus.boot.module.business.quality.physical.domain.dto.PhysicalAddDTO.Edit;
@@ -130,11 +141,71 @@ public class PhysicalService {
     private final MpsService mps;
     private final MpsOrderDao orders;
     private final MpsLineDao lines;
+    private final TradeOrderDao tradeOrders;
+    private final OrderLineDao orderLines;
+    private final ProductItemDao styles;
     private final AutomationService automation;
     private final StockService stock;
     private final StockDocumentDao stockDocs;
     private final AuditEventPublisher publisher;
     private final DataChangeLogDao logs;
+    private final QualityCriterionService criteria;
+
+    /** 使用锁定的送检来源分类 -> 入库批次另按可操作的物料档案判别。 */
+    private PhysicalType physicalType(PhysicalEntity doc) {
+        // 禁止由界面指定类别，以免跨来源带入项目。
+        return switch (Source.valueOf(doc.getSourceType())) {
+            case FabricPurchase, FabricDelivery, FabricQuality -> PhysicalType.FABRIC;
+            case AccessoryPurchase, AccessoryDelivery, AccessoryQuality -> PhysicalType.ACCESSORY;
+            case MpsLine, OrderColor -> PhysicalType.FINISHED;
+            case Inbound -> {
+                // 原批次及物料档案需在操作仓内可用，不能将未知类型当作辅料。
+                var lot = supplies.selectById(doc.getSourceId());
+                if (supply.canUseLot(lot, MaterialArchive.FABRIC, true)) yield PhysicalType.FABRIC;
+                require(supply.canUseLot(lot, MaterialArchive.ACCESSORY, true));
+                yield PhysicalType.ACCESSORY;
+            }
+        };
+    }
+
+    /** 在转单事务内锁定默认项目 -> 复核新增行权限 -> 为新行分配稳定键并校验动态列。 */
+    private void generateDefaults(PhysicalEntity doc) {
+        // 对外应用也必须获准读取检验参数。禁用自动化时仍按原有空草稿转单。
+        RequestUtil.requireOpenRoute("GET /openapi/quality/criterion/page");
+        var templates = criteria.physicalDefaults(physicalType(doc));
+        if (templates.isEmpty()) return;
+        // 原待转任务不得覆盖数据。外部应用同时需要获得修改物测报告的授权。
+        check(doc.getTests().isEmpty(), "待转任务已有项目，请刷新核对原报告");
+        RequestUtil.requireOpenRoute("PUT /openapi/quality/physical");
+        require(granted(PREFIX + "update"));
+        write(TESTS, false);
+        write(TESTS, true);
+        write("testName", true);
+        // 单边限值只需相应字段的新增权限。
+        if (templates.stream().anyMatch(item -> item.getPhysicalMin() != null)) write("lowerLimit", true);
+        if (templates.stream().anyMatch(item -> item.getPhysicalMax() != null)) write("upperLimit", true);
+        // 使用行键维护动态值，不把来源参数主键当成报告行标识。
+        var tests = templates.stream().map(item -> newTest(item, ids.nextLongId())).toList();
+        doc.setTests(tests);
+        doc.setPassed(null);
+        design.saveRows(RESOURCE, doc.getId(), TESTS, tests, Collections.nCopies(tests.size(), null),
+                tests.stream().map(Test::getRowKey).toList(), false);
+    }
+
+    /** 固化当时的参数版本、名称及有符号界限 -> 校验区间 -> 返回待测行。 */
+    static Test newTest(QualityCriterionEntity item, Long key) {
+        // 每个项目独立分配明细主键，不复制实测值、图片或其他单据的动态值。
+        var test = new Test();
+        test.setRowKey(key);
+        test.setCriterionId(item.getId());
+        test.setCriterionVersion(item.getVersion());
+        test.setTestName(item.getName());
+        test.setLowerLimit(item.getPhysicalMin());
+        test.setUpperLimit(item.getPhysicalMax());
+        test.setReportImages(List.of());
+        evaluate(test);
+        return test;
+    }
 
     /** 校验当前业务条件 -> 失败只写固定摘要并终止整笔。 */
     static void check(boolean allowed, String error) {
@@ -213,6 +284,70 @@ public class PhysicalService {
         return rows.stream().filter(row -> supply.canUseLot(row, null, false)).toList();
     }
 
+    /** 按真实采购类型和两重范围取行 -> 校验指定仓 -> 返回采购明细主键及单头版本。 */
+    private List<Candidate> purchases(Source type, List<Long> selected, String keyword, boolean active) {
+        // 列表、详情和来源搜索复用同一授权投影，历史查询不需要启用档案。
+        return purchases(type, selected, keyword, active, false);
+    }
+
+    /** 核对采购、物料字段 -> 写入只锁有权原单 -> 锁内重查采购明细和最新行结案 -> 逐仓核权。 */
+    private List<Candidate> purchases(Source type, List<Long> selected, String keyword, boolean active, boolean lock) {
+        // 来源类型同时决定采购单和档案类别，不能以同 ID 跨面辅类别取数。
+        var kind = type == Source.AccessoryPurchase ? OrderKind.ACCESSORY_PURCHASE : OrderKind.FABRIC_PURCHASE;
+        var archive = MaterialArchive.of(kind.accessory());
+        if (!SupplyService.canReadPurchase(kind, fields) || !granted(archive.permission + "query")
+                || !fields.canView(archive.resource, "code") || !fields.canView(archive.resource, "name")) return List.of();
+        // 只取授权采购头的必要列；采购仓仅作内部权限判断，未授权不得显示其来源。
+        var query = Wrappers.lambdaQuery(TradeOrderEntity.class)
+                .select(TradeOrderEntity::getId, TradeOrderEntity::getOrderNo, TradeOrderEntity::getVersion,
+                        TradeOrderEntity::getKind, TradeOrderEntity::getWarehouse)
+                .eq(TradeOrderEntity::getKind, kind.name())
+                .like(StringUtils.isNotBlank(keyword), TradeOrderEntity::getOrderNo, keyword);
+        if (selected != null) {
+            // 送检键必须为采购明细；传入采购单头、其他类别或已移除的行均不命中。
+            if (selected.isEmpty()) return List.of();
+            var ids = orderLines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
+                            .select(OrderLineEntity::getOrderId).in(OrderLineEntity::getId, selected))
+                    .stream().map(OrderLineEntity::getOrderId).distinct().toList();
+            if (ids.isEmpty()) return List.of();
+            query.in(TradeOrderEntity::getId, ids);
+        }
+        // 写操作与采购反审、行结案共锁原单。历史和解除仅核对原始关联及权限。
+        if (active) query.in(TradeOrderEntity::getStatus, APPROVED.name(), "FINANCED");
+        var scoped = scopes.query(query, kind.scope, TradeOrderEntity::getDepartmentId, TradeOrderEntity::getCreateBy);
+        var ordersById = tradeOrders.selectList(scoped.last(lock, "FOR UPDATE")).stream()
+                .collect(Collectors.toMap(TradeOrderEntity::getId, Function.identity()));
+        if (ordersById.isEmpty()) return List.of();
+        // 重新检查真实行、物料和最新结案事件，查询仓权限按仓库标签去重。
+        var rows = supplies.physicalPurchases(kind.accessory(), resolver.resolve(kind.scope),
+                resolver.resolve(archive.scope), selected, StringUtils.trimToNull(keyword), active);
+        var warehouses = new HashMap<String, Boolean>();
+        var result = new ArrayList<Candidate>();
+        for (var row : rows) {
+            // 只展示原单号、行号和已授权的物料名称，不带出费用、供应商和仓库。
+            var order = ordersById.get(row.getOrderId());
+            if (order == null || !warehouses.computeIfAbsent(order.getWarehouse(),
+                    key -> supply.transportWarehouse(order, lock, active))) continue;
+            result.add(new Candidate(row.getId(), order.getVersion(), StringUtils.joinWith(" / ",
+                    order.getOrderNo(), "第" + row.getPositionNo() + "行", row.getItemName())));
+        }
+        return result;
+    }
+
+    /** 锁原单 -> 检查当前可送检状态及采购版本 -> 从服务端取回明细摘要。 */
+    private Candidate lockPurchase(Source type, Long id, Integer version) {
+        // 写入时仅认可当前版本，避免沿用财审、调价或反审前的选择。
+        var rows = purchases(type, List.of(id), null, true, true);
+        check(rows.size() == 1 && Objects.equals(rows.getFirst().sourceVersion(), version), STALE);
+        return rows.getFirst();
+    }
+
+    /** 逆向操作不依赖原版本 -> 锁定原单并复核同类别行、物料和操作仓。 */
+    private void releasePurchase(Source type, Long id) {
+        // 行关闭或仓库停用不能阻止解除原有占用。
+        check(purchases(type, List.of(id), null, false, true).size() == 1, STALE);
+    }
+
     /** 由制单范围查询配码行 -> 映射到制单号及版本。 */
     private List<Candidate> finished(List<Long> selected, String keyword, boolean active) {
         if (!mpsVisible()) return List.of();
@@ -238,6 +373,79 @@ public class PhysicalService {
         return new Candidate(line.id, doc.version, StringUtils.joinWith(" / ", doc.number, line.itemCode, line.color, line.sizeName));
     }
 
+    /** 生产订单直接送检只使用订单、配码与款号权限，无需下达制单。 */
+    private boolean orderColorVisible() {
+        return granted("order:productionorder:query") && granted("product:item:query")
+                && List.of("orderNo", "status", "adjustmentStatus", "lines").stream().allMatch(k -> fields.canView("productionOrder", k))
+                && List.of("itemId", "itemCode", "color", "colorCode", "po").stream().allMatch(k -> fields.canView("productionOrderLine", k))
+                && fields.canView("productItem", "code") && fields.canView("productItem", "colors");
+    }
+
+    /** 同一 PO、款、色跨尺码只产生一个候选。历史报告按各自原始行键验证，不按今日的 PO 二次合并。 */
+    static List<Candidate> colorCandidates(Map<Long, TradeOrderEntity> masters, List<OrderLineEntity> rows,
+                                           Set<Long> styleIds, boolean groupSizes) {
+        var seen = new HashSet<List<Object>>();
+        var result = new ArrayList<Candidate>();
+        // 配码按同单主键升序读取，以最早的一行做色行键，避免同色多尺码重复送检。
+        for (var row : rows) {
+            var order = masters.get(row.getOrderId());
+            if (order == null || row.getItemId() == null || !styleIds.contains(row.getItemId())
+                    || StringUtils.isBlank(row.getItemCode()) || StringUtils.isBlank(row.getColor())) continue;
+            var po = StringUtils.trimToEmpty(row.getPo());
+            var code = StringUtils.trimToEmpty(row.getColorCode());
+            if (groupSizes && !seen.add(List.of(order.getId(), row.getItemId(), po, code, row.getColor()))) continue;
+            var label = StringUtils.joinWith(" / ", order.getOrderNo(), "PO " + StringUtils.defaultIfBlank(po, "—"),
+                    row.getItemCode(), StringUtils.isBlank(code) ? row.getColor() : code + " " + row.getColor());
+            result.add(new Candidate(row.getId(), order.getVersion(), label));
+        }
+        return result;
+    }
+
+    /** 查真实归属 -> 严格订单范围与状态 -> 复核款号范围。写入按原单主键加锁后重新读取全部同色配码。 */
+    private List<Candidate> orderColors(List<Long> selected, String keyword, boolean active, boolean lock) {
+        if (!orderColorVisible()) return List.of();
+        var query = Wrappers.lambdaQuery(TradeOrderEntity.class)
+                .select(TradeOrderEntity::getId, TradeOrderEntity::getOrderNo, TradeOrderEntity::getVersion)
+                .eq(TradeOrderEntity::getKind, OrderKind.PRODUCTION_ORDER.name())
+                .like(StringUtils.isNotBlank(keyword), TradeOrderEntity::getOrderNo, keyword);
+        if (selected != null) {
+            // 仅用真实配码归属缩小主单范围，不能把生产订单主键当作色行键。
+            var orderIds = orderLines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
+                            .select(OrderLineEntity::getOrderId).in(OrderLineEntity::getId, selected))
+                    .stream().map(OrderLineEntity::getOrderId).distinct().toList();
+            if (orderIds.isEmpty()) return List.of();
+            query.in(TradeOrderEntity::getId, orderIds);
+        }
+        if (active) query.in(TradeOrderEntity::getStatus, APPROVED.name(), "FINANCED")
+                .and(q -> q.isNull(TradeOrderEntity::getAdjustmentStatus).or().ne(TradeOrderEntity::getAdjustmentStatus, "PENDING"));
+        var scoped = scopes.query(query, OrderKind.PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId);
+        var masters = tradeOrders.selectList(scoped.last(lock, "FOR UPDATE")).stream()
+                .collect(Collectors.toMap(TradeOrderEntity::getId, Function.identity()));
+        if (masters.isEmpty()) return List.of();
+        // 历史报告只核原行；新增时须读全同单配码，防止用另一尺码的主键绕过唯一约束。
+        var rows = orderLines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
+                .select(OrderLineEntity::getId, OrderLineEntity::getOrderId, OrderLineEntity::getItemId,
+                        OrderLineEntity::getItemCode, OrderLineEntity::getPo, OrderLineEntity::getColorCode, OrderLineEntity::getColor)
+                .in(OrderLineEntity::getOrderId, masters.keySet()).in(!active && selected != null, OrderLineEntity::getId, selected)
+                .orderByDesc(OrderLineEntity::getOrderId).orderByAsc(OrderLineEntity::getId));
+        var ids = rows.stream().map(OrderLineEntity::getItemId).filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) return List.of();
+        var allowed = styles.selectList(scopes.query(Wrappers.lambdaQuery(ProductItemEntity.class)
+                        .select(ProductItemEntity::getId).in(ProductItemEntity::getId, ids),
+                DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId))
+                .stream().map(ProductItemEntity::getId).collect(Collectors.toSet());
+        var choices = colorCandidates(masters, rows, allowed, active);
+        if (selected == null || !active) return choices;
+        return choices.stream().filter(row -> selected.contains(row.sourceId())).toList();
+    }
+
+    /** 锁定来源并检查色行键和原单版本；释放时仍复核原始权限，不要求旧版本。 */
+    private Candidate lockOrderColor(Long id, Integer version, boolean releasing) {
+        var rows = orderColors(List.of(id), null, !releasing, true);
+        check(rows.size() == 1 && (releasing || Objects.equals(rows.get(0).sourceVersion(), version)), STALE);
+        return rows.get(0);
+    }
+
     /** 按类型读取已审来源 -> 过滤重复候选 -> 返回最新一百条。 */
     public List<Candidate> sources(PhysicalQueryDTO input) {
         // 只提供获准送检的来源字段。
@@ -247,9 +455,13 @@ public class PhysicalService {
         var type = input.getSourceType();
         check(type != null, "请先选送检来源类型");
         // 原单据权限和仓库在分页、保存时同样核对。
-        var list = type == Source.MpsLine ? finished(null, input.getKeyword(), true)
-                : materials(type, null, input.getKeyword(), true).stream()
-                .map(row -> new Candidate(row.id, row.version, row.number)).toList();
+        var list = switch (type) {
+            case MpsLine -> finished(null, input.getKeyword(), true);
+            case OrderColor -> orderColors(null, input.getKeyword(), true, false);
+            case FabricPurchase, AccessoryPurchase -> purchases(type, null, input.getKeyword(), true);
+            default -> materials(type, null, input.getKeyword(), true).stream()
+                    .map(row -> new Candidate(row.id, row.version, row.number)).toList();
+        };
         // 按全范围占用防止重复送检，详情仍按理化单范围限制。
         var occupied = dao.selectList(Wrappers.lambdaQuery(PhysicalEntity.class).select(PhysicalEntity::getSourceId)
                 .eq(PhysicalEntity::getSourceType, type.name()).ne(PhysicalEntity::getStatus, VOID.name()))
@@ -259,15 +471,20 @@ public class PhysicalService {
 
     /** 上游锁先于理化单 -> 依据主单保存的真实来源检查原单状态、版本和操作仓。 */
     private Candidate lockSource(Source type, Long id, Integer version) {
-        if (type == Source.MpsLine) {
-            // 先检查可见配码，再锁定制单与生产订单。
-            require(mpsVisible());
-            var line = lines.selectById(id);
-            check(line != null, STALE);
-            var doc = mps.get(line.orderId, true);
-            check(MpsService.APPROVED.equals(doc.status) && Objects.equals(doc.version, version)
-                    && lines.selectById(id) != null, STALE);
-            return candidate(doc, line);
+        switch (type) {
+            case OrderColor -> { return lockOrderColor(id, version, false); }
+            case FabricPurchase, AccessoryPurchase -> { return lockPurchase(type, id, version); }
+            case MpsLine -> {
+                // 先检查可见配码，再锁定制单与生产订单。
+                require(mpsVisible());
+                var line = lines.selectById(id);
+                check(line != null, STALE);
+                var doc = mps.get(line.orderId, true);
+                check(MpsService.APPROVED.equals(doc.status) && Objects.equals(doc.version, version)
+                        && lines.selectById(id) != null, STALE);
+                return candidate(doc, line);
+            }
+            default -> { /* 其余来源统一使用下方供货记录授权。 */ }
         }
         // 先查受控范围再锁来源，拒绝伪造类型或跨仓送检。
         var available = materials(type, List.of(id), null, true);
@@ -302,9 +519,12 @@ public class PhysicalService {
         for (var type : grouped.keySet()) {
             var subset = grouped.get(type).stream().distinct().toList();
             // 只保留已核验的来源，不允许通过隐藏来源的单号或总数反查。
-            var keys = type == Source.MpsLine
-                    ? finished(subset, null, false).stream().map(Candidate::sourceId).toList()
-                    : materials(type, subset, null, false).stream().map(SupplyRecord::getId).toList();
+            var keys = switch (type) {
+                case MpsLine -> finished(subset, null, false).stream().map(Candidate::sourceId).toList();
+                case OrderColor -> orderColors(subset, null, false, false).stream().map(Candidate::sourceId).toList();
+                case FabricPurchase, AccessoryPurchase -> purchases(type, subset, null, false).stream().map(Candidate::sourceId).toList();
+                default -> materials(type, subset, null, false).stream().map(SupplyRecord::getId).toList();
+            };
             if (!keys.isEmpty()) valid.put(type, keys);
         }
         var query = Wrappers.lambdaQuery(PhysicalEntity.class).eq(id != null, PhysicalEntity::getId, id);
@@ -363,17 +583,22 @@ public class PhysicalService {
         if (writing && !releasing) lockSource(filter.getSourceType(), ref.getSourceId(), ref.getSourceVersion());
         if (writing && releasing) {
             // 释放时不新建库存或重复占用，只持有来源锁并检查操作仓。
-            if (filter.getSourceType() == Source.MpsLine) {
-                var line = lines.selectById(ref.getSourceId());
-                check(line != null && mpsVisible(), STALE);
-                mps.get(line.orderId, true);
-            } else {
-                check(supplies.lock(ref.getSourceId()) != null, STALE);
-                var row = supplies.selectById(ref.getSourceId());
-                check(row != null && row.kind.equals(ref.getSourceType()), STALE);
-                var scope = resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE);
-                require(row.warehouseId == null || scope.kind() == ResolvedDataScope.Kind.ALL
-                        || scope.warehouseIds().contains(row.warehouseId));
+            switch (filter.getSourceType()) {
+                case OrderColor -> lockOrderColor(ref.getSourceId(), null, true);
+                case FabricPurchase, AccessoryPurchase -> releasePurchase(filter.getSourceType(), ref.getSourceId());
+                case MpsLine -> {
+                    var line = lines.selectById(ref.getSourceId());
+                    check(line != null && mpsVisible(), STALE);
+                    mps.get(line.orderId, true);
+                }
+                default -> {
+                    check(supplies.lock(ref.getSourceId()) != null, STALE);
+                    var row = supplies.selectById(ref.getSourceId());
+                    check(row != null && row.kind.equals(ref.getSourceType()), STALE);
+                    var scope = resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE);
+                    require(row.warehouseId == null || scope.kind() == ResolvedDataScope.Kind.ALL
+                            || scope.warehouseIds().contains(row.warehouseId));
+                }
             }
         }
         var query = visible(filter, id, !writing);
@@ -736,6 +961,10 @@ public class PhysicalService {
         check(doc.getVersion().equals(input.version()), STALE);
         var old = State.valueOf(doc.getStatus());
         var target = next(old, action, action == OperationType.APPROVE && automation.get(PhysicalPolicies.SUBMIT));
+        // 仅首次转物测匹配默认项目。反审、撤交不能覆盖已录的实测或更换当时使用的界限。
+        if (action == OperationType.GENERATE && automation.get(PhysicalPolicies.DEFAULT_TESTS)) {
+            generateDefaults(doc);
+        }
         if (action == OperationType.SUBMIT || action == OperationType.APPROVE) {
             require(resultVisible());
             var current = result(doc.getTests());

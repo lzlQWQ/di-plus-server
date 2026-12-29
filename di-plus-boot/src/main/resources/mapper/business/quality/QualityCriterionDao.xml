@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.quality.dao.QualityCriterionDao">
+    <select id="extraChildren" resultType="java.lang.Long" flushCache="true" useCache="false">
+        SELECT c.id FROM quality_criterion c
+        WHERE c.deleted = 0 AND c.kind IN ('CONTENT', 'BAD')
+          AND JSON_OVERLAPS(c.extra_parent_ids, JSON_ARRAY(CAST(#{parentId} AS UNSIGNED), CAST(#{parentId} AS CHAR)))
+    </select>
+    <sql id="underParents">
+        (c.parent_id IN
+            <foreach collection="parents" item="id" open="(" separator="," close=")">#{id}</foreach>
+            OR JSON_OVERLAPS(c.extra_parent_ids, JSON_ARRAY(
+                <foreach collection="parents" item="id" separator=",">
+                    CAST(#{id} AS UNSIGNED), CAST(#{id} AS CHAR)
+                </foreach>
+            )))
+    </sql>
+    <select id="countChildren" resultType="long" flushCache="true" useCache="false">
+        SELECT COUNT(*) FROM quality_criterion c
+        WHERE c.deleted = 0 AND <include refid="underParents"/>
+    </select>
+    <select id="nameConflict" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS (
+            SELECT 1 FROM quality_criterion c
+            WHERE c.deleted = 0 AND c.kind = #{item.kind} AND c.name = #{item.name}
+              <if test="item.id != null">AND c.id != #{item.id}</if>
+              AND <include refid="underParents"/>
+        )
+    </select>
+</mapper>

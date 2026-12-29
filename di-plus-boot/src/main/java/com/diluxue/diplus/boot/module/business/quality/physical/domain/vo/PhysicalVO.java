@@ -120,7 +120,7 @@ public class PhysicalVO implements UserService.AuditRow, PageDesignService.Row {
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateBy")
     private String updateByName;
 
-    /** 来源已复核上游权限，配码行使用制单版本而非行版本。 */
+    /** 来源已复核上游权限，订单色行及制单配码分别使用对应主单版本。 */
     public record Candidate(@SerializeAsString Long sourceId, Integer sourceVersion, String sourceNumber) {}
 
     /** 只投影可见字段，文件仅提供预览。 */

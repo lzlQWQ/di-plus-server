@@ -5,6 +5,12 @@ import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao;
+import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
@@ -16,11 +22,17 @@ import static org.mockito.Mockito.argThat;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.verify;
 import com.diluxue.diplus.boot.module.business.quality.physical.domain.vo.PhysicalVO;
+import com.diluxue.diplus.boot.module.business.quality.domain.entity.QualityCriterionEntity;
+import com.diluxue.diplus.boot.module.business.quality.service.QualityCriterionService;
+import com.diluxue.diplus.boot.module.business.quality.constant.PhysicalType;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.boot.module.business.quality.physical.domain.vo.PhysicalExcelVO;
 import com.diluxue.diplus.boot.module.business.quality.physical.domain.entity.PhysicalEntity;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
@@ -40,6 +52,89 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 核对物测流转、精度及整单完成判定。 */
 class PhysicalServiceTest {
+    /** 送检时锁定生产订单，拒绝非色行首键、过期版本及撤回的颜色字段权。 */
+    @Test
+    void orderColorLockRechecksAnchorAndVersion() {
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "order-color-lock");
+        TableInfoHelper.initTableInfo(assistant, TradeOrderEntity.class);
+        TableInfoHelper.initTableInfo(assistant, OrderLineEntity.class);
+        TableInfoHelper.initTableInfo(assistant, ProductItemEntity.class);
+        var resolver = mock(DataScopeResolver.class);
+        var all = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 7L, List.of());
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCTION_ORDER)).thenReturn(all);
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(all);
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var orders = mock(TradeOrderDao.class);
+        var lines = mock(OrderLineDao.class);
+        var styles = mock(ProductItemDao.class);
+        var owner = new TradeOrderEntity();
+        owner.setId(71L);
+        owner.setVersion(4);
+        owner.setOrderNo("SC-01");
+        var style = new ProductItemEntity();
+        style.setId(8L);
+        when(orders.selectList(any())).thenReturn(List.of(owner));
+        when(lines.selectList(any())).thenReturn(List.of(colorLine(1L, 71L, "A", "01"), colorLine(2L, 71L, "A", "01")));
+        when(styles.selectList(any())).thenReturn(List.of(style));
+        var service = new PhysicalService(null, fields, new DataScopeOperations(resolver), resolver, null, null, null,
+                null, null, null, null, null, null, null, orders, lines, styles, null, null, null, null, null, null);
+        var rights = new UserPermission();
+        rights.setPermissionList(List.of("order:productionorder:query", "product:item:query"));
+        RequestUtil.setPermissionSource(() -> rights);
+        try {
+            PhysicalVO.Candidate result = ReflectionTestUtils.invokeMethod(service, "lockSource", Source.OrderColor, 1L, 4);
+            assertNotNull(result);
+            assertEquals(1L, result.sourceId());
+            verify(orders).selectList(argThat(q -> q.getCustomSqlSegment().contains("adjustment_status")
+                    && q.getCustomSqlSegment().endsWith("FOR UPDATE")));
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "lockSource", Source.OrderColor, 2L, 4));
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "lockSource", Source.OrderColor, 1L, 3));
+            when(fields.canView("productItem", "colors")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "lockSource", Source.OrderColor, 1L, 4));
+        } finally {
+            RequestUtil.setPermissionSource(null);
+        }
+    }
+
+    /** 订单同色跨码仅一次送检。不同 PO、订单或色号均须独立，不允许借其他款号权限读取。 */
+    @Test
+    void orderColorsGroupSizesWithoutLeakingHiddenStyles() {
+        var first = new TradeOrderEntity();
+        first.setId(71L);
+        first.setOrderNo("SC-01");
+        first.setVersion(4);
+        var second = new TradeOrderEntity();
+        second.setId(72L);
+        second.setOrderNo("SC-02");
+        second.setVersion(7);
+        var masters = Map.of(71L, first, 72L, second);
+        var rows = List.of(colorLine(1L, 71L, "A", "01"), colorLine(2L, 71L, "A", "01"),
+                colorLine(3L, 71L, "B", "01"), colorLine(4L, 71L, "B", "02"),
+                colorLine(5L, 72L, "B", "02"), colorLine(6L, 73L, "B", "02"));
+        rows.get(1).setSizeName("L");
+        assertTrue(colorCandidates(masters, rows, Set.of(9L), true).isEmpty());
+        assertEquals(5, colorCandidates(masters, rows, Set.of(8L), false).size());
+        var choices = colorCandidates(masters, rows, Set.of(8L), true);
+        assertEquals(List.of(1L, 3L, 4L, 5L), choices.stream().map(PhysicalVO.Candidate::sourceId).toList());
+        assertEquals(new PhysicalVO.Candidate(1L, 4, "SC-01 / PO A / K01 / 01 藏青"), choices.get(0));
+        assertEquals(7, choices.get(3).sourceVersion());
+    }
+
+    /** 生产订单色行取原有配码键，款号和颜色来自订单明细。 */
+    private static OrderLineEntity colorLine(Long id, Long orderId, String po, String code) {
+        var row = new OrderLineEntity();
+        row.setId(id);
+        row.setOrderId(orderId);
+        row.setPo(po);
+        row.setItemId(8L);
+        row.setItemCode("K01");
+        row.setColorCode(code);
+        row.setColor("藏青");
+        row.setSizeName("M");
+        return row;
+    }
+
     /** 预缩撤盘 -> 分别核实查看仓和操作仓 -> 锁定可操作的本人盘点。 */
     @Test
     void lockCountRetainsWarehouseAndOwner() {
@@ -63,7 +158,7 @@ class PhysicalServiceTest {
         when(docs.selectList(any())).thenReturn(List.of(count));
         when(docs.selectOne(any())).thenReturn(count);
         var service = new PhysicalService(null, fields, new DataScopeOperations(resolver), resolver, null, null, null,
-                null, null, null, null, null, null, null, null, stock, docs, null, null);
+                null, null, null, null, null, null, null, null, null, null, null, stock, docs, null, null, null);
         // 开启查询权限后仍必须保留操作仓与盘点本人条件。
         var grant = new UserPermission();
         grant.setPermissionList(List.of(StockKind.count.permission + "query"));
@@ -154,6 +249,73 @@ class PhysicalServiceTest {
         assertThrows(BusinessException.class, () -> next(APPROVED, APPROVE, false));
         assertThrows(BusinessException.class, () -> next(DRAFT, COUNT, false));
         assertEquals(APPROVED, next(APPROVED, CANCELCOUNT, false));
+    }
+
+    /** 按真实来源选择模板 -> 缺少行新增权限时不写入 -> 授权后使用新的稳定行键。 */
+    @Test
+    void generationChecksCurrentRowRightsAndOnlyWritesApplicableBounds() {
+        // 模拟物测单只允许维护下限的场景。
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+        when(fields.canEdit("qualityPhysicalCreate", "upperLimit")).thenReturn(false);
+        when(fields.canEdit("qualityPhysicalCreate", "lowerLimit")).thenReturn(false);
+        var criteria = mock(QualityCriterionService.class);
+        var template = new QualityCriterionEntity();
+        template.setId(95L);
+        template.setName("拉力");
+        template.setPhysicalMin(BigDecimal.TEN);
+        when(criteria.physicalDefaults(PhysicalType.ACCESSORY)).thenReturn(List.of(template));
+        var design = mock(PageDesignService.class);
+        var ids = mock(SnowflakeIdGenerator.class);
+        when(ids.nextLongId()).thenReturn(117L);
+        var service = new PhysicalService(null, fields, null, null, design, null, null, ids, null,
+                null, null, null, null, null, null, null, null, null, null, null, null, null, criteria);
+        var doc = new PhysicalEntity();
+        doc.setSourceType(Source.AccessoryPurchase.name());
+        doc.setId(12L);
+        doc.setTests(List.of());
+        var user = new UserPermission();
+        user.setPermissionList(List.of("quality:physical:update"));
+        RequestUtil.setPermissionSource(() -> user);
+        try {
+            // 撤权不能跳过上下限。重新授权后仍不要求未使用的上限写权。
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "generateDefaults", doc));
+            assertTrue(doc.getTests().isEmpty());
+            when(fields.canEdit("qualityPhysicalCreate", "lowerLimit")).thenReturn(true);
+            ReflectionTestUtils.invokeMethod(service, "generateDefaults", doc);
+            assertEquals(117L, doc.getTests().getFirst().getRowKey());
+            assertEquals("拉力", doc.getTests().getFirst().getTestName());
+            assertNull(doc.getTests().getFirst().getUpperLimit());
+            assertNull(doc.getPassed());
+            // 同一明细不允许覆盖。
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "generateDefaults", doc));
+        } finally {
+            RequestUtil.setPermissionSource(null);
+        }
+    }
+
+    /** 由参数生成待测行 -> 模板修改后保留原值和版本 -> 验证边界判定。 */
+    @Test
+    void templateRowsDoNotCarryMeasurementsOrTrackLaterChanges() {
+        // 模拟一条允许负值且只有下限的缩水率项目。
+        var template = new QualityCriterionEntity();
+        template.setId(10L);
+        template.setVersion(3);
+        template.setName("经向缩水率");
+        template.setPhysicalMin(new BigDecimal("-2.500000"));
+        var line = newTest(template, 22L);
+        template.setName("改名");
+        template.setPhysicalMin(BigDecimal.ONE);
+        assertEquals(22L, line.getRowKey());
+        assertEquals(10L, line.getCriterionId());
+        assertEquals(3, line.getCriterionVersion());
+        assertEquals("经向缩水率", line.getTestName());
+        assertTrue(line.getReportImages().isEmpty());
+        assertNull(result(List.of(line)));
+        // 实测等于旧下限时通过，不随模板后续修改改变。
+        line.setMeasured(new BigDecimal("-2.5"));
+        assertTrue(result(List.of(line)));
     }
 
     /** 有符号十进制、单边界和未测完的报告。 */

@@ -1,9 +1,13 @@
 package com.diluxue.diplus.boot.module.business.quality.domain.entity;
 
 import com.baomidou.mybatisplus.annotation.*;
+import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
 import com.diluxue.diplus.base.common.domain.BaseEntity;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeLogFieldLabel;
+import com.diluxue.diplus.boot.module.business.quality.constant.PhysicalType;
+import java.math.BigDecimal;
+import java.util.List;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -14,7 +18,7 @@ import lombok.EqualsAndHashCode;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@TableName("quality_criterion")
+@TableName(value = "quality_criterion", autoResultMap = true)
 public class QualityCriterionEntity extends BaseEntity {
     /** 参数主键。 */
     @TableId
@@ -27,6 +31,10 @@ public class QualityCriterionEntity extends BaseEntity {
     @DataChangeLogFieldLabel("所属上级")
     @SerializeAsString
     private Long parentId;
+    /** 仅检验内容和不良定义可共享多个同级上级，不包含主上级。 */
+    @DataChangeLogFieldLabel("其他上级")
+    @TableField(typeHandler = JacksonTypeHandler.class, updateStrategy = FieldStrategy.ALWAYS)
+    private List<Long> extraParentIds;
     /** 名称。 */
     @DataChangeLogFieldLabel("名称")
     private String name;
@@ -40,6 +48,18 @@ public class QualityCriterionEntity extends BaseEntity {
     /** 合格级别。 */
     @DataChangeLogFieldLabel("合格级别")
     private Boolean accepted;
+    /** 默认物测类别，见 {@link PhysicalType}。 */
+    @DataChangeLogFieldLabel("默认物测类别")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String physicalType;
+    /** 物测下限，含端点。 */
+    @DataChangeLogFieldLabel("物测下限")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal physicalMin;
+    /** 物测上限，含端点。 */
+    @DataChangeLogFieldLabel("物测上限")
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal physicalMax;
     /** 备注。 */
     @DataChangeLogFieldLabel("备注")
     @TableField(updateStrategy = FieldStrategy.ALWAYS)

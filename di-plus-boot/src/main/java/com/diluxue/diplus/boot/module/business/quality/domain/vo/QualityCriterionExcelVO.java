@@ -24,6 +24,10 @@ public class QualityCriterionExcelVO {
     @ExcelProperty("所属上级")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "parentId")
     private String parentName;
+    /** 其他上级仅导出已授权名称。 */
+    @ExcelProperty("其他上级")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "extraParentIds")
+    private String extraParentNames;
     /** 名称。 */
     @ExcelProperty("名称")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "name")
@@ -40,6 +44,18 @@ public class QualityCriterionExcelVO {
     @ExcelProperty("合格级别")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "accepted")
     private String accepted;
+    /** 默认物测类别。 */
+    @ExcelProperty("默认物测类别")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "physicalType")
+    private String physicalType;
+    /** 物测下限。 */
+    @ExcelProperty("物测下限")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "physicalMin")
+    private String physicalMin;
+    /** 物测上限。 */
+    @ExcelProperty("物测上限")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "physicalMax")
+    private String physicalMax;
     /** 备注。 */
     @ExcelProperty("备注")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "remark")
