@@ -390,6 +390,53 @@ class ProfileServiceImplTest {
         verifyNoInteractions(rules);
     }
 
+    /** 类型映射不接受空值或加工厂，缩小范围时不能包含其他主类。 */
+    @Test
+    void supplierTypeChangeChecksMaterialScope() {
+        for (int code : List.of(1, 2, 3)) {
+            assertEquals(code, ProfileServiceImpl.supplierType(ProfileServiceImpl.supply(1, code)));
+        }
+        assertThrows(BusinessException.class, () -> ProfileServiceImpl.supplierType(null));
+        assertThrows(BusinessException.class, () -> ProfileServiceImpl.supplierType("FACTORY"));
+        assertTrue(ProfileServiceImpl.matchesSupply("BOTH", "面料"));
+        assertTrue(ProfileServiceImpl.matchesSupply("BOTH", "辅料"));
+        assertFalse(ProfileServiceImpl.matchesSupply("BOTH", "加工厂"));
+        assertFalse(ProfileServiceImpl.matchesSupply("FABRIC", "辅料"));
+        assertFalse(ProfileServiceImpl.matchesSupply("TRIM", "面料"));
+    }
+
+    /** 审核或供应商版本变化时禁止写入，成功只更新对应供应商的类型和扩展版本。 */
+    @Test
+    void supplierTypeChangeRespectsAuditLockAndSupplierVersion() {
+        var row = new ProfileChangeEntity();
+        row.setArchiveId(44L);
+        row.setExtensionVersion(7);
+        row.setPrevious(new ProfileSnapshot());
+        row.getPrevious().setSupplyType("FABRIC");
+        row.setProposed(new ProfileSnapshot());
+        row.getProposed().setSupplyType("BOTH");
+        var supplier = new PartnerSupplierEntity();
+        supplier.setId(44L);
+        supplier.setVersion(6);
+        supplier.setSupplierType(1);
+        supplier.setCheckState(0);
+        when(suppliers.getById(44L)).thenReturn(supplier);
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "changeSupplierType", row));
+        supplier.setVersion(7);
+        supplier.setCheckState(1);
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "changeSupplierType", row));
+        verifyNoInteractions(archives);
+        supplier.setCheckState(0);
+        when(suppliers.updateById(any(PartnerSupplierEntity.class))).thenReturn(true);
+        ReflectionTestUtils.invokeMethod(service, "changeSupplierType", row);
+        var patch = org.mockito.ArgumentCaptor.forClass(PartnerSupplierEntity.class);
+        verify(suppliers).updateById(patch.capture());
+        assertEquals(44L, patch.getValue().getId());
+        assertEquals(7, patch.getValue().getVersion());
+        assertEquals(3, patch.getValue().getSupplierType());
+        assertNull(patch.getValue().getCheckState());
+    }
+
     /** 资料变更调整主次和分类 -> 先拒绝遗漏解除项的版本，再保留完整原路径和新路径。 */
     @Test
     void categoryChangeRequiresFullVersionAndCapturesBothPaths() {

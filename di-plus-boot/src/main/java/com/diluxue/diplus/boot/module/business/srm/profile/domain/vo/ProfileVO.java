@@ -53,6 +53,12 @@ public class ProfileVO implements PageDesignService.Row {
     /** 主档版本。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Integer archiveVersion;
+    /** 管理端当前档案不可变更的提示，不向历史快照或开放平台回填。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private String changeRestriction;
+    /** 管理端按原档审核锁判断是否需先撤审，未授权时不透露审核结果。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private String supplyTypeRestriction;
     /** 业务版本。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Integer version;

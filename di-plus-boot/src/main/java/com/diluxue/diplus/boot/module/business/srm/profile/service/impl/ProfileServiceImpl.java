@@ -68,6 +68,8 @@ import com.diluxue.diplus.boot.module.business.srm.profile.dao.ProfileChangeDao;
 import com.diluxue.diplus.boot.module.business.srm.profile.dao.ProfileEventDao;
 import com.diluxue.diplus.boot.module.business.srm.profile.service.ProfileService;
 import com.diluxue.diplus.boot.module.business.srm.relation.service.RelationService;
+import com.diluxue.diplus.boot.module.business.srm.relation.dao.RelationDao;
+import com.diluxue.diplus.boot.module.business.srm.relation.domain.entity.RelationEntity;
 import com.diluxue.diplus.boot.module.business.srm.rules.service.SrmRuleService;
 import com.diluxue.diplus.boot.module.business.srm.score.service.SrmScoreService;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
@@ -129,6 +131,7 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
     private final SrmRuleService rules;
     private final SrmScoreService scores;
     private final RelationService relations;
+    private final RelationDao relationRows;
     private final SrmDirectoryNodeDao directoryNodes;
     private final ProductCraftService crafts;
     private final DataScopeResolver scopes;
@@ -326,18 +329,35 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         // 原档与扩展同键，不得用供货编码代替归属。
         var ids = rows.stream().map(PartnerArchiveEntity::getId).toList();
         var existing = super.listByIds(ids).stream().collect(Collectors.toMap(ProfileEntity::getId, Function.identity()));
-        Map<Long, Integer> types = type == PartnerArchiveEnum.SUPPLIER
+        Map<Long, PartnerSupplierEntity> suppliersById = type == PartnerArchiveEnum.SUPPLIER
                 ? suppliers.list(Wrappers.lambdaQuery(PartnerSupplierEntity.class)
-                .select(PartnerSupplierEntity::getId, PartnerSupplierEntity::getSupplierType)
-                .in(PartnerSupplierEntity::getId, ids)).stream().filter(s -> s.getSupplierType() != null)
-                .collect(Collectors.toMap(PartnerSupplierEntity::getId, PartnerSupplierEntity::getSupplierType)) : Map.of();
+                .select(PartnerSupplierEntity::getId, PartnerSupplierEntity::getSupplierType, PartnerSupplierEntity::getCheckState)
+                .in(PartnerSupplierEntity::getId, ids)).stream()
+                .collect(Collectors.toMap(PartnerSupplierEntity::getId, Function.identity())) : Map.of();
         var impacts = impacts(ids);
         // 只在详情内加载私有证照预览。
         var result = rows.stream().map(row -> {
             var profile = existing.get(row.getId());
-            var value = original(row, profile, types.get(row.getId()));
+            var supplier = suppliersById.get(row.getId());
+            var value = original(row, profile, supplier == null ? null : supplier.getSupplierType());
             value.setRelationCount(impacts.get(row.getId()));
             var vo = project(value, detail);
+            // 仅详情提示原因，提交仍在事务中重检，不依赖浏览器传回的状态。
+            if (detail && RequestUtil.getOpenAccount() == null && allowed("srm:profile:change")) {
+                if (!StringUtils.isAllBlank(row.getSourceId(), row.getSourceTenantId())) {
+                    vo.setChangeRestriction("外部下发档案，请在来源系统维护");
+                } else if (profile != null && Boolean.TRUE.equals(profile.getExited())) {
+                    vo.setChangeRestriction(fields.canView(PROFILE, "exited") ? "已清退，请先办理启用" : "当前档案不可变更");
+                } else if (profile != null && changes.exists(Wrappers.lambdaQuery(ProfileChangeEntity.class)
+                        .eq(ProfileChangeEntity::getArchiveId, row.getId()).eq(ProfileChangeEntity::getStatus, State.PENDING))) {
+                    vo.setChangeRestriction("当前档案有在审申请，请先处理申请");
+                }
+                if (supplier != null && Objects.equals(supplier.getCheckState(), PartnerSupplierEnum.AUDIT_CHECKED)
+                        && fields.canEdit(PROFILE, "supplyType") && fields.canEdit("partnerSupplier", "supplierType")) {
+                    vo.setSupplyTypeRestriction(fields.canView("partnerSupplier", "checkState")
+                            ? "供应商已审核，请在供应商档案撤审后更改供货类型" : "原档当前不可更改供货类型");
+                }
+            }
             if (profile != null) {
                 vo.setCreateTime(profile.getCreateTime());
                 vo.setUpdateTime(profile.getUpdateTime());
@@ -833,12 +853,20 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         // 不允许借资料修改替代首次准入。
         var before = row.getPrevious();
         require(before.getAdmitted(), "档案尚未准入");
+        require(!Boolean.TRUE.equals(before.getExited()), "已清退，请先办理启用");
         // 以加锁的资料为基线，未提交或无修改权的字段保留原值。
         var baseline = new ProfileAddDTO();
         BeanUtils.copyProperties(before, baseline);
-        // 使用绑定后的原请求做合并，不接受变更原档身份及其决定的供货类型。
+        // 原档身份始终取锁内值。仅供应商可以调整面辅料范围，不能转换为加工厂。
         var merged = fields.merge(baseline, input);
-        require(Objects.equals(merged.getSupplyType(), before.getSupplyType()), "变更申请不能改变原档供货类型");
+        boolean typeChanged = !Objects.equals(merged.getSupplyType(), before.getSupplyType());
+        if (typeChanged) {
+            require(type == PartnerArchiveEnum.SUPPLIER && allowed("partner:supplier:update"), "缺少供应商档案修改权限");
+            RequestUtil.requireOpenRoute("PUT /openapi/partner/supplier");
+            fields.requireEdit(PROFILE, "supplyType");
+            fields.requireEdit("partnerSupplier", "supplierType");
+            supplierType(merged.getSupplyType());
+        }
         // 泛微 05 加工厂不开放分类变更及其带出的工艺，直接请求也必须受相同限制。
         if (type == PartnerArchiveEnum.FACTORY) {
             require(merged.getCategoryIds() == null && merged.getPrimaryCategoryId() == null && merged.getCategoryVersions() == null
@@ -852,6 +880,16 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         if (merged.getCategoryIds() != null || merged.getPrimaryCategoryId() != null || merged.getCategoryVersions() != null) {
             // 申请内留存变更前后全路径，供以后核对。
             prepareCategories(type, before, data, merged.getCategoryVersions());
+        } else if (typeChanged) {
+            // 未请求调整组合时，核对本档全部有效分类，不以当前用户可见的部分组合取代全量。
+            var ids = relationRows.selectList(Wrappers.lambdaQuery(RelationEntity.class)
+                    .select(RelationEntity::getCategoryId).eq(RelationEntity::getArchiveId, before.getArchiveId())
+                    .eq(RelationEntity::getEnabled, true).orderByAsc(RelationEntity::getId).last("FOR UPDATE"))
+                    .stream().map(RelationEntity::getCategoryId).toList();
+            require(!ids.isEmpty(), "请一并选择供货分类和主要分类");
+            var categories = super.baseMapper.categories(ids);
+            require(categories.size() == ids.size() && categories.stream().allMatch(c -> matchesSupply(data.getSupplyType(), c.mainName())),
+                    "现有供货分类与供货类型不匹配或已停用，请在供货分类中一并调整");
         }
         // 扩展字段已由公司页面设计服务裁剪成实际变化。
         require(!data.equals(before) || input.getProfileExtensions() != null && !input.getProfileExtensions().isEmpty(),
@@ -965,15 +1003,19 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         require(paths.size() == ids.size(), "分类已停用或不存在");
         for (var category : paths.values()) {
             var main = category.mainName();
-            require(Objects.equals(data.getSupplyType(), Supply.BOTH.name())
-                    ? Set.of("面料", "辅料").contains(main)
-                    : Arrays.stream(Supply.values()).anyMatch(s -> s.name().equals(data.getSupplyType()) && s.getDesc().equals(main)),
-                    "所选分类与供货类型不匹配");
+            require(matchesSupply(data.getSupplyType(), main), "所选分类与供货类型不匹配");
         }
         var names = ids.stream().map(id -> paths.get(id).path()).toList();
         require(data.getCategoryPaths() == null || data.getCategoryPaths().equals(names), "分类路径已变化，请重新提交");
         data.setCategoryPaths(names);
         data.setPrimaryCategoryPath(paths.get(data.getPrimaryCategoryId()).path());
+    }
+
+    /** 准入与变更使用同一组主类规则，面辅料不能包含加工厂分类。 */
+    static boolean matchesSupply(String supply, String main) {
+        return Supply.BOTH.name().equals(supply)
+                ? "面料".equals(main) || "辅料".equals(main)
+                : Arrays.stream(Supply.values()).anyMatch(s -> s.name().equals(supply) && s.getDesc().equals(main));
     }
 
     /** 排除沿用的证照 -> 私有目录、本人上传及重复绑定检查。 */
@@ -1235,6 +1277,9 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
             // 普通准入提交时已锁定全部分类，只有旧单审批需要重查现有路径。
             if (row.getStage() != Stage.ARCHIVE) checkCategories(data);
             if (row.getArchiveId() == null) row.setArchiveId(createArchive(type, data));
+        } else if (row.getStage() == Stage.ARCHIVE && !Objects.equals(data.getSupplyType(), row.getPrevious().getSupplyType())) {
+            // 05 直接归档时同步原档。旧审批单不包含这项变更，不能借审批人权限重写。
+            changeSupplierType(row);
         }
         var profile = new ProfileEntity();
         BeanUtils.copyProperties(data, profile);
@@ -1274,17 +1319,38 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         if (type == PartnerArchiveEnum.SUPPLIER) {
             var input = new PartnerSupplierAddDTO();
             BeanUtils.copyProperties(data, input, "categoryIds", "enterpriseTaxNumber");
-            input.setSupplierType(switch (Supply.valueOf(data.getSupplyType())) {
-                case FABRIC -> PartnerSupplierEnum.SUPPLIER_TYPE_FABRIC;
-                case TRIM -> PartnerSupplierEnum.SUPPLIER_TYPE_ACCESSORY;
-                case BOTH -> PartnerSupplierEnum.SUPPLIER_TYPE_ALL;
-                default -> throw new BusinessException("供应商类型无效");
-            });
+            input.setSupplierType(supplierType(data.getSupplyType()));
             return suppliers.create(input);
         }
         var input = new PartnerFactoryAddDTO();
         BeanUtils.copyProperties(data, input, "categoryIds");
         return factories.create(input);
+    }
+
+    /** 供货范围转主档枚举，不允许用空值或加工厂身份覆盖供应商。 */
+    static int supplierType(String value) {
+        if (Supply.FABRIC.name().equals(value)) return PartnerSupplierEnum.SUPPLIER_TYPE_FABRIC;
+        if (Supply.TRIM.name().equals(value)) return PartnerSupplierEnum.SUPPLIER_TYPE_ACCESSORY;
+        if (Supply.BOTH.name().equals(value)) return PartnerSupplierEnum.SUPPLIER_TYPE_ALL;
+        throw new BusinessException("请选择面料、辅料或面辅料");
+    }
+
+    /** 复核已锁定的供应商扩展与审核锁 -> 仅修改供货类型并推进扩展版本，原档与 05 申请同事务留痕。 */
+    private void changeSupplierType(ProfileChangeEntity row) {
+        var stored = suppliers.getById(row.getArchiveId());
+        var previous = row.getPrevious().getSupplyType();
+        var proposed = row.getProposed().getSupplyType();
+        require(stored != null && Objects.equals(stored.getVersion(), row.getExtensionVersion())
+                && Objects.equals(stored.getSupplierType(), supplierType(previous)), "原档供货类型或版本已变化，请重新打开");
+        require(!Objects.equals(stored.getCheckState(), PartnerSupplierEnum.AUDIT_CHECKED), "供应商已审核，请先撤审后更改供货类型");
+        var patch = new PartnerSupplierEntity();
+        patch.setId(row.getArchiveId());
+        patch.setVersion(row.getExtensionVersion());
+        patch.setSupplierType(supplierType(proposed));
+        require(suppliers.updateById(patch), "原档供货类型已变化，请重新打开");
+        archives.publishBatchAuditEvent(PartnerArchiveEnum.SUPPLIER, row.getArchiveId(), DataChangeLogActionEnum.UPDATE,
+                "变更供货类型", List.of(AuditFieldChange.builder().field("supplierType").label("供货类型")
+                        .before(Supply.valueOf(previous).getDesc()).after(Supply.valueOf(proposed).getDesc()).build()));
     }
 
     /** 主档启停条件更新 -> 记录整档清退 -> 不改组合限制和历史账款。 */
@@ -1363,6 +1429,7 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         var profile = super.getOne(Wrappers.lambdaQuery(ProfileEntity.class)
                 .eq(ProfileEntity::getId, input.getId()).last("FOR UPDATE"));
         require(profile != null && Objects.equals(profile.getVersion(), input.getVersion()), "准入档案已变化");
+        require(!Boolean.TRUE.equals(profile.getExited()), "已清退，请先办理启用");
         require(!changes.exists(Wrappers.lambdaQuery(ProfileChangeEntity.class)
                 .eq(ProfileChangeEntity::getArchiveId, input.getId()).eq(ProfileChangeEntity::getStatus, State.PENDING)),
                 "当前档案有在审申请");
