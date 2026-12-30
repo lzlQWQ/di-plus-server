@@ -852,6 +852,42 @@ public class PartnerArchiveServiceImpl extends ServiceImpl<PartnerArchiveDao, Pa
     }
 
     /**
+     * 校验单个或同批供应商启用后的名称唯一性。
+     *
+     * <p>执行流程：允许重名时直接返回 -> 否则一次锁定同身份范围，复查名称和已启用简称 ->
+     * 收集待启用的非空简称，同批发生冲突时拒绝整笔操作。</p>
+     *
+     * @param supplierIds 本次已锁定并经授权的待启用供应商主键
+     * @throws BusinessException 当前范围或同批目标存在重名冲突
+     */
+    @Override
+    public void validateSupplierEnable(Set<Long> supplierIds) {
+        // 启用不变更名称，允许供应商重名时无须额外锁定其他档案。
+        if (readSwitchConfig(CONFIG_KEY_SUPPLIER_ALLOW_DUPLICATE_NAME)) {
+            return;
+        }
+        // 与新建、改名、来源核准共用同一范围锁，不能按页面快照或申请时状态判断现在是否已被占用。
+        List<PartnerArchiveEntity> rows = lockIdentityRange(PartnerArchiveEnum.SUPPLIER);
+        // 待启用行在数据库中均为停用，常规查重尚看不到它们互相占用的简称。
+        Set<String> enablingShortNames = new HashSet<>();
+        for (PartnerArchiveEntity candidate : rows) {
+            // 只检查本次目标，其他历史重复记录不应阻碍无关供应商启用。
+            if (!supplierIds.contains(candidate.getId())) {
+                continue;
+            }
+            // 沿用建档时的自身排除、名称及当前启用简称规则。
+            validateUniqueNameAndShortName(rows, candidate, false);
+            // 空白简称可由多家供应商共用，非空简称以去除首尾空格后的值为准。
+            String shortName = StringUtils.trimToNull(candidate.getShortName());
+            if (shortName != null && !enablingShortNames.add(shortName)) {
+                // 拒绝整批操作且不在错误信息或日志中披露未授权的档案资料。
+                throw businessError(UserErrorCode.ALREADY_EXIST, "本次启用的供应商中有重复简称，请修改后再启用",
+                        "validateSupplierEnable", String.valueOf(supplierIds.size()));
+            }
+        }
+    }
+
+    /**
      * 按槽位（{@code slot}）合并并校验其他联系人列表，逐项核验字段权限并保留历史空位。
      *
      * <p>执行流程：步骤一 -> 未提交 incoming 时保留现有联系人按 slot 升序副本 ->
@@ -1302,7 +1338,7 @@ public class PartnerArchiveServiceImpl extends ServiceImpl<PartnerArchiveDao, Pa
     }
 
     /**
-     * 对比更新前后主档实体全部业务列差异，将非空变更写入更新实体、将显式置空列追加到更新条件器。
+     * 对比主档可变业务列差异，将非空变更写入更新实体、将显式置空列追加到更新条件器。
      *
      * <p>执行流程：步骤一 -> 逐列比较原值与目标值（小数按数值语义比较） ->
      * 步骤二 -> 有变化时非空写实体、空值写 Wrapper.set(..., null) ->
@@ -1324,8 +1360,7 @@ public class PartnerArchiveServiceImpl extends ServiceImpl<PartnerArchiveDao, Pa
         changed |= applyDiff(before.getExternalCode(), after.getExternalCode(), PartnerArchiveEntity::getExternalCode, target::setExternalCode, wrapper);
         changed |= applyDiff(before.getErpId(), after.getErpId(), PartnerArchiveEntity::getErpId, target::setErpId, wrapper);
         changed |= applyDiff(before.getErpSubsidiaryId(), after.getErpSubsidiaryId(), PartnerArchiveEntity::getErpSubsidiaryId, target::setErpSubsidiaryId, wrapper);
-        changed |= applyDiff(before.getSourceTenantId(), after.getSourceTenantId(), PartnerArchiveEntity::getSourceTenantId, target::setSourceTenantId, wrapper);
-        changed |= applyDiff(before.getSourceId(), after.getSourceId(), PartnerArchiveEntity::getSourceId, target::setSourceId, wrapper);
+        // 来源企业与原档案键仅在创建时绑定，专用同步也只能更新原绑定的状态和依据。本地停用由独立启停流程写入。
         changed |= applyDiff(before.getExternalMode(), after.getExternalMode(), PartnerArchiveEntity::getExternalMode, target::setExternalMode, wrapper);
         changed |= applyDiff(before.getExternalBasis(), after.getExternalBasis(), PartnerArchiveEntity::getExternalBasis, target::setExternalBasis, wrapper);
         changed |= applyDiff(before.getName(), after.getName(), PartnerArchiveEntity::getName, target::setName, wrapper);
@@ -1719,6 +1754,13 @@ public class PartnerArchiveServiceImpl extends ServiceImpl<PartnerArchiveDao, Pa
                 .select(ProfileEntity::getArchiveId).in(ProfileEntity::getArchiveId, archiveIds))
                 .forEach(row -> result.replace(row.getArchiveId(), true));
         return result;
+    }
+
+    /** 只核对流程是否占用档案，详情不用加锁，也不对外投影准入记录。 */
+    @Override
+    public boolean allowsIdentityEdit(Long archiveId) {
+        return archiveId != null && !profiles.getObject().exists(Wrappers.lambdaQuery(ProfileEntity.class)
+                .eq(ProfileEntity::getArchiveId, archiveId));
     }
 
     /** 先获得主档行锁 -> 以当前读确认尚未准入 -> 保护旧入口。 */

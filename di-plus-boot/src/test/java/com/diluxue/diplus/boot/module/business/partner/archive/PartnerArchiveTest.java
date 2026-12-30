@@ -14,6 +14,7 @@ import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.enumeration.DeletedEnum;
 import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
@@ -55,6 +56,7 @@ import com.diluxue.diplus.boot.module.business.partner.archive.domain.vo.Partner
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.impl.PartnerArchiveServiceImpl;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.impl.PartnerArchiveSnapshotProvider;
+import com.diluxue.diplus.boot.module.business.partner.supplier.constant.ExternalSupplierMode;
 import com.diluxue.diplus.boot.module.support.file.controller.admin.FileController;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
 import lombok.Data;
@@ -81,6 +83,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -227,6 +230,155 @@ class PartnerArchiveTest {
             TransactionSynchronizationManager.clearSynchronization();
         }
         TransactionSynchronizationManager.setActualTransactionActive(false);
+    }
+
+    /**
+     * 外部供应商停用后简称被其他启用档案占用 -> 恢复时拒绝 -> 对方停用后允许单独恢复。
+     */
+    @Test
+    void supplierEnableRechecksActiveNamesButIgnoresDisabledShortNames() {
+        // 原档已停用，收到来源核准也不能抢占后来的同名档案。
+        var target = baseArchive(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID, 1);
+        target.setStatus(PartnerArchiveEnum.STATUS_DISABLED);
+        target.setExternalMode("PURCHASE");
+        target.setShortName(" 云锦 ");
+        // 其他有效档案的简称与目标仅相差首尾空格。
+        var existing = baseArchive(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID + 1, 1);
+        existing.setName("另一供方");
+        existing.setShortName("云锦");
+        when(partnerArchiveDao.lockIdentityRange(PartnerArchiveEnum.SUPPLIER.getValue())).thenReturn(List.of(existing, target));
+        // 关闭重名时检验其他已启用简称。
+        assertEquals(UserErrorCode.ALREADY_EXIST, assertThrows(BusinessException.class,
+                () -> service.validateSupplierEnable(Set.of(SUPPLIER_ID))).getErrorCode());
+        // 未选中的停用档案不占用简称，自身不计作重名。
+        existing.setStatus(PartnerArchiveEnum.STATUS_DISABLED);
+        assertDoesNotThrow(() -> service.validateSupplierEnable(Set.of(SUPPLIER_ID)));
+        // 名称仍按同身份有效档案查重，不受对方启停状态影响。
+        existing.setName(target.getName());
+        assertEquals(UserErrorCode.ALREADY_EXIST, assertThrows(BusinessException.class,
+                () -> service.validateSupplierEnable(Set.of(SUPPLIER_ID))).getErrorCode());
+    }
+
+    /**
+     * 同批两条待启用档案简称相同 -> 整批拒绝且原值不变 -> 允许重名或两者简称均为空时放行。
+     */
+    @Test
+    void supplierEnableChecksBatchOnceAndHonorsDuplicateConfiguration() {
+        // 本次两条记录均为待启用状态，查库时尚无任何启用中的简称。
+        var first = baseArchive(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID, 1);
+        first.setStatus(PartnerArchiveEnum.STATUS_DISABLED);
+        var second = baseArchive(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID + 1, 1);
+        second.setStatus(PartnerArchiveEnum.STATUS_DISABLED);
+        second.setName("第二供方");
+        second.setShortName(" " + first.getShortName());
+        when(partnerArchiveDao.lockIdentityRange(PartnerArchiveEnum.SUPPLIER.getValue())).thenReturn(List.of(first, second));
+        // 只有两家一起恢复才会造成冲突，整批查重只锁一次同身份范围。
+        Set<Long> batch = Set.of(first.getId(), second.getId());
+        assertEquals(UserErrorCode.ALREADY_EXIST, assertThrows(BusinessException.class,
+                () -> service.validateSupplierEnable(batch)).getErrorCode());
+        assertEquals(PartnerArchiveEnum.STATUS_DISABLED, first.getStatus());
+        assertEquals(PartnerArchiveEnum.STATUS_DISABLED, second.getStatus());
+        // 企业暂时允许重名时无需范围查询，改回关闭后再次使用当前配置。
+        var config = new ConfigVO();
+        config.setConfigValue("1");
+        when(configService.getConfig(PartnerArchiveService.CONFIG_KEY_SUPPLIER_ALLOW_DUPLICATE_NAME)).thenReturn(config);
+        assertDoesNotThrow(() -> service.validateSupplierEnable(batch));
+        verify(partnerArchiveDao).lockIdentityRange(PartnerArchiveEnum.SUPPLIER.getValue());
+        // 空串和空白均不占用简称。
+        config.setConfigValue("0");
+        first.setShortName(null);
+        second.setShortName("  ");
+        assertDoesNotThrow(() -> service.validateSupplierEnable(batch));
+        verify(partnerArchiveDao, times(2)).lockIdentityRange(PartnerArchiveEnum.SUPPLIER.getValue());
+    }
+
+    /**
+     * 本地仅凭来源不拦截 -> 模拟代办时保留应用写入隔离 -> 仅有开放入口时仍拒绝改写同步档。
+     */
+    @Test
+    void externalOriginSeparatesLocalMaintenanceFromOrdinaryOpenWrites() {
+        // 同一受控主档先由管理端维护，再切换为应用代办，测试不依赖可伪造的客户端标记。
+        PartnerArchiveEntity archive = baseArchive(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID, 1);
+        // 单独设置外部接入状态，来源键缺失也必须阻止普通应用改写。
+        archive.setExternalMode(ExternalSupplierMode.DISPLAY.name());
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        // 本地对外部接入、历史下发、账户同步标志均不额外拦截。
+        assertFalse(PartnerArchiveService.blocksOpenWrite(archive));
+        assertFalse(PartnerArchiveService.blocksOpenWrite("公司", "来源"));
+        assertFalse(PartnerArchiveService.blocksOpenWrite(true));
+
+        // 应用身份优先，代办不因管理员入口而降级。
+        RequestUtil.setOpenAccount(OTHER_USER_ID);
+        assertTrue(PartnerArchiveService.blocksOpenWrite(archive));
+        assertTrue(PartnerArchiveService.blocksOpenWrite("公司", null));
+        assertTrue(PartnerArchiveService.blocksOpenWrite(null, "来源"));
+        assertTrue(PartnerArchiveService.blocksOpenWrite(true));
+        assertFalse(PartnerArchiveService.blocksOpenWrite(null, " "));
+        assertFalse(PartnerArchiveService.blocksOpenWrite(false));
+
+        // 网关入口存在但尚未绑定身份，仍应识别旧下发档案。
+        RequestUtil.setOpenAccount(null);
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+        archive.setExternalMode(null);
+        archive.setSourceId("来源");
+        assertTrue(PartnerArchiveService.blocksOpenWrite(archive));
+        // 同一入口处理普通本地档案，继续按原有权限判断。
+        archive.setSourceId(null);
+        assertFalse(PartnerArchiveService.blocksOpenWrite(archive));
+    }
+
+    /**
+     * 本地档不写额外限制 -> 核准档允许解除本地停用 -> 其余来源状态禁止本地提升业务资格。
+     */
+    @Test
+    void localDisableAndExternalEligibilityAreIndependent() {
+        // 本地档案只维护 status，不额外写同步限制。
+        PartnerArchiveEntity archive = baseArchive(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID, 1);
+        assertTrue(PartnerArchiveService.allowsEnable(archive));
+        assertNull(PartnerArchiveService.localDisabled(archive, PartnerArchiveEnum.STATUS_DISABLED));
+        // 本地曾停用，但来源仍允许关联时可以重新走本地启用流程。
+        archive.setLocalDisabled(PartnerArchiveEnum.FLAG_YES);
+        for (ExternalSupplierMode mode : ExternalSupplierMode.values()) {
+            // 对照同一来源状态的物料资格，保证启用和同步对每种模式一致。
+            archive.setExternalMode(mode.name());
+            assertEquals(mode.allowsMaterial(), PartnerArchiveService.allowsEnable(archive));
+            assertEquals(PartnerArchiveEnum.FLAG_YES, PartnerArchiveService.localDisabled(archive, PartnerArchiveEnum.STATUS_DISABLED));
+            if (mode.allowsMaterial()) {
+                // 本地启用成功后方能清除本地停用，不能反向改写外部来源状态。
+                assertEquals(PartnerArchiveEnum.FLAG_NO, PartnerArchiveService.localDisabled(archive, PartnerArchiveEnum.STATUS_ENABLED));
+                assertEquals(mode.name(), archive.getExternalMode());
+            }
+        }
+        // 未知来源模式也不能被本地主档启用绕过。
+        archive.setExternalMode("UNKNOWN");
+        assertFalse(PartnerArchiveService.allowsEnable(archive));
+    }
+
+    /**
+     * 准备已绑定的旧档 -> 模拟更新时遗漏来源和夹带新绑定 -> 只改变来源或停用标记不能触发主档写入。
+     */
+    @Test
+    void ordinaryArchiveUpdatesNeverReplaceOriginOrLocalDisableDecision() {
+        // 用锁定的主档模拟历史同步，普通更新未复制来源键时不能将原键清空。
+        PartnerArchiveEntity before = baseArchive(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID, 5);
+        before.setSourceTenantId("openapi:10");
+        before.setSourceId("DEMO-01");
+        before.setExternalMode(ExternalSupplierMode.PURCHASE.name());
+        before.setStatus(PartnerArchiveEnum.STATUS_DISABLED);
+        before.setLocalDisabled(PartnerArchiveEnum.FLAG_YES);
+        // 普通资料变更未携带内部控制信息，其他业务值未变化。
+        PartnerArchiveEntity after = baseArchive(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID, 5);
+        after.setExternalMode(before.getExternalMode());
+        after.setStatus(before.getStatus());
+        service.update(before, after, null);
+        // 即使调用方误带其他来源和启用意图，通用资料更新仍无权修改这些内部字段。
+        after.setSourceTenantId("openapi:20");
+        after.setSourceId("DEMO-02");
+        after.setLocalDisabled(PartnerArchiveEnum.FLAG_NO);
+        service.update(before, after, null);
+        // 两次操作都没有真实业务差异，禁止写入和空转版本。
+        verify(partnerArchiveDao, never()).update(any(), any());
+        verify(partnerArchiveDao, never()).bumpVersion(anyInt(), anyLong(), anyInt(), any(), any());
     }
 
     /**
@@ -750,6 +902,9 @@ class PartnerArchiveTest {
         String selectForUpdateSql = partnerConfig.getMappedStatement(PartnerArchiveDao.class.getName() + ".selectForUpdate")
                 .getBoundSql(Map.of("archiveType", 2, "id", FACTORY_ID)).getSql();
         assertFalse(selectForUpdateSql.contains("other_contacts"));
+        // 外部同步和本地启停共用同一把档案锁，并且必须在锁内读取两个独立状态。
+        assertTrue(selectForUpdateSql.contains("external_mode"));
+        assertTrue(selectForUpdateSql.contains("local_disabled"));
         assertTrue(selectForUpdateSql.contains("FOR UPDATE"));
 
         // 两处附件表反查均须限定 att.file_type = 2，避免把图片行误判为附件列表归属
@@ -1000,6 +1155,20 @@ class PartnerArchiveTest {
         when(profileService.list(any(Wrapper.class))).thenReturn(List.of(admitted));
         assertEquals(Map.of(SUPPLIER_ID, true, SUPPLIER_ID + 1, false), service.admissionStates(type, ids));
         verify(profileService).list(any(Wrapper.class));
+    }
+
+    /** 详情资格只读内部办理状态，既不放开状态查询权，也不申请保存行锁。 */
+    @Test
+    void identityEditUsesInternalAdmissionWithoutGrantingStatus() {
+        RequestUtil.setPermissionSource(() -> permissionOf(List.of(), List.of()));
+        when(profileService.exists(any(Wrapper.class))).thenReturn(true, false);
+        assertFalse(service.allowsIdentityEdit(SUPPLIER_ID));
+        assertTrue(service.allowsIdentityEdit(SUPPLIER_ID));
+        assertFalse(service.allowsIdentityEdit(null));
+        assertTrue(service.admissionStates(PartnerArchiveEnum.SUPPLIER, List.of(SUPPLIER_ID)).isEmpty());
+        verify(profileService, times(2)).exists(any(Wrapper.class));
+        verify(profileService, never()).list(any(Wrapper.class));
+        verify(partnerArchiveDao, never()).admitted(SUPPLIER_ID);
     }
 
     /** 引用必须同时具备页面查询权、名称权，加工厂还需要编码权。 */

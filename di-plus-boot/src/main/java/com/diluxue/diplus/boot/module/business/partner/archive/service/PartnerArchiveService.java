@@ -2,6 +2,9 @@ package com.diluxue.diplus.boot.module.business.partner.archive.service;
 
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.audit.event.AuditFieldChange;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogActionEnum;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
@@ -10,10 +13,13 @@ import com.diluxue.diplus.boot.module.business.partner.archive.domain.bo.Partner
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.entity.PartnerArchiveEntity;
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.vo.PartnerConfigurationVO;
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.vo.PartnerLogVO;
+import com.diluxue.diplus.boot.module.business.partner.supplier.constant.ExternalSupplierMode;
+import org.apache.commons.lang3.StringUtils;
 
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 往来单位共用档案核心服务接口。
@@ -26,6 +32,80 @@ import java.util.Map;
  * @since 2026/12/23
  */
 public interface PartnerArchiveService extends IService<PartnerArchiveEntity> {
+
+    /**
+     * 判断当前写入上下文。先核对绑定的应用身份 -> 身份缺失时仍按请求入口识别开放调用。
+     *
+     * @return 应用自身、代办或开放入口调用时为 true
+     */
+    static boolean isOpenRequest() {
+        // 与下游操作授权一致，代办人员保留应用身份，入口异常时按开放请求处理。
+        return RequestUtil.getOpenAccount() != null || RequestUtil.getInterfaceEntry() == ApiEntryEnum.OPEN_API;
+    }
+
+    /**
+     * 普通业务接口的来源隔离。校验服务端来源标记 -> 识别开放应用账户或开放入口 -> 返回是否拦截。
+     * 本地仍由调用方复核操作、字段、状态和范围。来源应用的专用同步单独校验归属与来源版本。
+     *
+     * @param external 从数据库或可信业务投影读取的外部来源标记
+     * @return 开放入口改写外部档案时为 true，应用身份缺失也不能降级为本地调用
+     */
+    static boolean blocksOpenWrite(boolean external) {
+        // 平台专用身份不能用普通写入口跳过来源绑定和版本检查。
+        return external && isOpenRequest();
+    }
+
+    /**
+     * 兼容旧下发数据。检查企业与原记录标识 -> 任一非空即按外部来源核对普通接口。
+     *
+     * @param sourceTenantId 来源企业标识
+     * @param sourceId 来源记录标识
+     * @return 当前应用不能经普通入口写入该记录时为 true
+     */
+    static boolean blocksOpenWrite(String sourceTenantId, String sourceId) {
+        // 兼容仅保存单边来源标识的历史资料。
+        return blocksOpenWrite(!StringUtils.isAllBlank(sourceTenantId, sourceId));
+    }
+
+    /**
+     * 识别往来单位来源。检查接入状态及历史来源键 -> 仅对开放平台普通写入实施来源隔离。
+     *
+     * @param archive 服务端获取的往来单位记录
+     * @return 当前应用不能经普通入口改写该主档时为 true
+     */
+    static boolean blocksOpenWrite(PartnerArchiveEntity archive) {
+        // 即使历史数据缺失来源键，也不得由普通开放接口接管外部供应商。
+        return archive.getExternalMode() != null ? isOpenRequest()
+                : blocksOpenWrite(archive.getSourceTenantId(), archive.getSourceId());
+    }
+
+    /**
+     * 核验启用资格。未设外部接入状态沿用原流程 -> 已接入须获物料或采购资格，其他状态拒绝启用。
+     *
+     * @param archive 已锁定的原始主档
+     * @return 允许继续校验本地启用条件时为 true，不代表已授予启用权
+     */
+    static boolean allowsEnable(PartnerArchiveEntity archive) {
+        // 本地停用允许经授权后解除，来源撤回或暂停仍不可由本地启用。
+        String mode = archive.getExternalMode();
+        // 只接受已登记的业务资格，未知状态禁止启用。
+        return mode == null || ExternalSupplierMode.MATERIAL.equalsValue(mode) || ExternalSupplierMode.PURCHASE.equalsValue(mode);
+    }
+
+    /**
+     * 本地启停动作同步维护本地限制。非接入档案跳过该列 -> 启用清除限制，停用或清退设为受限。
+     *
+     * @param archive 已锁定原档，仅按外部接入标记区分
+     * @param newStatus 业务校验后的启停状态
+     * @return 接入档案应写的本地标记，其他档案返回 null 交由实体局部更新保留原值
+     */
+    static Integer localDisabled(PartnerArchiveEntity archive, Integer newStatus) {
+        // 本地档案和旧下发档案不使用本地限制列。
+        if (archive.getExternalMode() == null) {
+            return null;
+        }
+        return newStatus == PartnerArchiveEnum.STATUS_ENABLED ? PartnerArchiveEnum.FLAG_NO : PartnerArchiveEnum.FLAG_YES;
+    }
 
     /** 往来单位当前公司共享，业务引用另需查询及名称权限，加工厂还需编码权限。 */
     boolean canReference(PartnerArchiveEnum type);
@@ -219,6 +299,14 @@ public interface PartnerArchiveService extends IService<PartnerArchiveEntity> {
                                         boolean allowDuplicateName);
 
     /**
+     * 在启用事务内按当前企业配置检查供应商名称和生效后的非空简称。
+     *
+     * @param supplierIds 已核对操作权、身份和版本并持有行锁的待启用供应商主键
+     * @throws BusinessException 名称、已启用简称或同批简称冲突时拒绝整笔操作
+     */
+    void validateSupplierEnable(Set<Long> supplierIds);
+
+    /**
      * 按槽位（{@code slot}）合并并校验其他联系人列表，逐项核对字段查看与修改权限，保留历史空位且不压缩槽位号。
      *
      * @param type       可信业务身份枚举
@@ -262,6 +350,13 @@ public interface PartnerArchiveService extends IService<PartnerArchiveEntity> {
      * @return 有权查看时逐档返回状态，缺少来源、准入或字段权限时返回空映射
      */
     Map<Long, Boolean> admissionStates(PartnerArchiveEnum type, Collection<Long> archiveIds);
+
+    /**
+     * 内部计算详情的改码及供货类型编辑能力，仅在调用方已核对操作和字段修改权时调用。
+     * @param archiveId 已按身份读取的有效主档编号
+     * @return 档案可直接维护编码与类型时为 true，仅用于表单，提交时还需锁内复核
+     */
+    boolean allowsIdentityEdit(Long archiveId);
 
     /** 主档加锁后判断 SRM 准入状态，禁止绕过整档审批或改码。 */
     void requireUnmanaged(Long archiveId);

@@ -84,6 +84,16 @@ public class PartnerArchiveEntity extends BaseEntity {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String externalBasis;
 
+    /**
+     * 外部供应商经本地停用或清退后保留此标记，防止后续来源同步自动启用。
+     * 仅供启停及同步事务内部使用，有效状态仍取 {@link #status}。
+     *
+     * @see PartnerArchiveEnum#FLAG_YES
+     * @see PartnerArchiveEnum#FLAG_NO
+     */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Integer localDisabled;
+
     /** 档案名称。 */
     @DataChangeLogFieldLabel("名称")
     private String name;
