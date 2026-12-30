@@ -64,7 +64,7 @@ final class ArchiveDelivery implements AutoCloseable {
     /** 只在当前任务运行期间保持来源查询连接。 */
     private final Connection source;
 
-    /** 流程：校验源端 -> 读取字段清单 -> 仅衣智读取方向需要 HTTPS 客户端。 */
+    /** 流程：校验源端 -> 读取字段清单 -> 仅衣智读取方向需要 HTTP 客户端。 */
     ArchiveDelivery(String sourceDatabase, Connection source) throws IOException {
         database = ArchiveSyncJob.approved(sourceDatabase).system();
         this.source = source;
@@ -253,14 +253,37 @@ final class ArchiveDelivery implements AutoCloseable {
         throw new IOException("接收回执状态未知");
     }
 
-    /** 流程：限定 HTTPS 接收地址 -> 使用作业节点的专用应用头，禁止代办与重定向。 */
-    private HttpRequest.Builder request(String path, String id) {
-        URI base = URI.create(Objects.requireNonNull(System.getenv("ARCHIVE_API_BASE")));
-        if (!"https".equals(base.getScheme()) || base.getHost() == null || base.getUserInfo() != null
+    /**
+     * 校验写入和回执查询共用的接收地址。流程：解析配置 -> 拒绝不合规地址 -> 原样保留协议和路径。
+     * @param address 作业节点提供的 ARCHIVE_API_BASE
+     * @return 可拼接接收接口路径的地址
+     * @throws IllegalStateException 协议、主机或路径不符合要求
+     */
+    static URI apiBase(String address) {
+        // 在添加专用应用头之前确认目标地址，避免向错误的端点发送密钥。
+        URI base = URI.create(Objects.requireNonNull(address));
+        // 仅接受 HTTP 和 HTTPS，具体协议由节点指定，不自动降级。
+        if (!"http".equalsIgnoreCase(base.getScheme()) && !"https".equalsIgnoreCase(base.getScheme())
+                || base.getHost() == null || base.getUserInfo() != null
                 || base.getQuery() != null || base.getFragment() != null || !base.getPath().endsWith("/openapi/archive-sync")
                 || Set.of("127.0.0.1", "localhost", "[::1]").contains(base.getHost())) {
-            throw new IllegalStateException("请核对集群可访问的 DiPlus HTTPS 接收地址");
+            // 错误配置可能含有凭据，不记录地址原文。
+            LOG.error("档案互通 - 接收地址无效, 配置项: {}", "ARCHIVE_API_BASE");
+            throw new IllegalStateException("请核对集群可访问的 DiPlus HTTP 或 HTTPS 接收地址");
         }
+        return base;
+    }
+
+    /**
+     * 流程：校验节点配置，失败时停止发送 -> 拼接接口路径并设置专用应用头。
+     * @param path 写入或查询回执的相对路径
+     * @param id 本次请求的唯一标识
+     * @return 已设置认证头和超时的请求构造器
+     */
+    private HttpRequest.Builder request(String path, String id) {
+        // 变更和回执发往同一套迪加服务。
+        URI base = apiBase(System.getenv("ARCHIVE_API_BASE"));
+        // 使用集群专用应用，不指定代办人员。
         return HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofSeconds(60))
                 .header("Content-Type", "application/json")
                 .header("X-App-Id", System.getenv("ARCHIVE_API_APP_ID"))

@@ -155,8 +155,6 @@ public class OpenGateway extends OncePerRequestFilter {
         String rid = single(req,"X-Request-Id");
         var route = routes.resolve(req,method);
         if (route != null) db.update("UPDATE open_call SET route=? WHERE id=?",route.key(),call.id);
-        if (!(req.isSecure() || Set.of("127.0.0.1","::1","0:0:0:0:0:0:0:1").contains(req.getRemoteAddr())))
-            return reject(call,res,403,"HTTPS_REQUIRED");
         var list = db.query("SELECT id,account_id,key_hash,enabled,version,rpm,access_level FROM open_app WHERE app_id=?",
                 (rs,i) -> new App(rs.getLong(1),rs.getLong(2),rs.getBytes(3),rs.getBoolean(4),
                         rs.getInt(5),rs.getInt(6),rs.getString(7)),id);

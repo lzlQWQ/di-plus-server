@@ -18,7 +18,7 @@ flink:
   certificate-sha256: "管理端证书的 SHA-256 指纹"
 ```
 
-检查脚本只读 `flink` 节。登录[服务器](../迪加系统测试环境.md#flink-lab-服务器)使用同一文件的 `ssh` 节。发布 DiPlus 到测试环境后，将执行节点能访问的内网 HTTPS 地址填入下方 `ARCHIVE_API_BASE`。管理账号不能代替作业的数据库账号或开放接口应用。
+检查脚本只读 `flink` 节。登录[服务器](../迪加系统测试环境.md#flink-lab-服务器)使用同一文件的 `ssh` 节。将执行节点能访问的 DiPlus 接收地址填入下方 `ARCHIVE_API_BASE`。作业按配置使用 HTTP 或 HTTPS，使用 HTTPS 时执行节点须信任服务端证书。管理账号不能代替作业的数据库账号或开放接口应用。
 
 ## 试运行订阅范围
 
@@ -59,7 +59,7 @@ ARCHIVE_DI_PLUS_JDBC_URL=jdbc:mysql://192.168.1.243:3306/di_plus_coop_qa
 ARCHIVE_DI_PLUS_USER=
 ARCHIVE_DI_PLUS_PASSWORD=
 
-# 迪加接收接口和专用应用。地址用节点信任的 https://内网地址/openapi/archive-sync，末尾不加斜杠。
+# 迪加接收接口和专用应用。填 http://内网地址/openapi/archive-sync 或对应的 HTTPS 地址，末尾不加斜杠。
 ARCHIVE_API_BASE=
 ARCHIVE_API_APP_ID=
 ARCHIVE_API_APP_KEY=

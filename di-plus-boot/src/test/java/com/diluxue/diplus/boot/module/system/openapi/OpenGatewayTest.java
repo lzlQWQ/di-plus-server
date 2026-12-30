@@ -64,22 +64,24 @@ class OpenGatewayTest {
         String verb = external ? "PUT" : "GET";
         String path = external ? "/openapi/external-record/quality" :
                 legacy ? "/openapi/partner/supplier/page" : "/openapi/srm/selection/candidates";
-        verifyRoute(verb, path, external ? "system:externalRecord:edit" :
+        verifyRoute("http", verb, path, external ? "system:externalRecord:edit" :
                 legacy ? "partner:supplier:query" : "srm:selection:select", scenario, status, outcome);
     }
 
-    /** 两个接口均核对绑定、单独授权、代办、请求号和限速。 */
+    /** 远程 HTTP 和 HTTPS 调用都要校验应用密钥、绑定、单独授权、代办、请求号和限速。 */
     @ParameterizedTest
     @CsvSource({"allowed,200,application", "unbound,403,ENDPOINT_DENIED", "other,403,ENDPOINT_DENIED",
             "listed,403,ENDPOINT_DENIED", "denied,403,ENDPOINT_DENIED", "duplicate,409,DUPLICATE_REQUEST",
-            "quota,429,RATE_LIMIT"})
+            "quota,429,RATE_LIMIT", "missingKey,401,INVALID_APP"})
     void archiveSyncRequiresBoundApplication(String scenario, int status, String outcome) throws Exception {
-        verifyRoute("GET", "/openapi/archive-sync/receipt", "customer:archive:query", scenario, status, outcome);
-        verifyRoute("POST", "/openapi/archive-sync/apply", "customer:archive:query", scenario, status, outcome);
+        for (String scheme : List.of("http", "https")) {
+            verifyRoute(scheme, "GET", "/openapi/archive-sync/receipt", "customer:archive:query", scenario, status, outcome);
+            verifyRoute(scheme, "POST", "/openapi/archive-sync/apply", "customer:archive:query", scenario, status, outcome);
+        }
     }
 
     /** 模拟应用登记和授权，调用真实网关并检查最终执行身份。 */
-    private void verifyRoute(String method, String path, String permission, String scenario, int status, String outcome) throws Exception {
+    private void verifyRoute(String scheme, String method, String path, String permission, String scenario, int status, String outcome) throws Exception {
         var route = new OpenRoutes.Route(method + " " + path, "测试", "操作", List.of(permission), false);
         // 每个用例使用一次性凭据，不读取本机或数据库密钥。
         var secret = OpenGateway.secret();
@@ -87,9 +89,13 @@ class OpenGatewayTest {
         var request = new MockHttpServletRequest(method, path);
         boolean delegated = route.isArchiveSync() ? scenario.equals("listed")
                 : !scenario.equals("absent") && !scenario.equals("external");
-        request.setSecure(true);
+        request.setRemoteAddr("192.0.2.10");
+        request.setScheme(scheme);
+        request.setSecure("https".equals(scheme));
         request.addHeader("X-App-Id", "srm-test");
-        request.addHeader("X-App-Key", secret);
+        if (!scenario.equals("missingKey")) {
+            request.addHeader("X-App-Key", secret);
+        }
         request.addHeader("X-Request-Id", "srm-request");
         if (delegated) {
             request.addHeader("X-Act-As", scenario.equals("self") ? "2" : scenario.equals("invalid") ? "0" : "3");

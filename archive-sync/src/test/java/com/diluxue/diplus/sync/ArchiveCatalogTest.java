@@ -26,6 +26,22 @@ class ArchiveCatalogTest {
     /** 流程：加载随包发布的配置，缺文件时让构建直接失败。 */
     ArchiveCatalogTest() throws IOException {}
 
+    /** 流程：核对远程 HTTP 和 HTTPS 原样保留 -> 确认其他协议、回环主机及错误路径仍被拒绝。 */
+    @Test
+    void deliveryPreservesConfiguredHttpOrHttpsOnly() {
+        // 同一远程接收端的两种部署方式均不改写协议、端口及路径。
+        for (String address : List.of("http://192.0.2.1:30082/openapi/archive-sync", "https://qa.example/openapi/archive-sync")) {
+            // 配置原文与请求基址应一致，避免自动降级或升级。
+            assertEquals(address, ArchiveDelivery.apiBase(address).toString());
+        }
+        // 放开 HTTP 后仍须在添加应用头之前拒绝错误的目标。
+        for (String address : List.of("ftp://qa.example/openapi/archive-sync", "http://localhost/openapi/archive-sync",
+                "http://qa.example/openapi", "http://qa.example/openapi/archive-sync?other")) {
+            // 错误目标在本地拦截，不连接网络。
+            assertThrows(IllegalStateException.class, () -> ArchiveDelivery.apiBase(address));
+        }
+    }
+
     /** 流程：同一规格在不同提交中刷新 -> 忽略报价、库存和打印 -> 保持零值及四位精度。 */
     @Test
     void priceChangesDoNotDependOnTheEntryPoint() throws Exception {
