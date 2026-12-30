@@ -1,20 +1,42 @@
 package com.diluxue.diplus.boot.module.business.srm.relation.service.impl;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.MybatisXMLMapperBuilder;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
+import com.diluxue.diplus.boot.module.business.partner.archive.domain.entity.PartnerArchiveEntity;
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
+import com.diluxue.diplus.boot.module.business.srm.profile.domain.entity.ProfileEntity;
 import com.diluxue.diplus.boot.module.business.srm.relation.constant.CooperationState;
 import com.diluxue.diplus.boot.module.business.srm.relation.constant.RelationAction;
+import com.diluxue.diplus.boot.module.business.srm.relation.constant.RelationStatus;
+import com.diluxue.diplus.boot.module.business.srm.relation.dao.RelationChangeDao;
+import com.diluxue.diplus.boot.module.business.srm.relation.dao.RelationDao;
 import com.diluxue.diplus.boot.module.business.srm.relation.domain.dto.RelationChangeAddDTO;
+import com.diluxue.diplus.boot.module.business.srm.relation.domain.dto.RelationChangeUpdateDTO;
+import com.diluxue.diplus.boot.module.business.srm.relation.domain.dto.RelationUpdateDTO;
 import com.diluxue.diplus.boot.module.business.srm.relation.domain.entity.RelationChangeEntity;
 import com.diluxue.diplus.boot.module.business.srm.relation.domain.entity.RelationEntity;
 import com.diluxue.diplus.boot.module.business.srm.rules.service.SrmRuleService;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
+import org.apache.ibatis.io.Resources;
 import org.junit.jupiter.api.Test;
 import java.util.List;
 import java.util.Map;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -28,6 +50,174 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * @since 2026/12/29
  */
 class RelationServiceImplTest {
+
+    /**
+     * 解析真实锁定语句 -> 比较管理端与开放应用的来源条件 -> 两种入口均须保留档案状态与核准范围。
+     *
+     * @throws Exception 组合映射文件无法加载时测试失败
+     */
+    @Test
+    void localProfileLockKeepsQualificationWithoutRequiringSourceKeys() throws Exception {
+        // 使用真实映射，确保应用不能借本地放宽的来源条件维护旧下发档案。
+        var config = new MybatisConfiguration();
+        // 在单测进程中解析实际部署资源，不执行数据库写入。
+        String resource = "mapper/business/srm/RelationDao.xml";
+        try (var stream = Resources.getResourceAsStream(resource)) {
+            // 注册两个入口共享的锁定语句。
+            new MybatisXMLMapperBuilder(stream, config, resource, config.getSqlFragments()).parse();
+        }
+        // 模拟管理端、应用正常维护和应用清理失效申请三类权限上下文。
+        var query = config.getMappedStatement(RelationDao.class.getName() + ".lockProfile");
+        // 普通维护保持资格要求，负向操作不要求供方重新启用。
+        for (var params : List.of(Map.of("archiveId", 8L, "requireActive", true),
+                Map.of("archiveId", 8L, "openAccount", 99L, "requireActive", true),
+                Map.of("archiveId", 8L, "openAccount", 99L, "requireActive", false))) {
+            // 依据入口与操作类型核对最终动态查询以及绑定参数。
+            var open = params.containsKey("openAccount");
+            var active = Boolean.TRUE.equals(params.get("requireActive"));
+            var bound = query.getBoundSql(params);
+            var sql = bound.getSql();
+            // 档案锁必须覆盖所有入口，状态检查只在维护和批准时启用。
+            assertTrue(sql.contains("a.deleted = 0") && sql.contains("FOR UPDATE"));
+            assertEquals(active, sql.contains("p.exited = 0"));
+            assertEquals(active, sql.contains("a.status = 1"));
+            assertEquals(active, sql.contains("a.external_mode IN ('MATERIAL','PURCHASE')"));
+            // 普通应用仍可维护无来源本地档案，外部供方必须与已启用应用唯一匹配。
+            assertEquals(open, sql.contains("a.source_id IS NULL AND a.source_tenant_id IS NULL"));
+            assertEquals(open, sql.contains("a.source_tenant_id = (SELECT CONCAT('openapi:', app.id)"));
+            assertEquals(open, sql.contains("app.account_id = ? AND app.enabled = 1"));
+            assertEquals(open, bound.getParameterMappings().stream().anyMatch(p -> "openAccount".equals(p.getProperty())));
+            assertFalse(sql.contains("LIKE 'openapi:%'"));
+        }
+        // 页签可操作标识与写入共享同一来源判断，未授予的其他应用不能收到可办理提示。
+        var projection = config.getMappedStatement(RelationDao.class.getName() + ".openDecisionArchives")
+                .getBoundSql(Map.of("ids", List.of(8L, 9L), "openAccount", 99L)).getSql();
+        assertTrue(projection.contains("a.source_tenant_id = (SELECT CONCAT('openapi:', app.id)"));
+        assertTrue(projection.contains("app.account_id = ? AND app.enabled = 1"));
+        assertFalse(projection.contains("FOR UPDATE"));
+    }
+
+    /** 使用同一组合及权限 -> 本地按物料锁定并拒绝旧版本 -> 普通开放调用沿用原有采购资格和来源核验。 */
+    @Test
+    void localSupplierMaintenanceUsesMaterialReferenceAndStillChecksVersion() {
+        // 以已核准物料的供应商为来源，原档查询、准入和组合均可见。
+        var supplier = new PartnerArchiveEntity();
+        supplier.setArchiveType(PartnerArchiveEnum.SUPPLIER_VALUE);
+        supplier.setExternalMode("MATERIAL");
+        // 供方引用分别检查身份与可见范围。
+        var archives = mock(PartnerArchiveService.class);
+        when(archives.getById(8L)).thenReturn(supplier);
+        when(archives.canReference(PartnerArchiveEnum.SUPPLIER)).thenReturn(true);
+        // 可修改的组合使用非零版本，锁定后复核归属与版本。
+        var row = relation(11L);
+        row.setArchiveId(8L);
+        // 仅为管理端模拟有效的档案准入，应用若误用本地上下文就会绕过空结果。
+        var profile = new ProfileEntity();
+        profile.setArchiveId(8L);
+        // 同一归属查询和同档加锁均返回已经保存的组合。
+        var dao = mock(RelationDao.class);
+        when(dao.selectOne(any())).thenReturn(row);
+        when(dao.selectList(any())).thenReturn(List.of(row));
+        when(dao.lockProfile(8L, null, true)).thenReturn(profile);
+        // 第二个账号是此供方的实际来源，使用同一代办人以排除按员工误判归属。
+        when(dao.lockProfile(8L, 101L, true)).thenReturn(profile);
+        // 无扩展差异，验证写入前业务权限和版本，不修改组合。
+        var design = mock(PageDesignService.class);
+        // 只接入本次组合编辑真实经过的依赖。
+        var service = new RelationServiceImpl(dao, null, null, archives, null, null, null, null, design, null, null, null, null);
+        // 传入服务端记录的正确版本。
+        var input = new RelationUpdateDTO();
+        input.setId(row.getId());
+        input.setVersion(row.getVersion());
+        // 授权身份不能消除版本冲突或开放应用隔离。
+        var actor = mock(RequestUser.class);
+        when(actor.getAdministratorFlag()).thenReturn(true);
+        try {
+            // 管理端维护组合不需要采购资格。
+            RequestUtil.setRequestUser(actor);
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+            service.update(input);
+            verify(archives).referenceMaterialSupplier(8L);
+            verify(archives, never()).referenceName(PartnerArchiveEnum.SUPPLIER, 8L);
+            // 同档旧版本不能写入扩展。
+            input.setVersion(row.getVersion() - 1);
+            assertThrows(BusinessException.class, () -> service.update(input));
+            // 应用沿用采购资格，且不能命中仅为管理端返回的准入资料。
+            input.setVersion(row.getVersion());
+            RequestUtil.setOpenAccount(99L);
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+            RequestUtil.setOpenRouteVerifier(route -> assertEquals("GET /openapi/partner/supplier/page", route));
+            assertThrows(BusinessException.class, () -> service.update(input));
+            verify(archives).referenceName(PartnerArchiveEnum.SUPPLIER, 8L);
+            verify(dao).lockProfile(8L, 99L, true);
+            // 跨应用尝试后，只有首次本地编辑进入了动态字段保存。
+            verify(design).save("srmRelation", row.getId(), null, false);
+            // 切换到原来源应用，仍在当前代办人权限内允许保存。
+            RequestUtil.setOpenAccount(101L);
+            service.update(input);
+            verify(dao).lockProfile(8L, 101L, true);
+            verify(design, times(2)).save("srmRelation", row.getId(), null, false);
+        } finally {
+            // 避免身份和开放应用上下文泄漏到同线程的其他测试。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 同一代办人审批交接及撤回 -> 当前应用与供方不匹配 -> 不得批准、驳回、退回或撤回。 */
+    @Test
+    void delegatedActorCannotHandleAnotherApplicationsTransfer() {
+        // 已获组合操作和档案查询权的代办人，避免被入口前的其他检查拦截。
+        var actor = mock(RequestUser.class);
+        when(actor.getAdministratorFlag()).thenReturn(true);
+        when(actor.getUserId()).thenReturn(21L);
+        // 同一档案对两个应用均可见，但应用 99 没有该来源档案的维护权。
+        var supplier = new PartnerArchiveEntity();
+        supplier.setArchiveType(PartnerArchiveEnum.SUPPLIER_VALUE);
+        supplier.setExternalMode("PURCHASE");
+        var archives = mock(PartnerArchiveService.class);
+        when(archives.getById(8L)).thenReturn(supplier);
+        when(archives.canReference(PartnerArchiveEnum.SUPPLIER)).thenReturn(true);
+        // 审批对象只能取自已授权的申请，申请所属供方不能由处理人自报。
+        var pending = new RelationChangeEntity();
+        pending.setAction(RelationAction.TRANSFER);
+        pending.setArchiveId(8L);
+        var changes = mock(RelationChangeDao.class);
+        when(changes.selectOne(any())).thenReturn(pending);
+        // 可见所有当前部门的申请，来源保护仍需独立生效。
+        var scopes = mock(DataScopeResolver.class);
+        when(scopes.resolve(DataScopeTypeEnum.SRM_RELATION_CHANGE))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 21L, List.of()));
+        // 档案锁未匹配当前应用，处理应止于此处。
+        var dao = mock(RelationDao.class);
+        var service = new RelationServiceImpl(dao, changes, null, archives, null, null, scopes,
+                mock(FieldAccess.class), null, null, null, null, null);
+        // 四种动作均以同一已保存申请为目标。
+        var input = new RelationChangeUpdateDTO();
+        input.setId(11L);
+        input.setVersion(0);
+        try {
+            // 身份、授权路由和专属账号由网关提供，代办人不能替换应用账号。
+            RequestUtil.setRequestUser(actor);
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+            RequestUtil.setOpenAccount(99L);
+            RequestUtil.setOpenRouteVerifier(route -> assertEquals("GET /openapi/partner/supplier/page", route));
+            // 撤回仍只需校验归属，后续三个交接决定都必须独立校验。
+            assertThrows(BusinessException.class, () -> service.withdraw(input));
+            input.setOpinion("测试");
+            for (var decision : List.of(RelationStatus.APPROVED, RelationStatus.REJECTED, RelationStatus.RETURNED)) {
+                // 切换节点动作，防止拒绝和退回绕开批准时的校验。
+                input.setDecision(decision);
+                assertThrows(BusinessException.class, () -> service.decide(input, true));
+            }
+            // 仅批准要求来源可用，其余动作也必须按同一应用锁定原档。
+            verify(dao).lockProfile(8L, 99L, true);
+            verify(dao, times(3)).lockProfile(8L, 99L, false);
+            verify(changes, times(4)).selectOne(any());
+        } finally {
+            // 隔离当前应用会话，避免影响其他授权测试。
+            RequestUtil.remove();
+        }
+    }
 
     /** 构造同一档案两条关联 -> 无主项和多主项必须在发布前拒绝。 */
     @Test

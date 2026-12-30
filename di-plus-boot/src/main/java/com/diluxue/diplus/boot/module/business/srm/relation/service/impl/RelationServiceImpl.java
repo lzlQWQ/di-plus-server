@@ -370,6 +370,13 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
         var result = BeanUtil.copyList(rows, RelationChangeVO.class);
         var actor = RequestUtil.getRequestUserId();
         var trial = rules.adminTrial();
+        // 动作仅在当前应用有办理权时可用，本地访问不额外查询来源。
+        boolean open = PartnerArchiveService.isOpenRequest();
+        var pendingArchives = open ? rows.stream().filter(row -> row.getStatus() == RelationStatus.PENDING)
+                .map(RelationChangeEntity::getArchiveId).distinct().toList() : List.<Long>of();
+        // 同一供方可能有多份待办，按当前页去重批查，不按行查来源。
+        var actionable = pendingArchives.isEmpty() ? List.<Long>of()
+                : relations.openDecisionArchives(pendingArchives, RequestUtil.getOpenAccount());
         // 仅当本页确有本人发起且待本人审批的状态单才读取矩阵，整页复用一次判断。
         var designated = !trial && rows.stream().anyMatch(item -> item.getAction() == RelationAction.STATE
                 && item.getStatus() == RelationStatus.PENDING && actor.equals(item.getCreateBy()) && actor.equals(item.getApproverId()))
@@ -377,7 +384,7 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
         var paths = pathsVisible();
         for (var row : result) {
             // 可操作标志不替代提交时的锁内节点校验。
-            var pending = row.getStatus() == RelationStatus.PENDING;
+            var pending = row.getStatus() == RelationStatus.PENDING && (!open || actionable.contains(row.getArchiveId()));
             var own = actor.equals(row.getCreateBy());
             row.setAdminTrial(trial && own && actor.equals(row.getApproverId()));
             row.setCanDecide(pending && actor.equals(row.getApproverId()) && (!own || trial || designated && row.getAction() == RelationAction.STATE)
@@ -478,10 +485,23 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
         return StringUtils.defaultIfBlank(relations.impact(id), "未发现主供物料、未结采购或在审评分");
     }
 
-    /** 锁定准入 -> 复核外来来源、角色和主档启用状态。 */
-    private ProfileEntity profile(Long id) {
-        var profile = relations.lockProfile(id);
-        check(profile != null, "请先核实本地档案准入及启用状态");
+    /**
+     * 识别开放入口并校验应用身份 -> 锁定同源档案 -> 组合生效时复核资格，清理申请只验归属。
+     *
+     * @param id 往来单位档案主键
+     * @param requireActive 初始化、变更与批准需要有效资格，原申请退回、拒绝和撤回不需要
+     * @return 已锁定的准入资料
+     * @throws BusinessException 开放身份缺失、档案不匹配或生效所需资格失效时抛出
+     */
+    private ProfileEntity profile(Long id, boolean requireActive) {
+        // 委托员工可以相同，来源只能按网关认证的应用专属账号区分。
+        var account = RequestUtil.getOpenAccount();
+        // 账号缺失的开放调用不得降级到本地维护分支。
+        check(account != null || !PartnerArchiveService.isOpenRequest(), "应用身份不可用");
+        // 本地编辑保留历史来源标记，应用编辑须在同一档案锁内核对实际绑定。
+        var profile = relations.lockProfile(id, account, requireActive);
+        // 避免向无权查看原档状态的用户披露来源信息。
+        check(profile != null, "请核实供方准入、启用状态及供货资格");
         return profile;
     }
 
@@ -535,7 +555,8 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
     @Transactional(rollbackFor = Exception.class)
     public void initialize(Long archiveId, List<Long> categoryIds, Long primaryCategoryId, Long ownerId) {
         log.info("供货组合 - 准入初始化, archiveId: {}", archiveId);
-        var source = profile(archiveId);
+        // 外部准入首次提交和管理端关联准入都核对有效供货范围。
+        var source = profile(archiveId, true);
         check(locked(archiveId).isEmpty(), "该档案已有组合，请使用追加或恢复");
         path(source, categoryIds, true);
         check(categoryIds.contains(primaryCategoryId) && Objects.equals(source.getOwnerId(), ownerId), "请指定唯一主要分类和维护人");
@@ -790,13 +811,30 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
                 && (input.getAction() == RelationAction.PRIMARY || input.getReplacementId() != null);
     }
 
-    /** 校验来源和操作范围 -> 锁主档及其有效身份扩展 -> 取得准入档案。 */
+    /**
+     * 校验供方查询权限与身份 -> 本地维护供应商按物料资格锁定，其他入口沿用原业务引用条件 -> 复核准入。
+     *
+     * @param id 待修改组合所属的档案主键
+     * @return 当前可维护的准入资料
+     * @throws BusinessException 供方无权访问、档案停用或不符合当前入口的核准范围时抛出
+     */
     private ProfileEntity writable(Long id) {
+        // 档案类型仅取自数据库，避免通过调用方自报身份切换引用条件。
         var archive = archives.getById(id);
+        // 同时核对组合查询、原档查询和可见字段。
         check(archive != null && identities(false).contains(archive.getArchiveType()), "档案不存在或无权访问");
-        archives.referenceName(archive.getArchiveType() == PartnerArchiveEnum.SUPPLIER_VALUE
-                ? PartnerArchiveEnum.SUPPLIER : PartnerArchiveEnum.FACTORY, id);
-        return profile(id);
+        // 供货分类可用于物料维护，不能在这里额外要求已取得采购资格。
+        var type = archive.getArchiveType() == PartnerArchiveEnum.SUPPLIER_VALUE
+                ? PartnerArchiveEnum.SUPPLIER : PartnerArchiveEnum.FACTORY;
+        if (type == PartnerArchiveEnum.SUPPLIER && !PartnerArchiveService.isOpenRequest()) {
+            // 与供应商地址相同，复用主档锁与物料资格检查，禁止仅展示、暂停和撤回。
+            archives.referenceMaterialSupplier(id);
+        } else {
+            // 加工厂及开放应用变更沿用各自原有的引用校验。
+            archives.referenceName(type, id);
+        }
+        // 复核准入和清退状态，不能为缺少准入资料的档案直接追加组合。
+        return profile(id, true);
     }
 
     /** 重新检查分类、原组合和未结业务 -> 审批必须与送审时路径和替代项一致。 */
@@ -905,6 +943,11 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
         var before = change(input.getId(), false);
         check(acceptance == (before.getAction() == RelationAction.TRANSFER), "审批入口错误");
         var source = input.getDecision() == RelationStatus.APPROVED ? writable(before.getArchiveId()) : null;
+        // 退回或拒绝不会修改组合，但应用也不能借同一代办员工处理其他来源的节点。
+        if (source == null && PartnerArchiveService.isOpenRequest()) {
+            // 只核对原档归属，已停用、暂停合作的申请仍允许原应用收尾。
+            profile(before.getArchiveId(), false);
+        }
         var rows = source == null ? List.<RelationEntity>of() : locked(source.getArchiveId());
         var row = change(input.getId(), true);
         if (replayed(input, row)) return;
@@ -935,6 +978,12 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#input.id", operation = "撤回供货组合变更")
     public void withdraw(RelationChangeUpdateDTO input) {
         log.info("供货组合 - 撤回, id: {}", input.getId());
+        // 开放应用先按可见申请定位原档，保持先档案后申请的统一加锁顺序。
+        if (PartnerArchiveService.isOpenRequest()) {
+            // 允许发起人撤回失效申请，仍须匹配供方来源应用。
+            profile(change(input.getId(), false).getArchiveId(), false);
+        }
+        // 锁定申请的最新状态，继续核对发起人与节点版本。
         var row = change(input.getId(), true);
         check(granted("srm:relation:withdraw") && RequestUtil.getRequestUserId().equals(row.getCreateBy()), "仅发起人可撤回");
         check(input.getDecision() == null && input.getOpinion() == null, "撤回不能附带审批内容");

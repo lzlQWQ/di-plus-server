@@ -104,7 +104,7 @@ public class ProfileVO implements PageDesignService.Row {
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Integer status;
 
-    /** 仅标记本地禁写，未授予状态查看权时仍可据此禁用编辑控件。 */
+    /** 标识外部接入的供方。资料修改依原档和准入权限，核准范围另按状态查看权返回。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Boolean externalManaged;
 

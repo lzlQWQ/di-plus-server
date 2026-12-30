@@ -346,10 +346,8 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
             if (fields.canView("partnerSupplier", "status")) vo.setExternalMode(row.getExternalMode());
             // 仅详情提示原因，提交仍在事务中重检，不依赖浏览器传回的状态。
             if (detail && RequestUtil.getOpenAccount() == null && allowed("srm:profile:change")) {
-                if (row.getExternalMode() != null || !StringUtils.isAllBlank(row.getSourceId(), row.getSourceTenantId())) {
-                    vo.setChangeRestriction("外部下发档案，请在来源系统维护");
-                    vo.setSupplyTypeRestriction("外部下发档案，请在来源系统维护");
-                } else if (profile != null && Boolean.TRUE.equals(profile.getExited())) {
+                // 来源仅说明接入方式。清退、在审和原档审核锁对本地及同步供方使用相同条件。
+                if (profile != null && Boolean.TRUE.equals(profile.getExited())) {
                     vo.setChangeRestriction(fields.canView(PROFILE, "exited") ? "已清退，请先办理启用" : "当前档案不可变更");
                 } else if (profile != null && changes.exists(Wrappers.lambdaQuery(ProfileChangeEntity.class)
                         .eq(ProfileChangeEntity::getArchiveId, row.getId()).eq(ProfileChangeEntity::getStatus, State.PENDING))) {
@@ -529,10 +527,33 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
             }
         });
     }
+    /**
+     * 取本页在审申请的原档主键 -> 一次读取必要来源标识 -> 只保留普通应用有权办理的档案。
+     * @param rows 已按申请权限收敛的本页记录
+     * @return 可办理的原档主键集，未匹配的旧档不启用动作，查询失败时中止
+     */
+    private Set<Long> openDecisionArchives(List<ProfileChangeEntity> rows) {
+        // 历史新建准入单尚未绑定原档，无需反查来源。
+        var ids = rows.stream().filter(row -> row.getStatus() == State.PENDING)
+                .map(ProfileChangeEntity::getArchiveId).filter(Objects::nonNull).distinct().toList();
+        // 空集合不得退化为整张档案查询。
+        if (ids.isEmpty()) return Set.of();
+        // 与提交使用相同的来源规则，原始应用标识和外部键都不加入返回模型。
+        return archives.list(Wrappers.lambdaQuery(PartnerArchiveEntity.class)
+                        .select(PartnerArchiveEntity::getId, PartnerArchiveEntity::getSourceTenantId,
+                                PartnerArchiveEntity::getSourceId, PartnerArchiveEntity::getExternalMode)
+                        .in(PartnerArchiveEntity::getId, ids))
+                .stream().filter(archive -> !PartnerArchiveService.blocksOpenWrite(archive))
+                .map(PartnerArchiveEntity::getId).collect(Collectors.toSet());
+    }
+
     /** 申请记录 -> 裁剪真实档案字段、证照及人员范围 -> 标记允许动作。 */
     private List<ProfileChangeVO> changeViews(List<ProfileChangeEntity> rows, boolean detail) {
         if (rows.isEmpty()) return List.of();
         var actor = RequestUtil.getRequestUserId();
+        // 本地人员沿用原业务权限，应用代办才批量核对来源。
+        boolean open = PartnerArchiveService.isOpenRequest();
+        var actionable = open ? openDecisionArchives(rows) : Set.<Long>of();
         var result = rows.stream().map(row -> {
             var vo = new ProfileChangeVO();
             BeanUtils.copyProperties(row, vo);
@@ -548,10 +569,13 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
             if (detail) impactDetails(identity(row.getArchiveType()), vo.getPrevious());
             if (detail && allowed(PROOF)) vo.setAttachment(file(row.getAttachmentId(), CHANGE, "attachmentId"));
             else vo.setAttachmentId(null);
+            // 应用不能经本地审批入口处理外部供方的启停、清退或历史资料变更。
+            boolean pending = row.getStatus() == State.PENDING
+                    && (!open || row.getArchiveId() == null || actionable.contains(row.getArchiveId()));
             // 列表、详情与写入共用同一分派判断，关闭开发演练后不能继续自审。
-            vo.setCanDecide(row.getStatus() == State.PENDING && assigned(row, actor)
+            vo.setCanDecide(pending && assigned(row, actor)
                     && allowed(row.getStage() == Stage.FINANCE ? FINANCE : APPROVE) && fields.canEdit(CHANGE, "opinion"));
-            vo.setCanWithdraw(row.getStatus() == State.PENDING && Objects.equals(actor, row.getCreateBy()) && allowed(WITHDRAW));
+            vo.setCanWithdraw(pending && Objects.equals(actor, row.getCreateBy()) && allowed(WITHDRAW));
             return vo;
         }).toList();
         var names = fillNames(result.stream().flatMap(v -> Stream.of(v.getPrevious(), v.getProposed()))
@@ -663,7 +687,9 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
             require(input.getArchiveVersion() != null && input.getVersion() != null, "缺少来源版本");
             row.setArchiveVersion(input.getArchiveVersion());
             row.setProfileVersion(input.getVersion());
-            row.setPrevious(lockedSource(type, row));
+            // 本地人员复用原档权限。应用不能通过准入流程绕开外部专用接口的来源和版本核验。
+            var archive = lockForWrite(type, row.getArchiveId(), row.getArchiveVersion());
+            row.setPrevious(lockedSource(type, row, archive));
             require(!changes.exists(Wrappers.lambdaQuery(ProfileChangeEntity.class)
                     .eq(ProfileChangeEntity::getArchiveId, row.getArchiveId()).eq(ProfileChangeEntity::getStatus, State.PENDING)),
                     "该档案已有在审申请");
@@ -688,7 +714,8 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         }
         if (row.getAction() == Action.ADMIT || row.getAction() == Action.CHANGE) {
             validateProfile(row.getProposed());
-            validatePeople(row.getProposed(), row.getPrevious());
+            // 申请人只能选用有权查看的人员，已有资料的未知引入人可保留为空。
+            validatePeople(row.getProposed(), row.getPrevious(), true);
             row.setProfileExtensions(new ProfileChangeEntity.ExtensionPatch(input.getProfileExtensions()));
         } else {
             require(input.getProfileExtensions() == null || input.getProfileExtensions().isEmpty(), "启停不能修改档案动态字段");
@@ -739,16 +766,43 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         }
     }
 
-    /** 锁原档、身份扩展与准入行 -> 检查来源、版本 -> 形成只读前值。 */
-    private ProfileSnapshot lockedSource(PartnerArchiveEnum type, ProfileChangeEntity row) {
-        var archive = archives.lock(type, row.getArchiveId(), row.getArchiveVersion());
-        require(archive.getExternalMode() == null && StringUtils.isBlank(archive.getSourceTenantId())
-                        && StringUtils.isBlank(archive.getSourceId()),
-                "外部下发档案不允许本地维护");
+    /**
+     * 锁定有效原档并核对版本 -> 本地人员沿用业务授权，应用不得绕开来源专用写入口。
+     * @param type 经权限校验的原档身份
+     * @param archiveId 目标档案
+     * @param version 主档期望版本，独立动态值及仅核对节点来源时为空，实际归档仍须核验原版本
+     * @return 事务内锁定的原档，应用越界或版本冲突时终止写入
+     */
+    private PartnerArchiveEntity lockForWrite(PartnerArchiveEnum type, Long archiveId, Integer version) {
+        // 在数据库锁内判断真实来源，不接受调用方提交的来源信息。
+        var archive = archives.lock(type, archiveId, version);
+        if (PartnerArchiveService.blocksOpenWrite(archive)) {
+            // 日志中不记录来源标识、应用凭据及申请资料。
+            log.error("供方准入 - 应用不可通过本入口修改来源档案, archiveId: {}", archiveId);
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "请通过来源系统的专用同步接口更新档案");
+        }
+        return archive;
+    }
+
+    /**
+     * 启用及关联准入复核核准范围 -> 锁定身份扩展和准入记录 -> 校验版本并形成变更前资料。
+     * @param type 档案身份
+     * @param row 申请所携带的操作和版本
+     * @param archive 已锁定且核对身份、来源和版本的主档
+     * @return 提交或审批时的原值，核准范围不足或版本变化时拒绝
+     */
+    private ProfileSnapshot lockedSource(PartnerArchiveEnum type, ProfileChangeEntity row, PartnerArchiveEntity archive) {
+        // 修改既有资料、停用或清退均不增加合作资格。只有准入和启用可能扩大业务使用范围。
+        if (row.getAction() == Action.ADMIT || row.getAction() == Action.ENABLE) {
+            require(PartnerArchiveService.allowsEnable(archive), "当前供方未获核准，不能启用或关联准入");
+        }
+        // 锁住原档的供应商或加工厂扩展，防止来源同步同时改写供货类型。
         row.setExtensionVersion(archives.lockExtensionVersion(type, row.getArchiveId(), row.getExtensionVersion()));
+        // 准入扩展和主档各自核对版本，没有准入记录时只有版本零可以关联。
         var profile = super.getOne(Wrappers.lambdaQuery(ProfileEntity.class)
                 .eq(ProfileEntity::getId, archive.getId()).last("FOR UPDATE"));
         require(Objects.equals(row.getProfileVersion(), profile == null ? 0 : profile.getVersion()), "准入档案已变化，请刷新后重新提交");
+        // 用真实原档与供货组合数量留存申请基线。
         var data = original(archive, profile, type == PartnerArchiveEnum.SUPPLIER
                 ? suppliers.getById(archive.getId()).getSupplierType() : null);
         data.setRelationCount(super.baseMapper.impacts(List.of(archive.getId())).stream()
@@ -936,7 +990,7 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
                 || !Objects.equals(before.getPrimaryCategoryId(), data.getPrimaryCategoryId()), "供货分类和主次没有变化");
     }
 
-    /** 校验原档状态操作权 -> 复制不变资料，只设置状态和清退标记。 */
+    /** 校验原档状态操作权 -> 供应商启用时先排除已知重名 -> 复制不变资料，只设置状态和清退标记。 */
     private void prepareStatus(PartnerArchiveEnum type, ProfileChangeEntity row) {
         var before = row.getPrevious();
         boolean enable = row.getAction() == Action.ENABLE;
@@ -946,6 +1000,10 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         require(!(Boolean.TRUE.equals(before.getExited()) && row.getAction() == Action.EXIT), "档案已清退");
         int target = enable ? PartnerArchiveEnum.STATUS_ENABLED : PartnerArchiveEnum.STATUS_DISABLED;
         require(row.getAction() == Action.EXIT || !Objects.equals(target, before.getStatus()), "当前档案已处于目标状态");
+        // 已能判定的重名冲突在申请前提示，不生成无法生效的待办。
+        if (enable && type == PartnerArchiveEnum.SUPPLIER) {
+            archives.validateSupplierEnable(Set.of(row.getArchiveId()));
+        }
         var data = new ProfileSnapshot();
         BeanUtils.copyProperties(before, data);
         data.setStatus(target);
@@ -1030,18 +1088,30 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         relations.initialize(archiveId, categoryIds, primaryCategoryId, ownerId);
     }
 
-    /** 校验人员存在且启用 -> 新增或改变人选时检查人员范围。 */
-    private void validatePeople(ProfileSnapshot data, ProfileSnapshot before) {
-        require(data.getOwnerId() != null && data.getIntroducerId() != null, "请核实引入人和维护人");
-        var ids = new HashSet<>(List.of(data.getOwnerId(), data.getIntroducerId()));
+    /**
+     * 核对人员必填项 -> 按实际人员去重并检查启用 -> 提交时再核对本次选人的数据范围。
+     * @param data 拟生效的资料
+     * @param before 原档锁定值或历史申请原值，首次新建时为空
+     * @param submitting 申请人提交时检查新增人员可见性，历史审批仅重查人员有效性
+     */
+    private void validatePeople(ProfileSnapshot data, ProfileSnapshot before, boolean submitting) {
+        // 外部初始化时可能只提供维护人。允许保留存量空值，不能清空已知引入人或跳过新准入必填。
+        boolean unknownIntroducer = before != null && Boolean.TRUE.equals(before.getAdmitted()) && before.getIntroducerId() == null;
+        require(data.getOwnerId() != null && (data.getIntroducerId() != null || unknownIntroducer), "请核实引入人和维护人");
+        // 同一人兼任时只查一次，绝不将技术账号填到空缺的引入人字段。
+        var ids = Stream.of(data.getOwnerId(), data.getIntroducerId()).filter(Objects::nonNull).collect(Collectors.toSet());
         require(users.count(Wrappers.lambdaQuery(UserEntity.class).in(UserEntity::getId, ids)
                 .eq(UserEntity::getDisabledFlag, false)) == ids.size(), "引入人或维护人不可用");
-        if (before != null) {
-            if (data.getOwnerId().equals(before.getOwnerId())) ids.remove(data.getOwnerId());
-            if (data.getIntroducerId().equals(before.getIntroducerId())) ids.remove(data.getIntroducerId());
+        if (!submitting) return;
+        // 分别比较两个角色，避免未变的维护人恰好也是新引入人时漏掉对新增人选的授权检查。
+        var changed = new HashSet<Long>();
+        if (before == null || !Objects.equals(data.getOwnerId(), before.getOwnerId())) changed.add(data.getOwnerId());
+        if (data.getIntroducerId() != null && (before == null || !Objects.equals(data.getIntroducerId(), before.getIntroducerId()))) {
+            changed.add(data.getIntroducerId());
         }
-        ids.remove(RequestUtil.getRequestUserId());
-        require(ids.isEmpty() || allowed("system:user:query") && users.visibleNames(ids).size() == ids.size(), "人员超出授权范围");
+        // 允许本人，选择他人则需要员工查询和逐人可见。
+        changed.remove(RequestUtil.getRequestUserId());
+        require(changed.isEmpty() || allowed("system:user:query") && users.visibleNames(changed).size() == changed.size(), "人员超出授权范围");
     }
 
     /** 唯一主要 -> 启用及身份核对 -> 保存审批当时的全路径。 */
@@ -1245,8 +1315,14 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
                 // 负责人变更时避免把原单无意交给新任人员。
                 checkStatusDirectors(row);
             }
-            row.setOpinion(input.getOpinion().strip());
         }
+        // 所有开放办理入口都需复核原档来源，包括首签、退回、驳回与撤回。历史新建准入没有原档。
+        if (row.getArchiveId() != null && PartnerArchiveService.isOpenRequest()) {
+            // 不因正常原档版本变化阻断清理失效申请，最终归档在 apply 内另查提交版本。
+            lockForWrite(type, row.getArchiveId(), null);
+        }
+        // 核实办理权和真实来源后才写本次意见，撤回不改已有意见。
+        if (!withdrawal) row.setOpinion(input.getOpinion().strip());
         // 受控字段不允许审批人随意编辑，生效仅使用已存申请值。
         RequestUtil.verifyCurrentSession();
         if (decision == State.APPROVED) {
@@ -1305,23 +1381,26 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         // 以已经按权限合并的申请资料生效，不读取审批请求上的业务资料。
         var data = row.getProposed();
         // 直接归档与申请取锁同处一个事务，仅跨请求的历史审批、启停需重锁来源。
+        PartnerArchiveEntity archive = null;
         if (row.getArchiveId() != null && row.getStage() != Stage.ARCHIVE) {
-            var current = lockedSource(type, row);
+            // 沿用同一锁定行判断当前核准范围和本地停用标记，避免在审批期间覆盖新的同步结果。
+            archive = lockForWrite(type, row.getArchiveId(), row.getArchiveVersion());
+            var current = lockedSource(type, row, archive);
             require(Objects.equals(current.getRelationCount(), row.getPrevious().getRelationCount()),
                     "受影响分类数量变化，请重新发起");
         }
         if (row.getAction() != Action.ADMIT && row.getAction() != Action.CHANGE) {
-            applyStatus(type, row);
+            // 启停和清退必须经过跨请求的审批复核。
+            require(archive != null, "原档状态未复核，请重新发起");
+            applyStatus(type, row, archive);
             return;
         }
         // 仅历史审批跨越提交事务，需要再次确认审批人可见的票税和人员有效性。
         if (row.getStage() != Stage.ARCHIVE) {
             requireView(PROFILE, "invoiceAbility", "invoiceKind", "invoiceRate", "actualRate");
             validateProfile(data);
-            // 同一人兼任引入人与维护人时只计一次。
-            var ids = new HashSet<>(List.of(data.getOwnerId(), data.getIntroducerId()));
-            require(users.count(Wrappers.lambdaQuery(UserEntity.class).in(UserEntity::getId, ids)
-                    .eq(UserEntity::getDisabledFlag, false)) == ids.size(), "引入人或维护人已失效");
+            // 审批不能用本人范围替换申请人的选人范围，只复核在档人员有效性。
+            validatePeople(data, row.getPrevious(), false);
         }
         // 即使无需人工审批，票种与税率冲突也不能入档。
         validateInvoice(data);
@@ -1405,23 +1484,44 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
                         .before(Supply.valueOf(previous).getDesc()).after(Supply.valueOf(proposed).getDesc()).build()));
     }
 
-    /** 主档启停条件更新 -> 记录整档清退 -> 不改组合限制和历史账款。 */
-    private void applyStatus(PartnerArchiveEnum type, ProfileChangeEntity row) {
+    /**
+     * 核对启停操作 -> 供应商启用时重新查重 -> 按版本写入实际启停和本地停用决定 -> 同事务记录清退状态。
+     * @param type 已复核的主档类型
+     * @param row 经审批的启停或清退申请
+     * @param archive 终审时锁定的主档，版本或状态冲突时整笔回滚
+     */
+    private void applyStatus(PartnerArchiveEnum type, ProfileChangeEntity row, PartnerArchiveEntity archive) {
+        // 应用还需具备该类档案的状态写入权限。
         RequestUtil.requireOpenRoute(type == PartnerArchiveEnum.SUPPLIER
                 ? "PUT /openapi/partner/supplier/status" : "PUT /openapi/partner/factory/status");
+        // 生效仅使用提交时已核对的状态对比。
         var source = row.getPrevious();
         var target = row.getProposed();
-        if (!Objects.equals(source.getStatus(), target.getStatus())) {
+        // 外部暂停时也可发生本地清退。即使实际状态仍为停用，也须保留本地决定，防止来源恢复时重新启用。
+        var localDisabled = PartnerArchiveService.localDisabled(archive, target.getStatus());
+        boolean statusChanged = !Objects.equals(source.getStatus(), target.getStatus());
+        // 审批期间其他档案可能已占用此简称，不能沿用提交申请时的校验结果。
+        if (type == PartnerArchiveEnum.SUPPLIER && statusChanged
+                && Objects.equals(target.getStatus(), PartnerArchiveEnum.STATUS_ENABLED)) {
+            archives.validateSupplierEnable(Set.of(archive.getId()));
+        }
+        if (statusChanged || localDisabled != null && !Objects.equals(localDisabled, archive.getLocalDisabled())) {
+            // 主档状态与本地停用标记共享同一个版本，原始来源及核准范围保持不变。
             var patch = new PartnerArchiveEntity();
             patch.setStatus(target.getStatus());
+            patch.setLocalDisabled(localDisabled);
             patch.setVersion(row.getArchiveVersion());
             require(archives.update(patch, Wrappers.lambdaUpdate(PartnerArchiveEntity.class)
                     .eq(PartnerArchiveEntity::getId, row.getArchiveId()).eq(PartnerArchiveEntity::getArchiveType, type.getValue())
                     .eq(PartnerArchiveEntity::getStatus, source.getStatus())), "原档状态已变化");
+        }
+        if (statusChanged) {
+            // 清退记录由审批历史保留，主档不生成相同状态之间的伪变更。
             archives.publishBatchAuditEvent(type, row.getArchiveId(), DataChangeLogActionEnum.UPDATE,
                     "供方整档" + row.getAction().getDesc(), List.of(AuditFieldChange.builder().field("status").label("启停状态")
                             .before(source.getStatus().toString()).after(target.getStatus().toString()).build()));
         }
+        // 不重建关系和评分，按申请版本记录本次清退或恢复状态。
         var profile = super.getOne(Wrappers.lambdaQuery(ProfileEntity.class)
                 .eq(ProfileEntity::getId, row.getArchiveId()).last("FOR UPDATE"));
         profile.setExited(target.getExited());
@@ -1476,9 +1576,8 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
     public void update(ProfileUpdateDTO input) {
         var type = identity(input.getArchiveType());
         require(allowed("srm:profile:change") && allowed(type.getDetailPermission()), "无权变更档案资料");
-        var archive = archives.lock(type, input.getId(), null);
-        require(archive.getExternalMode() == null && StringUtils.isAllBlank(archive.getSourceId(), archive.getSourceTenantId()),
-                "外部下发档案禁止修改");
+        // 独立动态值更新和整档资料变更使用相同的来源边界。
+        lockForWrite(type, input.getId(), null);
         var profile = super.getOne(Wrappers.lambdaQuery(ProfileEntity.class)
                 .eq(ProfileEntity::getId, input.getId()).last("FOR UPDATE"));
         require(profile != null && Objects.equals(profile.getVersion(), input.getVersion()), "准入档案已变化");

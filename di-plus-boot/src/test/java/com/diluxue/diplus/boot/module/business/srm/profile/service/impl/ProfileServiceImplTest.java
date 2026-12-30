@@ -1,7 +1,16 @@
 package com.diluxue.diplus.boot.module.business.srm.profile.service.impl;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.util.BizNoUtil;
+import com.diluxue.diplus.boot.module.business.srm.profile.dao.ProfileChangeDao;
+import com.diluxue.diplus.boot.module.business.srm.profile.dao.ProfileEventDao;
+import com.diluxue.diplus.boot.module.business.srm.profile.domain.entity.ProfileEventEntity;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.business.srm.directory.dao.SrmDirectoryNodeDao;
 import com.diluxue.diplus.boot.module.business.srm.directory.domain.entity.SrmDirectoryNodeEntity;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
@@ -24,6 +33,11 @@ import com.diluxue.diplus.boot.module.business.srm.profile.domain.vo.ProfileChan
 import com.diluxue.diplus.boot.module.business.srm.rules.service.SrmRuleService;
 import jakarta.validation.Validation;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.entity.PartnerArchiveEntity;
@@ -38,7 +52,9 @@ import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -50,6 +66,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.when;
@@ -64,6 +81,10 @@ class ProfileServiceImplTest {
     @Mock private SrmRuleService rules;
     @Mock private SrmDirectoryNodeDao directoryNodes;
     @Mock private ProfileDao dao;
+    @Mock private ProfileChangeDao changes;
+    @Mock private ProfileEventDao events;
+    @Mock private DataScopeResolver scopes;
+    @Mock private BizNoUtil numbers;
     @Mock private PartnerArchiveService archives;
     @Mock private PartnerSupplierService suppliers;
     @Mock private PageDesignService designs;
@@ -72,6 +93,128 @@ class ProfileServiceImplTest {
     @Mock private FieldAccess fields;
     @Mock private UserService users;
     @InjectMocks private ProfileServiceImpl service;
+
+    /**
+     * 准备有效在审节点 -> 应用代办同一名授权员工 -> 每个决定在改变会签、节点或记录事件前拒绝。
+     * @param stage 供应链会签、设计总监或历史财务节点
+     * @param decision 节点意见或原申请人的撤回
+     */
+    @ParameterizedTest
+    @CsvSource({"DIRECTOR1, APPROVED", "DIRECTOR1, RETURNED", "DIRECTOR1, REJECTED", "DIRECTOR1, WITHDRAWN",
+            "DIRECTOR2, APPROVED", "DIRECTOR2, REJECTED", "FINANCE, APPROVED", "FINANCE, REJECTED"})
+    void applicationCannotProcessLocalDecisionsForExternalSupplier(Stage stage, State decision) {
+        // 本人有这个节点的操作和字段权限，申请也在可见范围内。
+        var actor = mock(RequestUser.class);
+        when(actor.getUserId()).thenReturn(7L);
+        when(actor.getAdministratorFlag()).thenReturn(true);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(scopes.resolve(DataScopeTypeEnum.SRM_PROFILE)).thenReturn(
+                new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 7L, List.of()));
+        // 用服务端申请上的档案主键核验来源，不能使用代办人的身份绕过。
+        var archive = new PartnerArchiveEntity();
+        archive.setExternalMode("PURCHASE");
+        when(archives.lock(PartnerArchiveEnum.SUPPLIER, 44L, null)).thenReturn(archive);
+        // 构造一张原档已绑定的在途单。旧财务节点仍按准入路径处理。
+        var row = new ProfileChangeEntity();
+        row.setId(55L);
+        row.setArchiveType(PartnerArchiveEnum.SUPPLIER_VALUE);
+        row.setArchiveId(44L);
+        row.setAction(stage == Stage.FINANCE ? Action.ADMIT : Action.DISABLE);
+        row.setStatus(State.PENDING);
+        row.setVersion(2);
+        row.setStage(stage);
+        row.setCreateBy(decision == State.WITHDRAWN ? 7L : 11L);
+        row.setProposed(new ProfileSnapshot());
+        when(changes.selectOne(any())).thenReturn(row);
+        // 旧财务和第二总监由本人办理，第一节点以多人会签名单办理。
+        if (stage == Stage.FINANCE) {
+            row.setApproverId(7L);
+            row.setFinanceId(7L);
+        } else if (decision != State.WITHDRAWN) {
+            // 会签成员与当前正式配置一致，确保命中的确实是来源保护。
+            var route = stage == Stage.DIRECTOR1 ? List.of(7L, 8L, 9L) : List.of(8L, 9L, 7L);
+            when(rules.statusDirectors(11L)).thenReturn(route);
+            row.getProposed().setSupplyDirectors(route.subList(0, 2));
+            row.getProposed().setPendingSupplyDirectors(stage == Stage.DIRECTOR1 ? route.subList(0, 2) : List.of());
+            row.setApproverId(stage == Stage.DIRECTOR1 ? null : 7L);
+            row.setSecondDirector(route.getLast());
+        }
+        // 提交合法决定与版本，撤回不附带意见。
+        var input = new ProfileUpdateDTO();
+        input.setId(row.getId());
+        input.setVersion(row.getVersion());
+        if (decision != State.WITHDRAWN) {
+            input.setDecision(decision);
+            input.setOpinion("演示复核");
+        }
+        // 应用身份独立于代办人，所有入口都要验证。
+        RequestUtil.setRequestUser(actor);
+        RequestUtil.setOpenAccount(99L);
+        try {
+            // 每个业务入口都走实际的决定逻辑。
+            var error = assertThrows(BusinessException.class, () -> {
+                if (decision == State.WITHDRAWN) service.updateWithdrawal(input);
+                else if (stage == Stage.FINANCE) service.updateFinance(input);
+                else service.updateDecision(input);
+            });
+            // 不能通过其他失败原因误判为来源保护已生效。
+            assertEquals(UserErrorCode.NO_PERMISSION, error.getErrorCode());
+            verify(archives).lock(PartnerArchiveEnum.SUPPLIER, 44L, null);
+            assertEquals(State.PENDING, row.getStatus());
+            assertEquals(stage, row.getStage());
+            assertNull(row.getOpinion());
+            verifyNoInteractions(events, suppliers, relations, designs);
+            // 同一会签人登录管理端后能签署本人节点，第二名会签人继续保留待办。
+            if (stage == Stage.DIRECTOR1 && decision == State.APPROVED) {
+                // 只模拟本地申请的条件更新及会签事件，不联网、不发送通知。
+                RequestUtil.setOpenAccount(null);
+                when(changes.update(eq(row), any())).thenReturn(1);
+                when(events.insert(any(ProfileEventEntity.class))).thenReturn(1);
+                // 保留另一个会签人，不提前进入设计总监节点。
+                service.updateDecision(input);
+                assertEquals(State.PENDING, row.getStatus());
+                assertEquals(Stage.DIRECTOR1, row.getStage());
+                assertEquals(List.of(8L), row.getProposed().getPendingSupplyDirectors());
+                verify(events).insert(any(ProfileEventEntity.class));
+            }
+        } finally {
+            // 防止后续管理端测试沿用应用身份。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 批量核对在审来源 -> 本地供方开放办理 -> 被同步或旧下发的供方不返回可办理标志。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void openDecisionsOnlyOfferNativeArchives() {
+        // 单边来源键和专用接入状态分别命中两种历史来源。
+        var archive = new PartnerArchiveEntity();
+        archive.setId(3L);
+        var external = new PartnerArchiveEntity();
+        external.setId(4L);
+        external.setExternalMode("MATERIAL");
+        var legacy = new PartnerArchiveEntity();
+        legacy.setId(5L);
+        legacy.setSourceTenantId("legacy");
+        when(archives.list(any(Wrapper.class))).thenReturn(List.of(archive, external, legacy));
+        // 仅测试由已授权的本页申请构造的动作集合。
+        var rows = List.of(3L, 4L, 5L).stream().map(id -> {
+            // 以申请表中的引用定位原档。
+            var row = new ProfileChangeEntity();
+            row.setArchiveId(id);
+            row.setStatus(State.PENDING);
+            return row;
+        }).toList();
+        RequestUtil.setOpenAccount(99L);
+        try {
+            // 所有记录仅需一次档案查询。
+            assertEquals(Set.of(3L), ReflectionTestUtils.invokeMethod(service, "openDecisionArchives", rows));
+            verify(archives).list(any(Wrapper.class));
+        } finally {
+            // 清除应用上下文，避免影响其他用例。
+            RequestUtil.remove();
+        }
+    }
 
     /** 构造同档或其他档案的组合，模拟分类调整及已解除的历史主项。 */
     private RelationVO category(long archiveId, long categoryId, String path, boolean enabled, boolean primary) {
@@ -435,6 +578,317 @@ class ProfileServiceImplTest {
         assertEquals(7, patch.getValue().getVersion());
         assertEquals(3, patch.getValue().getSupplierType());
         assertNull(patch.getValue().getCheckState());
+    }
+
+    /** 未初始化本地供货组合 -> 从资料页读原档 -> 返回真实的未准入基线且不下发来源禁写提示。 */
+    @Test
+    void materialSupplierWithoutProfileExposesArchiveBaseline() {
+        // 供应商扩展的类型和审核态使用真实 Lambda 字段映射。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "external-supplier-detail"),
+                PartnerSupplierEntity.class);
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        // 原档由外部系统建档，未提交本地供货分类，不能把建档技术账号当作引入人。
+        var archive = new PartnerArchiveEntity();
+        archive.setId(44L);
+        archive.setArchiveType(PartnerArchiveEnum.SUPPLIER_VALUE);
+        archive.setExternalMode("MATERIAL");
+        archive.setSourceId("demo-external");
+        archive.setCreateBy(21L);
+        archive.setVersion(9);
+        when(archives.getOne(ArgumentMatchers.<Wrapper<PartnerArchiveEntity>>any())).thenReturn(archive);
+        var supplier = new PartnerSupplierEntity();
+        supplier.setId(44L);
+        supplier.setSupplierType(3);
+        when(suppliers.list(ArgumentMatchers.<Wrapper<PartnerSupplierEntity>>any())).thenReturn(List.of(supplier));
+        // 没有组合、订单及财务数据权限，仍可核对原档资料。
+        var permission = new UserPermission();
+        permission.setPermissionList(List.of("srm:profile:query", "srm:profile:change", "partner:supplier:query", "partner:supplier:detail"));
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> permission);
+        try {
+            // 界面依据版本零打开主档编辑器，不能伪造准入或提前限制有权操作。
+            var result = service.queryDetail(44L, PartnerArchiveEnum.SUPPLIER_VALUE);
+            assertEquals(9, result.getArchiveVersion());
+            assertEquals(0, result.getVersion());
+            assertFalse(result.getAdmitted());
+            assertTrue(result.getExternalManaged());
+            assertEquals("MATERIAL", result.getExternalMode());
+            assertEquals("BOTH", result.getSupplyType());
+            assertNull(result.getChangeRestriction());
+            assertNull(result.getSupplyTypeRestriction());
+            assertNull(result.getIntroducerId());
+            verifyNoInteractions(changes, relations);
+        } finally {
+            // 不保留演练用户上下文。
+            RequestUtil.remove();
+        }
+    }
+
+    /**
+     * 限定只改开发说明 -> 提交外部来源的资料变更 -> 验证原档、未知引入人和未授权字段保持原值。
+     * @param mode 当前核准范围，暂停后也允许维护历史资料
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"MATERIAL", "PURCHASE", "DISPLAY", "SUSPENDED", "REVOKED"})
+    void localProfileChangePreservesUnknownIntroducerAndSource(String mode) {
+        // 使用实际字段合并规则，普通员工没有原档改名、供货类型或开票能力编辑权。
+        var access = new FieldAccess(ProfileVO.class, ProfileChangeVO.class, ProfileVO.CreateFields.class,
+                ProfileChangeVO.CreateFields.class, ProfileAdmissionDTO.class, ProfileAddDTO.class, ProfileUpdateDTO.class);
+        ReflectionTestUtils.setField(service, "fields", access);
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        // 演练账号仅可在本人范围建单。
+        var actor = mock(RequestUser.class);
+        when(actor.getUserId()).thenReturn(7L);
+        when(actor.getDepartmentId()).thenReturn(8L);
+        when(scopes.resolve(DataScopeTypeEnum.SRM_PROFILE)).thenReturn(
+                new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 7L, List.of()));
+        // 分开授权变更入口和具体字段，用真实授权逻辑过滤夹带输入。
+        var permission = new UserPermission();
+        permission.setPermissionList(List.of("srm:profile:query", "srm:profile:change", "partner:supplier:query", "partner:supplier:detail"));
+        permission.setFieldPermissions(List.of(
+                new UserPermission.FieldGrant("srmProfile", "archiveType", true, false),
+                new UserPermission.FieldGrant("srmProfile", "development", true, true),
+                new UserPermission.FieldGrant("srmProfileChangeCreate", "action", true, true),
+                new UserPermission.FieldGrant("srmProfileChangeCreate", "reason", true, true)));
+        // 外部核准时仅同步初始组合、维护人和未知开票能力，不补造引入人。
+        var archive = new PartnerArchiveEntity();
+        archive.setId(44L);
+        archive.setArchiveType(PartnerArchiveEnum.SUPPLIER_VALUE);
+        archive.setName("外部供方");
+        archive.setExternalMode(mode);
+        archive.setSourceId("demo-source");
+        archive.setVersion(9);
+        when(archives.lock(PartnerArchiveEnum.SUPPLIER, 44L, 9)).thenReturn(archive);
+        // 主档、供应商扩展、准入记录分别持有版本。
+        var supplier = new PartnerSupplierEntity();
+        supplier.setSupplierType(1);
+        when(suppliers.getById(44L)).thenReturn(supplier);
+        when(archives.lockExtensionVersion(PartnerArchiveEnum.SUPPLIER, 44L, null)).thenReturn(6);
+        var profile = new ProfileEntity();
+        profile.setArchiveId(44L);
+        profile.setSupplyType("FABRIC");
+        profile.setOwnerId(22L);
+        profile.setInvoiceAbility("UNKNOWN");
+        profile.setVersion(4);
+        when(dao.selectOne(any(), eq(true))).thenReturn(profile);
+        when(users.count(any())).thenReturn(1L);
+        // 记录归档和事件，不为即时生效的申请创建审批待办。
+        when(dao.updateById(any(ProfileEntity.class))).thenReturn(1);
+        when(changes.insert(any(ProfileChangeEntity.class))).thenAnswer(call -> {
+            // 模拟持久层分配主键，供后续事件绑定。
+            call.getArgument(0, ProfileChangeEntity.class).setId(77L);
+            return 1;
+        });
+        when(events.insert(any(ProfileEventEntity.class))).thenReturn(1);
+        RequestUtil.setRequestUser(actor);
+        RequestUtil.setPermissionSource(() -> permission);
+        try {
+            // 未授权的夹带字段不会借资料变更写回。
+            var input = new ProfileAddDTO();
+            input.setArchiveType(PartnerArchiveEnum.SUPPLIER_VALUE);
+            input.setArchiveId(44L);
+            input.setArchiveVersion(9);
+            input.setVersion(4);
+            input.setAction(Action.CHANGE);
+            input.setReason("补录开发说明");
+            input.setDevelopment("本地核对完成");
+            input.setInvoiceAbility("YES");
+            input.setSupplyType("TRIM");
+            input.setName("夹带改名");
+            RequestUtil.recordSubmittedProperties(input, Set.of("development", "invoiceAbility", "supplyType", "name"));
+            assertEquals(77L, service.createChange(input));
+            // 生效资料与历史前后值一致，保留原绑定和原供货类别。
+            var saved = ArgumentCaptor.forClass(ProfileEntity.class);
+            verify(dao).updateById(saved.capture());
+            assertEquals("本地核对完成", saved.getValue().getDevelopment());
+            assertEquals("FABRIC", saved.getValue().getSupplyType());
+            assertEquals("UNKNOWN", saved.getValue().getInvoiceAbility());
+            assertEquals(22L, saved.getValue().getOwnerId());
+            assertNull(saved.getValue().getIntroducerId());
+            var request = ArgumentCaptor.forClass(ProfileChangeEntity.class);
+            verify(changes).insert(request.capture());
+            assertEquals(Stage.ARCHIVE, request.getValue().getStage());
+            assertEquals("外部供方", request.getValue().getProposed().getName());
+            assertEquals(mode, archive.getExternalMode());
+            assertEquals("demo-source", archive.getSourceId());
+            verifyNoInteractions(rules, scores);
+        } finally {
+            // 清理人员权限、应用上下文和本次提交属性。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 已知引入人不能清空 -> 未准入档案不能沿用未知引入人 -> 维护人始终必填。 */
+    @Test
+    void preservingAnUnknownIntroducerDoesNotWeakenRequiredFields() {
+        // 已知引入人不能借保留历史空值的规则删除。
+        var before = new ProfileSnapshot();
+        before.setAdmitted(true);
+        before.setIntroducerId(12L);
+        var next = new ProfileSnapshot();
+        next.setOwnerId(3L);
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "validatePeople", next, before, true));
+        // 新建及关联准入仍须填写引入人。
+        before.setIntroducerId(null);
+        before.setAdmitted(false);
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "validatePeople", next, before, true));
+        // 已准入资料也不能清空维护人。
+        before.setAdmitted(true);
+        next.setOwnerId(null);
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "validatePeople", next, before, true));
+        verifyNoInteractions(users);
+    }
+
+    /** 外部动态值可由本地授权人员维护 -> 在审和清退锁仍生效 -> 普通应用写入在读取档案值前拒绝。 */
+    @Test
+    void localDynamicValuesRespectStatusAndOpenRouteIsolation() {
+        // 已同步资料及其有效版本。
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        var archive = new PartnerArchiveEntity();
+        archive.setExternalMode("MATERIAL");
+        when(archives.lock(PartnerArchiveEnum.SUPPLIER, 44L, null)).thenReturn(archive);
+        var current = new ProfileEntity();
+        current.setVersion(4);
+        when(dao.selectOne(any(), eq(true))).thenReturn(current);
+        when(changes.exists(any())).thenReturn(false, true);
+        // 扩展值属于准入档案，只有实际发生变化才推进版本。
+        var input = new ProfileUpdateDTO();
+        input.setId(44L);
+        input.setArchiveType(PartnerArchiveEnum.SUPPLIER_VALUE);
+        input.setVersion(4);
+        input.setExtensions(Map.of("demo", List.of("修改")));
+        when(designs.save("srmProfile", 44L, input.getExtensions(), false)).thenReturn(true);
+        when(dao.updateById(current)).thenReturn(1);
+        // 操作员拥有修改权，首次写入允许，之后分别模拟在审、清退和其他应用。
+        var actor = mock(RequestUser.class);
+        when(actor.getAdministratorFlag()).thenReturn(true);
+        when(fields.canView("srmProfile", "archiveType")).thenReturn(true);
+        RequestUtil.setRequestUser(actor);
+        try {
+            service.update(input);
+            assertThrows(BusinessException.class, () -> service.update(input));
+            current.setExited(true);
+            assertThrows(BusinessException.class, () -> service.update(input));
+            // 即使代办用户为管理员，开放应用也不能从普通入口改写来源资料。
+            RequestUtil.setOpenAccount(9L);
+            assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class, () -> service.update(input)).getErrorCode());
+            verify(designs).save("srmProfile", 44L, input.getExtensions(), false);
+            verify(dao).updateById(current);
+        } finally {
+            // 还原线程上下文。
+            RequestUtil.remove();
+        }
+    }
+
+    /**
+     * 原档不具备合作资格 -> 提交或终审时拒绝启用及关联准入 -> 不触发组合和审批副作用。
+     * @param mode 不得由本地提升的外部状态
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"DISPLAY", "SUSPENDED", "REVOKED"})
+    void unqualifiedSourcesCannotBeEnabledOrAdmitted(String mode) {
+        // 直接检验两种扩大资格的操作，资料修改由独立用例验证。
+        var archive = new PartnerArchiveEntity();
+        archive.setExternalMode(mode);
+        for (var action : List.of(Action.ENABLE, Action.ADMIT)) {
+            // 服务端以锁定原档为准，不接收请求中的核准状态。
+            var row = new ProfileChangeEntity();
+            row.setAction(action);
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "lockedSource",
+                    PartnerArchiveEnum.SUPPLIER, row, archive));
+        }
+        verifyNoInteractions(archives, dao, relations);
+    }
+
+    /**
+     * 提交启用时简称可用 -> 审批期间被另一个档案占用 -> 终审重新校验并阻止状态与审计写入。
+     */
+    @Test
+    void supplierEnableRevalidatesNamesAtApproval() {
+        // 申请人具备启用权，外部供方已获准入但本地处于停用状态。
+        var actor = mock(RequestUser.class);
+        when(actor.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(actor);
+        try {
+            // 主档与申请共用该受控编号，实际名称由档案服务在锁内核对。
+            var archive = new PartnerArchiveEntity();
+            archive.setId(44L);
+            archive.setExternalMode("MATERIAL");
+            archive.setLocalDisabled(PartnerArchiveEnum.FLAG_YES);
+            var row = new ProfileChangeEntity();
+            row.setArchiveId(archive.getId());
+            row.setAction(Action.ENABLE);
+            row.setPrevious(new ProfileSnapshot());
+            row.getPrevious().setAdmitted(true);
+            row.getPrevious().setStatus(PartnerArchiveEnum.STATUS_DISABLED);
+            // 第一次提交没有冲突，第二次审批时同名档案已生效。
+            doNothing().doThrow(new BusinessException(UserErrorCode.ALREADY_EXIST, "供应商简称已被占用"))
+                    .when(archives).validateSupplierEnable(Set.of(archive.getId()));
+            ReflectionTestUtils.invokeMethod(service, "prepareStatus", PartnerArchiveEnum.SUPPLIER, row);
+            // 拒绝整个审批，不释放本地停用标记，也不写入准入扩展。
+            assertEquals(UserErrorCode.ALREADY_EXIST, assertThrows(BusinessException.class,
+                    () -> ReflectionTestUtils.invokeMethod(service, "applyStatus", PartnerArchiveEnum.SUPPLIER, row, archive)).getErrorCode());
+            verify(archives, times(2)).validateSupplierEnable(Set.of(archive.getId()));
+            verify(archives, never()).update(any(PartnerArchiveEntity.class), any());
+            verify(archives, never()).publishBatchAuditEvent(any(), anyLong(), any(), anyString(), anyList());
+            verifyNoInteractions(dao);
+        } finally {
+            // 独立测试的管理员权限不传递给下一用例。
+            RequestUtil.remove();
+        }
+    }
+
+    /**
+     * 当前状态与已批目标对比 -> 按同一主档版本写入启停和本地限制 -> 不允许覆盖外部核准范围。
+     * @param mode 来源核准状态
+     * @param action 已批准的本地操作
+     * @param status 原始有效状态
+     * @param expected 期望的本地停用标识
+     */
+    @ParameterizedTest
+    @CsvSource({"MATERIAL, DISABLE, 1, 1", "PURCHASE, ENABLE, 0, 0", "SUSPENDED, EXIT, 0, 1"})
+    void approvedStatusPersistsLocalHoldEvenWhenSourceWasAlreadySuspended(String mode, Action action, int status, int expected) {
+        // 终审锁定的是提交时同一档案及版本，原外部状态不可由审批人改写。
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        var archive = new PartnerArchiveEntity();
+        archive.setId(44L);
+        archive.setStatus(status);
+        archive.setExternalMode(mode);
+        archive.setLocalDisabled(expected == 1 ? 0 : 1);
+        when(archives.lock(PartnerArchiveEnum.SUPPLIER, 44L, 9)).thenReturn(archive);
+        // 主档与供货资料同时锁定，模拟无关联变动。
+        var profile = new ProfileEntity();
+        profile.setVersion(4);
+        when(dao.selectOne(any(), eq(true))).thenReturn(profile);
+        when(suppliers.getById(44L)).thenReturn(new PartnerSupplierEntity());
+        when(archives.update(any(PartnerArchiveEntity.class), any())).thenReturn(true);
+        when(dao.updateById(profile)).thenReturn(1);
+        // 申请只携带原始状态及目标，不能携带来源资格。
+        var row = new ProfileChangeEntity();
+        row.setAction(action);
+        row.setStage(Stage.DIRECTOR2);
+        row.setArchiveId(44L);
+        row.setArchiveVersion(9);
+        row.setProfileVersion(4);
+        row.setPrevious(new ProfileSnapshot());
+        row.getPrevious().setRelationCount(0);
+        row.getPrevious().setStatus(status);
+        row.setProposed(new ProfileSnapshot());
+        row.getProposed().setStatus(action == Action.ENABLE ? PartnerArchiveEnum.STATUS_ENABLED : PartnerArchiveEnum.STATUS_DISABLED);
+        row.getProposed().setExited(action == Action.EXIT);
+        ReflectionTestUtils.invokeMethod(service, "apply", PartnerArchiveEnum.SUPPLIER, row);
+        // 外部暂停后本地清退仍须留下停用决定，来源恢复不能自动解除它。
+        var patch = ArgumentCaptor.forClass(PartnerArchiveEntity.class);
+        verify(archives).update(patch.capture(), any());
+        // 恢复启用才会占用简称，停用和清退不应做范围查重。
+        verify(archives, times(action == Action.ENABLE ? 1 : 0)).validateSupplierEnable(Set.of(archive.getId()));
+        assertEquals(expected, patch.getValue().getLocalDisabled());
+        assertEquals(row.getProposed().getStatus(), patch.getValue().getStatus());
+        assertEquals(9, patch.getValue().getVersion());
+        assertNull(patch.getValue().getExternalMode());
+        assertNull(patch.getValue().getSourceId());
+        assertEquals(action == Action.EXIT, profile.getExited());
     }
 
     /** 资料变更调整主次和分类 -> 先拒绝遗漏解除项的版本，再保留完整原路径和新路径。 */
