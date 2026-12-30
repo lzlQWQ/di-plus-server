@@ -17,13 +17,19 @@ import com.diluxue.diplus.boot.module.business.order.domain.entity.ProductionBom
 import com.diluxue.diplus.boot.module.business.order.service.OrderRules;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.fasterxml.jackson.databind.JsonMappingException;
+import com.fasterxml.jackson.databind.json.JsonMapper;
 import com.diluxue.diplus.boot.module.business.material.pricing.domain.entity.MaterialPricingPartEntity;
 import com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingPartVO;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import jakarta.validation.Validation;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
@@ -108,17 +114,151 @@ class PricingMatchTest {
         assertTrue(supplierLock.contains("FROM partner_archive") && supplierLock.contains("id=? AND archive_type=1"));
         assertTrue(supplierLock.contains("deleted=0 AND status=1") && supplierLock.endsWith("FOR UPDATE"));
         var imports = config.getMappedStatement(MaterialPricingDao.class.getName() + ".importSources", false);
+        // 预览和保存共用查询范围，但只有保存持有排他锁。
+        var preview = config.getMappedStatement(MaterialPricingDao.class.getName() + ".previewSources", false);
         var input = new MaterialPricingImportDTO();
         input.setOrderNos(List.of("QA1", "QA2"));
         for (String kind : List.of("PRODUCTION_ORDER", "FABRIC_REQUISITION", "ACCESSORY_REQUISITION",
                 "FABRIC_PURCHASE", "ACCESSORY_PURCHASE")) {
             input.setKind(kind);
+            input.setRows(null);
             var query = imports.getBoundSql(Map.of("input", input, "scope", scope)).getSql();
             assertTrue(query.contains("t.department_id IN") && query.contains("t.create_by = ?"));
             assertTrue(query.contains("LIMIT 101 FOR UPDATE"));
             assertEquals(kind.equals("PRODUCTION_ORDER"), query.contains("JOIN trade_order_bom"));
             assertEquals(!kind.equals("PRODUCTION_ORDER"), query.contains("t.party_id=?"));
             assertEquals(kind.endsWith("REQUISITION"), query.contains("OR t.party_id IS NULL"));
+            assertFalse(query.contains("(t.id, d.id, t.version)"));
+            input.setRows(List.of(selectedLine(101L), selectedLine(102L)));
+            for (var mapped : List.of(imports, preview)) {
+                // 按完整三元组约束，不能拆成三个独立的 IN 或先限整单一百行。
+                var selected = mapped.getBoundSql(Map.of("input", input, "scope", scope)).getSql();
+                assertTrue(selected.contains("(t.id, d.id, t.version) IN"));
+                assertTrue(selected.indexOf("(t.id, d.id, t.version)") < selected.indexOf("LIMIT 101"));
+                assertTrue(selected.contains("t.department_id IN") && selected.contains("t.create_by = ?"));
+                assertEquals(mapped == imports, selected.contains("FOR UPDATE"));
+            }
+        }
+    }
+
+    /** 原单详情选择，固定单头版本，禁止将价格作为选择条件。 */
+    private MaterialPricingImportDTO.SourceRow selectedLine(long id) {
+        var row = new MaterialPricingImportDTO.SourceRow();
+        row.setOrderId(91L);
+        row.setVersion(2);
+        row.setLineId(id);
+        return row;
+    }
+
+    /** 模拟原单查询返回的行号、物料和单价。 */
+    private MaterialPricingVO sourceLine(long id, long material) {
+        var row = new MaterialPricingVO();
+        row.setId(id);
+        row.setOrderNo("QA1");
+        row.setMaterialId(material);
+        row.setUnitName("米");
+        row.setPrice(BigDecimal.TEN);
+        return row;
+    }
+
+    /** 旧调用可省略 rows，空选择或缺失版本不能自动退回整单。 */
+    @Test
+    void explicitSelectionIsNeverImplicitWholeOrder() {
+        var input = new MaterialPricingImportDTO();
+        input.setKind("FABRIC_REQUISITION");
+        input.setOrderNos(List.of("QA1"));
+        input.setSupplierId(2L);
+        input.setValidFrom(DAY);
+        try (var factory = Validation.buildDefaultValidatorFactory()) {
+            var validator = factory.getValidator();
+            assertTrue(validator.validate(input).isEmpty());
+            input.setRows(List.of());
+            assertFalse(validator.validate(input).isEmpty());
+            var row = selectedLine(101L);
+            input.setRows(List.of(row));
+            row.setVersion(null);
+            assertFalse(validator.validate(input).isEmpty());
+            row.setVersion(0);
+            assertTrue(validator.validate(input).isEmpty());
+            input.setRows(Collections.nCopies(101, row));
+            assertFalse(validator.validate(input).isEmpty());
+        }
+        assertThrows(JsonMappingException.class,
+                () -> JsonMapper.builder().build().readValue("{\"rows\":null}", MaterialPricingImportDTO.class));
+    }
+
+    /** 来源授权、逐行预览与真正保存之间的撤权或来源变化均不能造成部分写入。 */
+    @Test
+    void selectedPricesRespectRoutesScopeVersionAndConflicts() {
+        // 选中顺序与数据库相反，以免将其他行的冲突或权限提示标错位置。
+        var input = new MaterialPricingImportDTO();
+        input.setKind("FABRIC_REQUISITION");
+        input.setOrderNos(List.of("QA1"));
+        input.setSupplierId(2L);
+        input.setValidFrom(DAY);
+        var rights = mock(UserPermission.class);
+        var dao = mock(MaterialPricingDao.class);
+        var pricing = mock(MaterialPricingService.class);
+        var fields = mock(FieldAccess.class);
+        var resolver = mock(DataScopeResolver.class);
+        var scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 2L, List.of(5L));
+        when(resolver.resolve(any())).thenReturn(scope);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+        when(pricing.readable(MaterialArchive.FABRIC)).thenReturn(true);
+        when(rights.getPermissionList()).thenReturn(List.of("order:fabricrequisition:query", "material:pricing:query",
+                "material:pricing:add", "material:pricing:importPrice"));
+        try (var request = mockStatic(RequestUtil.class); var factory = Validation.buildDefaultValidatorFactory()) {
+            var service = new PricingWorkflowService(pricing, dao, resolver, fields, factory.getValidator());
+            request.when(RequestUtil::getUserPermission).thenReturn(rights);
+            assertThrows(BusinessException.class, () -> service.previewImports(input));
+            input.setRows(List.of(selectedLine(101L), selectedLine(101L)));
+            assertThrows(BusinessException.class, () -> service.importPrices(input));
+            input.setRows(List.of(selectedLine(106L), selectedLine(105L), selectedLine(104L),
+                    selectedLine(103L), selectedLine(102L), selectedLine(101L)));
+            // 切到没有此来源路由的应用，即使执行身份相同，也不能预览或引入。
+            var authorized = new AtomicBoolean(false);
+            request.when(() -> RequestUtil.requireOpenRoute("GET /openapi/order/fabric-requisition/{id}"))
+                    .thenAnswer(call -> {
+                        if (!authorized.get()) throw new BusinessException("未授权来源");
+                        return null;
+                    });
+            assertThrows(BusinessException.class, () -> service.previewImports(input));
+            assertThrows(BusinessException.class, () -> service.importPrices(input));
+            authorized.set(true);
+            when(fields.canView("fabricRequisitionLine", "price")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.previewImports(input));
+            when(fields.canView("fabricRequisitionLine", "price")).thenReturn(true);
+            when(fields.canEdit("materialPricingCreate", "price")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.importPrices(input));
+            when(fields.canEdit("materialPricingCreate", "price")).thenReturn(true);
+            verifyNoInteractions(dao);
+            // 前两条同价，第三条已有同价报价，第四条异价，第五条缺价，第六条档案不可见。
+            var missing = sourceLine(105L, 4L);
+            missing.setPrice(null);
+            var sources = List.of(sourceLine(101L, 1L), sourceLine(102L, 1L), sourceLine(103L, 2L),
+                    sourceLine(104L, 3L), missing, sourceLine(106L, 5L));
+            var same = tier("0", "10.00");
+            same.setMaterialId(2L);
+            var different = tier("0", "11");
+            different.setMaterialId(3L);
+            when(dao.previewSources(input, scope)).thenReturn(sources);
+            when(dao.importMaterials(Set.of(1L, 2L, 3L, 4L, 5L), false, scope)).thenReturn(List.of(1L, 2L, 3L, 4L));
+            when(dao.previewExisting(input, Set.of(1L, 2L, 3L))).thenReturn(List.of(same, different));
+            assertEquals(List.of("UNAVAILABLE", "INVALID", "CONFLICT", "EXISTS", "MERGE", "ADD"), service.previewImports(input));
+            request.verify(() -> RequestUtil.requireOpenRoute("POST /openapi/material/pricing/purchase-imports"), atLeastOnce());
+            request.verify(() -> RequestUtil.requireOpenRoute("POST /openapi/material/pricing"), atLeastOnce());
+            // 预览后部分明细版本变化，查询数量不足时在读取现价前整批失败。
+            when(dao.importSources(input, scope)).thenReturn(sources.subList(0, 5));
+            assertThrows(BusinessException.class, () -> service.importPrices(input));
+            verify(dao, never()).lockImportSupplier(anyLong());
+            verify(pricing, never()).create(any());
+            // 重新选一行时严格按锁内原价新增，不能使用旧预览或其他行的价格。
+            input.setRows(List.of(selectedLine(101L)));
+            when(dao.importSources(input, scope)).thenReturn(List.of(sources.getFirst()));
+            when(dao.lockImportSupplier(2L)).thenReturn(2L);
+            assertEquals(1, service.importPrices(input));
+            verify(pricing).create(argThat(row -> row.getMaterialId().equals(1L) && row.getPrice().equals(BigDecimal.TEN)));
         }
     }
 

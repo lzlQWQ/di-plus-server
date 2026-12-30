@@ -65,6 +65,14 @@ public interface MaterialPricingDao extends BaseMapper<MaterialPricingEntity>, D
     List<MaterialPricingVO> importSources(@Param("input") MaterialPricingImportDTO input,
             @Param("scope") ResolvedDataScope scope);
 
+    /** 非锁定核对。单据权限和选行条件与实际引价相同。 */
+    List<MaterialPricingVO> previewSources(@Param("input") MaterialPricingImportDTO input,
+            @Param("scope") ResolvedDataScope scope);
+
+    /** 对面料和辅料分别按其档案权限批量过滤，预览不返回物料或现价明文。 */
+    List<Long> importMaterials(@Param("ids") Set<Long> ids, @Param("accessory") boolean accessory,
+            @Param("scope") ResolvedDataScope scope);
+
     /**
      * 首次引价时没有报价行可锁。在锁定来源档案前按供应商串行处理采购审核与手工引价。
      * @param supplierId 已获准读取的供应商主键
@@ -74,6 +82,10 @@ public interface MaterialPricingDao extends BaseMapper<MaterialPricingEntity>, D
 
     /** 按当前有效报价条件锁定同日已有规则，重复引入不产生第二条草稿。 */
     List<MaterialPricingEntity> importExisting(@Param("input") MaterialPricingImportDTO input,
+            @Param("ids") Set<Long> ids);
+
+    /** 仅复核有权引入的物料，预览结果不代替保存时在供应商锁内重新核对。 */
+    List<MaterialPricingEntity> previewExisting(@Param("input") MaterialPricingImportDTO input,
             @Param("ids") Set<Long> ids);
 
     /** 报价分项的已授权工序或加工厂，保存时锁定启用记录。 */

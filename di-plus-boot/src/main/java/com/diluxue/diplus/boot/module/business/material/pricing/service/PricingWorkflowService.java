@@ -1,8 +1,10 @@
 package com.diluxue.diplus.boot.module.business.material.pricing.service;
 
+import com.diluxue.diplus.base.common.enumeration.BaseEnum;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BeanUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.material.pricing.dao.MaterialPricingDao;
 import com.diluxue.diplus.boot.module.business.material.pricing.domain.dto.*;
 import com.diluxue.diplus.boot.module.business.material.pricing.domain.entity.MaterialPricingEntity;
@@ -17,6 +19,7 @@ import java.util.*;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
+import lombok.Getter;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -93,24 +96,62 @@ public class PricingWorkflowService {
         }
     }
 
-    /** 相同条款同价合并，异价拒绝，避免最后一行覆盖前面已核准的值。 */
-    static List<MaterialPricingEntity> additions(List<MaterialPricingEntity> existing, List<MaterialPricingEntity> imported) {
-        var seen = new HashMap<Key, BigDecimal>();
-        // 先只登记本次实际引入的档位。旧草稿若存在多个不同价格，不得让最后一条掩盖冲突。
-        var requested = imported.stream().map(Key::of).collect(Collectors.toSet());
-        for (var row : existing) {
-            // 其他档位不参与本次核价，不因无关冲突阻断引价。
-            var key = Key.of(row);
-            if (!requested.contains(key)) continue;
-            // 同档的每一条既有报价都必须一致，比较时忽略末尾零。
-            var previous = seen.putIfAbsent(key, row.getPrice());
-            check(previous == null || samePrice(row.getPrice(), previous), "同一档位存在不同报价，请拆分生效日期或核对原单");
+    /** 仅返回处理结论，不通过预览泄露既有报价或其他来源明细。 */
+    @Getter
+    @RequiredArgsConstructor
+    private enum Decision implements BaseEnum {
+        ADD("新增草稿"), MERGE("同档同价合并"), EXISTS("报价已存在"),
+        CONFLICT("同档异价"), UNAVAILABLE("物料不可用或无权引用"), INVALID("计价字段缺失或不符合报价规则");
+
+        /** 面向使用者的核对结论。 */
+        private final String desc;
+
+        /** 返回稳定的逐行结论编码。 */
+        @Override
+        public String getValue() {
+            return name();
         }
-        var added = new ArrayList<MaterialPricingEntity>();
+    }
+
+    /** 同档所有行共用核价结论，展示和写入均保留第一条同价来源，冲突标记整个档位。 */
+    private static List<Decision> decisions(List<MaterialPricingEntity> existing, List<MaterialPricingEntity> imported) {
+        // 只核对明确选择的档位。不同规格或币种的旧报价不参与本次引价。
+        var requested = new HashMap<Key, BigDecimal>();
+        // 标记同一批选中行内部的价格冲突，以及旧草稿与新价格不一致的档位。
+        var conflicts = new HashSet<Key>();
         for (var row : imported) {
-            var previous = seen.putIfAbsent(Key.of(row), row.getPrice());
-            if (previous == null) added.add(row);
-            else check(samePrice(row.getPrice(), previous), "同一档位存在不同报价，请拆分生效日期或核对原单");
+            // 首行保留原始精度，比较时忽略无意义的末尾零。
+            var key = Key.of(row);
+            var first = requested.putIfAbsent(key, row.getPrice());
+            if (first != null && !samePrice(row.getPrice(), first)) conflicts.add(key);
+        }
+        // 对照档位可能含多个历史报价，任意一条异价都不能被后续同价掩盖。
+        var known = new HashSet<Key>();
+        for (var row : existing) {
+            // 未选择的档位不阻断本次提交。
+            var key = Key.of(row);
+            if (!requested.containsKey(key)) continue;
+            known.add(key);
+            if (!samePrice(row.getPrice(), requested.get(key))) conflicts.add(key);
+        }
+        // 仅新档位的首条明细产生草稿。
+        var added = new HashSet<Key>();
+        return imported.stream().map(Key::of).map(key -> {
+            if (conflicts.contains(key)) return Decision.CONFLICT;
+            if (known.contains(key)) return Decision.EXISTS;
+            return added.add(key) ? Decision.ADD : Decision.MERGE;
+        }).toList();
+    }
+
+    /** 相同条款同价合并，异价整批拒绝，避免部分落库。 */
+    static List<MaterialPricingEntity> additions(List<MaterialPricingEntity> existing, List<MaterialPricingEntity> imported) {
+        // 确认时基于锁内的现价重新核对，禁止依赖客户端预览结论。
+        var results = decisions(existing, imported);
+        // 使用原始对象保留采购审核生成草稿时的行关联和供方颜色。
+        var added = new ArrayList<MaterialPricingEntity>();
+        for (int i = 0; i < imported.size(); i++) {
+            check(results.get(i) != Decision.CONFLICT, "同一档位存在不同报价，请拆分生效日期或核对原单");
+            if (results.get(i) == Decision.ADD) added.add(imported.get(i));
         }
         return added;
     }
@@ -195,19 +236,80 @@ public class PricingWorkflowService {
         }
     }
 
+    /** 读取选定原单并逐一复核行号和版本。预览不加锁，保存时必须再次锁定原单。 */
+    private List<MaterialPricingVO> sources(MaterialPricingImportDTO input, boolean lock) {
+        // 枚举限定了五种原单的操作授权、字段目录和单据范围。
+        var kind = OrderKind.valueOf(input.getKind());
+        requireSources(kind);
+        RequestUtil.requireOpenRoute("GET /openapi/order/" + kind.name().toLowerCase(Locale.ROOT).replace('_', '-') + "/{id}");
+        RequestUtil.requireOpenRoute("POST /openapi/material/pricing");
+        if (!lock) RequestUtil.requireOpenRoute("POST /openapi/material/pricing/purchase-imports");
+        // 每个原单号必须在符合权限和状态的结果中出现，不能默默丢弃被撤审的原单。
+        var numbers = new HashSet<>(input.getOrderNos());
+        check(numbers.size() == input.getOrderNos().size(), "请勿重复填写原单号");
+        // 原有整单调用可省略 rows，按行预览与新页面提交都必须明确选择。
+        var selected = input.getRows();
+        if (selected != null) {
+            check(selected.stream().map(MaterialPricingImportDTO.SourceRow::getLineId).distinct().count() == selected.size(),
+                    "同一条原单明细只能选择一次");
+        } else check(lock, "请先选择要核对的原单明细");
+        // 相同查询条件和数据范围，只有正式提交才获取排他锁。
+        var scope = resolver.resolve(kind.scope);
+        var sources = lock ? rules.importSources(input, scope) : rules.previewSources(input, scope);
+        check(sources.size() <= 100, "引价明细超过一百行，请分批办理");
+        check(selected == null || selected.size() == sources.size(), "原单明细、版本或可用范围已变化，请重新选择");
+        check(numbers.equals(sources.stream().map(MaterialPricingVO::getOrderNo).collect(Collectors.toSet())),
+                "请核对原单号、审核状态、供应商及来源权限");
+        return sources;
+    }
+
+    /** 逐行核对可用性、精度与同档价格。按客户端选择顺序返回结论，不创建任何业务记录。 */
+    @Transactional(readOnly = true)
+    public List<String> previewImports(MaterialPricingImportDTO input) {
+        // 检查原单字段后，针对面料和辅料各查一次授权档案范围。
+        var selected = sources(input, false);
+        var ids = selected.stream().map(MaterialPricingVO::getMaterialId).filter(Objects::nonNull).collect(Collectors.toSet());
+        var available = new HashSet<Long>();
+        for (var archive : MaterialArchive.values()) {
+            if (!ids.isEmpty() && pricing.readable(archive)) {
+                available.addAll(rules.importMaterials(ids, archive.accessory(), resolver.resolve(archive.scope)));
+            }
+        }
+        // 按查询次序核价，确保同档合并行与锁定写入时一致；回传前按请求行号重排。
+        var candidates = new LinkedHashMap<Long, MaterialPricingEntity>();
+        var result = new HashMap<Long, Decision>();
+        for (var row : selected) {
+            if (!available.contains(row.getMaterialId())) {
+                result.put(row.getId(), Decision.UNAVAILABLE);
+            } else if (row.getPrice() == null || row.getPrice().signum() < 0 || row.getUnitName() == null || row.getUnitName().isBlank()) {
+                result.put(row.getId(), Decision.INVALID);
+            } else {
+                // 与正式引价共用生产订单色号提取和报价精度校验。
+                var candidate = draft(input, row);
+                if (validDraft(candidate)) candidates.put(row.getId(), candidate);
+                else result.put(row.getId(), Decision.INVALID);
+            }
+        }
+        if (!candidates.isEmpty()) {
+            // 只读取符合物料范围及报价输入规则的档位。
+            var materials = candidates.values().stream().map(MaterialPricingEntity::getMaterialId).collect(Collectors.toSet());
+            var verdicts = decisions(rules.previewExisting(input, materials), List.copyOf(candidates.values())).iterator();
+            candidates.keySet().forEach(id -> result.put(id, verdicts.next()));
+        }
+        RequestUtil.verifyCurrentSession();
+        return input.getRows().stream().map(row -> result.get(row.getLineId()).getValue()).toList();
+    }
+
     /** 批次读取原单、逐一核验来源、只写入未重复的草稿。 */
     @Transactional(rollbackFor = Exception.class)
     public int importPrices(MaterialPricingImportDTO input) {
-        var kind = OrderKind.valueOf(input.getKind());
-        requireSources(kind);
-        var numbers = new HashSet<>(input.getOrderNos());
-        check(numbers.size() == input.getOrderNos().size(), "请勿重复填写原单号");
-        var sources = rules.importSources(input, resolver.resolve(kind.scope));
-        check(sources.size() <= 100, "引价明细超过一百行，请分批办理");
-        check(numbers.equals(sources.stream().map(MaterialPricingVO::getOrderNo).collect(Collectors.toSet())),
-                "请核对原单号、审核状态、供应商及来源权限");
         // 手工引价与采购自动引价复用同一套冲突检测，手工不建立反审关联。
-        return saveDrafts(input, sources.stream().map(row -> draft(input, row)).toList());
+        return saveDrafts(input, sources(input, true).stream().map(row -> draft(input, row)).toList());
+    }
+
+    /** 复用报价新增约束，避免导入超长规格、色号或超精度单价。 */
+    private boolean validDraft(MaterialPricingEntity row) {
+        return validator.validate(BeanUtil.copy(row, MaterialPricingAddDTO.class)).isEmpty();
     }
 
     /** 校验所有来源后按同档同价去重。由采购审核生成的草稿单独保存原单行关联。 */
@@ -216,7 +318,7 @@ public class PricingWorkflowService {
         require(input.getSupplierId() != null && input.getSupplierId().equals(rules.lockImportSupplier(input.getSupplierId())));
         for (var row : rows) {
             pricing.validateSources(row);
-            check(validator.validate(BeanUtil.copy(row, MaterialPricingAddDTO.class)).isEmpty(),
+            check(validDraft(row),
                     "原单存在超出报价长度或精度的明细，请核对规格、色号、单位和价格");
         }
         var ids = rows.stream().map(MaterialPricingEntity::getMaterialId).collect(Collectors.toSet());

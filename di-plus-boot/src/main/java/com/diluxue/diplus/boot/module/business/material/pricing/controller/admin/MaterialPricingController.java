@@ -164,6 +164,14 @@ public class MaterialPricingController {
         return ResponseDTO.ok();
     }
 
+    /** 按选择顺序返回逐行核价结果，不返回已存的报价内容。 */
+    @PostMapping("/purchase-imports/preview")
+    @SaCheckPermission(value = {"material:pricing:query", "material:pricing:add", "material:pricing:importPrice"}, type = "admin")
+    @Operation(summary = "核对勾选原单明细与既有报价")
+    public ResponseDTO<List<String>> previewImports(@Valid @RequestBody MaterialPricingImportDTO input) {
+        return ResponseDTO.ok(workflow.previewImports(input));
+    }
+
     /** 批量引入已审原单的计价条件。 */
     @PostMapping("/purchase-imports")
     @RepeatSubmit

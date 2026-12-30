@@ -3,6 +3,10 @@ package com.diluxue.diplus.boot.module.business.material.pricing.domain.dto;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.annotation.Nulls;
+import jakarta.validation.Valid;
 import java.time.LocalDate;
 import jakarta.validation.constraints.*;
 import java.util.List;
@@ -21,6 +25,32 @@ public class MaterialPricingImportDTO {
     @Size(max = 20)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private List<@NotBlank @Size(max = 64) String> orderNos;
+    /** 旧调用省略该字段时仍按整单办理。显式空值和空列表不能扩大到所有行。 */
+    @Valid
+    @Size(min = 1, max = 100)
+    @JsonSetter(nulls = Nulls.FAIL)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<@NotNull SourceRow> rows;
+
+    /** 同时校验原单、明细归属与浏览时的单头版本。价格、币种和物料只能从原单读取。 */
+    @Data
+    public static class SourceRow {
+        /** 来源单据主键。 */
+        @SerializeAsString
+        @NotNull
+        @Positive
+        private Long orderId;
+        /** 生产订单 BOM 行或申购、采购明细主键。 */
+        @SerializeAsString
+        @NotNull
+        @Positive
+        private Long lineId;
+        /** 查看原单详情时的单据版本。 */
+        @NotNull
+        @PositiveOrZero
+        private Integer version;
+    }
     /** 目标供应商。 */
     @NotNull
     @Positive

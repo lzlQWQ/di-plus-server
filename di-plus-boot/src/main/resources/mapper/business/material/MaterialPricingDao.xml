@@ -57,9 +57,8 @@
         <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
         ORDER BY id <if test="lock">FOR SHARE</if>
     </select>
-    <select id="importSources" flushCache="true" useCache="false"
-            resultType="com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingVO">
-        SELECT t.order_no, t.currency_id, d.price, d.unit_name,
+    <sql id="importPriceRows">
+        SELECT d.id, t.order_no, t.currency_id, d.price, d.unit_name,
         <choose>
             <when test="input.kind == 'PRODUCTION_ORDER'">
                 d.material_id, d.spec_name AS spec, d.color_number AS color_code
@@ -73,6 +72,12 @@
         WHERE t.kind=#{input.kind} AND t.deleted=0 AND t.status IN ('APPROVED','FINANCED','CLOSED')
         AND t.order_no IN
         <foreach collection="input.orderNos" item="no" open="(" close=")" separator=",">#{no}</foreach>
+        <if test="input.rows != null">
+            AND (t.id, d.id, t.version) IN
+            <foreach collection="input.rows" item="row" open="(" close=")" separator=",">
+                (#{row.orderId}, #{row.lineId}, #{row.version})
+            </foreach>
+        </if>
         <if test="input.kind != 'PRODUCTION_ORDER'">
             AND (t.party_id=#{input.supplierId}
             <if test="input.kind == 'FABRIC_REQUISITION' or input.kind == 'ACCESSORY_REQUISITION'">
@@ -80,21 +85,48 @@
             </if>)
         </if>
         <include refid="com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao.scope"/>
-        ORDER BY t.id, d.position_no LIMIT 101 FOR UPDATE
+    </sql>
+    <select id="importSources" flushCache="true" useCache="false"
+            resultType="com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingVO">
+        <include refid="importPriceRows"/>
+        ORDER BY t.id, d.position_no, d.id LIMIT 101 FOR UPDATE
+    </select>
+    <select id="previewSources" useCache="false"
+            resultType="com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingVO">
+        <include refid="importPriceRows"/>
+        AND EXISTS (SELECT 1 FROM partner_archive a
+            JOIN partner_supplier s ON s.id=a.id AND s.deleted=0
+            WHERE a.id=#{input.supplierId} AND a.archive_type=1 AND a.deleted=0 AND a.status=1
+            AND NOT EXISTS (SELECT 1 FROM partner_factory f WHERE f.id=a.id AND f.deleted=0))
+        AND (t.currency_id IS NULL OR EXISTS (SELECT 1 FROM basic_currency c WHERE c.id=t.currency_id AND c.deleted=0))
+        ORDER BY t.id, d.position_no, d.id LIMIT 101
+    </select>
+    <select id="importMaterials" resultType="java.lang.Long" useCache="false">
+        SELECT t.id FROM material_item t
+        WHERE t.deleted=0 AND t.disabled_flag=0 AND t.accessory_flag=#{accessory} AND t.id IN
+        <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        <include refid="com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao.scope"/>
     </select>
     <select id="lockImportSupplier" flushCache="true" useCache="false" resultType="java.lang.Long">
         SELECT id FROM partner_archive
         WHERE id=#{supplierId} AND archive_type=1 AND deleted=0 AND status=1
         FOR UPDATE
     </select>
-    <select id="importExisting" flushCache="true" useCache="false"
-            resultType="com.diluxue.diplus.boot.module.business.material.pricing.domain.entity.MaterialPricingEntity">
+    <sql id="importPriceTiers">
         SELECT material_id, currency_id, unit_name, spec, color_code, price
         FROM material_pricing
         WHERE supplier_id=#{input.supplierId} AND status != 'DISABLED'
             AND valid_from=#{input.validFrom} AND min_qty=0 AND material_id IN
         <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+    </sql>
+    <select id="importExisting" flushCache="true" useCache="false"
+            resultType="com.diluxue.diplus.boot.module.business.material.pricing.domain.entity.MaterialPricingEntity">
+        <include refid="importPriceTiers"/>
         ORDER BY id FOR UPDATE
+    </select>
+    <select id="previewExisting" useCache="false"
+            resultType="com.diluxue.diplus.boot.module.business.material.pricing.domain.entity.MaterialPricingEntity">
+        <include refid="importPriceTiers"/>
     </select>
     <select id="partReferences" flushCache="true" useCache="false"
             resultType="com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingPartVO">
