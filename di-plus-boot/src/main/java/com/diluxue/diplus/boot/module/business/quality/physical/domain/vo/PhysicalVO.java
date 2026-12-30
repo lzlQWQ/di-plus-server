@@ -9,6 +9,7 @@ import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -43,6 +44,12 @@ public class PhysicalVO implements UserService.AuditRow, PageDesignService.Row {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @SerializeAsString
     private Long sourceId;
+    /** 管理端只读关联主单。仅当物测来源是制单配码、订单色行或采购行且已核验原单时返回。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty("sourceId")
+    private Long sourceDocumentId;
     /** 状态。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 4)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -121,7 +128,14 @@ public class PhysicalVO implements UserService.AuditRow, PageDesignService.Row {
     private String updateByName;
 
     /** 来源已复核上游权限，订单色行及制单配码分别使用对应主单版本。 */
-    public record Candidate(@SerializeAsString Long sourceId, Integer sourceVersion, String sourceNumber) {}
+    public record Candidate(@SerializeAsString Long sourceId, Integer sourceVersion, String sourceNumber,
+                            @JsonInclude(JsonInclude.Include.NON_NULL) @SerializeAsString Long sourceDocumentId) {
+        /** 没有独立来源主单时沿用原三项候选字段 -> 不重复或推测归属。 */
+        public Candidate(Long sourceId, Integer sourceVersion, String sourceNumber) {
+            // 普通送货、入库和检验候选不携带额外主键。
+            this(sourceId, sourceVersion, sourceNumber, null);
+        }
+    }
 
     /** 只投影可见字段，文件仅提供预览。 */
     public record Line(@SerializeAsString Long rowKey, String testName, BigDecimal lowerLimit,

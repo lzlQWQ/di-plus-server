@@ -196,7 +196,14 @@ public record FinishedInspectionExcelVO(List<Map<String, String>> rows, List<Dyn
         return titles;
     }
 
-    /** 根据本区域授权列投影业务值，以公共动态字段转换规则处理人员和字典。 */
+    /**
+     * 按单头或项目的授权列投影业务值 -> 校验动态键及所属组 -> 生成打印和整单导出的展示文字。
+     * @param data 当前单头或项目的已授权数据
+     * @param keys 当前区域可见列键
+     * @param visible 经字段权限和明细权限过滤的定义
+     * @param extensions 当前区域动态值所在属性
+     * @return 无未授权选项键的可见单元格
+     */
     private static Map<String, String> cells(Map<?, ?> data, Set<String> keys, List<Visible> visible, String extensions) {
         // 只复制白名单中的原生文本，不复制其他属性或主键。
         var cells = new HashMap<String, String>();
@@ -213,8 +220,8 @@ public record FinishedInspectionExcelVO(List<Map<String, String>> rows, List<Dyn
                 // 业务键和动态键使用不同命名空间。
                 var key = "dynamic:" + v.field().code();
                 if (keys.contains(key) && values.get(v.field().code()) instanceof List<?> items) {
-                    // 不可直接写入人员主键或不在候选列表中的姓名。
-                    cells.put(key, PageWorkbook.display(v, items.stream().map(Object::toString).toList()));
+                    // 打印与完整导出不使用维护工作簿的指令转义或失效选项原键。
+                    cells.put(key, PageWorkbook.reportText(v, items.stream().map(Object::toString).toList()));
                 }
             }
         }

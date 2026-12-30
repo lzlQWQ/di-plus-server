@@ -7,6 +7,7 @@ import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
+import com.diluxue.diplus.boot.DiPlusApplication;
 import com.diluxue.diplus.boot.module.business.quality.constant.CriterionKind;
 import com.diluxue.diplus.boot.module.business.quality.constant.PhysicalType;
 import com.diluxue.diplus.boot.module.business.quality.dao.QualityCriterionDao;
@@ -28,6 +29,7 @@ import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.junit.jupiter.api.*;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.context.annotation.EnableAspectJAutoProxy;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
@@ -140,6 +142,8 @@ class QualityCriterionServiceTest {
         interceptor.setTransactionManager(new DataSourceTransactionManager(dataSource));
         interceptor.setTransactionAttributeSource(new AnnotationTransactionAttributeSource());
         var factory = new ProxyFactory(service);
+        // 服务同时实现只读引用契约，测试沿用实际按具体类注入的事务代理，确保整树回滚经过原服务。
+        factory.setProxyTargetClass(DiPlusApplication.class.getAnnotation(EnableAspectJAutoProxy.class).proxyTargetClass());
         factory.addAdvice(interceptor);
         var proxy = (QualityCriterionService) factory.getProxy();
         when(self.getObject()).thenReturn(proxy);

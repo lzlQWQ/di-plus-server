@@ -13,6 +13,7 @@ import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
@@ -643,11 +644,63 @@ public class FinishedInspectionService {
         return page;
     }
 
+    /**
+     * 批量为真实生产检验补充上游档案键。执行流程：原权限生成检验投影 -> 其他端或无来源权限直接返回 ->
+     * 按制单范围和真实配码行批查归属 -> 样品、已失效配码或来源不匹配时跳过 -> 分字段附带可见键。
+     * @param docs 当前范围内的检验单
+     * @param detail 仅详情查询检验项目与图片
+     * @return 原有投影及其可选管理端引用，不包含开放应用额外字段
+     */
+    private List<Map<String, Object>> inspectionRows(List<FinishedInspection> docs, boolean detail) {
+        // 每一行先遵循原始检验单的字段及样品隔离，再决定是否追加定位键。
+        var rows = docs.stream().map(doc -> project(doc, detail, true, detail)).toList();
+        if (docs.isEmpty() || RequestUtil.getInterfaceEntry() != ApiEntryEnum.ADMIN || RequestUtil.getOpenAccount() != null
+                || !productionAllowed() || !mps.authorized("status") || !mps.authorized("productionId")
+                || !mps.authorized("lines")) return rows;
+        // 只认检验单上真实提交的制单及配码关系，不将样品映射到同名生产单。
+        var references = docs.stream().filter(doc -> doc.sampleId == null && doc.mpsId != null && doc.mpsLineId != null)
+                .toList();
+        if (references.isEmpty()) return rows;
+        // 生产制单服务再次复核制单、生产订单及款号的正式范围。
+        var sources = mps.historySources(references.stream().map(doc -> doc.mpsId).collect(Collectors.toSet()));
+        if (sources.isEmpty()) return rows;
+        // 仅当检验款号与制单款号标识均可见时读取款号键。
+        boolean item = authorized("itemCode") && mps.authorized("itemCode") && mps.authorized("itemId");
+        // 按行和制单双重约束查询，排除已删除、改挂或越界的配码。
+        var query = Wrappers.lambdaQuery(MpsLine.class).select(MpsLine::getId, MpsLine::getOrderId)
+                .in(MpsLine::getOrderId, sources.keySet())
+                .in(MpsLine::getId, references.stream().map(doc -> doc.mpsLineId).distinct().toList());
+        if (item) query.select(MpsLine::getId, MpsLine::getOrderId, MpsLine::getItemId);
+        // 以主键而非颜色、款号或尺码寻找实际配码。
+        var current = mpsLines.selectList(query).stream().collect(Collectors.toMap(MpsLine::getId, line -> line));
+        for (int i = 0; i < docs.size(); i++) {
+            // 页面顺序用于定位本行投影，关联必须通过原始制单和配码键双重校验。
+            var doc = docs.get(i);
+            if (doc.sampleId != null || doc.mpsId == null || doc.mpsLineId == null) continue;
+            // 旧检验单已无法关联时，只显示原先被允许查看的历史文本。
+            var source = sources.get(doc.mpsId);
+            var line = current.get(doc.mpsLineId);
+            if (source == null || line == null || !doc.mpsId.equals(line.orderId)) continue;
+            // 生产订单和款号均须有本行对应的业务展示权。
+            var row = rows.get(i);
+            if (row.containsKey("productionNo") && source.productionId() != null) {
+                // 使用真正的上游单头，不从生产单号反查。
+                row.put("productionId", source.productionId().toString());
+            }
+            if (item && row.containsKey("itemCode") && line.itemId != null) {
+                // 套装行引用实际生产子款，不使用父套装编码。
+                row.put("itemId", line.itemId.toString());
+            }
+        }
+        return rows;
+    }
+
     /** 查询单头，不为列表生成附件下载链接。 */
     public PageResult<FinishedInspectionVO> page(FinishedInspectionQueryDTO input) {
         var page = search(input, false);
-        return PageUtil.convert2PageResult(page, page.getRecords().stream()
-                .map(doc -> new FinishedInspectionVO(project(doc, false, true, false))).toList());
+        // 只在当前可见页对制单和配码去重，检验快照及样品行不按编码猜测所属档案。
+        return PageUtil.convert2PageResult(page, inspectionRows(page.getRecords(), false).stream()
+                .map(FinishedInspectionVO::new).toList());
     }
 
     /** 页面按权限读取完整快照。 */
@@ -657,7 +710,8 @@ public class FinishedInspectionService {
         verifySource(doc, false, false, true);
         fillApprovers(List.of(doc));
         design.fill(RESOURCE, List.of(doc));
-        return project(doc, true, true, true);
+        // 复用列表的只读关联规则，其他导出、打印及通知路径仍使用原始投影。
+        return inspectionRows(List.of(doc), true).getFirst();
     }
 
     /** 外发只使用原始范围，映射明细时不允许遗漏不可见的技术标准或来源行。 */

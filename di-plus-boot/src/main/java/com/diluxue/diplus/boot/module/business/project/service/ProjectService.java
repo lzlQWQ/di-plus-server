@@ -8,6 +8,7 @@ import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.util.*;
 import com.diluxue.diplus.base.common.util.ExcelUtil.DynamicColumn;
 import com.diluxue.diplus.base.module.support.audit.async.AuditEventPublisher;
@@ -41,6 +42,8 @@ import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.*;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
@@ -67,7 +70,7 @@ import static com.diluxue.diplus.boot.module.business.project.service.ProjectKin
 @Service
 @Slf4j
 @RequiredArgsConstructor
-public class ProjectService {
+public class ProjectService implements PageRecords.ReferenceSource {
     private final ProjectDao projects;
     private final ProjectLineDao lines;
     private final WorkshopDao workshop;
@@ -152,8 +155,22 @@ public class ProjectService {
                 .eq(ProjectLineEntity::getDocumentId,id).orderByAsc(ProjectLineEntity::getSeq,ProjectLineEntity::getId));
     }
 
-    /** 先校验来源的查询和名称授权，再按来源常规范围加载名称。读历史可回显停用名称，写入须有效。 */
+    /** 先核验物料所属类别的查询入口，再核验编码及名称，任一失权均不返回该类名称。 */
+    private boolean materialLabelsAllowed(MaterialArchive type) {
+        // 面料和辅料独立授权，不能交叉代替。
+        return granted(type.permission+"query") && fields.canView(type.resource,"code") && fields.canView(type.resource,"name");
+    }
+
+    /**
+     * 核验来源查询及名称字段 -> 按来源常规范围批量取值 -> 应用关联路由完成后复核显示权限。
+     * @param key 当前来源字段
+     * @param ids 本次关联的真实主键
+     * @param active 写入时要求在用，历史回显可包含停用名称
+     * @return 仍获授权的名称，面辅料依各自入口独立裁剪
+     * @throws BusinessException 来源类型错误或写入时任一关联不可用
+     */
     private Map<Long,String> labels(String key,Set<Long> ids,boolean active) {
+        // 空集合禁止无条件读取档案。
         Map<Long,String> result=new HashMap<>();
         if (ids.isEmpty()) return result;
         switch (key) {
@@ -181,17 +198,29 @@ public class ProjectService {
                         .forEach(i -> result.put(i.getId(),i.getCode()+" · "+i.getName()));
             }
             case "materialId" -> {
+                // 各类别最多查询一次，保留可信类别以便在全部实际命中的路由生效后复核。
+                var batches = new EnumMap<MaterialArchive, List<MaterialItemEntity>>(MaterialArchive.class);
                 for (var type:MaterialArchive.values()) {
-                    if (!granted(type.permission+"query") || !fields.canView(type.resource,"code") || !fields.canView(type.resource,"name")) continue;
+                    // 无权类别不读取，其他类别仍可独立命中。
+                    if (!materialLabelsAllowed(type)) continue;
+                    // 只取已选主键所属类别的编码和名称。
                     var q=Wrappers.lambdaQuery(MaterialItemEntity.class)
                             .select(MaterialItemEntity::getId,MaterialItemEntity::getCode,MaterialItemEntity::getName)
                             .in(MaterialItemEntity::getId,ids).eq(MaterialItemEntity::getAccessoryFlag,type.accessory())
                             .eq(active,MaterialItemEntity::getDisabledFlag,false);
+                    // 按原物料记录范围求交，未命中的类别不额外要求开放路由。
                     var selected=materials.selectList(scopes.query(q,type.scope,MaterialItemEntity::getDepartmentId));
-                    if (!selected.isEmpty()) RequestUtil.requireOpenRoute(type.accessory()
+                    if (selected.isEmpty()) continue;
+                    // 后一条物料接口也可能收回前一类别字段，不能在此处提前拼接名称。
+                    RequestUtil.requireOpenRoute(type.accessory()
                             ? "GET /openapi/material/accessory/{id}" : "GET /openapi/material/item/{id}");
-                    selected.forEach(m -> result.put(m.getId(),m.getCode()+" · "+m.getName()));
+                    // 仅在本次调用栈中保留已授权批次。
+                    batches.put(type, selected);
                 }
+                // 每类按最终权限复核一次，避免逐行查询或回显已失权的编码和名称。
+                batches.forEach((type, batch) -> {
+                    if (materialLabelsAllowed(type)) batch.forEach(m -> result.put(m.getId(),m.getCode()+" · "+m.getName()));
+                });
             }
             default -> check(false,"未知来源类型");
         }
@@ -269,7 +298,18 @@ public class ProjectService {
         var page=projects.selectPage(new Page<>(input.getPageNum(),input.getPageSize()),
                 scopes.read(query(k,input),k.scope,ProjectEntity::getDepartmentId,ProjectEntity::getCreateBy));
         design.fill(k.resource,page.getRecords());
-        return PageUtil.convert2PageResult(page,page.getRecords().stream().map(row -> header(k,row)).toList());
+        // 仅管理端分页复用详情的客户授权，两个业务入口分别判断，导出和外部应用保持原字段集合。
+        var customers = RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null
+                && view(k, "customerId") ? labels("customerId", page.getRecords().stream().map(ProjectEntity::getCustomerId)
+                .filter(Objects::nonNull).collect(Collectors.toSet()), false) : Map.<Long, String>of();
+        // 当前页客户去重后批查，按实际关联主键同步添加授权标签与定位键。
+        return PageUtil.convert2PageResult(page, page.getRecords().stream().map(row -> {
+            // 原项目单头及扩展字段仍按本人查看范围裁剪。
+            var result = header(k, row);
+            // 不回填不可见、已删除或未绑定的客户。
+            reference(result.fields(), "customerId", row.customerId, customers);
+            return result;
+        }).toList());
     }
 
     /** 复用列表查询及授权 -> 校验导出上限 -> 同一快照按行组装固定列与单头动态列。 */
@@ -411,15 +451,32 @@ public class ProjectService {
                 .map(row -> new ProjectVO.History(row.getOccurTime(),row.getOperation())).toList();
     }
 
-    /** 验收只按已授权的已归档中标单过滤，不暴露未中标项目。 */
+    /** 先核验中标单查询权，再核验项目行和送检字段，任一失权时拒绝该来源。 */
+    private boolean inspectionAllowed() {
+        // 主单和物料路由的字段白名单均可能收窄此处权限。
+        return granted(ProjectKind.bid.permission+"query") && List.of("number","status","lines","passed","materialId","quantity")
+                .stream().allMatch(key -> view(ProjectKind.bid,key));
+    }
+
+    /**
+     * 验收只按已授权的已归档中标单过滤，不暴露未中标项目。
+     * 步骤一 -> 核对项目路由及主档字段 -> 步骤二 -> 依材料真实类别批量核验 -> 步骤三 -> 复核项目字段。
+     * @return 可送检的项目行主键，字段或范围失权时返回空集合
+     * @throws BusinessException 必需的关联接口未授权
+     */
     public List<Long> visibleInspectionLineIds() {
+        // 固定中标业务，排除设计任务。
         var kind=ProjectKind.bid;
-        if (!granted(kind.permission+"query") || !List.of("number","status","lines","passed","materialId","quantity")
-                .stream().allMatch(key -> view(kind,key))) return List.of();
+        // 入口自身无权时无需调用项目接口。
+        if (!inspectionAllowed()) return List.of();
+        // 明细路由可能收窄任何项目字段，收窄后无权则不查询项目。
         RequestUtil.requireOpenRoute("GET /openapi/project/bid/{id}");
+        if (!inspectionAllowed()) return List.of();
+        // 有效主档必须已归档并中标。
         var q=Wrappers.lambdaQuery(ProjectEntity.class).select(ProjectEntity::getId)
                 .eq(ProjectEntity::getKind,kind.name()).eq(ProjectEntity::getStatus,ARCHIVED.name())
                 .eq(ProjectEntity::getPassed,true);
+        // 只使用原业务有权主键作为行查询的父键。
         var ids=projects.selectList(scopes.query(q,kind.scope,ProjectEntity::getDepartmentId))
                 .stream().map(ProjectEntity::getId).toList();
         if (ids.isEmpty()) return List.of();
@@ -428,8 +485,10 @@ public class ProjectService {
                 .select(ProjectLineEntity::getId,ProjectLineEntity::getMaterialId)
                 .in(ProjectLineEntity::getDocumentId,ids).isNotNull(ProjectLineEntity::getMaterialId)
                 .and(w -> w.eq(ProjectLineEntity::getAwarded,true).or().isNull(ProjectLineEntity::getAwarded)));
+        // 材料接口还可进一步收窄项目字段，最后仅保留两侧都可见的行。
         var visible=labels("materialId",candidates.stream().map(ProjectLineEntity::getMaterialId)
                 .collect(Collectors.toSet()),false);
+        if (!inspectionAllowed()) return List.of();
         return candidates.stream().filter(line -> visible.containsKey(line.materialId)).map(ProjectLineEntity::getId).toList();
     }
 
@@ -438,7 +497,8 @@ public class ProjectService {
     public ProjectLineEntity inspectionSource(Long id,Integer version,Long lineId) {
         var k=ProjectKind.bid;
         RequestUtil.requireOpenRoute("GET /openapi/project/bid/{id}");
-        require(List.of("number","status","lines","passed","materialId","quantity").stream().allMatch(key -> view(k,key)));
+        // 单行送检与批量可见范围沿用同一组必要字段。
+        require(inspectionAllowed());
         var doc=read(k,id);
         if (version!=null) doc=locked(k,id,version==-1?doc.version:version);
         else doc.lines=children(id);
@@ -446,7 +506,8 @@ public class ProjectService {
         var selected=doc.lines.stream().filter(l -> l.id.equals(lineId)).findFirst().orElse(null);
         require(selected!=null && selected.materialId!=null && won(doc,selected));
         var allowed=labels("materialId",Set.of(selected.materialId),version!=null);
-        require(allowed.containsKey(selected.materialId));
+        // 最后一条物料路由不能撤回当前送检行所需的中标字段。
+        require(inspectionAllowed() && allowed.containsKey(selected.materialId));
         var result=new ProjectLineEntity();
         result.id=selected.id;
         result.documentId=id;
@@ -1133,5 +1194,41 @@ public class ProjectService {
             @Override public void afterCommit() { publisher.publish(event); }
         });
         log.info("研发项目 - {}, id: {}",action,doc.id);
+    }
+
+    /**
+     * 登记招投标和设计任务的只读扩展来源。
+     * 执行流程：选定本服务拥有的主档 -> 返回固定来源集合。
+     * @return 可复用现有范围校验的来源
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 仅声明业务归属，注册阶段不读取用户、设计或业务资料。
+        return Set.of(PageModule.bidProject, PageModule.designTask);
+    }
+
+    /**
+     * 验证招投标和设计任务主键所属的可见记录。
+     * 执行流程：以入口唯一确定共表业务种类 -> 空请求只校验授权 -> 有键时复核独立查询权限和项目详情范围。
+     * @param module 固定的本地业务资源
+     * @param ids 公共入口已去重、限量的来源主键
+     * @return 授权范围内仍存在的本地记录键
+     * @throws BusinessException 入口不匹配或缺少原业务读取权限时拒绝
+     */
+    @Override
+    public Collection<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 复用真实项目类别，不能凭共享表中存在的主键跨入口取值。
+        require(module == PageModule.bidProject || module == PageModule.designTask);
+        // 只接受固定登记的入口，分别核验角色、个人权限及对应的项目范围。
+        var kind = module == PageModule.bidProject ? ProjectKind.bid : ProjectKind.design;
+        // 不依赖状态列或审批权来授予查询权。
+        require(granted(kind.permission + "query"));
+        if (ids.isEmpty()) return List.of();
+        // 采用原项目详情的类别、归属人与部门约束，只读取本批项目编号对应的记录键。
+        var query = Wrappers.lambdaQuery(ProjectEntity.class).select(ProjectEntity::getId)
+                .eq(ProjectEntity::getKind, kind.name()).in(ProjectEntity::getId, ids);
+        // 按原记录范围裁剪后，交付单头，不读取投标物料、客户或员工。
+        return projects.selectList(scopes.query(query, kind.scope, ProjectEntity::getDepartmentId))
+                .stream().map(ProjectEntity::getId).toList();
     }
 }

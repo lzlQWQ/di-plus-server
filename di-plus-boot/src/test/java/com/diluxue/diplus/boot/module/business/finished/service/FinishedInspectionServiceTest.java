@@ -23,6 +23,7 @@ import com.diluxue.diplus.boot.module.business.quality.service.QualityPlanServic
 import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDocument;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemSizeDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemSizeEntity;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import com.diluxue.diplus.boot.module.business.quality.service.QualityCriterionService;
@@ -453,6 +454,26 @@ class FinishedInspectionServiceTest {
         assertTrue(values.contains("中期"));
         assertTrue(values.contains("SAMPLE-A"));
         assertFalse(values.contains("不可导出"));
+    }
+
+    /** 打印和导出共用授权列 -> 失效字典不带内部键 -> 撤销项目权限后整组省略。 */
+    @Test
+    void paperAndExportHideUnresolvedDynamicKeysAndUnauthorizedLines() {
+        // 单头和项目使用各自的已授权动态字段。
+        var note = new PageDesignService.Visible(new PageDesignService.Field("ext_71", "备注", PageDesignService.Kind.TEXT,
+                null, "record", true, true, true, false, true), false, false, List.of());
+        var grade = new PageDesignService.Visible(new PageDesignService.Field("ext_72", "等级", PageDesignService.Kind.SINGLE,
+                "qualityGrade", "rows.lines", true, true, true, false, true), false, false, List.of());
+        // 原单保存了现已失效的选项，打印只允许显示失效状态。
+        var record = Map.<String, Object>of("extensions", Map.of("ext_71", List.of("#清空")),
+                "lines", List.of(Map.of("rowExtensions", Map.of("ext_72", List.of("9007199254740993")))));
+        var full = FinishedInspectionExcelVO.assemble(List.of(record), List.of(note, grade), "lines"::equals);
+        assertEquals(Map.of("dynamic:ext_71", "#清空", "dynamic:ext_72", "已停用"), full.rows().getFirst());
+        assertEquals(List.of("已停用"), full.columns().getLast().values());
+        // 即使原数据仍含有项目，也不能通过打印列获知无权项目的动态字段。
+        var restricted = FinishedInspectionExcelVO.assemble(List.of(record), List.of(note, grade), key -> false);
+        assertEquals(Map.of("dynamic:ext_71", "#清空"), restricted.rows().getFirst());
+        assertEquals(1, restricted.columns().size());
     }
 
     @Test

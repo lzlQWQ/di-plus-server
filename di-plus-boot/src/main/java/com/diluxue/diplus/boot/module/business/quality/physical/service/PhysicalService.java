@@ -14,6 +14,7 @@ import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.common.util.PageUtil;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.base.module.support.audit.async.AuditEventPublisher;
@@ -71,6 +72,8 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import java.math.BigDecimal;
@@ -95,7 +98,7 @@ import static com.diluxue.diplus.boot.module.business.quality.physical.domain.en
 @Service
 @RequiredArgsConstructor
 @Slf4j
-public class PhysicalService {
+public class PhysicalService implements PageRecords.ReferenceSource {
     /** 当前业务主资源及其独立新增授权。 */
     private static final String RESOURCE = "qualityPhysical";
     /** 独立菜单操作。 */
@@ -280,8 +283,10 @@ public class PhysicalService {
         query.orderByDesc(SupplyRecord::getCreateTime, SupplyRecord::getId);
         var rows = supplies.selectList(scopes.query(query, kind.scope, SupplyRecord::getDepartmentId, SupplyRecord::getCreateBy));
         if (kind != SupplyKind.Inbound) return rows;
-        // 入库物料要求批次、仓库及原物料确实可见。
-        return rows.stream().filter(row -> supply.canUseLot(row, null, false)).toList();
+        // 由入库原业务按批次和仓库收窄，再按物料类别汇总核验原物料，禁止逐行查询。
+        var lotIds = supply.physicalLotIds(rows);
+        // 保留原始顺序和经过上游授权的入库行，不查内部衍生批次。
+        return rows.stream().filter(row -> lotIds.contains(row.getId())).toList();
     }
 
     /** 按真实采购类型和两重范围取行 -> 校验指定仓 -> 返回采购明细主键及单头版本。 */
@@ -321,15 +326,27 @@ public class PhysicalService {
         // 重新检查真实行、物料和最新结案事件，查询仓权限按仓库标签去重。
         var rows = supplies.physicalPurchases(kind.accessory(), resolver.resolve(kind.scope),
                 resolver.resolve(archive.scope), selected, StringUtils.trimToNull(keyword), active);
+        // 普通查看按单头批量核验指定仓，未指定仓的历史单沿用既有口径。
+        var visible = lock ? Set.<Long>of() : supply.physicalWarehouseOrders(kind, rows.stream()
+                .map(row -> ordersById.get(row.getOrderId())).filter(Objects::nonNull)
+                .filter(order -> !StringUtils.isBlank(order.getWarehouse()))
+                .map(TradeOrderEntity::getId).collect(Collectors.toSet()));
+        // 写入时保留原来的按仓加锁和重新读取，不用只读范围代替操作范围。
         var warehouses = new HashMap<String, Boolean>();
+        // 按采购原行顺序仅组装可用选项。
         var result = new ArrayList<Candidate>();
         for (var row : rows) {
             // 只展示原单号、行号和已授权的物料名称，不带出费用、供应商和仓库。
             var order = ordersById.get(row.getOrderId());
-            if (order == null || !warehouses.computeIfAbsent(order.getWarehouse(),
-                    key -> supply.transportWarehouse(order, lock, active))) continue;
+            if (order == null) continue;
+            // 只读可用性由全量业务仓判定，重复仓名不可见。正向与释放动作仍走原单的锁定路径。
+            if (lock) {
+                // 同一个仓库在本次写入中只锁一次。
+                if (!warehouses.computeIfAbsent(order.getWarehouse(),
+                        key -> supply.transportWarehouse(order, true, active))) continue;
+            } else if (!StringUtils.isBlank(order.getWarehouse()) && !visible.contains(order.getId())) continue;
             result.add(new Candidate(row.getId(), order.getVersion(), StringUtils.joinWith(" / ",
-                    order.getOrderNo(), "第" + row.getPositionNo() + "行", row.getItemName())));
+                    order.getOrderNo(), "第" + row.getPositionNo() + "行", row.getItemName()), localOwner(order.getId())));
         }
         return result;
     }
@@ -370,7 +387,8 @@ public class PhysicalService {
     /** 制单和配码按真实归属拼装授权摘要 -> 返回行键和主单版本。 */
     private static Candidate candidate(MpsOrder doc, MpsLine line) {
         // 不泄露制单成本、产量或工序。
-        return new Candidate(line.id, doc.version, StringUtils.joinWith(" / ", doc.number, line.itemCode, line.color, line.sizeName));
+        return new Candidate(line.id, doc.version, StringUtils.joinWith(" / ", doc.number, line.itemCode, line.color, line.sizeName),
+                localOwner(doc.id));
     }
 
     /** 生产订单直接送检只使用订单、配码与款号权限，无需下达制单。 */
@@ -396,7 +414,8 @@ public class PhysicalService {
             if (groupSizes && !seen.add(List.of(order.getId(), row.getItemId(), po, code, row.getColor()))) continue;
             var label = StringUtils.joinWith(" / ", order.getOrderNo(), "PO " + StringUtils.defaultIfBlank(po, "—"),
                     row.getItemCode(), StringUtils.isBlank(code) ? row.getColor() : code + " " + row.getColor());
-            result.add(new Candidate(row.getId(), order.getVersion(), label));
+            // 只保留该真实色行的生产单，不从同款或同色推定。
+            result.add(new Candidate(row.getId(), order.getVersion(), label, localOwner(order.getId())));
         }
         return result;
     }
@@ -510,15 +529,49 @@ public class PhysicalService {
         return new Candidate(id, version, row.number);
     }
 
-    /** 组合各类来源可见键 -> 追加主表条件 -> 交数据范围组件处理。 */
-    private LambdaQueryWrapper<PhysicalEntity> visible(PhysicalQueryDTO input, Long id, boolean read) {
+    /**
+     * 仅允许管理端看已验证的来源单。执行流程：检查管理入口和开放身份 -> 非管理端不提供原单键。
+     * @param id 来源服务实际授权的单头主键
+     * @return 管理端引用键或空值
+     */
+    private static Long localOwner(Long id) {
+        // 其他系统仍按原开放接口读取已授权的候选行，不增加后台投影。
+        return RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null ? id : null;
+    }
+
+    /**
+     * 保持既有查询契约 -> 不为导出、操作复核及跨表扩展引用收集管理端键。
+     * @param input 查询条件
+     * @param ids 目标物测单集合，列表及导出时不按主键筛选
+     * @param read 是否采用只读范围
+     * @return 授权查询条件
+     */
+    private LambdaQueryWrapper<PhysicalEntity> visible(PhysicalQueryDTO input, List<Long> ids, boolean read) {
+        // 只收窄来源可见性，不另外构造单头映射。
+        return visible(input, ids, read, null);
+    }
+
+    /**
+     * 按来源和业务记录双重核验访问权限。
+     * 执行流程：复核来源字段 -> 对指定物测单或原分页条件收集来源 -> 按种类分别批查 ->
+     * 无可见来源时匹配零行，否则以类型和来源键共同限定主单 -> 叠加物测单权限范围。
+     * @param input 原单筛选条件
+     * @param ids 详情与引用只查这些主单，普通列表及导出传空引用
+     * @param read 仅查询时保留原单已明确授权的关联查看
+     * @param owners 当前管理端查询已核验的来源行与所属单头，其他调用不收集
+     * @return 受原业务和来源范围约束的查询对象
+     * @throws BusinessException 缺少查询权或来源字段权限时拒绝
+     */
+    private LambdaQueryWrapper<PhysicalEntity> visible(PhysicalQueryDTO input, List<Long> ids, boolean read,
+                                                       Map<Source, Map<Long, Long>> owners) {
+        // 先校验来源必要权限，不能通过空条件或猜测主键绕过。
         require(granted(PREFIX + "query") && view("sourceId", "sourceType"));
         // 来源主键不是跨类型统一的编号，必须按类型分别限定。
         var valid = new EnumMap<Source, List<Long>>(Source.class);
         // 只回查有权主单实际引用的原单，空列表不能扫描全部入库批次及所有制单配码。
         var refs = Wrappers.lambdaQuery(PhysicalEntity.class)
                 .select(PhysicalEntity::getSourceType, PhysicalEntity::getSourceId)
-                .eq(id != null, PhysicalEntity::getId, id)
+                .in(ids != null, PhysicalEntity::getId, ids)
                 .eq(input.getSourceId() != null, PhysicalEntity::getSourceId, input.getSourceId())
                 .eq(input.getSourceType() != null, PhysicalEntity::getSourceType, Objects.toString(input.getSourceType(), null));
         var grouped = dao.selectList(read
@@ -529,15 +582,29 @@ public class PhysicalService {
         for (var type : grouped.keySet()) {
             var subset = grouped.get(type).stream().distinct().toList();
             // 只保留已核验的来源，不允许通过隐藏来源的单号或总数反查。
-            var keys = switch (type) {
-                case MpsLine -> finished(subset, null, false).stream().map(Candidate::sourceId).toList();
-                case OrderColor -> orderColors(subset, null, false, false, false).stream().map(Candidate::sourceId).toList();
-                case FabricPurchase, AccessoryPurchase -> purchases(type, subset, null, false).stream().map(Candidate::sourceId).toList();
-                default -> materials(type, subset, null, false).stream().map(SupplyRecord::getId).toList();
-            };
+            List<Long> keys;
+            switch (type) {
+                case MpsLine, OrderColor, FabricPurchase, AccessoryPurchase -> {
+                    // 同批已验证的候选同时给出行键和主键，避免在列表或详情中按每一行重复查主单。
+                    var choices = switch (type) {
+                        case MpsLine -> finished(subset, null, false);
+                        case OrderColor -> orderColors(subset, null, false, false, false);
+                        default -> purchases(type, subset, null, false);
+                    };
+                    // 物测单的查询条件始终使用原始行键，不能用主键替代。
+                    keys = choices.stream().map(Candidate::sourceId).toList();
+                    if (owners != null) {
+                        // 同值的采购行、色行和配码行按真实类型隔离，开放调用不提供单头键。
+                        owners.put(type, choices.stream().filter(candidate -> candidate.sourceDocumentId() != null)
+                                .collect(Collectors.toMap(Candidate::sourceId, Candidate::sourceDocumentId)));
+                    }
+                }
+                // 其他来源本身就是主单，原始键可直接复核。
+                default -> keys = materials(type, subset, null, false).stream().map(SupplyRecord::getId).toList();
+            }
             if (!keys.isEmpty()) valid.put(type, keys);
         }
-        var query = Wrappers.lambdaQuery(PhysicalEntity.class).eq(id != null, PhysicalEntity::getId, id);
+        var query = Wrappers.lambdaQuery(PhysicalEntity.class).in(ids != null, PhysicalEntity::getId, ids);
         // 空来源和多类型来源必须在分页计数、导出和详情上使用同一过滤条件。
         restrictSources(query, valid);
         if (input.getStatus() != null) {
@@ -580,6 +647,21 @@ public class PhysicalService {
 
     /** 反向解除允许来源已改版，但须按原主键、部门、仓库和字段重新验权。 */
     private PhysicalEntity read(Long id, boolean writing, boolean releasing) {
+        // 业务复核分支只需要原单，不为写入、撤销、历史或打印路径创建额外投影。
+        return read(id, writing, releasing, null);
+    }
+
+    /**
+     * 复核原物测单。执行流程：读取当前授权单据 -> 正向写入锁来源，解除时复核原主键 ->
+     * 用原始行和真实来源类型重新校验归属 -> 按需锁定并返回可见物测单。
+     * @param id 物测单主键
+     * @param writing 是否在写入事务中
+     * @param releasing 是否执行反向解除
+     * @param owners 查看详情时用于接收已授权的来源归属，其他调用为空
+     * @return 真实有效的物测主单
+     * @throws BusinessException 记录失效或来源不可见时拒绝
+     */
+    private PhysicalEntity read(Long id, boolean writing, boolean releasing, Map<Source, Map<Long, Long>> owners) {
         // 主表范围先行，不能信任外部指定的来源。
         var base = Wrappers.lambdaQuery(PhysicalEntity.class).eq(PhysicalEntity::getId, id)
                 .select(PhysicalEntity::getSourceId, PhysicalEntity::getSourceType, PhysicalEntity::getSourceVersion);
@@ -611,7 +693,8 @@ public class PhysicalService {
                 }
             }
         }
-        var query = visible(filter, id, !writing);
+        // 详情与资格校验共用本次来源读取，不使用另一次可能不一致的反查。
+        var query = visible(filter, List.of(id), !writing, owners);
         if (writing) query.last("FOR UPDATE");
         var doc = dao.selectOne(query);
         check(doc != null, STALE);
@@ -692,14 +775,35 @@ public class PhysicalService {
     /** 筛选及记录范围进入 SQL -> 主表批量授权投影。 */
     @Transactional(readOnly = true)
     public PageResult<PhysicalVO> page(PhysicalQueryDTO input) {
-        var page = dao.selectPage(PageUtil.convert2PageQuery(input), visible(input, null, true));
-        return PageUtil.convert2PageResult(page, views(page.getRecords(), false, false));
+        // 归属映射仅存于当前请求，按真实来源类型及来源行键分组。
+        var owners = new EnumMap<Source, Map<Long, Long>>(Source.class);
+        // 与列表授权同时读取主单归属，不增加数据库往返。
+        var page = dao.selectPage(PageUtil.convert2PageQuery(input), visible(input, null, true, owners));
+        // 只给本次可见页追加合法的管理端引用键。
+        var rows = views(page.getRecords(), false, false);
+        rows.forEach(row -> attachOwner(row, owners));
+        return PageUtil.convert2PageResult(page, rows);
     }
 
     /** 原单和引用双重复核 -> 返回一份受控详情。 */
     @Transactional(readOnly = true)
     public PhysicalVO detail(Long id) {
-        return views(List.of(read(id, false)), true, true).getFirst();
+        // 从当前详情已核验的来源取真实主键，与列表采用相同类型隔离规则。
+        var owners = new EnumMap<Source, Map<Long, Long>>(Source.class);
+        var row = views(List.of(read(id, false, false, owners)), true, true).getFirst();
+        // 预览及打印等路径继续使用原有字段。
+        attachOwner(row, owners);
+        return row;
+    }
+
+    /**
+     * 按类型取合法来源集合 -> 按真实业务行键匹配 -> 无来源归属时不附带新键。
+     * @param row 已经原权限校验的物测单
+     * @param owners 同一次查询中授权的行与主档关系
+     */
+    private static void attachOwner(PhysicalVO row, Map<Source, Map<Long, Long>> owners) {
+        // 来源类型是关系的一部分，主键相同也不得从其他类型兜底。
+        row.setSourceDocumentId(owners.getOrDefault(Source.valueOf(row.getSourceType()), Map.of()).get(row.getSourceId()));
     }
 
     /**
@@ -1181,5 +1285,35 @@ public class PhysicalService {
                 publisher.publish(event);
             }
         });
+    }
+
+    /**
+     * 登记理化物测单的只读扩展来源。
+     * 执行流程：选定本服务拥有的主档 -> 返回固定来源集合。
+     * @return 可复用现有范围校验的来源
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 仅声明业务归属，注册阶段不读取用户、设计或业务资料。
+        return Set.of(PageModule.qualityPhysical);
+    }
+
+    /**
+     * 验证理化物测单主键所属的可见记录。
+     * 执行流程：核验物测单及来源字段权限 -> 空请求只校验授权 -> 有键时按物测单真实来源类型和主键分批复核可见性。
+     * @param module 固定的本地业务资源
+     * @param ids 公共入口已去重、限量的来源主键
+     * @return 授权范围内仍存在的本地记录键
+     * @throws BusinessException 入口不匹配或缺少原业务读取权限时拒绝
+     */
+    @Override
+    public Collection<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 无来源查看权时连空列表的扩展列也不能提供。
+        require(module == PageModule.qualityPhysical && granted(PREFIX + "query") && view("sourceId", "sourceType"));
+        if (ids.isEmpty()) return List.of();
+        // 来源读取和最终投影都限定于这批物测单，与列表采用相同的类型、权限及仓库条件。
+        var query = visible(new PhysicalQueryDTO(), ids, true).select(PhysicalEntity::getId);
+        // 仅将真实物测单键交还给扩展字段服务，不提供送检来源号或明细。
+        return dao.selectList(query).stream().map(PhysicalEntity::getId).toList();
     }
 }

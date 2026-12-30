@@ -38,6 +38,8 @@ import org.springframework.transaction.annotation.Transactional;
 import com.diluxue.diplus.boot.module.business.quality.constant.CriterionKind;
 import com.diluxue.diplus.boot.module.business.quality.constant.PhysicalType;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 
 /**
@@ -48,7 +50,7 @@ import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class QualityCriterionService {
+public class QualityCriterionService implements PageRecords.ReferenceSource {
     private static final String RESOURCE = "qualityCriterion";
     private static final String QUERY = "quality:criterion:query";
     private static final String EXPIRED = "检验参数已变化，请刷新后重试";
@@ -626,5 +628,35 @@ public class QualityCriterionService {
             log.error("检验参数 - 校验失败, 原因: {}", reason);
             throw new BusinessException(UserErrorCode.PARAM_ERROR, reason);
         }
+    }
+
+    /**
+     * 登记检验项目与工艺不良的只读扩展来源。
+     * 执行流程：选定本服务拥有的主档 -> 返回固定来源集合。
+     * @return 可复用现有范围校验的来源
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 仅声明业务归属，注册阶段不读取用户、设计或业务资料。
+        return Set.of(PageModule.qualityCriterion);
+    }
+
+    /**
+     * 验证检验项目与工艺不良主键所属的可见记录。
+     * 执行流程：核验检验参数查询权 -> 空请求只校验授权 -> 有键时按公司共享详情的可见范围查询未删除参数。
+     * @param module 固定的本地业务资源
+     * @param ids 公共入口已去重、限量的来源主键
+     * @return 授权范围内仍存在的本地记录键
+     * @throws BusinessException 入口不匹配或缺少原业务读取权限时拒绝
+     */
+    @Override
+    public Collection<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 检验项目、分类和工艺不良共享查询入口，历史名称及审核状态都不作为关联依据。
+        require(module == PageModule.qualityCriterion && granted(QUERY));
+        if (ids.isEmpty()) return List.of();
+        // 仅返回可查看的参数主键，不查父级、历史或其他检验单。
+        return dao.selectList(Wrappers.lambdaQuery(QualityCriterionEntity.class)
+                        .select(QualityCriterionEntity::getId).in(QualityCriterionEntity::getId, ids))
+                .stream().map(QualityCriterionEntity::getId).toList();
     }
 }
