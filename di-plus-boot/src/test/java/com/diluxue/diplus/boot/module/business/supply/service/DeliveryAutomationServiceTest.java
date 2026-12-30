@@ -310,13 +310,43 @@ class DeliveryAutomationServiceTest {
                     .inboundOptions(Inbound, "sourceId", InboundMode.FRAME, "021");
             assertThrows(BusinessException.class, () -> actual.frameReceipts(Inbound, input));
             verify(actual, never()).execute(any(), anyString(), any());
-            // 恢复准确候选。数据库先写小主键，响应必须和输入顺序相同。
-            doReturn(List.of(new SupplyService.Option("3", "021"))).when(actual)
+            // 第一张可转。末张输入为空、格式无效、夹带技术键或缺少新增编辑权均拒绝。
+            doReturn(List.of(new SupplyService.Option("3", "021", null, "4.000"))).when(actual)
                     .inboundOptions(Inbound, "sourceId", InboundMode.FRAME, "021");
-            doReturn(List.of(new SupplyService.Option("22", "0021"))).when(actual)
-                    .inboundOptions(Inbound, "sourceId", InboundMode.FRAME, "0021");
+            var values = new HashMap<>(first.values());
+            var changed = new SupplyService.Command(null, null, values, null);
+            var modified = new DeliveryBatchDTO.Frames(List.of(changed, next));
+            for (String amount : new String[] { null, " ", "0", "1e2", "4.1.1" }) {
+                values.put("quantity", amount);
+                assertThrows(BusinessException.class, () -> actual.frameReceipts(Inbound, modified));
+            }
+            values.remove("quantity");
+            assertThrows(BusinessException.class, () -> actual.frameReceipts(Inbound, modified));
+            values.put("quantity", "4");
+            values.put("warehouseId", "77");
+            assertThrows(BusinessException.class, () -> actual.frameReceipts(Inbound, modified));
+            values.remove("warehouseId");
+            when(fields.canView(Inbound.resource, "sourceId")).thenReturn(false, true);
+            assertThrows(BusinessException.class, () -> actual.frameReceipts(Inbound, input));
+            var denied = new BusinessException("无新增字段权");
+            doThrow(denied).doNothing().when(fields).requireEdit(Inbound.resource + "Create", "binId");
+            assertSame(denied, assertThrows(BusinessException.class, () -> actual.frameReceipts(Inbound, input)));
+            verify(actual, never()).inboundOptions(Inbound, "sourceId", InboundMode.FRAME, "0021");
+            // 较大主键 22 已不可见或占用，或候选余量缺失、格式错误、数量变化。
             doReturn("103").when(actual).execute(Inbound, "add", next);
             doReturn("122").when(actual).execute(Inbound, "add", first);
+            doReturn(List.of()).when(actual).inboundOptions(Inbound, "sourceId", InboundMode.FRAME, "0021");
+            assertThrows(BusinessException.class, () -> actual.frameReceipts(Inbound, input));
+            for (String remaining : new String[] { null, " ", "无效", "4e0", "5" }) {
+                doReturn(List.of(new SupplyService.Option("22", "0021", null, remaining))).when(actual)
+                        .inboundOptions(Inbound, "sourceId", InboundMode.FRAME, "0021");
+                assertThrows(BusinessException.class, () -> actual.frameReceipts(Inbound, input));
+            }
+            verify(actual, times(6)).inboundOptions(Inbound, "sourceId", InboundMode.FRAME, "0021");
+            verify(actual, never()).execute(any(), anyString(), any());
+            // 恢复准确候选。数据库先写小主键，响应必须和输入顺序相同。
+            doReturn(List.of(new SupplyService.Option("22", "0021", null, "4"))).when(actual)
+                    .inboundOptions(Inbound, "sourceId", InboundMode.FRAME, "0021");
             assertEquals(List.of("122", "103"), actual.frameReceipts(Inbound, input));
             var writes = inOrder(actual);
             writes.verify(actual).execute(Inbound, "add", next);

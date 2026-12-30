@@ -4828,17 +4828,24 @@ public class SupplyService {
                 "inboundMode", "quantity", "binId"));
         // 先查整批格式，按来源稳定排序以避免两组逆序扫码互锁。
         var order = frameOrder(input.rows());
+        for (int index : order) {
+            // 复用新增的字段权限与数值格式校验，末框失权、占用或数量不符时不先给前框发号。
+            var values = input.rows().get(index).values();
+            var draft = new SupplyRecord();
+            patch(Inbound, draft, values, true);
+            check(draft.quantity != null && draft.quantity.signum() > 0, "第" + (index + 1) + "行请填写正数入库量");
+            var candidates = inboundOptions(Inbound, "sourceId", InboundMode.FRAME, values.get("materialBarcode"));
+            check(candidates.stream().anyMatch(item -> values.get("sourceId").equals(item.value())
+                            && item.remaining() != null && item.remaining().matches("[0-9]{1,14}([.][0-9]{1,10})?")
+                            && draft.quantity.compareTo(new BigDecimal(item.remaining())) == 0),
+                    "第" + (index + 1) + "行框码、数量与来源不符，或该框已不可入库");
+        }
         // 返回值与前端扫码顺序一一对应，不能用数据库锁定顺序替代。
         var result = new String[input.rows().size()];
         for (int index : order) {
-            // 不信任前端缓存的框号、数量和来源关联，重查精确框码可见范围。
-            var command = input.rows().get(index);
-            var values = command.values();
-            var candidates = inboundOptions(Inbound, "sourceId", InboundMode.FRAME, values.get("materialBarcode"));
-            check(candidates.stream().anyMatch(item -> item.value().equals(values.get("sourceId"))),
-                    "第" + (index + 1) + "行框码与来源不符，或该框已不可入库");
-            // 锁内再次校验来源、整框合格量、库存占用、原仓库位、字段与动态值，只生成草稿。
-            result[index] = execute(Inbound, "add", command);
+            // 预检不能替代锁内复核，仍由普通新增检查实时来源、占用、原仓库位及动态值。
+            RequestUtil.verifyCurrentSession();
+            result[index] = execute(Inbound, "add", input.rows().get(index));
         }
         // 上层事务保证不会返回仅部分成功的结果。
         return List.of(result);
