@@ -12,7 +12,7 @@ async function publish(query, directory) {
   const index = ['# 开放平台分组接口手册', '',
     '从[接入指南](../开放平台接入指南.md)了解认证、授权和错误处理。所有示例只使用合成值，实际调用时请替换主键、版本和业务字段，按单据状态及关联权限准备数据。每次请求都要使用新的 X-Request-Id。', '',
     '在「系统管理 → 开放平台 → 接入文档」选择模块和操作可查看参数、必填项、字段模型、错误响应和下载单接口 OpenAPI 文件。', '',
-    '显式指定 X-Act-As 时必须先授权该代办人，否则返回 403 DELEGATE_DENIED。示例中的来源标识按资源绑定，X-Source-Version 与本地业务版本分别维护。外部已办记录使用正文中的来源标识和版本。', '',
+    '档案互通的接收与回执查询仅限应用自己的账号调用，携带 X-Act-As 会返回 403 ENDPOINT_DENIED。其他接口显式指定 X-Act-As 时必须先授权该代办人，否则返回 403 DELEGATE_DENIED。示例中的来源标识按资源绑定，X-Source-Version 与本地业务版本分别维护。外部已办记录使用正文中的来源标识和版本。', '',
     '业务操作通知仅在明确订阅、允许开放触发、具备发送权并传入 X-Webhook-Notify 时可入队。回调只含元数据，回写请传 X-Webhook-Origin 并省略通知头。', ''];
   let category;
   for(const group of groups) {
@@ -25,8 +25,11 @@ async function publish(query, directory) {
     const file = group.name.replace(/[<>:"/\\|?* ]/g,'-')+'.md';
     assert(!files.has(file));
     index.push('- ['+group.name+']('+file+') · '+routes.length+' 项');
-    const lines = ['# '+group.name, '', '[返回分类](README.md) · [认证与错误处理](../开放平台接入指南.md)', '',
-      '以下是结构示例。按实际权限和环境替换示例值，应用密钥仅随请求头发送。文件上传使用 multipart/form-data。',''];
+    const archiveSync = group.name === '档案互通';
+    const guide = '../开放平台接入指南.md' + (archiveSync ? '#档案互通' : '');
+    const intro = archiveSync ? '以下示例只使用合成值，应用密钥仅随请求头发送。' :
+      '以下是结构示例。按实际权限和环境替换示例值，应用密钥仅随请求头发送。文件上传使用 multipart/form-data。';
+    const lines = ['# '+group.name, '', '[返回分类](README.md) · [认证与错误处理]('+guide+')', '', intro,''];
     for(const item of routes) {
       const {key}=item;
       assert.equal(item.group,group.name);
@@ -50,7 +53,14 @@ async function publish(query, directory) {
       assert(op.responses['200'] && output && op.description && op.summary,key);
       if (op.requestBody?.required) assert(input.body && Object.keys(input.body).length,key);
       const headers=new Map(op.parameters.filter(p=>p.in==='header').map(p=>[p.name,p]));
-      assert(headers.get('X-Act-As')?.description?.includes('403 DELEGATE_DENIED'),key);
+      const ownAccountOnly = key==='POST /openapi/archive-sync/apply' || key==='GET /openapi/archive-sync/receipt';
+      assert.equal(archiveSync,ownAccountOnly,key+' 档案互通分组与专用账号规则不一致');
+      if (ownAccountOnly) {
+        assert(!headers.has('X-Act-As') && !Object.hasOwn(input.headers,'X-Act-As'),key);
+        assert(op.description.includes('仅限应用自己的账号调用，禁止代办。'),key);
+      } else {
+        assert(headers.get('X-Act-As')?.description?.includes('403 DELEGATE_DENIED'),key);
+      }
       for (const p of op.parameters) {
         if(p.in==='query' && p.required) assert(Object.hasOwn(input.query,p.name),key);
         if(p.in==='header' && p.required) assert(input.headers[p.name],key+' 缺少请求头示例 '+p.name);
