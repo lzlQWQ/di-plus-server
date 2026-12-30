@@ -80,6 +80,14 @@ public class AdminRequestUser implements RequestUser, Serializable {
         return this.getId();
     }
 
+    /**
+     * 登录账号用于当前用户资料。显式区分框架展示姓名的 getUserName，避免 Lombok 略过账号读取方法。
+     * @return 当前登录账号
+     */
+    public String getUsername() {
+        return username;
+    }
+
     @Override
     public String getUserName() {
         return realName;

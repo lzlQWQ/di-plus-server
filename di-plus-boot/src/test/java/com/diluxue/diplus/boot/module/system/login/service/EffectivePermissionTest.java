@@ -16,6 +16,7 @@ import com.diluxue.diplus.base.common.enumeration.SystemEnvironmentEnum;
 import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.BeanUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.common.util.ResponseUtil;
 import com.diluxue.diplus.base.config.JsonConfig;
@@ -128,6 +129,21 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * @since 2026/12/21
  */
 class EffectivePermissionTest {
+    /** 登录接口应保留原始账号和独立的展示姓名。 */
+    @Test
+    void loginCopiesTheAccountSeparatelyFromTheEmployeeDisplayName() throws Exception {
+        var record = UserEntity.builder().id(42L).username("demo_login").realName("演示员工").build();
+        var actor = BeanUtil.copy(record, AdminRequestUser.class);
+        var result = BeanUtil.copy(actor, LoginResultVO.class);
+        assertEquals("demo_login", actor.getUsername());
+        assertEquals("演示员工", actor.getUserName());
+        var mapper = new ObjectMapper();
+        var json = mapper.readTree(mapper.writeValueAsBytes(result));
+        assertEquals("demo_login", json.path("username").asText());
+        assertEquals("演示员工", json.path("userName").asText());
+        assertEquals("演示员工", json.path("realName").asText());
+    }
+
 
     /** 生产字段注册表实例，覆盖用户管理 15 项业务字段。 */
     private static FieldAccess fieldAccess;
@@ -654,7 +670,7 @@ class EffectivePermissionTest {
         AdminRequestUser adminUser = new AdminRequestUser();
         adminUser.setId(42L);
         adminUser.setUserType(UserTypeEnum.ADMIN_USER);
-        adminUser.setUsername("emp");
+        adminUser.setUsername(null); // 旧缓存没有登录账号
         adminUser.setRealName("员工甲");
         adminUser.setAdministratorFlag(false);
         when(userService.getById(42L)).thenReturn(account);
@@ -724,6 +740,9 @@ class EffectivePermissionTest {
             ReflectionTestUtils.setField(loginController, "loginService", loginService);
             ResponseDTO<LoginResultVO> infoResp = loginController.queryInfo();
             assertTrue(infoResp.getOk());
+            assertEquals("emp", infoResp.getData().getUsername());
+            assertEquals("员工甲", infoResp.getData().getUserName());
+            assertNull(adminUser.getUsername());
             assertNotNull(infoResp.getData().getFieldPermissions());
             assertTrue(infoResp.getData().getFieldPermissions().isEmpty());
 

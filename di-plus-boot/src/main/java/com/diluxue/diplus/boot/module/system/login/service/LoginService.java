@@ -459,6 +459,8 @@ public class LoginService implements StpInterface {
         }
         // 复制独立副本承载当前请求的 IP 与 User-Agent，避免污染共享缓存实例
         AdminRequestUser user = BeanUtil.copy(cached, AdminRequestUser.class);
+        // 旧缓存缺少登录账号，使用本次已核验的账号，不回退到员工姓名。
+        user.setUsername(account.getUsername());
         user.setAdministratorFlag(Boolean.TRUE.equals(account.getAdministratorFlag()));
         user.setDisabledFlag(Boolean.TRUE.equals(account.getDisabledFlag()));
         user.setIp(JakartaServletUtil.getClientIP(request));
