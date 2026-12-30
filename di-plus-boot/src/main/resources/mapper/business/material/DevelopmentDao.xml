@@ -1,12 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.business.material.development.dao.DevelopmentDao">
-    <!-- 仅原单写范围，不使用关联人员额外查看权限。 -->
-    <select id="lock" resultType="com.diluxue.diplus.boot.module.business.material.development.domain.entity.DevelopmentEntity" flushCache="true" useCache="false">
-        SELECT id, number, department_id, name, fill_date, material_id, composition, spec, yarn_count, density,
-               weight, technique, demand, remark, status, version, create_by, create_time, update_by, update_time
-        FROM material_development WHERE id=#{id}
+    <!-- 仅原单和临时来源的本人及部门范围，不使用关联人员额外查看权。 -->
+    <sql id="scope">
         <choose>
+            <when test="scope == null or scope.kind == null">AND 1=0</when>
             <when test="scope.kind.name() == 'ALL'"/>
             <when test="scope.kind.name() == 'SELF'">AND create_by=#{scope.userId}</when>
             <when test="(scope.kind.name() == 'DEPARTMENTS' or scope.kind.name() == 'SELF_OR_DEPARTMENTS') and !scope.departmentIds.isEmpty()">
@@ -16,6 +14,37 @@
             </when>
             <otherwise>AND 1=0</otherwise>
         </choose>
+    </sql>
+    <select id="lock" resultType="com.diluxue.diplus.boot.module.business.material.development.domain.entity.DevelopmentEntity" flushCache="true" useCache="false">
+        SELECT id, number, department_id, name, fill_date, material_id, composition, spec, yarn_count, density,
+               weight, technique, demand, remark, status, version, create_by, create_time, update_by, update_time
+        FROM material_development WHERE id=#{id}
+        <include refid="scope"/>
         FOR UPDATE
+    </select>
+    <!-- 父记录受控查询，办理时行锁顺序固定。旧版手工开发单允许零行。 -->
+    <select id="lines" resultType="com.diluxue.diplus.boot.module.business.material.development.domain.entity.DevelopmentLineEntity" flushCache="true" useCache="false">
+        SELECT id, development_id, temporary_id, sort_order, quality_state, quality_reason, quality_by, quality_time,
+               color_state, color_reason, color_by, color_time, price_state, price_reason, price_by, price_time, material_id, version
+        FROM material_development_line
+        WHERE development_id = #{id}
+          AND EXISTS (SELECT 1 FROM material_development WHERE id = #{id} <include refid="scope"/>)
+        ORDER BY sort_order, create_time DESC, id DESC
+        <if test="lock">FOR UPDATE</if>
+    </select>
+    <!-- 显式绑定颜色 JSON 的元素类型，避免把对象列表读成字符串或无类型的键值表。 -->
+    <resultMap id="temporarySource" type="com.diluxue.diplus.boot.module.business.material.development.domain.entity.DevelopmentTemporaryEntity" autoMapping="true">
+        <id column="id" property="id"/>
+        <result column="colors" property="colors" typeHandler="com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialColorTypeHandler"/>
+    </resultMap>
+    <!-- 唯一临时来源按固定顺序批量定位，展示时以实际开发明细的顺序重组。 -->
+    <select id="sources" resultMap="temporarySource" flushCache="true" useCache="false">
+        SELECT id, temporary_code, name, category_id, purchase_unit_id, process_unit_id, spec, composition,
+               gram_weight, fabric_width, colors, cost_price, version
+        FROM material_development_temporary
+        WHERE id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        <include refid="scope"/>
+        ORDER BY id
+        <if test="lock">FOR UPDATE</if>
     </select>
 </mapper>

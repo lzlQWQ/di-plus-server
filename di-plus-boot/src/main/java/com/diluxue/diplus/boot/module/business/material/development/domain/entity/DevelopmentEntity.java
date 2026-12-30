@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.annotation.*;
 import com.diluxue.diplus.base.common.domain.BaseEntity;
 import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeLogFieldLabel;
 import java.time.LocalDate;
+import java.util.List;
 import lombok.EqualsAndHashCode;
 
 /**
@@ -76,4 +77,8 @@ public class DevelopmentEntity extends BaseEntity {
     /** 更新时由乐观锁自动递增。 */
     @Version
     private Integer version;
+    /** 当前写事务按权限锁定的原始明细，不能由外部表单赋值。 */
+    @TableField(exist = false)
+    @EqualsAndHashCode.Exclude
+    private List<DevelopmentLineEntity> lockedLines;
 }

@@ -66,6 +66,16 @@ public interface MaterialItemDao extends BaseMapper<MaterialItemEntity> {
     Boolean categoryAccessory(@Param("id") Long id);
 
     Integer lockVersion(@Param("id") Long id, @Param("scope") ResolvedDataScope scope);
+
+    /**
+     * 只读开发单中已正式建档的面料标识。办理时在原档范围内按主键有序锁定。
+     * @param ids 已授权开发单的非空来源集合
+     * @param scope 面料档案范围
+     * @param lock 办理时为真，详情只读为假
+     * @return 可见面料的编码、名称及启停状态，未命中的来源由调用方拒绝
+     */
+    List<MaterialItemEntity> developmentSources(@Param("ids") Collection<Long> ids,
+            @Param("scope") ResolvedDataScope scope, @Param("lock") boolean lock);
     /**
      * 按可见货位、当前或历史供方、规范分类和动态字段联查，保留主档范围。
      * @param query 已核对来源字段权限的业务筛选

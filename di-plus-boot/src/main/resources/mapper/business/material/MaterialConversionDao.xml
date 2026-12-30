@@ -14,6 +14,8 @@
     <select id="referenced" resultType="boolean">
         SELECT EXISTS(SELECT 1 FROM material_item WHERE deleted=0 AND
             ((purchase_unit_id=#{a} AND process_unit_id=#{b}) OR (purchase_unit_id=#{b} AND process_unit_id=#{a})) FOR UPDATE)
+            OR EXISTS(SELECT 1 FROM material_development_temporary WHERE
+                ((purchase_unit_id=#{a} AND process_unit_id=#{b}) OR (purchase_unit_id=#{b} AND process_unit_id=#{a})) FOR SHARE)
     </select>
     <select id="lockPair" resultType="com.diluxue.diplus.boot.module.business.material.conversion.domain.entity.MaterialConversionEntity">
         SELECT id,by_weight,purchase_unit_id,process_unit_id,purchase_qty,process_qty FROM material_conversion
@@ -23,6 +25,7 @@
     <select id="usesOption" resultType="boolean">
         SELECT EXISTS(SELECT 1 FROM material_conversion WHERE deleted=0 AND (purchase_unit_id=#{id} OR process_unit_id=#{id}) FOR SHARE)
             OR EXISTS(SELECT 1 FROM material_item WHERE deleted=0 AND (purchase_unit_id=#{id} OR process_unit_id=#{id}) FOR SHARE)
+            OR EXISTS(SELECT 1 FROM material_development_temporary WHERE purchase_unit_id=#{id} OR process_unit_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM material_item_unit WHERE deleted=0 AND unit_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM product_item i JOIN dict_data d ON CAST(i.product_year AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_0900_as_cs=d.data_value
                 JOIN dict g ON g.id=d.dict_id WHERE g.dict_code='material_year' AND d.id=#{id} AND i.deleted=0 FOR SHARE)
