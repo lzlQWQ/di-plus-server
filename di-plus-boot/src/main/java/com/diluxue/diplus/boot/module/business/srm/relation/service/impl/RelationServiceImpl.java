@@ -358,7 +358,15 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
         return row;
     }
 
-    /** 批量映射可见名称 -> 复核接手人、操作与附件 -> 填充动态值。 */
+    /**
+     * 批量加载档案和人员名称 -> 开放调用按来源应用筛选在审档案，本地沿用已有范围 ->
+     * 核对申请可见字段与节点权限 -> 裁剪路径及人员标识，授权详情附带附件 -> 填充动态值。
+     *
+     * @param rows 已核对记录范围的组合变更申请
+     * @param detail 是否按详情权限读取附件与审计记录
+     * @return 当前操作者可见的申请及可办理提示，空列表不查询关联资料
+     * @throws BusinessException 关联资料的开放路由未授权时拒绝访问
+     */
     private List<RelationChangeVO> changeViews(List<RelationChangeEntity> rows, boolean detail) {
         if (rows.isEmpty()) return List.of();
         // 人员和主档独立复核，旧申请路径以申请当时为准。
@@ -381,13 +389,21 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
         var designated = !trial && rows.stream().anyMatch(item -> item.getAction() == RelationAction.STATE
                 && item.getStatus() == RelationStatus.PENDING && actor.equals(item.getCreateBy()) && actor.equals(item.getApproverId()))
                 && rules.relationSelf(actor);
+        // 审批时须能核对路径及申请，并有权填写意见。批准时另行加锁复核资格，退回和驳回仍可清理失效申请。
         var paths = pathsVisible();
+        // 同页的基础字段权一致，状态、接手人及替代分类按实际申请分别判断。
+        var decisionFields = paths && fields.canEdit(CHANGE, "opinion")
+                && fields.canView(CHANGE, "reason") && fields.canView(CHANGE, "categoryIds")
+                && fields.canView(CHANGE, "action") && fields.canView(CHANGE, "archiveId");
         for (var row : result) {
             // 可操作标志不替代提交时的锁内节点校验。
             var pending = row.getStatus() == RelationStatus.PENDING && (!open || actionable.contains(row.getArchiveId()));
             var own = actor.equals(row.getCreateBy());
             row.setAdminTrial(trial && own && actor.equals(row.getApproverId()));
-            row.setCanDecide(pending && actor.equals(row.getApproverId()) && (!own || trial || designated && row.getAction() == RelationAction.STATE)
+            // 在清除人员标识前按实际目标核对，避免提示无权核实申请内容的接手人办理。
+            row.setCanDecide(pending && decisionFields && actor.equals(row.getApproverId()) && (!own || trial || designated && row.getAction() == RelationAction.STATE)
+                    && (row.getTargetState() == null || fields.canView(CHANGE, "targetState"))
+                    && (row.getTargetOwnerId() == null || fields.canView(CHANGE, "targetOwnerId"))
                     && (row.getReplacementId() == null || fields.canView(CHANGE, "replacementId") && fields.canView(RESOURCE, "primaryFlag"))
                     && granted(row.getAction() == RelationAction.TRANSFER ? "srm:relation:accept" : "srm:relation:approve"));
             row.setCanWithdraw(pending && actor.equals(row.getCreateBy()) && granted("srm:relation:withdraw"));
@@ -812,7 +828,7 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
     }
 
     /**
-     * 校验供方查询权限与身份 -> 本地维护供应商按物料资格锁定，其他入口沿用原业务引用条件 -> 复核准入。
+     * 校验供方查询权限与身份 -> 供应商按物料资格锁定，加工厂沿用原引用条件 -> 复核来源应用归属及准入。
      *
      * @param id 待修改组合所属的档案主键
      * @return 当前可维护的准入资料
@@ -826,14 +842,14 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
         // 供货分类可用于物料维护，不能在这里额外要求已取得采购资格。
         var type = archive.getArchiveType() == PartnerArchiveEnum.SUPPLIER_VALUE
                 ? PartnerArchiveEnum.SUPPLIER : PartnerArchiveEnum.FACTORY;
-        if (type == PartnerArchiveEnum.SUPPLIER && !PartnerArchiveService.isOpenRequest()) {
-            // 与供应商地址相同，复用主档锁与物料资格检查，禁止仅展示、暂停和撤回。
+        if (type == PartnerArchiveEnum.SUPPLIER) {
+            // 本地与来源应用均只维护供货组合。复用物料资格检查，禁止仅展示、暂停和撤回。
             archives.referenceMaterialSupplier(id);
         } else {
-            // 加工厂及开放应用变更沿用各自原有的引用校验。
+            // 加工厂沿用原档案身份、扩展和启用检查。
             archives.referenceName(type, id);
         }
-        // 复核准入和清退状态，不能为缺少准入资料的档案直接追加组合。
+        // 物料资格不代表归属。继续锁定准入资料，核对应用专属账号、档案身份及清退状态。
         return profile(id, true);
     }
 
