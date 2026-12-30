@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.common.domain.SelectOptionVO;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.DateFormatterEnum;
 import com.diluxue.diplus.base.common.util.DateUtil;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.FinishedLotController.SkcQuery;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockReportController.Query;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockReportController.Note;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockReportController.Change;
@@ -58,6 +59,11 @@ public class StockReportService {
     private static final Set<String> ALERT_COLUMNS = Set.of("lowerQuantity", "upperQuantity", "warningStatus", "materialBarcode");
     /** 可单独筛选的批次维度。 */
     private static final Set<String> LOT_VARIANTS = Set.of("po", "size");
+    /** 款色汇总只展示分组维度及组内合计值，不能按某一批次的其他属性筛选汇总。 */
+    private static final Set<String> SKC_COLUMNS = Set.of("warehouseName", "itemCode", "itemName", "color", "unit",
+            "balance", "reserved", "available");
+    /** 钻取后在同一组内额外开放的批次列，仍要复核每列的来源权限。 */
+    private static final Set<String> SKC_LOT_COLUMNS = Set.of("batch", "size", "binName", "po", "mpsNo");
     /** 区间和状态均不可通过任意文字绕过。 */
     private static final Set<String> STATUSES = Set.of("低于下限", "高于上限", "正常", "全部");
     @Autowired
@@ -264,17 +270,28 @@ public class StockReportService {
     /** 精确过滤发生于台账来源校验、分页及总数计算之前，禁止按可能重名的款名匹配。 */
     private Result results(StockReportKind kind, Query q, boolean export, Set<String> keys, Long styleId) {
         // 通用台账与款号反查不改变原分组口径。
-        return results(kind, q, export, keys, styleId, false);
+        return results(kind, q, export, keys, styleId, null);
     }
 
-    /** 授权维度复核 -> 重新按台账条件筛选 -> 按仓库、款色和单位汇总或下钻。 */
-    public StockReportVO.Page skc(Query query, boolean drill) {
+    /**
+     * 复核台账和款色权限，先按台账条件汇总或下钻，再对整个窗口查排并分页。
+     * @param query 原台账条件、当前窗口页码及下钻键
+     * @param drill 明细入口必须带分组键，汇总入口不能带分组键
+     * @param view 当前层独立的表头筛选和排序
+     * @return 筛选后的总行数和当前页
+     * @throws BusinessException 缺少查看权或分组键与层级不符
+     */
+    public StockReportVO.Page skc(Query query, boolean drill, SkcQuery view) {
         // 下钻键只匹配本次可见分组，不能作为无条件的批次主键查询。
         var keys = sources.access(finished, false);
         require(StockService.granted("stock:finished:skc")
                 && keys.containsAll(List.of("warehouseName", "itemCode", "unit", "color", "balance", "available", "reserved")));
         check(drill == (query.groupKey() != null), "请从当前款色看板重新选择分组");
-        return results(finished, query, false, keys, null, true).page();
+        // 只接受当前层级已获授权且实际输出的固定列，空结果也不允许试探缺权字段。
+        var allowed = keys.stream().filter(key -> SKC_COLUMNS.contains(key) || drill && SKC_LOT_COLUMNS.contains(key)).toList();
+        // 两个入口分别构造表头，与台账的动态列及批次备注条件相互独立。
+        var window = new StockReportHeaders(view.viewFilters(), view.viewSort(), allowed, List.of());
+        return results(finished, query, false, keys, null, window).page();
     }
 
     /** 按仓复核真实入库单，来源无权的批次不读取备注，也不参与款色筛选和分组。 */
@@ -325,13 +342,16 @@ public class StockReportService {
     }
 
     /** 查询已授权来源 -> 执行全部筛选 -> 按模式分组和分页，汇总不附带任意批的扩展值。 */
-    private Result results(StockReportKind kind, Query q, boolean export, Set<String> keys, Long styleId, boolean skc) {
+    private Result results(StockReportKind kind, Query q, boolean export, Set<String> keys, Long styleId, StockReportHeaders view) {
+        // 只有经过款色操作权和字段白名单校验的入口才传入弹层表头。
+        boolean skc = view != null;
         var range = validate(kind, q, keys, skc);
         var displayed = columns(kind, q.groupKey() != null, keys);
         // 嵌入款号反查有自己的字段契约，不额外开放主档列。
         Map<String, Visible> fields = styleId == null ? sources.archiveFields(kind, q.category(), keys, false) : Map.of();
         var archives = StockReportSources.archiveColumns(fields);
-        var headers = new StockReportHeaders(q, displayed, archives);
+        // 台账表头必须先决定参与款色汇总的真实批次，包含已授权的主档动态列。
+        var headers = new StockReportHeaders(q.headerFilters(), q.headerSort(), displayed, archives);
         // 款号反查不进入库存备注。款色看板沿用台账批次备注筛选，汇总行本身不带备注。
         boolean noteRows = styleId == null && supportsNotes(kind, q, keys);
         boolean noteQuery = q.noteFilter() != null || q.noteSort() != null || q.noteAsc() != null;
@@ -339,7 +359,10 @@ public class StockReportService {
         var noteResource = kind.resource + "Note";
         if (noteQuery) notes.restrict(noteResource, new ArrayList<StockReportVO>(), row -> row.note,
                 q.noteFilter(), q.noteSort(), q.noteAsc());
-        sources.requireHeaderAccess(kind, q.category(), keys, headers.requested());
+        // 两层用到的固定列都先复核来源操作和字段权，无库存、无可见仓库也不例外。
+        var requested = headers.requested();
+        if (skc) requested.addAll(view.requested());
+        sources.requireHeaderAccess(kind, q.category(), keys, requested);
         var warehouses = sources.warehouses(q.warehouseId());
         var empty = new Result(new StockReportVO.Page(List.of(), 0, archives), Set.of());
         if (warehouses.isEmpty()) return empty;
@@ -415,7 +438,17 @@ public class StockReportService {
             notes.restrict(noteResource, rows, entry -> entry.row.note, q.noteFilter(), q.noteSort(), q.noteAsc());
         }
         // 先用台账的全部字段及备注筛选，再按款色汇总，禁止只在当前页合计。
-        if (skc) rows = byColor(rows, q.groupKey());
+        if (skc) {
+            // 定位组键时不能提前按批次窗口过滤，否则排除最小批号会改变分组键。
+            rows = byColor(rows, q.groupKey());
+            // 明细的库位查排只需补齐当前组，台账已批量读取时沿用原值。
+            if (!details && view.needsDetails()) {
+                fillDetails(rows);
+                details = true;
+            }
+            // 失效分组返回不可变空列表。仅有行时才需筛选排序，计数和切页统一在此之后。
+            if (!rows.isEmpty()) view.apply(rows, Entry::row);
+        }
         if (export) check(rows.size() <= 1_048_575, "导出行数超过 Excel 容量，请缩小筛选范围");
         int start = export ? 0 : Math.min(rows.size(), (q.pageNum() - 1) * q.pageSize());
         int end = export ? rows.size() : Math.min(rows.size(), start + q.pageSize());

@@ -1,7 +1,10 @@
 package com.diluxue.diplus.boot.module.business.stock.controller.admin;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockReportController.Query;
@@ -31,22 +34,30 @@ public class FinishedLotController {
     private final StockReportService reports;
     private final FinishedLotService service;
 
-    /** 复核台账筛选 -> 分页返回款色汇总。 */
+    /**
+     * 看板或下钻窗口独有的表头条件。原台账 Query 在汇总前生效，这两个可选参数仅用于当前层级。
+     * @param viewFilters 当前层级的可见列筛选，不记录筛选值
+     * @param viewSort 当前层级单列排序，同值保留台账顺序
+     */
+    public record SkcQuery(@AuditField(policy = AuditFieldPolicy.IGNORE) @Valid @Size(max = 64)
+                           List<PageParam.@NotNull HeaderFilter> viewFilters, @Valid PageParam.HeaderSort viewSort) {}
+
+    /** 复核台账筛选 -> 按款色汇总 -> 根据看板表头查排后分页返回。 */
     @GetMapping("/skc")
     @SaCheckPermission(value = {"stock:finished:query", "stock:finished:skc"}, type = "admin")
     @Operation(summary = "查询成品 SKC 看板")
-    public ResponseDTO<StockReportVO.Page> queryPage(@Valid Query query) {
-        // 使用同一台账来源和规格范围。
-        return ResponseDTO.ok(reports.skc(query, false));
+    public ResponseDTO<StockReportVO.Page> queryPage(@Valid Query query, @Valid SkcQuery view) {
+        // 复用台账来源和规格范围，不能把合计值条件下推到单个批次。
+        return ResponseDTO.ok(reports.skc(query, false, view));
     }
 
-    /** 重新聚合 -> 定位有权分组 -> 分页返回批次。 */
+    /** 重新聚合 -> 定位有权分组 -> 根据明细表头查排后分页返回批次。 */
     @GetMapping("/skc/lots")
     @SaCheckPermission(value = {"stock:finished:query", "stock:finished:skc"}, type = "admin")
     @Operation(summary = "查询成品 SKC 批次明细")
-    public ResponseDTO<StockReportVO.Page> queryLots(@Valid Query query) {
-        // 不接受客户端自组批次清单。
-        return ResponseDTO.ok(reports.skc(query, true));
+    public ResponseDTO<StockReportVO.Page> queryLots(@Valid Query query, @Valid SkcQuery view) {
+        // 不接受客户端自组批次清单，组内筛选不影响分组键。
+        return ResponseDTO.ok(reports.skc(query, true, view));
     }
 
     /** 检查批次 -> 裁剪来源占用和变更历史。 */

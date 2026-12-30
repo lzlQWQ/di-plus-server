@@ -1,10 +1,14 @@
 package com.diluxue.diplus.boot.module.business.stock.service;
 
 import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.PageParam.HeaderFilter;
+import com.diluxue.diplus.base.common.domain.PageParam.HeaderSort;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.FinishedLotController;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.FinishedLotController.SkcQuery;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockReportController.Query;
 import com.diluxue.diplus.boot.module.business.stock.dao.FinishedLotDao;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao;
@@ -20,11 +24,15 @@ import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.io.Resources;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
+import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import static com.diluxue.diplus.boot.module.business.stock.service.StockReportKind.finished;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** 成品合并、并发、占用及看板，全部使用内存模型或只解析 SQL。
  * @author DiPlus
@@ -109,6 +117,8 @@ class FinishedLotServiceTest {
     /** 防止不具备来源范围或伪造已选组的用户查看整色汇总。 */
     @Test
     void skcAggregatesBeforePaginationAndDoesNotCopyFirstSize() {
+        // 旧客户端不传当前窗口条件，仍能按原台账查询。
+        var all = new SkcQuery(null, null);
         var source = mock(StockReportSources.class);
         var lots = mock(StockLots.class);
         var notes = mock(ReportNotes.class);
@@ -135,7 +145,7 @@ class FinishedLotServiceTest {
         when(lots.list(Set.of(1L), false)).thenReturn(List.of(blue, small, red, hidden));
         try (var grants = mockStatic(StockService.class, Answers.CALLS_REAL_METHODS)) {
             grants.when(() -> StockService.granted("stock:finished:skc")).thenReturn(true);
-            var page = service.skc(query(null), false);
+            var page = service.skc(query(null), false, all);
             assertEquals(2, page.total());
             assertEquals(1, page.list().size());
             var first = page.list().getFirst();
@@ -147,20 +157,124 @@ class FinishedLotServiceTest {
             var sorted = new Query(1, 1, null, null, null, null, null, null, null, false, null, null, null,
                     null, null, null, null, null, null, null, "ext_101", true, null);
             when(notes.read(anyString(), anyCollection())).thenReturn(Map.of("1", new ReportNotes.Value(1, Map.of())));
-            assertNull(service.skc(sorted, false).list().getFirst().note);
+            assertNull(service.skc(sorted, false, all).list().getFirst().note);
             verify(notes).read(eq("stockFinishedNote"), argThat(ids -> ids.size() == 3 && !ids.contains("13")));
             verify(notes).restrict(eq("stockFinishedNote"), argThat(rows -> rows.size() == 3), any(), isNull(), eq("ext_101"), eq(true));
-            assertEquals(2, service.skc(query(1L), true).total());
-            assertEquals(0, service.skc(query(9L), true).total());
+            assertEquals(2, service.skc(query(1L), true, all).total());
+            assertEquals(0, service.skc(query(9L), true, all).total());
             assertThrows(BusinessException.class, () -> service.page(finished, query(1L)));
             grants.when(() -> StockService.granted("stock:finished:skc")).thenReturn(false);
-            assertThrows(BusinessException.class, () -> service.skc(query(null), false));
+            assertThrows(BusinessException.class, () -> service.skc(query(null), false, all));
         }
     }
 
     /** 每页一行，验证同色跨页重组。 */
     private static Query query(Long key) {
         return new Query(1, 1, null, null, null, null, null, null, null, false, null, null, null, key, null, null, null);
+    }
+
+    /** 按公共表头协议构造单列包含匹配，保留原始输入供两层独立校验。 */
+    private static HeaderFilter filter(String field, String value) {
+        // 测试中的台账和窗口都走相同的字段名、字符串值约定。
+        var criterion = new HeaderFilter();
+        criterion.setField(field);
+        criterion.setValue(value);
+        return criterion;
+    }
+
+    /** 模拟点击列头两次后的降序状态。 */
+    private static HeaderSort descending(String field) {
+        // 本层排序优先于台账排序，同值才沿用台账原次序。
+        var sort = new HeaderSort();
+        sort.setField(field);
+        sort.setAsc(false);
+        return sort;
+    }
+
+    /** 验证 Spring 对两个独立 GET 参数对象的索引绑定，并覆盖没有新参数的既有调用。 */
+    @Test
+    void bindsWindowAndLedgerHeadersSeparately() throws Exception {
+        // 使用实际控制器和参数绑定，服务使用替身以免访问库存。
+        var reports = mock(StockReportService.class);
+        var mvc = MockMvcBuilders.standaloneSetup(new FinishedLotController(reports, null)).build();
+        mvc.perform(get("/admin/stock/finished/skc").param("pageNum", "1").param("pageSize", "20"))
+                .andExpect(status().isOk());
+        verify(reports).skc(any(Query.class), eq(false), eq(new SkcQuery(null, null)));
+        // 台账先限制批号；下钻时同列可以进一步缩小范围，方向独立。
+        mvc.perform(get("/admin/stock/finished/skc/lots").param("pageNum", "2").param("pageSize", "20")
+                        .param("groupKey", "9007199254740993")
+                        .param("headerFilters[0].field", "batch").param("headerFilters[0].value", "B-")
+                        .param("headerSort.field", "itemCode").param("headerSort.asc", "true")
+                        .param("viewFilters[0].field", "batch").param("viewFilters[0].value", "B-9")
+                        .param("viewSort.field", "balance").param("viewSort.asc", "false"))
+                .andExpect(status().isOk());
+        // 不在浏览器丢失长整型分组键，不让窗口排序覆盖台账排序。
+        var captured = ArgumentCaptor.forClass(Query.class);
+        verify(reports).skc(captured.capture(), eq(true), eq(new SkcQuery(List.of(filter("batch", "B-9")), descending("balance"))));
+        assertEquals(9007199254740993L, captured.getValue().groupKey());
+        assertEquals(List.of(filter("batch", "B-")), captured.getValue().headerFilters());
+        assertEquals("itemCode", captured.getValue().headerSort().getField());
+        assertEquals(true, captured.getValue().headerSort().getAsc());
+    }
+
+    /** 聚合前台账筛选，聚合或下钻后窗口查排。每页一条，覆盖跨页、无权来源、失效分组及延迟库位。 */
+    @Test
+    void skcWindowQueriesAllVisibleGroupsAndAllMembersBeforePaging() {
+        // 模拟可见仓库和款号，批次 13 不在来源授权内。
+        var sources = mock(StockReportSources.class);
+        var lots = mock(StockLots.class);
+        var service = new StockReportService(sources, lots, mock(StockReportDao.class), mock(ReportNotes.class));
+        var origins = mock(FinishedLotService.class);
+        ReflectionTestUtils.setField(service, "finishedLots", origins);
+        when(origins.origins(anyList(), eq(true))).thenReturn(Set.of(1L, 4L, 8L, 9L));
+        // 只开放成品展示列中的一部分，且有库位查看权。
+        var keys = Set.of("warehouseName", "itemCode", "color", "unit", "batch", "binName", "balance", "available", "reserved");
+        when(sources.access(finished, false)).thenReturn(keys);
+        when(sources.warehouses(null)).thenReturn(Map.of(1L, "一号仓"));
+        when(sources.items(eq(finished), eq(keys), anySet())).thenReturn(Map.of(new Product(null, 11L), new Item("成品", "S", "测试款", keys)));
+        // 两组可见的合计必须为 9.1 和 19。其余两批因台账筛选、来源权限分别被排除。
+        var records = List.of(lot(1, "7"), lot(4, "19"), lot(8, "100"), lot(9, "2.1"), lot(13, "1000"));
+        for (var row : records) {
+            row.skuId = null;
+            row.itemColorId = row.id == 4L ? 12L : 11L;
+            if (row.id == 8L) row.batch = "C-8";
+        }
+        when(lots.list(Set.of(1L), false)).thenReturn(records);
+        // 台账按批号筛选和排序。单组查询只传该组的最小可见批次键。
+        var ledger = new Query(1, 1, null, null, null, null, null, null, null, false, null, null, null,
+                null, null, null, null, List.of(filter("batch", "b-")), descending("batch"));
+        var drill = new Query(1, 1, null, null, null, null, null, null, null, false, null, null, null,
+                1L, null, null, null, ledger.headerFilters(), ledger.headerSort());
+        // 按真实数量排序，19 在 9.1 之前，筛选合计值不能要求某一批次实存正好为 9.1。
+        try (var grants = mockStatic(StockService.class, Answers.CALLS_REAL_METHODS)) {
+            grants.when(() -> StockService.granted("stock:finished:skc")).thenReturn(true);
+            var sorted = service.skc(ledger, false, new SkcQuery(null, descending("balance")));
+            assertEquals(2, sorted.total());
+            assertEquals("4", sorted.list().getFirst().id);
+            var sum = service.skc(ledger, false, new SkcQuery(List.of(filter("balance", "9.1")), null));
+            assertEquals(1, sum.total());
+            assertEquals("1", sum.list().getFirst().id);
+            assertEquals(new BigDecimal("9.1"), sum.list().getFirst().balance);
+            // 单组排序必须在分页前执行，筛掉组键所属批次仍应返回该组其余成员。
+            var detail = service.skc(drill, true, new SkcQuery(null, descending("balance")));
+            assertEquals(2, detail.total());
+            assertEquals("1", detail.list().getFirst().id);
+            var byBatch = new SkcQuery(List.of(filter("batch", "B-9")), descending("balance"));
+            assertEquals("9", service.skc(drill, true, byBatch).list().getFirst().id);
+            assertEquals(0, service.skc(query(9L), true, byBatch).total());
+            // 库位只批量读取命中组，禁止为了筛表头回查其他组或无权批次。
+            when(sources.bins(anyList())).thenReturn(Map.of(1L, "北架", 9L, "南架"));
+            var byBin = service.skc(drill, true, new SkcQuery(List.of(filter("binName", "北")), null));
+            assertEquals(1, byBin.total());
+            assertEquals("北架", byBin.list().getFirst().binName);
+            verify(sources).bins(argThat(rows -> rows.size() == 2 && rows.stream().allMatch(row -> row.id == 1L || row.id == 9L)));
+            // 复核来源权限时合并两层表头；无权字段、非本层列和同层重复筛选均须拦截。
+            verify(sources).requireHeaderAccess(finished, null, keys, Set.of("batch", "binName"));
+            assertThrows(BusinessException.class, () -> service.skc(ledger, false, byBatch));
+            assertThrows(BusinessException.class, () -> service.skc(drill, true, new SkcQuery(null, descending("size"))));
+            assertThrows(BusinessException.class, () -> service.skc(ledger, false,
+                    new SkcQuery(List.of(filter("color", "天"), filter("color", "蓝")), null)));
+        }
     }
 
     /** 草稿变更后拒绝过账，作废和冲销仍能按原引擎释放占用。 */

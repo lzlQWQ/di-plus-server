@@ -2,7 +2,6 @@ package com.diluxue.diplus.boot.module.business.stock.service;
 
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.util.PageUtil;
-import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockReportController.Query;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportExcelVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO.SourceColumn;
@@ -39,13 +38,15 @@ final class StockReportHeaders extends PageParam {
     private final Set<String> numericArchives = new HashSet<>();
 
     /** 空结果同样复核当前报表、明细层级及查看权限，技术键和流水不接受为报表条件。 */
-    StockReportHeaders(Query q, List<String> allowed, List<SourceColumn> archives) {
+    StockReportHeaders(List<HeaderFilter> filters, HeaderSort sort, List<String> allowed, List<SourceColumn> archives) {
+        // 只有主台账可按已授权的主档动态列查排，款色和批次窗口只接受各自的固定列。
         for (var column : archives) {
             archiveKeys.add(column.key());
             if (column.numeric()) numericArchives.add(column.key());
         }
-        setHeaderFilters(q.headerFilters() == null ? List.of() : q.headerFilters());
-        setHeaderSort(q.headerSort());
+        // 每层独立复用 PageParam 的静态字段校验，兼容未携带表头的历史请求。
+        setHeaderFilters(filters == null ? List.of() : filters);
+        setHeaderSort(sort);
         validate(this, Set.copyOf(allowed), archives);
     }
 
