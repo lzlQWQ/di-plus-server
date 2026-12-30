@@ -385,6 +385,28 @@ class FieldPermissionContractTest {
 
         // 3. 编辑入口：仅有 remark 修改权时夹带错误类型手机号、只读字段与关联输出属性，仅合并 remark 且原对象保持不变。
         RequestUtil.setPermissionSource(() -> permissionOf(List.of(grant("remark", true, true))));
+        // 与前端一致的字符串大整数必须无损绑定，普通数字形式的正整数仍可用。
+        mockMvc.perform(put("/contract/user")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":\"9007199254740993\",\"remark\":\"核对主键\"}"))
+                .andExpect(jsonPath("$.code").value(0));
+        assertEquals(9007199254740993L, controller.lastTargetId);
+        mockMvc.perform(put("/contract/user")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":12,\"remark\":\"核对主键\"}"))
+                .andExpect(jsonPath("$.code").value(0));
+        assertEquals(12L, controller.lastTargetId);
+        // 小数不能截断后更新其他员工，非正值、越界及空值同样必须在进入控制器前被拦截。
+        for (String badId : List.of("12.9", "\"12.9\"", "0", "-1", "\"-1\"", "\"9223372036854775808\"", "null")) {
+            // 逐个验证参数错误和控制器未执行，防止只返回错误而实际修改记录。
+            controller.lastTargetId = null;
+            mockMvc.perform(put("/contract/user")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"id\":" + badId + ",\"remark\":\"无效主键\"}"))
+                    .andExpect(jsonPath("$.code").value(UserErrorCode.PARAM_ERROR.getCode()));
+            assertNull(controller.lastTargetId);
+        }
+        // 合法主键下继续验证字段级过滤与合并。
         mockMvc.perform(put("/contract/user")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
@@ -808,6 +830,8 @@ class FieldPermissionContractTest {
         private UserAddDTO lastAdded;
         private UserUpdateDTO lastOriginal;
         private UserUpdateDTO lastMerged;
+        /** 最近一次通过入口校验并实际交给控制器的员工主键。 */
+        private Long lastTargetId;
 
         UserContractTestController(FieldAccess fieldAccess) {
             this.fieldAccess = fieldAccess;
@@ -821,6 +845,8 @@ class FieldPermissionContractTest {
 
         @PutMapping("/contract/user")
         public ResponseDTO<String> update(@Valid @RequestBody UserUpdateDTO dto) {
+            // 在字段合并前保留真实绑定结果，排除原对象固定主键干扰断言。
+            this.lastTargetId = dto.getId();
             UserUpdateDTO original = new UserUpdateDTO();
             original.setId(1001L);
             original.setDepartmentId(2001L);

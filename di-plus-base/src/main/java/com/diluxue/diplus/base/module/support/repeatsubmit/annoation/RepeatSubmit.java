@@ -30,4 +30,19 @@ public @interface RepeatSubmit {
      */
     int intervalMilliSecond() default 0;
 
+    /**
+     * 显式按单条修改目标防连点的请求。仅用于入口校验后主键确定、业务按该主键锁定的单参数更新。
+     *
+     * @author DiPlus
+     * @since 2026/12/30
+     */
+    interface SingleRecord {
+        /**
+         * 读取绑定后的唯一修改目标，不接受请求头或显示编号替代。
+         *
+         * @return 业务实际使用的记录主键，缺失时保留整条路径的防重范围
+         */
+        Long getId();
+    }
+
 }

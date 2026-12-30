@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.system.user.domain.dto;
 import com.diluxue.diplus.base.common.enumeration.GenderEnum;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
+import com.diluxue.diplus.base.common.json.deserializer.LongJsonDeserializer;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
@@ -11,10 +12,13 @@ import com.diluxue.diplus.base.common.util.VerificationUtil;
 import com.diluxue.diplus.base.common.validator.enumeration.CheckEnum;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 import org.apache.commons.lang3.StringUtils;
@@ -22,14 +26,14 @@ import org.apache.commons.lang3.StringUtils;
 import java.util.List;
 
 /**
- * 更新管理端员工请求对象，仅定位主键保留在默认校验组，其余 10 项业务字段约束移入更新校验组。
+ * 单个员工修改使用同一主键做防连点和事务内定位。仅主键保留在默认校验组，其余 10 项业务字段约束移入更新校验组。
  *
  * @author lzl
  * @since 2026-08-19
  */
 @Data
 @FieldResource(value = "systemUser", purpose = FieldResource.Purpose.UPDATE)
-public class UserUpdateDTO {
+public class UserUpdateDTO implements RepeatSubmit.SingleRecord {
 
     /** 姓名与登录账号最大字符长度上限。 */
     public static final int MAX_NAME_LENGTH = 30;
@@ -37,9 +41,11 @@ public class UserUpdateDTO {
     /** 备注最大字符长度上限。 */
     public static final int MAX_REMARK_LENGTH = 200;
 
-    /** 员工主键，仅作更新目标定位并保留在默认校验组。 */
+    /** 仅接受数字或字符串形式的正整数主键，防止小数截断后定位到错误员工。 */
     @Schema(description = "员工id")
-    @NotNull(message = "员工id不能为空")
+    @JsonDeserialize(using = LongJsonDeserializer.class)
+    @NotNull(message = "员工标识不能为空且必须是正整数")
+    @Positive(message = "员工标识必须是正整数")
     @SerializeAsString
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Long id;
