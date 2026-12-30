@@ -11,6 +11,20 @@ public interface WebhookDao {
     record Event(Long id,String requestId,Long hookId,int hookVersion,String resource,String button,int count,
                  String result,String envelope,String keyId,int revision,Long actor) {}
     record Summary(String requestId,String name,String category,String resource,String button,int count,String result,String time) {}
+    /** 来源应用核验所需最小投影，不返回凭据、代办或个人资料。 */
+    record Receiver(Long id, String appId, Long account, Integer version) {}
+    /** 订阅配置按拥有的详情路由分组选项，展示名称仍由服务裁剪。 */
+    record ReceiverRoute(String route, String appId, String name) {}
+
+    /**
+     * 按公开应用标识读取已启用且已签发的来源应用。
+     * @param appId 订阅密封的唯一来源标识
+     * @return 可用应用及版本，失效时为空
+     */
+    Receiver receiver(@Param("appId") String appId);
+
+    /** @return 已启用来源应用与外部已办详情路由的授权关系，避免逐模块查询 */
+    List<ReceiverRoute> receiverRoutes();
     /**
      * 仅按专用账号唯一键取仍启用的应用版本。撤权、换密钥或停用后的待发消息不可投递。
      * @param account 应用专用账号，不使用代办人员主键

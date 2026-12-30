@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BeanUtil;
@@ -32,11 +33,15 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 
@@ -50,6 +55,12 @@ import org.springframework.web.context.request.RequestContextHolder;
 @Service
 @RequiredArgsConstructor
 public class ExternalRecordService extends ServiceImpl<ExternalRecordDao, ExternalRecordEntity> {
+
+    /** 仅在本地事务提交后写入，控制器成功时消费一次。 */
+    private static final String COMMITTED_LOCAL = ExternalRecordService.class.getName() + ".committedLocal";
+
+    /** 内部授权依据，字段名仅用于校验，禁止将此对象序列化到回调正文。 */
+    public record LocalEdit(String kind, Long id, int version, String appId, Long account, Set<String> fields) {}
 
     /** 复用业务模块已授权的本人和建档部门范围。 */
     private final DataScopeOperations scopes;
@@ -181,7 +192,109 @@ public class ExternalRecordService extends ServiceImpl<ExternalRecordDao, Extern
         if (!Objects.equals(before.getLines(), after.getLines())) patch.setLines(after.getLines());
         patch.setLastAction(ExternalRecordChange.LOCAL_EDIT);
         saveChange(module, row, patch);
+        // 只有数据库确实写入的差异才参与提交后通知，不影响开放应用自身的更正和重放。
+        onLocalCommit(row, patch);
         return row.getId().toString();
+    }
+
+    /**
+     * 步骤一 -> 取本次真实变化的列名 -> 步骤二 -> 提交后把最小定位信息交给当前 MVC 请求。
+     * 没有事务或请求时不通知。回滚不会执行 afterCommit，通知失败也不得影响原单结果。
+     * @param row 更正前已锁定的来源记录
+     * @param patch 仅含已写入差异的补丁
+     */
+    static void onLocalCommit(ExternalRecordEntity row, ExternalRecordEntity patch) {
+        // 仅支持有明确提交边界的管理端请求，不在业务事务内插入通知。
+        var request = RequestContextHolder.getRequestAttributes();
+        if (request == null || !TransactionSynchronizationManager.isActualTransactionActive()
+                || !TransactionSynchronizationManager.isSynchronizationActive()) return;
+        // 明细仅记录发生变化的列，不保留本地值、原始值或来源业务编号。
+        var changed = new HashSet<String>();
+        if (patch.getDocNo() != null) changed.add("docNo");
+        if (patch.getTitle() != null) changed.add("title");
+        if (patch.getCompletedAt() != null) changed.add("completedAt");
+        if (patch.getReferenceNo() != null) changed.add("referenceNo");
+        if (patch.getLines() != null) {
+            // 按行序比较，避免同组有任意列可见就暴露隐藏列被更正的事实。
+            var before = row.getLines() == null ? List.<ExternalRecordLine>of() : row.getLines();
+            var columns = java.util.Map.<String, Function<ExternalRecordLine, String>>of(
+                    "lineNo", ExternalRecordLine::getLineNo, "itemCode", ExternalRecordLine::getItemCode,
+                    "quantity", ExternalRecordLine::getQuantity, "unit", ExternalRecordLine::getUnit,
+                    "referenceLineNo", ExternalRecordLine::getReferenceLineNo);
+            columns.forEach((key, getter) -> {
+                if (!before.stream().map(getter).toList().equals(patch.getLines().stream().map(getter).toList())) {
+                    changed.add(key);
+                }
+            });
+        }
+        if (changed.isEmpty()) return;
+        // 乐观锁递增一次。入队和投递均需重新命中此版本。
+        var edit = new LocalEdit(row.getKind(), row.getId(), row.getVersion() + 1, row.getAppId(),
+                row.getAccountId(), Set.copyOf(changed));
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            /** 提交成功后仅标记本请求，避免在已提交但尚未释放的数据库连接上写发件箱。 */
+            @Override
+            public void afterCommit() {
+                try {
+                    request.setAttribute(COMMITTED_LOCAL, edit, RequestAttributes.SCOPE_REQUEST);
+                } catch (IllegalStateException closed) {
+                    log.warn("外部已办本地更正请求已结束，跳过通知");
+                }
+            }
+        });
+    }
+
+    /**
+     * 步骤一 -> 读取当前请求专有的提交标记 -> 步骤二 -> 移除标记，防止重复消费。
+     * @return 已提交的更正定位，没有实际提交时为空
+     */
+    public static LocalEdit takeLocalEdit() {
+        // 只读服务器设置的请求属性，不解析用户传入的头部或表单。
+        var request = RequestContextHolder.getRequestAttributes();
+        if (request == null || !(request.getAttribute(COMMITTED_LOCAL, RequestAttributes.SCOPE_REQUEST)
+                instanceof LocalEdit edit)) return null;
+        request.removeAttribute(COMMITTED_LOCAL, RequestAttributes.SCOPE_REQUEST);
+        return edit;
+    }
+
+    /**
+     * 步骤一 -> 核对模块、双重来源、版本与有效更正状态 -> 步骤二 -> 复核双方独立的记录范围。
+     * @param edit 密封的更正定位
+     * @param recipient 来源应用专用账号的当前数据范围
+     * @param actor 本地操作人的当前数据范围
+     * @return 双方都可见同一笔有效更正才可继续，撤回或后续更正会使旧事件失效
+     */
+    public boolean currentLocalEdit(LocalEdit edit, ResolvedDataScope recipient, ResolvedDataScope actor) {
+        // 仅取部门和建档人，不加载来源标题、业务正文及明细。
+        var row = super.getOne(Wrappers.lambdaQuery(ExternalRecordEntity.class)
+                .select(ExternalRecordEntity::getDepartmentId, ExternalRecordEntity::getCreateBy)
+                .eq(ExternalRecordEntity::getId, edit.id())
+                .eq(ExternalRecordEntity::getKind, edit.kind())
+                .eq(ExternalRecordEntity::getAppId, edit.appId())
+                .eq(ExternalRecordEntity::getAccountId, edit.account())
+                .eq(ExternalRecordEntity::getVersion, edit.version())
+                .eq(ExternalRecordEntity::getLastAction, ExternalRecordChange.LOCAL_EDIT)
+                .eq(ExternalRecordEntity::getWithdrawn, false));
+        return row != null && includes(recipient, row) && includes(actor, row);
+    }
+
+    /**
+     * 与外部已办查询的原始部门和建档人规则保持一致，未声明的范围拒绝访问。
+     * @param scope 显式解析的账号范围
+     * @param row 仅含权限所需归属信息的记录
+     * @return 是否直接命中，禁止使用原生单据关联人扩权
+     */
+    static boolean includes(ResolvedDataScope scope, ExternalRecordEntity row) {
+        // 两个账号分别展开范围，不能将本地用户的本人权限当成来源应用的本人。
+        if (scope == null) return false;
+        return switch (scope.kind()) {
+            case ALL -> true;
+            case SELF -> scope.userId().equals(row.getCreateBy());
+            case DEPARTMENTS -> row.getDepartmentId() != null && scope.departmentIds().contains(row.getDepartmentId());
+            case SELF_OR_DEPARTMENTS -> scope.userId().equals(row.getCreateBy())
+                    || row.getDepartmentId() != null && scope.departmentIds().contains(row.getDepartmentId());
+            default -> false;
+        };
     }
 
     /**

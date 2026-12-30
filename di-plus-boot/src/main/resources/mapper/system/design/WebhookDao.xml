@@ -5,6 +5,19 @@
   <select id="applicationVersion" resultType="integer">
     SELECT version FROM open_app WHERE account_id=#{account} AND enabled=1
   </select>
+  <!-- 只判断密钥是否签发，绝不读取密钥或其摘要。 -->
+  <select id="receiver" resultType="com.diluxue.diplus.boot.module.system.design.WebhookDao$Receiver">
+    SELECT id, app_id AS appId, account_id AS account, version FROM open_app
+    WHERE app_id=#{appId} AND enabled=1 AND key_hash IS NOT NULL
+  </select>
+  <!-- 只为本地更正提供可选的回查关系。实际保存、入队和投递仍分别读取完整的授权交集。 -->
+  <select id="receiverRoutes" resultType="com.diluxue.diplus.boot.module.system.design.WebhookDao$ReceiverRoute">
+    SELECT DISTINCT REPLACE(e.route, ' /admin/', ' /openapi/') AS route, a.app_id AS appId, a.name
+    FROM open_app a JOIN open_endpoint e ON e.app_id=a.id
+    WHERE a.enabled=1 AND a.key_hash IS NOT NULL
+      AND (e.route LIKE 'GET /openapi/external-record/%/{id}' OR e.route LIKE 'GET /admin/external-record/%/{id}')
+    ORDER BY a.name,a.app_id
+  </select>
   <select id="dictionaryLabel" resultType="string">SELECT v.data_label FROM dict_data v JOIN dict d ON d.id=v.dict_id
     WHERE v.id=#{id} AND d.dict_code=#{code} AND d.deleted=0 AND v.deleted=0 AND d.disabled_flag=0 AND v.disabled_flag=0</select>
   <select id="list" resultType="com.diluxue.diplus.boot.module.system.design.WebhookDao$Config">

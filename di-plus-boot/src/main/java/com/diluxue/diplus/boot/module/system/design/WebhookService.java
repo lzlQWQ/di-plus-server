@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.system.design;
 
 import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
+import com.diluxue.diplus.boot.module.business.externalrecord.service.ExternalRecordService.LocalEdit;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -11,6 +12,7 @@ import com.diluxue.diplus.boot.module.business.material.item.service.MaterialIte
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.system.openapi.OpenRoutes;
 import com.diluxue.diplus.boot.module.system.openapi.WebhookOperations;
+import com.diluxue.diplus.boot.module.system.openapi.WebhookOperations.Local;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -37,6 +39,10 @@ public class WebhookService {
     private WebhookSources business;
     @Autowired
     private WebhookOperations operations;
+    /** 仅本地已办更正需显式核验独立的接收身份。 */
+    @Autowired
+    @org.springframework.context.annotation.Lazy
+    private WebhookLocal localAccess;
     private final WebhookDao dao;
     private final WebhookTransport transport;
     private final WebhookPayload payload;
@@ -56,21 +62,39 @@ public class WebhookService {
             @AuditField(policy=AuditFieldPolicy.IGNORE) String address,
             @AuditField(policy=AuditFieldPolicy.IGNORE) List<Header> headers,
             @AuditField(policy=AuditFieldPolicy.IGNORE) List<WebhookPayload.Node> mapping,
-            @AuditField(policy=AuditFieldPolicy.IGNORE) Boolean allowOpen) {}
+            @AuditField(policy=AuditFieldPolicy.IGNORE) Boolean allowOpen,
+            @AuditField(policy=AuditFieldPolicy.IGNORE) String sourceAppId) {
+        /** 兼容旧的页面与主动通知命令，原命令绝不自动获得本地更正通知。 */
+        public Input(int version, String resource, String category, String name, String address, List<Header> headers,
+                     List<WebhookPayload.Node> mapping, Boolean allowOpen) {
+            this(version, resource, category, name, address, headers, mapping, allowOpen, null);
+        }
+    }
     /** 旧密封配置没有操作键和外部来源，读取后自然保持关闭。 */
     record Secret(String address,Map<String,String> headers,List<WebhookPayload.Node> mapping,
-                  String operation,boolean allowOpen) {
+                  String operation,boolean allowOpen,String sourceAppId) {
+        /** 已有业务动作的接收范围不随升级改变。 */
+        Secret(String address, Map<String,String> headers, List<WebhookPayload.Node> mapping,
+               String operation, boolean allowOpen) {
+            this(address, headers, mapping, operation, allowOpen, null);
+        }
         /** 原页面密封契约没有动作和开放来源授权。 */
         Secret(String address, Map<String,String> headers, List<WebhookPayload.Node> mapping) {
             this(address, headers, mapping, null, false);
         }
     }
     public record View(String id,String resource,String category,String name,boolean disabled,int version,
-                       String origin,List<String> headers,List<WebhookPayload.Node> mapping,Boolean allowOpen) {}
+                       String origin,List<String> headers,List<WebhookPayload.Node> mapping,Boolean allowOpen,
+                       @AuditField(policy=AuditFieldPolicy.IGNORE) String sourceAppId) {}
+    /** 仅用于有权管理员在已授权详情路由下选择接收应用。 */
+    public record Destination(String value, String label) {}
     /** 配置页按业务分组展示动作，资源码仅用于引用，不代表权限。 */
-    public record Subscription(String resource, String key, String group, String title, boolean bind) {}
+    public record Subscription(String resource, String key, String group, String title, boolean bind,
+                               @AuditField(policy=AuditFieldPolicy.IGNORE) List<Destination> recipients) {}
     /** 独立订阅固定载荷，绝不附加操作者、请求头、输入或业务内容。 */
     record Notice(String requestId, String operation, String occurredAt, List<String> ids) {}
+    /** 双重身份只用于内部复核，传输时只写出 notice。 */
+    private record LocalEnvelope(Long hook, int version, WebhookLocal.Authority authority, Notice notice) {}
     public record Options(List<View> items,List<WebhookPayload.Source> sources,List<String> view,List<String> add,List<String> edit) {}
     public record Run(String button,int revision,List<Long> ids,WebhookPayload.Selection selection) {}
     public record Status(int version,boolean disabled) {}
@@ -97,7 +121,35 @@ public class WebhookService {
         // 操作资源按原路由的权限交集检查，页面沿用原有查询规则。
         if (!operation(key)) return key != null && allowed(key,"query") && !PageModule.valueOf(key).extensionOnly();
         var route = operations.catalog().get(key);
-        return route != null && WebhookOperations.permitted(route);
+        if (route != null) return WebhookOperations.permitted(route);
+        var local = operations.localCatalog().get(key);
+        return local != null && WebhookOperations.permitted(local.detail());
+    }
+
+    /**
+     * 配置接收方会建立新的外发关系，必须能维护开放授权并查看原应用的接口清单。
+     * @return 区分只读查看、停用和可以绑定或重新启用
+     */
+    private boolean localManager() {
+        return granted("system:webhook:bind") && granted("system:externalRecord:edit")
+                && granted("open:app:query") && granted("open:app:grant") && view("mapping")
+                && access.canView("openApp", "appId") && access.canView("openApp", "enabled")
+                && access.canView("openApp", "routes");
+    }
+
+    /**
+     * 查询一次当前有权选择的应用并按回查路由分组。同一应用不能自动绑定到其他模块。
+     * @return 路由对应的已授权接收方，名称无权限时只展示已授权的公开应用标识
+     */
+    private Map<String, List<Destination>> destinations() {
+        // 候选不包含专用账号、密钥或不可见的名称。
+        boolean names = access.canView("openApp", "name");
+        var choices = new LinkedHashMap<String, List<Destination>>();
+        for (var item : dao.receiverRoutes()) {
+            var label = names ? item.name() + " · " + item.appId() : item.appId();
+            choices.computeIfAbsent(item.route(), key -> new ArrayList<>()).add(new Destination(item.appId(), label));
+        }
+        return choices;
     }
 
     /**
@@ -115,7 +167,17 @@ public class WebhookService {
         var result = new ArrayList<Subscription>();
         operations.catalog().forEach((resource, route) -> {
             if ((!configured || existing.contains(resource)) && WebhookOperations.permitted(route)) {
-                result.add(new Subscription(resource,route.key(),route.group(),route.title(),bind));
+                result.add(new Subscription(resource,route.key(),route.group(),route.title(),bind,null));
+            }
+        });
+        // 本地事件与开放写动作分开登记。列表只查配置，不预取接收应用。
+        boolean manage = bind && localManager();
+        var options = manage && !configured ? destinations() : Map.<String, List<Destination>>of();
+        operations.localCatalog().forEach((resource, local) -> {
+            if ((!configured || existing.contains(resource)) && WebhookOperations.permitted(local.detail())) {
+                result.add(new Subscription(resource, local.key(), local.detail().group(),
+                        local.module().title() + " · 本地更正通知来源应用", manage,
+                        options.getOrDefault(local.detail().key(), List.of())));
             }
         });
         return result;
@@ -150,7 +212,9 @@ public class WebhookService {
                 c.disabled(),c.version(),detail!=null && view("address")?"https://"+java.net.URI.create(detail.address()).getRawAuthority():null,
                 detail!=null && view("headers")?List.copyOf(detail.headers().keySet()):null,
                 detail!=null && view("mapping")?detail.mapping():null,
-                detail!=null && operation(c.resource()) && view("mapping")?detail.allowOpen():null);
+                detail!=null && operation(c.resource()) && detail.sourceAppId()==null && view("mapping")?detail.allowOpen():null,
+                detail!=null && detail.sourceAppId()!=null && view("mapping") && granted("open:app:query")
+                        && access.canView("openApp","appId")?detail.sourceAppId():null);
     }
 
     private Secret secret(WebhookDao.Config config){
@@ -165,11 +229,14 @@ public class WebhookService {
         // 独立订阅无需页面发布，保存本身就会改变绑定，新增及修改都需绑定权限。
         require(visible(input.resource()));
         var route = operation(input.resource()) ? operations.catalog().get(input.resource()) : null;
-        if (route != null) require(granted("system:webhook:bind") && view("mapping"));
+        var local = operation(input.resource()) ? operations.localCatalog().get(input.resource()) : null;
+        if (route != null || local != null) require(granted("system:webhook:bind") && view("mapping"));
         var previous=add?null:read(id);
         String resource=input.resource();
         check(add || previous.version()==input.version() && previous.resource().equals(resource),"配置已更新，请刷新后重试");
         Secret old=add?null:secret(previous);
+        // 只允许在新建专属订阅时选定来源。保留地址修改规则，禁止把已有凭据转给另一应用。
+        String sourceAppId = localBinding(local, input, old);
         String category=field("category",input.category(),add?null:previous.category(),48,add);
         String name=field("name",input.name(),add?null:previous.name(),64,add);
         boolean replace=input.address()!=null && !input.address().isBlank();
@@ -189,7 +256,7 @@ public class WebhookService {
         // 开放来源属于映射策略，按映射的新增、编辑字段权控制。页面投递仍须校验原字段映射。
         if (input.allowOpen() != null) require(route != null && write("mapping", add));
         boolean allowOpen = input.allowOpen() != null ? input.allowOpen() : old != null && old.allowOpen();
-        if (route != null) {
+        if (route != null || local != null) {
             check(mapping != null && mapping.isEmpty(), "业务订阅仅允许固定通知内容");
         } else {
             payload.validate(mapping,payload.catalog(resource,design.schema(resource)),"",0,new int[1]);
@@ -197,7 +264,8 @@ public class WebhookService {
         long key=add?ids.nextLongId():id;
         String sealed;
         // 操作键随目的地址密封，防止队列或配置被错误地跨业务引用。
-        try{sealed=transport.seal("config:"+key,JSON.writeValueAsBytes(new Secret(address,headers,mapping,route==null?null:route.key(),allowOpen)));}
+        String action = local != null ? local.key() : route == null ? null : route.key();
+        try{sealed=transport.seal("config:"+key,JSON.writeValueAsBytes(new Secret(address,headers,mapping,action,allowOpen,sourceAppId)));}
         catch(Exception ex){throw new IllegalStateException("配置密封失败");}
         var next=new WebhookDao.Config(key,resource,category,name,sealed,false,input.version());
         RequestUtil.verifyCurrentSession();
@@ -206,6 +274,29 @@ public class WebhookService {
             check(rows==1,"版本冲突，请刷新后重试");
         }catch(org.springframework.dao.DuplicateKeyException duplicate){check(false,"该分类下已有同名配置");}
         return Long.toString(key);
+    }
+
+    /**
+     * 步骤一 -> 拒绝混用旧动作和新来源策略 -> 步骤二 -> 核验绑定、来源应用及详情查询授权。
+     * @param local 已登记的本地事件，普通动作及页面为空
+     * @param input 本次修改
+     * @param old 原密封配置，新建时为空
+     * @return 不可跨应用变更的公开标识，非本地更正配置为空
+     */
+    private String localBinding(Local local, Input input, Secret old) {
+        // 原有订阅一律不可原地升级或转换为接收本地事件。
+        if (local == null) {
+            require(input.sourceAppId() == null && (old == null || old.sourceAppId() == null));
+            return null;
+        }
+        require(localManager() && input.allowOpen() == null);
+        if (old == null) require(write("mapping", true));
+        else require(local.key().equals(old.operation()) && !old.allowOpen() && input.sourceAppId() == null);
+        // 不能通过隐藏字段的默认值自动选中应用。
+        var appId = old == null ? input.sourceAppId() : old.sourceAppId();
+        check(appId != null && !appId.isBlank() && appId.length() <= 40, "请选择唯一的来源应用");
+        check(localAccess.authorize(local, appId, null, null) != null, "来源应用不可用，请检查详情接口、业务权限和可见字段");
+        return appId;
     }
 
     private String field(String key,String value,String old,int limit,boolean add){
@@ -235,6 +326,14 @@ public class WebhookService {
         // 停用无需绑定权，重新生效等同于重新绑定。
         var config = read(id);
         if (!input.disabled() && operation(config.resource())) require(granted("system:webhook:bind") && view("mapping"));
+        var local = operation(config.resource()) ? operations.localCatalog().get(config.resource()) : null;
+        if (!input.disabled() && local != null) {
+            // 重新启用必须重新验证密封绑定，停用不依赖原应用继续有效。
+            require(localManager());
+            var source = secret(config);
+            require(local.key().equals(source.operation()) && !source.allowOpen()
+                    && localAccess.authorize(local, source.sourceAppId(), null, null) != null);
+        }
         RequestUtil.verifyCurrentSession();
         check(dao.status(id,input.version(),input.disabled(),RequestUtil.getRequestUserId())==1,"版本冲突，请刷新");
     }
@@ -574,6 +673,75 @@ public class WebhookService {
     }
 
     /**
+     * 步骤一 -> 按实际更正的模块查找独立配置 -> 步骤二 -> 对原来源应用单独核验并密封入队。
+     * @param edit 管理端事务提交后的一次性更正标记
+     * @param request 本地 MVC 请求，仅用于防止回写循环
+     */
+    void localSuccess(LocalEdit edit, HttpServletRequest request) {
+        // 本地操作人应有发送权，不能把应用主动调用或回传标记作为新的本地操作。
+        if (RequestUtil.getOpenAccount() != null || !granted("system:webhook:send")
+                || !granted("system:externalRecord:edit") || returned(request)) return;
+        var resource = WebhookOperations.localResource(edit.kind());
+        var local = operations.localCatalog().get(resource);
+        if (local == null || !WebhookOperations.permitted(local.detail())) return;
+        var targets = dao.subscriptions(resource);
+        if (targets.isEmpty()) return;
+        // 原单已提交。无接收应用、其他应用、撤权或异常均不会生成可投递事件。
+        var occurred = Instant.now().toString();
+        for (var target : targets) {
+            try {
+                if (target.disabled() || !resource.equals(target.resource())) continue;
+                var source = secret(target);
+                if (!local.key().equals(source.operation()) || source.allowOpen() || !source.mapping().isEmpty()
+                        || !edit.appId().equals(source.sourceAppId())) continue;
+                // 复核本地会话和来源应用的独立可见性，事件绑定原订阅及其版本。
+                RequestUtil.verifyCurrentSession();
+                var authority = localAccess.authorize(local, source.sourceAppId(), edit, RequestUtil.getRequestUserId());
+                if (authority == null) continue;
+                var notice = new Notice(UUID.randomUUID().toString(), local.key(), occurred, List.of(edit.id().toString()));
+                long event = ids.nextLongId();
+                var snapshot = new LocalEnvelope(target.id(), target.version(), authority, notice);
+                var sealed = transport.seal("event:" + event, JSON.writeValueAsBytes(snapshot));
+                RequestUtil.verifyCurrentSession();
+                // 核验双方身份期间若订阅已停用或被编辑，不把旧配置放入发件箱。
+                if (!target.equals(dao.get(target.id()))) continue;
+                dao.enqueue(new WebhookDao.Event(event, notice.requestId(), target.id(), target.version(), resource,
+                        "operation", 1, "PENDING", sealed, transport.keyId(), 0, authority.actor()));
+            } catch (Exception unavailable) {
+                // 不泄露应用、业务主键、地址、字段或异常原文。
+                log.warn("本地更正通知入队失败，资源 {}", resource);
+            }
+        }
+    }
+
+    /**
+     * 步骤一 -> 比对密封快照和发件箱 -> 步骤二 -> 再验双方实时授权及记录版本 -> 步骤三 -> 只传固定元数据。
+     * @param event 原子领取的本地事件
+     * @param config 当前启用的订阅
+     * @param source 绑定来源应用的密封配置
+     * @return 授权、版本或来源失效时取消，否则使用现有一次性 HTTPS 投递结果
+     * @throws Exception 密封校验、解析和传输异常由投递器统一清理，无自动重试
+     */
+    private String deliverLocal(WebhookDao.Event event, WebhookDao.Config config, Secret source) throws Exception {
+        // 与普通开放写入通知隔离，不能借用现存动作策略或其他接收地址。
+        var local = operations.localCatalog().get(event.resource());
+        if (local == null || event.revision() != 0 || event.count() != 1 || !"operation".equals(event.button())
+                || !local.key().equals(source.operation()) || source.allowOpen() || !source.mapping().isEmpty()) return "CANCELLED";
+        var snapshot = JSON.readValue(transport.open("event:" + event.id(), event.envelope()), LocalEnvelope.class);
+        var authority = snapshot.authority();
+        var notice = snapshot.notice();
+        // 发件箱字段只是索引，不能替换已密封的订阅、操作人、事件号或记录。
+        if (!event.hookId().equals(snapshot.hook()) || event.hookVersion() != snapshot.version()
+                || !event.actor().equals(authority.actor()) || !event.requestId().equals(notice.requestId())
+                || !local.key().equals(notice.operation()) || authority.edit() == null
+                || !List.of(authority.edit().id().toString()).equals(notice.ids())) return "CANCELLED";
+        var current = localAccess.authorize(local, source.sourceAppId(), authority.edit(), authority.actor());
+        // 双方代次、应用版本及订阅均保持一致才交给原有 HTTPS 传输，不把校验依据传给接收方。
+        if (!authority.equals(current) || !config.equals(dao.get(event.hookId()))) return "CANCELLED";
+        return transport.post(source.address(), source.headers(), event.requestId(), JSON.writeValueAsBytes(notice));
+    }
+
+    /**
      * 在业务成功后分发独立订阅，按配置分别入队，发送失败不得回滚原单或阻断其他接收方。
      * @param route 服务端已解析的写动作
      * @param records 业务结果中的安全主键，无稳定标识时为空
@@ -659,13 +827,18 @@ public class WebhookService {
                 var config=dao.get(event.hookId());
                 if(config!=null && !config.disabled() && config.version()==event.hookVersion() && config.resource().equals(event.resource())){
                     var secret=secret(config);
-                    var snapshot=JSON.readValue(transport.open("event:"+id,event.envelope()),Snapshot.class);
-                    // 管理端只校验原操作者。开放请求还须复核应用账号和授权版本，旧消息缺少版本时取消。
-                    if(current(event,secret,snapshot) && snapshot.actorGeneration().equals(redis.getOrInitLoginGeneration(event.actor())) &&
-                            (snapshot.account()==null || snapshot.appVersion()!=null
-                                    && snapshot.accountGeneration().equals(redis.getOrInitLoginGeneration(snapshot.account()))
-                                    && snapshot.appVersion().equals(dao.applicationVersion(snapshot.account())))){
-                        result=transport.post(secret.address(),secret.headers(),event.requestId(),snapshot.body());
+                    if (secret.sourceAppId() != null) {
+                        // 本地更正的接收者与操作者是不同的独立身份。
+                        result = deliverLocal(event, config, secret);
+                    } else {
+                        var snapshot=JSON.readValue(transport.open("event:"+id,event.envelope()),Snapshot.class);
+                        // 管理端只校验原操作者。开放请求还须复核应用账号和授权版本，旧消息缺少版本时取消。
+                        if(current(event,secret,snapshot) && snapshot.actorGeneration().equals(redis.getOrInitLoginGeneration(event.actor())) &&
+                                (snapshot.account()==null || snapshot.appVersion()!=null
+                                        && snapshot.accountGeneration().equals(redis.getOrInitLoginGeneration(snapshot.account()))
+                                        && snapshot.appVersion().equals(dao.applicationVersion(snapshot.account())))){
+                            result=transport.post(secret.address(),secret.headers(),event.requestId(),snapshot.body());
+                        }
                     }
                 }
             }catch(java.net.SocketTimeoutException timeout){result="TIMEOUT";}

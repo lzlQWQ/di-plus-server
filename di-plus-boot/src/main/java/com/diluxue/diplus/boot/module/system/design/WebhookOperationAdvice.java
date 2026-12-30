@@ -1,7 +1,10 @@
 package com.diluxue.diplus.boot.module.system.design;
 
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.excelimport.domain.vo.ExcelImportResultVO;
+import com.diluxue.diplus.boot.module.business.externalrecord.controller.admin.ExternalRecordController;
+import com.diluxue.diplus.boot.module.business.externalrecord.service.ExternalRecordService;
 import com.diluxue.diplus.boot.module.business.srm.review.domain.vo.SrmReviewVO;
 import com.diluxue.diplus.boot.module.system.openapi.WebhookOperations;
 import lombok.RequiredArgsConstructor;
@@ -72,6 +75,18 @@ public class WebhookOperationAdvice {
             if ("GET".equals(request.getMethod()) || Boolean.TRUE.equals(request.getAttribute(REPLAYED))
                     || !(request.getAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE) instanceof HandlerMethod handler)
                     || !handler.getMethod().equals(((MethodSignature) point.getSignature()).getMethod())) return;
+            // 本地更正没有开放写入路由。只消费本次管理端事务实际提交的标记，不从请求体推断来源。
+            if (ExternalRecordController.class.isAssignableFrom(handler.getBeanType())
+                    && "updateLocal".equals(handler.getMethod().getName())) {
+                var edit = ExternalRecordService.takeLocalEdit();
+                if (edit != null && RequestUtil.getOpenAccount() == null && "PUT".equals(request.getMethod())
+                        && "/admin/external-record/{kind}/local".equals(request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE))
+                        && edit.id().toString().equals(result.getData()) && point.getArgs().length == 2
+                        && edit.kind().equals(point.getArgs()[0])) {
+                    hooks.localSuccess(edit, request);
+                }
+                return;
+            }
             // 未登记或模拟预览操作不进入投递逻辑。
             var route = operations.resolve(request, handler);
             if (route == null || !PageDesignService.granted("system:webhook:send")) return;
