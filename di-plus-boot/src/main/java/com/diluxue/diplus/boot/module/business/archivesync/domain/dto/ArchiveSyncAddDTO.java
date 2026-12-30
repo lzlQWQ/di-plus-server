@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 一笔已提交的来源事务；企业由开放应用绑定确定。
+ * 一笔已提交的来源事务，企业配对由服务端确定。
  * @author lzl
  */
 @Data

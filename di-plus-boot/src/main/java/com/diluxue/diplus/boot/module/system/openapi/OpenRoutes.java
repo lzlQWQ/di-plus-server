@@ -75,7 +75,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
     }
 
     public record Route(String key, String group, String title, List<String> permissions, boolean any) {
-        /** 按已解析的规范路由判断是否只允许绑定的档案同步应用。 */
+        /** 档案同步接口只允许应用以自身账号调用。 */
         boolean isArchiveSync() {
             return key.contains(" /openapi/archive-sync/");
         }

@@ -80,7 +80,7 @@ class OpenCatalogTest {
                     // 每个入口只保留一个句号分隔相邻说明，专用档案同步与普通代办仍分别说明。
                     String description = op.get("description").toString();
                     assertFalse(description.contains("。。"), key);
-                    assertTrue(description.contains(row.isArchiveSync() ? "仅限绑定的档案同步应用，禁止代办。" : "403 DELEGATE_DENIED。"), key);
+                    assertTrue(description.contains(row.isArchiveSync() ? "仅限应用自己的账号调用，禁止代办。" : "403 DELEGATE_DENIED。"), key);
                     Map<?,?> request = (Map<?,?>)op.get("x-request-example");
                     assertFalse(request.get("url").toString().contains("{"),key);
                     if (op.containsKey("requestBody")) assertNotEquals(Map.of(),request.get("body"),key);

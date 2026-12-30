@@ -158,7 +158,7 @@ public class ArchiveSyncService {
     }
 
     /**
-     * 执行流程：核验配对 -> 读取本应用的已提交回执。
+     * 执行流程：核验应用身份和目标库 -> 读取当前配对下该事件的已提交回执。
      * @param eventKey 事件键
      * @return 接收时间或尚未查到
      */

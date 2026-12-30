@@ -68,16 +68,23 @@ class OpenGatewayTest {
                 legacy ? "partner:supplier:query" : "srm:selection:select", scenario, status, outcome);
     }
 
-    /** 远程 HTTP 和 HTTPS 调用都要校验应用密钥、绑定、单独授权、代办、请求号和限速。 */
+    /** 远程 HTTP 和 HTTPS 调用均按开放平台授权，检查密钥、启用状态、代办、请求号和限速。 */
     @ParameterizedTest
-    @CsvSource({"allowed,200,application", "unbound,403,ENDPOINT_DENIED", "other,403,ENDPOINT_DENIED",
+    @CsvSource({"allowed,200,application", "disabled,401,INVALID_APP",
             "listed,403,ENDPOINT_DENIED", "denied,403,ENDPOINT_DENIED", "duplicate,409,DUPLICATE_REQUEST",
             "quota,429,RATE_LIMIT", "missingKey,401,INVALID_APP"})
-    void archiveSyncRequiresBoundApplication(String scenario, int status, String outcome) throws Exception {
+    void archiveSyncUsesOpenPlatformGrants(String scenario, int status, String outcome) throws Exception {
         for (String scheme : List.of("http", "https")) {
             verifyRoute(scheme, "GET", "/openapi/archive-sync/receipt", "customer:archive:query", scenario, status, outcome);
             verifyRoute(scheme, "POST", "/openapi/archive-sync/apply", "customer:archive:query", scenario, status, outcome);
         }
+    }
+
+    /** 只读应用即使获授两个同步接口，也只能查询回执。 */
+    @Test
+    void readOnlySyncApplicationCannotApplyChanges() throws Exception {
+        verifyRoute("http", "GET", "/openapi/archive-sync/receipt", "customer:archive:query", "readOnly", 200, "application");
+        verifyRoute("http", "POST", "/openapi/archive-sync/apply", "customer:archive:query", "readOnly", 403, "ENDPOINT_DENIED");
     }
 
     /** 模拟应用登记和授权，调用真实网关并检查最终执行身份。 */
@@ -107,8 +114,8 @@ class OpenGatewayTest {
         when(row.getLong(1)).thenReturn(1L);
         when(row.getLong(2)).thenReturn(2L);
         when(row.getBytes(3)).thenReturn(OpenGateway.hash(secret));
-        when(row.getBoolean(4)).thenReturn(true);
-        when(row.getString(7)).thenReturn("GET".equals(method) ? "READ" : "WRITE");
+        when(row.getBoolean(4)).thenReturn(!scenario.equals("disabled"));
+        when(row.getString(7)).thenReturn("GET".equals(method) || scenario.equals("readOnly") ? "READ" : "WRITE");
         // 使用网关实际的结果转换逻辑，限制授权查询必须匹配当前路径或其历史键。
         var db = mock(JdbcTemplate.class);
         when(db.query(contains("FROM open_app"), ArgumentMatchers.<RowMapper<Object>>any(), eq("srm-test")))
@@ -142,8 +149,6 @@ class OpenGatewayTest {
         });
         // 实际执行网关过滤和授权，检查外部可见的状态与拒绝原因。
         var gateway = new OpenGateway(db, tx, routes, identity, endpoints, null);
-        org.springframework.test.util.ReflectionTestUtils.setField(gateway, "archiveSyncAppId",
-                scenario.equals("unbound") ? "" : scenario.equals("other") ? "other" : "srm-test");
         try {
             // 将实际过滤器与业务授权入口串在同一次请求。
             gateway.doFilterInternal(request, response, (req, res) -> {

@@ -49,9 +49,6 @@ public class OpenGateway extends OncePerRequestFilter {
     private final OpenEndpointDao endpoints;
     /** 跨系统写入来源校验。 */
     private final OpenSourceAspect sources;
-    // 仅显式绑定的同步应用可用，默认关闭。
-    @org.springframework.beans.factory.annotation.Value("${archive-sync.app-id:}")
-    private String archiveSyncAppId;
     private static final String CALL = OpenGateway.class.getName();
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -176,12 +173,10 @@ public class OpenGateway extends OncePerRequestFilter {
         var grants = grants(app, route);
         if (grants.isEmpty())
             return reject(call,res,403,"ENDPOINT_DENIED");
-        // 档案同步不能借用代办人的权限，查回执也须校验应用绑定。
-        if (route.isArchiveSync() && (id.isBlank() || !id.equals(archiveSyncAppId) || req.getHeader("X-Act-As") != null)) {
-            return reject(call, res, 403, "ENDPOINT_DENIED");
-        }
         long actor = app.account;
         if (req.getHeader("X-Act-As") != null) {
+            // 接收档案和查询回执只能使用应用自己的账号，即使代办人已获授权。
+            if (route.isArchiveSync()) return reject(call, res, 403, "ENDPOINT_DENIED");
             String requested = single(req,"X-Act-As");
             if (!requested.matches("[1-9][0-9]{0,18}")) return reject(call,res,400,"INVALID_ACTOR");
             try {

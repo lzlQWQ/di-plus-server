@@ -200,7 +200,7 @@ public class OpenSpecification {
                     + "需单独授权该接口，账号仍受字段及记录范围限制。"
                     + "业务权限为 " + String.join(route.any() ? " 或 " : " 和 ",route.permissions()));
             op.put("description", op.get("description") + (route.isArchiveSync()
-                    ? "。仅限绑定的档案同步应用，禁止代办。写入另验每项业务操作的接口与字段授权。"
+                    ? "。仅限应用自己的账号调用，禁止代办。写入另验每项业务操作的接口与字段授权。"
                     : "。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。"));
             if (path.startsWith("/openapi/srm/") || path.startsWith("/openapi/pageFields/srm")
                     || path.startsWith("/openapi/partner/") && path.endsWith("/plaintext")) {
