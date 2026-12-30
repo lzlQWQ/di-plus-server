@@ -120,7 +120,7 @@
         <id column="id" property="id"/>
         <result column="image_ids" property="imageIds" typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
         <result column="attachment_ids" property="attachmentIds" typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
-        <result column="colors" property="colors" typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
+        <result column="colors" property="colors" typeHandler="com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialColorTypeHandler"/>
         <result column="specifications" property="specifications" typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
     </resultMap>
     <sql id="currentLocations">

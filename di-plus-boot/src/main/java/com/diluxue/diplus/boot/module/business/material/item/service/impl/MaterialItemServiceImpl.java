@@ -55,6 +55,7 @@ import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemAddDTO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemUpdateDTO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.query.MaterialItemQueryDTO;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialColorTypeHandler;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
 import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemVO;
 import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemService;
@@ -726,7 +727,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         // 颜色及色号按合并结果比较。
         if (!Objects.equals(old.getColors(), row.getColors())) {
             if (row.getColors() == null) update.set(MaterialItemEntity::getColors, null);
-            else patch.setColors(row.getColors());
+            else patch.setColors(MaterialColorTypeHandler.retain(old.getColors(), row.getColors()));
         }
         // 成分按合并结果比较。
         update.set(!Objects.equals(old.getComposition(), row.getComposition()), MaterialItemEntity::getComposition, row.getComposition());

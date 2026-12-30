@@ -28,7 +28,8 @@
                 JOIN dict g ON g.id=d.dict_id WHERE g.dict_code='material_year' AND d.id=#{id} AND i.deleted=0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM material_item_season WHERE deleted=0 AND (year_id=#{id} OR season_id=#{id}) FOR SHARE)
             OR EXISTS(SELECT 1 FROM dict_data d JOIN dict k ON k.id=d.dict_id
-                JOIN material_item m ON m.deleted=0 AND JSON_CONTAINS(m.colors,JSON_QUOTE(d.data_value))
+                JOIN material_item m ON m.deleted=0 AND (JSON_CONTAINS(m.colors,JSON_QUOTE(d.data_value))
+                    OR JSON_CONTAINS(m.colors,JSON_OBJECT('code',d.data_value)))
                 WHERE d.id=#{id} AND k.dict_code='material_color' FOR SHARE)
     </select>
 </mapper>

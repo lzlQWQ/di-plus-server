@@ -100,8 +100,8 @@ public class MaterialItemEntity extends BaseEntity {
     @TableField(typeHandler = JacksonTypeHandler.class)
     private List<String> specifications;
 
-    /** 颜色及色号。 */
-    @TableField(typeHandler = JacksonTypeHandler.class)
+    /** 本系统的字典色号与历史对象颜色由专用处理器统一投影为色号。 */
+    @TableField(typeHandler = MaterialColorTypeHandler.class)
     private List<String> colors;
 
     /** 成分。 */
