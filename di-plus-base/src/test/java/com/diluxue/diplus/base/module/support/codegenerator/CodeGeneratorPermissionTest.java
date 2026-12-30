@@ -108,7 +108,9 @@ class CodeGeneratorPermissionTest {
         // 即使禁用写操作，也要允许查询用户定位记录并打开只读详情，操作列不能重新出现。
         assertEquals(!writeEnabled, list.contains("<RecordPreview :list=\"list\""));
         assertEquals(writeEnabled, list.contains("open: row => formRef.value?.show(row)"));
-        assertTrue(list.contains("@click=\"list.open()\""));
+        // 详情与单删共用勾选优先的唯一目标，不能退回其他定位行。
+        assertTrue(list.contains(":disabled=\"locked || !list.single\" @click=\"list.single && list.open(list.single)\""));
+        assertFalse(list.contains("@click=\"list.open()\""));
         assertTrue(list.contains("v-bind=\"list.table\""));
         assertFalse(list.contains("title: '操作'"));
         assertFalse(list.contains("class=\"table-operate\""));

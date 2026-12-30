@@ -70,7 +70,7 @@
                     新建
                 </a-button>
 #end
-                <a-button :disabled="locked || !list.current" @click="list.open()">详情</a-button>
+                <a-button :disabled="locked || !list.single" @click="list.single && list.open(list.single)">详情</a-button>
 #if($deleteInfo.isSupportDelete && ($deleteInfo.deleteEnum == "Single" || $deleteInfo.deleteEnum == "SingleAndBatch"))
                 <a-button v-privilege="'${permissions.delete}'" :disabled="locked || !list.single" danger @click="onDelete">删除</a-button>
 #end
