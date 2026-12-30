@@ -44,6 +44,7 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
@@ -57,6 +58,8 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentMatchers;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -66,10 +69,14 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -909,6 +916,135 @@ class ProductSkuServiceTest {
         assertTrue(assertThrows(BusinessException.class, () -> entry.reviewBarcode(review, false))
                 .getMessage().contains("字段查看权限"));
         verifyNoInteractions(skus);
+    }
+
+    /** 绑定非管理员的应用身份，保留两项规格查询和来源查询，字段授权分别控制。 */
+    private ProductItemServiceImpl skuReader(FieldAccess access, PageDesignService design) {
+        RequestUtil.setOpenAccount(17L);
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of("product:item:query", "product:barcode:query", "product:price:query"));
+        RequestUtil.setPermissionSource(() -> grants);
+        when(access.canView(anyString(), anyString())).thenReturn(true);
+        // 此组仅测试现行价格，排除历史明细读取。
+        when(access.canView("productPrice", "updateTime")).thenReturn(false);
+        var entry = new ProductItemServiceImpl(null, null, null, null, null,
+                skus, null, null, null, null, null, access, resolver, null, null);
+        ReflectionTestUtils.setField(entry, "pageDesign", design);
+        return entry;
+    }
+
+    /** 两个入口分别撤销目标关联或原档编码，基本列仍可查，禁止按来源动态值或人员筛选、计数和导出。 */
+    @ParameterizedTest
+    @CsvSource({"productBarcode,productBarcode,itemId", "productBarcode,productItem,code",
+            "productPrice,productPrice,itemId", "productPrice,productItem,code"})
+    void skuOwnerFieldsProtectBothPagesAndExports(String target, String hidden, String key) {
+        var access = mock(FieldAccess.class);
+        var design = mock(PageDesignService.class);
+        var entry = skuReader(access, design);
+        when(access.canView(hidden, key)).thenReturn(false);
+        boolean price = target.equals("productPrice");
+        var query = price ? new ProductSkuQueryDTO.Price() : new ProductSkuQueryDTO();
+        query.setPageNum(1L);
+        query.setPageSize(20L);
+        for (String filter : List.of("{\"ext_001\":[\"资料\"]}", "{\"person_technologistId\":[\"17\"]}")) {
+            query.setExtensionFilter(filter);
+            if (query instanceof ProductSkuQueryDTO.Price prices) {
+                assertThrows(BusinessException.class, () -> entry.queryPrices(prices, false));
+                assertThrows(BusinessException.class, () -> entry.exportPrices(prices));
+            } else {
+                assertThrows(BusinessException.class, () -> entry.queryBarcodes(query, false));
+                assertThrows(BusinessException.class, () -> entry.exportBarcodes(query));
+            }
+        }
+        verifyNoInteractions(design, skus);
+        // 清除筛选后，原款名可见。即使源行预先带有旧扩展，列表和详情也要裁掉。
+        var scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 17L, List.of());
+        when(resolver.read(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(scope);
+        query.setExtensionFilter(" { } ");
+        if (query instanceof ProductSkuQueryDTO.Price prices) {
+            when(skus.queryPrices(any(), any(), eq(scope), eq(false), isNull())).thenAnswer(call -> {
+                var row = new ProductPriceVO();
+                row.setId(20L);
+                row.setItemId(10L);
+                row.setItemName("款名");
+                row.setItemCode("K10");
+                row.setItemVersion(3);
+                row.setExtensions(Map.of("ext_001", List.of("旧值")));
+                row.setDisabledFlag(false);
+                row.setPriceApprovedFlag(false);
+                return List.of(row);
+            });
+            for (var row : List.of(entry.queryPrices(prices, false).getList().getFirst(), entry.queryPrice(20L))) {
+                assertEquals("款名", row.getItemName());
+                assertNull(row.getItemId());
+                assertNull(row.getItemCode());
+                assertNull(row.getItemVersion());
+                assertNull(row.getExtensions());
+            }
+            var excel = entry.exportPrices(prices).getFirst();
+            assertNull(excel.getItemCode());
+            assertEquals("款名", excel.getItemName());
+        } else {
+            when(skus.queryBarcodes(any(), any(), eq(scope), eq(false), isNull())).thenAnswer(call -> {
+                var row = new ProductBarcodeVO();
+                row.setId(20L);
+                row.setItemId(10L);
+                row.setItemName("款名");
+                row.setItemCode("K10");
+                row.setItemVersion(3);
+                row.setExtensions(Map.of("ext_001", List.of("旧值")));
+                row.setDisabledFlag(false);
+                row.setPriceApprovedFlag(false);
+                return List.of(row);
+            });
+            for (var row : List.of(entry.queryBarcodes(query, false).getList().getFirst(), entry.queryBarcode(20L))) {
+                assertEquals("款名", row.getItemName());
+                assertNull(row.getItemId());
+                assertNull(row.getItemCode());
+                assertNull(row.getItemVersion());
+                assertNull(row.getExtensions());
+            }
+            var excel = entry.exportBarcodes(query).getFirst();
+            assertNull(excel.getItemCode());
+            assertEquals("款名", excel.getItemName());
+        }
+        verify(design, never()).fill(anyString(), anyList());
+    }
+
+    /** 授权时只读已查得的真实款号，重复主键只查一次，缺少父键不得回退到规格主键。 */
+    @Test
+    void skuReadsDistinctOwnersOnlyFromTheScopedResult() {
+        var access = mock(FieldAccess.class);
+        var design = mock(PageDesignService.class);
+        var entry = skuReader(access, design);
+        var scope = new ResolvedDataScope(ResolvedDataScope.Kind.DEPARTMENTS, 17L, List.of(6L));
+        when(resolver.read(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(scope);
+        var firstRow = new ProductBarcodeVO();
+        firstRow.setId(11L);
+        firstRow.setItemId(10L);
+        var secondRow = new ProductBarcodeVO();
+        secondRow.setId(12L);
+        secondRow.setItemId(10L);
+        var orphan = new ProductBarcodeVO();
+        orphan.setId(10L);
+        when(skus.queryBarcodes(any(), any(), eq(scope), eq(false), isNull()))
+                .thenReturn(List.of(firstRow, secondRow, orphan));
+        var values = Map.of("ext_001", List.of("款号资料"));
+        doAnswer(call -> {
+            List<PageRecords.Entry> owners = call.getArgument(1);
+            assertEquals(List.of(10L), owners.stream().map(PageRecords.Entry::getId).toList());
+            owners.getFirst().setExtensions(values);
+            return null;
+        }).when(design).fill(eq("productItem"), anyList());
+        var query = new ProductSkuQueryDTO();
+        query.setPageNum(1L);
+        query.setPageSize(20L);
+        var result = entry.queryBarcodes(query, false).getList();
+        assertEquals(values, result.get(0).getExtensions());
+        assertEquals(values, result.get(1).getExtensions());
+        assertNull(result.get(2).getExtensions());
+        verify(design).fill(eq("productItem"), anyList());
     }
 
     /** 执行流程：价格页获同名列，撤销条码查询后不允许按子款过滤或导出数据。 */

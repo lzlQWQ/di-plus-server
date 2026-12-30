@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.system.design;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -1693,11 +1694,30 @@ public class PageDesignService implements DictService.ReferenceGuard {
         return values;
     }
 
+    /** 清除筛选时可传空对象，其他非空输入均须先核来源权限再解析。 */
+    public static boolean hasProjectionFilter(String raw) {
+        return raw != null && !raw.isBlank() && !raw.matches("\\s*\\{\\s*}\\s*");
+    }
+
     /** 将授权条件加入单表查询，分页、总数和导出使用同一条件。 */
-    public <T> com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<T> restrict(
-            com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<T> wrapper,
-            String resource, String raw) {
-        for (Filter f : filters(resource, raw)) {
+    public <T> LambdaQueryWrapper<T> restrict(LambdaQueryWrapper<T> wrapper, String resource, String raw) {
+        return applyFilters(wrapper, resource, filters(resource, raw));
+    }
+
+    /**
+     * 计划和台账限定原档单头 -> 校验每个可筛选字段 -> 将授权条件加入原范围查询。
+     * @param wrapper 已按业务单据类别和状态限定的查询
+     * @param module 服务端固定的投影入口，规格查询由多表 Mapper 按归属款号处理
+     * @param raw 原始筛选条件
+     */
+    public <T> void restrictProjection(LambdaQueryWrapper<T> wrapper, PageModule module, String raw) {
+        require(module == PageModule.materialPlan || module == PageModule.supplyInventory);
+        applyFilters(wrapper, module.source, filters(module.source, raw, true));
+    }
+
+    /** 单表查询统一绑定已校验的筛选条件，明细条件仍按原行关联。 */
+    private <T> LambdaQueryWrapper<T> applyFilters(LambdaQueryWrapper<T> wrapper, String resource, List<Filter> filters) {
+        for (Filter f : filters) {
             if(f.applyStaff(wrapper)) continue;
             var args = new java.util.ArrayList<Object>(List.of(resource, f.code()));
             var slots = new java.util.StringJoiner(",");
@@ -1716,6 +1736,11 @@ public class PageDesignService implements DictService.ReferenceGuard {
 
 
     public List<Filter> filters(String resource, String raw) {
+        return filters(resource, raw, false);
+    }
+
+    /** 在校验选项和组合明细条件前排除只读投影没有发布的明细列。 */
+    private List<Filter> filters(String resource, String raw, boolean headerOnly) {
         if (raw==null || raw.isBlank()) return List.of();
         check(raw.length()<=6000,"筛选条件过长");
         Map<String,List<String>> map;
@@ -1729,7 +1754,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
         var groups = new LinkedHashMap<String,List<Filter>>();
         for (var entry : map.entrySet()) {
             var f = searchField(resource,pages().get(resource),entry.getKey());
-            require(f.searchable());
+            require(f.searchable() && (!headerOnly || !f.detail()));
             var values = normalize(f,entry.getValue(),true);
             check(!values.isEmpty(),"请填写筛选值");
             var filter = new Filter(f.code(),values,f.kind()==Kind.TEXT);

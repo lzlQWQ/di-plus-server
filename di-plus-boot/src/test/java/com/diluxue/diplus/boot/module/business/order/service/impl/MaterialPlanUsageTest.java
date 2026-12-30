@@ -20,12 +20,15 @@ import com.diluxue.diplus.boot.module.business.order.service.OrderReferences;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemColorDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemSizeDao;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -119,6 +122,26 @@ class MaterialPlanUsageTest {
         query.setPageSize(1L);
         query.setProcessingMode(MaterialPlanQueryDTO.ProcessingMode.LINES);
         return query;
+    }
+
+    /** 普通列表与加工选单须先核对来源字段，再校验主表动态条件，拒绝后不查询订单或需求。 */
+    @Test
+    void planAndPickerCheckProjectedFiltersBeforeLoadingOrders() {
+        var query = picker();
+        String raw = "{\"ext_001\":[\"行值\"]}";
+        query.setExtensionFilter(raw);
+        var pageFields = mock(PageDesignService.class);
+        ReflectionTestUtils.setField(service, "pageFields", pageFields);
+        doThrow(new BusinessException("明细不能用于物料计划筛选")).when(pageFields)
+                .restrictProjection(any(), eq(PageModule.materialPlan), eq(raw));
+
+        assertThrows(BusinessException.class, () -> service.queryPage(query));
+        query.setProcessingMode(null);
+        assertThrows(BusinessException.class, () -> service.queryPage(query));
+        when(fields.canView("productionOrder", "status")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.queryPage(query));
+        verify(pageFields, times(2)).restrictProjection(any(), eq(PageModule.materialPlan), eq(raw));
+        verifyNoInteractions(orders, ledger, bom, bindings);
     }
 
     /** 用同一个款号和物料构造两张来源单，避免靠档案名称推断订单或误合并。 */

@@ -31,6 +31,7 @@ import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.UserPermission;
@@ -343,7 +344,7 @@ class SupplyServiceTest {
             String filter = "{\"note\":[\"visible\"]}";
             service.inventory(SupplyKind.Inbound, null, null, null, 1, 20, filter);
             service.inventory(SupplyKind.Inbound, null, null, null, 1, 20, "{}");
-            verify(design).restrict(any(), eq("supplyInbound"), eq(filter));
+            verify(design).restrictProjection(any(), eq(PageModule.supplyInventory), eq(filter));
             verify(dao, times(2)).selectPage(any(Page.class), any());
             verify(resolver, times(2)).resolve(DataScopeTypeEnum.SUPPLY_INBOUND);
             // 仅余台账权时，连空主键的来源列读取也不得放行。

@@ -156,6 +156,11 @@ public class PageRecords {
         return schema(m, false);
     }
 
+    /** 规格仅在目标的款号关联和来源的款号编码同时可见时读取原档动态字段。 */
+    private boolean skuOwnerVisible(PageModule module) {
+        return fields.canView(module.name(), "itemId") && fields.canView(module.source, "code");
+    }
+
     /**
      * 步骤一 -> 复核入口及来源查询权 -> 步骤二 -> 取得当前字段目录 -> 步骤三 -> 只读引用使用原档显隐。
      * @param m 请求的实际业务模块
@@ -166,8 +171,11 @@ public class PageRecords {
         require(granted(m.queryPermission()) && allowed(m.source,"query"));
         // 规格列表还受款号的规格组查看权约束。
         if (m.sku()) require(fields.canView(m.source, "skus"));
-        // 展示归属款号的扩展值还要具备目标的款号关联和原档款号查看权。
-        if (reference && m.sku()) require(fields.canView(m.name(), "itemId") && fields.canView(m.source, "code"));
+        // 规格基本列各自授权。未获款号关联权时不读取来源布局、选项和默认筛选，独立引用直接拒绝。
+        if (m.sku() && !skuOwnerVisible(m)) {
+            require(!reference);
+            return new Schema(0, List.of(), List.of(), Appearance.safe(null));
+        }
         // 工作日历按日期定位，工作簿也必须具备日期查看权。
         if (m==workday) require(fields.canView(m.source,"day"));
 
@@ -186,22 +194,16 @@ public class PageRecords {
         if (reference) return design.referenceSchema(m.source);
         var result = design.schema(m.source);
         if (!m.projection()) return result;
-        if (m.sku()) {
-            // 规格不能直接修改款号字段，也不能从这里触发款号业务按钮。
-            var visible = result.fields().stream().filter(v -> !v.field().detail())
-                    .map(v -> new Visible(v.field(), false, false, v.options())).toList();
-            // 仅保留可见动态列的顺序与显隐，排除款号的内置字段、绑定、默认筛选及必填配置。
-            var keys = visible.stream().map(v -> v.field().code()).toList();
-            // 原布局中的固定字段顺序不适用于规格页。
-            var layout = result.appearance();
-            // 只读页面不得继承款号的新增和编辑能力。
-            return new Schema(result.revision(), visible, List.of(), new Appearance(
-                    layout.order().stream().filter(keys::contains).toList(),
-                    layout.hidden().stream().filter(keys::contains).toList(),
-                    layout.formHidden().stream().filter(keys::contains).toList(), List.of(), List.of(), List.of()));
-        }
-        return new Schema(result.revision(),result.fields().stream().filter(v -> !v.field().detail()).toList(),
-                result.buttons(),result.appearance().withPreset(null));
+        // 规格、订单物料计划与库存台账只读来源主表，不继承原档的写入权、按钮或默认筛选。
+        var visible = result.fields().stream().filter(v -> !v.field().detail())
+                .map(v -> new Visible(v.field(), false, false, v.options())).toList();
+        var keys = visible.stream().map(v -> v.field().code()).collect(java.util.stream.Collectors.toSet());
+        // 仅保留投影已获权的动态列顺序和显隐，原档固定列不影响当前业务页。
+        var layout = result.appearance();
+        return new Schema(result.revision(), visible, List.of(), new Appearance(
+                layout.order().stream().filter(keys::contains).toList(),
+                layout.hidden().stream().filter(keys::contains).toList(),
+                layout.formHidden().stream().filter(keys::contains).toList(), List.of(), List.of(), List.of()));
     }
 
     /**
@@ -331,6 +333,10 @@ public class PageRecords {
             subset=Objects.requireNonNull(notices.getObject().extensionIds(m.notice(),subset));
         var scope=style ? PRODUCT_ITEM : m.scope();
         if (m==supplyInventory) subset=inventory(id==null ? subset : List.of(id));
+        // 先验关联再解析条件，避免通过字段存在性、候选或匹配数量推断原款号。
+        if (m.sku() && hasProjectionFilter(filter)) {
+            require(skuOwnerVisible(m));
+        }
         var criteria = design.filters(m.source,filter);
         if (m==finishedInspection) {
             // 明细筛选命中的行也必须在技术来源可见范围内，不得通过总数推断受限项目。
@@ -456,7 +462,7 @@ public class PageRecords {
             if (criteria.ids().isEmpty()) return List.of();
             // 一次读取已收窄的来源，禁止缺失归属的规格行使用自身主键读取款号值。
             for (Entry row : dao.referenceIds(criteria)) {
-                require(criteria.ids().contains(row.getId()) && (!module.sku() || row.getItemId() != null));
+                require(criteria.ids().contains(row.getId()) && (!module.sku() || row.getItemId() != null && row.getItemId() > 0));
                 readable.put(row.getId(), row);
             }
         }
@@ -493,9 +499,15 @@ public class PageRecords {
         long total=dao.count(q);
         // 空集合无需再次读取业务表。
         List<Entry> rows=total==0 ? List.of() : dao.rows(q);
-        // SKU 投影的选行主键和取值主键不同。
-        if (m.sku()) design.fill(m.source,rows,Entry::getItemId);
-        else design.fill(m.source,rows);
+        // 规格只按查询返回的真实款号取值，缺少关联权时保留其他可见的基础列。
+        if (m.sku()) {
+            if (skuOwnerVisible(m)) {
+                require(rows.stream().allMatch(row -> row.getItemId() != null && row.getItemId() > 0));
+                design.fill(m.source,rows,Entry::getItemId);
+            } else {
+                rows.forEach(row -> row.setExtensions(Map.of()));
+            }
+        } else design.fill(m.source,rows);
         return new Listing(total,rows);
     }
 
@@ -518,6 +530,7 @@ public class PageRecords {
         // 写模式与可编辑标记共用同一可写权判定，通用主档导入已在控制器和更新入口拦截。
         if (writing) require(writable(m));
         if (m.projection()) require(allowed(m.source,"export"));
+        if (m.sku()) require(skuOwnerVisible(m));
         return schema(m);
     }
 

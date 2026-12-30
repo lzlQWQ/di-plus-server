@@ -3067,7 +3067,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     private boolean readableSku(String resource, String key) {
         // 页面使用关联键授权，名称与对应的键共同收敛。
         String grant = switch (key) {
-            case "itemCode" -> "itemId";
+            case "itemCode", "itemVersion" -> "itemId";
             case "colorName" -> "itemColorId";
             case "sizeName" -> "itemSizeId";
             case "brandName" -> "itemBrandId";
@@ -3150,7 +3150,12 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         check(keys.stream().allMatch(key -> readableSku(resource, key)), "无权使用所选规格字段");
         // 来源动态字段只允许使用已有款号的主档值，明细条件不可通过投影页面传入。
         check(!candidates || StringUtils.isBlank(query.getExtensionFilter()), "候选不支持动态筛选");
-        query.prepareFilters(pageDesign, ITEM, query.getExtensionFilter());
+        // 人员和动态字段都作用于原款号。先核关联两端，再解析字段与候选，清空筛选仍允许查规格。
+        String filter = query.getExtensionFilter();
+        if (PageDesignService.hasProjectionFilter(filter) && !readableSku(resource, "itemId")) {
+            throw failure(UserErrorCode.NO_PERMISSION, "缺少款号来源字段查看权限");
+        }
+        query.prepareFilters(pageDesign, ITEM, filter);
         if (!query.dynamicConditions().isEmpty()) {
             // 仅接受实际发布且在只读投影中可见的字段。
             var codes = pageDesign.schema(ITEM).fields().stream().filter(v -> !v.field().detail())
@@ -3162,7 +3167,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     }
 
     /**
-     * 执行流程：按来源款号去重 -> 页面批量取值 -> 裁剪无权的关联键、标签和条码。
+     * 执行流程：先裁剪无权的关联键、标签和条码 -> 按可读的真实款号去重 -> 页面批量取值。
      *
      * @param rows 仅由下方两个规格查询提供的已授权行
      * @param resource 条码或价格入口
@@ -3171,27 +3176,32 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     private void protectSkuRows(List<?> rows, String resource, boolean fill) {
         // 仅用服务端固定属性操作两种独立的授权输出，避免候选及导出遗漏来源检查。
         var beans = rows.stream().map(BeanWrapperImpl::new).toList();
-        // 多个规格共享同一份款号动态值。
-        Map<Long, PageRecords.Entry> sources = new LinkedHashMap<>();
-        if (fill) {
-            for (var bean : beans) {
-                // 规格主键与来源款号主键不可混用。
-                var entry = new PageRecords.Entry();
-                entry.setId((Long) bean.getPropertyValue("itemId"));
-                sources.putIfAbsent(entry.getId(), entry);
-            }
-            // 权限裁剪后按主键回填，避免逐行查询。
-            pageDesign.fill(ITEM, List.copyOf(sources.values()));
-            beans.forEach(b -> b.setPropertyValue("extensions", sources.get(b.getPropertyValue("itemId")).getExtensions()));
-        }
         // 读者不具备来源查看权时，授权列对应的真实值不能流入导出和详情。
-        for (String key : List.of("itemId", "itemCode", "itemColorId", "colorName", "itemSizeId", "sizeName",
+        for (String key : List.of("itemId", "itemCode", "itemVersion", "itemColorId", "colorName", "itemSizeId", "sizeName",
                 "itemName", "itemBrandId", "brandName", "barcode", "subItemCode", "subItemName", "brandItemCode",
                 "oldBarcode", "externalBarcode", "barcodeApprovedFlag")) {
             if (!readableSku(resource, key)) {
                 // 关联键与名称同步清除。
                 beans.forEach(b -> b.setPropertyValue(key, null));
             }
+        }
+        // 仅使用已通过记录范围和字段裁剪的款号键，不能借规格主键或请求参数寻找来源。
+        Map<Long, PageRecords.Entry> sources = new LinkedHashMap<>();
+        for (var bean : beans) {
+            bean.setPropertyValue("extensions", null);
+            if (!fill) continue;
+            Long owner = (Long) bean.getPropertyValue("itemId");
+            if (owner == null || owner <= 0 || sources.containsKey(owner)) continue;
+            var entry = new PageRecords.Entry();
+            entry.setId(owner);
+            sources.put(owner, entry);
+        }
+        if (sources.isEmpty()) return;
+        // 同款多规格只读取一次，缺少来源的行保持空值。
+        pageDesign.fill(ITEM, List.copyOf(sources.values()));
+        for (var bean : beans) {
+            var source = sources.get(bean.getPropertyValue("itemId"));
+            if (source != null) bean.setPropertyValue("extensions", source.getExtensions());
         }
     }
 

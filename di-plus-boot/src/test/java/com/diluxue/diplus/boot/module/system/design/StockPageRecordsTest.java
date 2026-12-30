@@ -191,6 +191,12 @@ class StockPageRecordsTest {
         when(fields.canView("productItem","code")).thenReturn(true);
         when(fields.canView("productItem","name")).thenReturn(true);
         when(fields.canView("productPrice","itemName")).thenReturn(true);
+        // 仅能查看款名时保留基本列，不加载来源动态目录和选项。
+        assertTrue(records.schema(PageModule.productPrice).fields().isEmpty());
+        records.list(PageModule.productPrice,null,null,1,20,null);
+        verify(dao).count(argThat(q -> !q.showCode() && q.showName() && !q.writable()));
+        verify(design, never()).schema("productItem");
+        when(fields.canView("productPrice","itemId")).thenReturn(true);
         // 用可编辑的款号字段模拟原档，断言投影会取消写权限。
         var field=new PageDesignService.Field("ext_1","主档字段",PageDesignService.Kind.TEXT,null,"name",true,true,true,false,true);
         // 款号的明细字段不进入规格投影。
@@ -206,9 +212,9 @@ class StockPageRecordsTest {
         assertTrue(projection.buttons().isEmpty());
         assertEquals(List.of("ext_1"), projection.appearance().formHidden());
         assertEquals(List.of(new PageDesignService.Visible(field,false,false,List.of())),projection.fields());
-        // 计数参数也遵循两侧的编码权限，不允许通过检索返回受限列。
+        // 获得双侧的编码权限后，可以显示款号，投影仍然不能写入。
         records.list(PageModule.productPrice,null,null,1,20,null);
-        verify(dao).count(argThat(q -> !q.showCode() && q.showName() && !q.writable()));
+        verify(dao).count(argThat(q -> q.showCode() && q.showName() && !q.writable()));
     }
 
     @Test

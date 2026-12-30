@@ -91,6 +91,8 @@ import org.springframework.beans.BeanUtils;
 import org.apache.commons.lang3.StringUtils;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.*;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity;
@@ -6229,12 +6231,12 @@ public class SupplyService {
         var columns = List.of("materialId", "balance", "available", "unit", "warehouseId", "binId", "batch", "spec", "color");
         var headers = filter.applyHeaders(q, key -> columns.contains(key) && view(kind, key), columns);
         q.orderByDesc(SupplyRecord::getId);
-        boolean matchInbound = !blank(extensionFilter) && !extensionFilter.matches("\\s*\\{\\s*}\\s*");
+        boolean matchInbound = PageDesignService.hasProjectionFilter(extensionFilter);
         if (matchInbound) {
             require(allowed(Inbound.permission+"query"));
             // 总数和筛选命中同样可以透露原单值，必须在分页前限定为有权查看的已过账采购单。
             q.eq(SupplyRecord::getKind, Inbound.name());
-            pageFields.restrict(q, Inbound.resource, extensionFilter);
+            pageFields.restrictProjection(q, PageModule.supplyInventory, extensionFilter);
         }
         var empty = PageUtil.convert2PageResult(new Page<>(page, size), List.<Map<String,Object>>of());
         // 应用代办在绑定身份时已按双方仓库范围求交，批次查询与业务单据使用同一权限来源。

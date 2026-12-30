@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.system.design;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisXMLMapperBuilder;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.UserPermission;
@@ -24,6 +25,9 @@ import org.apache.ibatis.io.Resources;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -229,6 +233,81 @@ class PageReferencesTest {
             assertEquals(List.of(new ReferenceRow("12", Map.of("ext_001", "同一款")),
                     new ReferenceRow("11", Map.of("ext_001", "同一款"))), result.rows());
         }
+    }
+
+    /** 只撤销一侧款号字段时，普通列仍按权可查，动态筛选、工作簿及原档值全部关闭。 */
+    @ParameterizedTest
+    @CsvSource({"productBarcode,itemId", "productBarcode,code", "productPrice,itemId", "productPrice,code"})
+    void skuWorkbookRequiresBothSidesOfOwnerLink(PageModule module, String denied) {
+        grantSource(module);
+        UserPermission permission = new UserPermission();
+        permission.setPermissionList(List.of(module.queryPermission(), module.prefix + "export",
+                "product:item:query", "product:item:export"));
+        RequestUtil.setPermissionSource(() -> permission);
+        when(access.canView(anyString(), anyString())).thenReturn(true);
+        var resource = denied.equals("itemId") ? module.name() : module.source;
+        when(access.canView(resource, denied)).thenReturn(false);
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(self);
+        var sku = row(11L);
+        sku.setItemId(SOURCE);
+        sku.setExtensions(Map.of("ext_001", List.of("旧值")));
+        when(dao.count(any())).thenReturn(1L);
+        when(dao.rows(any())).thenReturn(List.of(sku));
+
+        assertTrue(records.schema(module).fields().isEmpty());
+        assertThrows(BusinessException.class, () -> records.list(module, null, "{\"ext_001\":[\"值\"]}", 1, 20, null));
+        assertThrows(BusinessException.class, () -> records.exportRows(module, null, null));
+        verifyNoInteractions(dao);
+        var listing = records.list(module, null, null, 1, 20, null);
+        assertEquals(1L, listing.total());
+        assertTrue(listing.rows().getFirst().getExtensions().isEmpty());
+        verify(dao).rows(argThat(q -> q.showName() && !q.showCode() && self.equals(q.scope())));
+        verify(layouts, never()).cells(any(), any(), any());
+
+        // 恢复关联后只允许使用真实款号主键，缺失时不能用规格主键回退。
+        when(access.canView(resource, denied)).thenReturn(true);
+        when(layouts.cells(eq(module.source), eq(List.of(SOURCE)), any()))
+                .thenReturn(List.of(new Cell(SOURCE, "ext_001", "本款")));
+        var exported = records.exportRows(module, null, null);
+        assertEquals(Map.of("ext_001", List.of("本款")), exported.rows().getFirst().getExtensions());
+        sku.setItemId(null);
+        assertThrows(BusinessException.class, () -> records.exportRows(module, null, null));
+        verify(layouts).cells(eq(module.source), eq(List.of(SOURCE)), any());
+    }
+
+    /** 投影仅公开可读主表字段；来源明细仍可在原业务筛选，不能影响投影列表或总数。 */
+    @ParameterizedTest
+    @EnumSource(value = PageModule.class, names = {"materialPlan", "supplyInventory"})
+    void planAndInventoryOnlyUseReadOnlyHeaderFields(PageModule module) {
+        grantSource(module);
+        when(access.canView(anyString(), anyString())).thenReturn(true);
+        when(access.canEdit(anyString(), anyString())).thenReturn(true);
+        when(layouts.pages()).thenReturn(List.of(new PageDesignDao.Page(module.source, 3, """
+                {"fields":[
+                  {"code":"ext_001","name":"主表","kind":"TEXT","anchor":"record","active":true,"inList":true,"searchable":true},
+                  {"code":"ext_002","name":"明细","kind":"TEXT","anchor":"rows.lines","active":true,"inList":true,"searchable":true}
+                ],"actions":[],"appearance":{"order":["native","ext_001","ext_002"],"hidden":[],"formHidden":[],
+                    "buttons":[],"requiredFields":["ext_001"]}}
+                """)));
+        assertTrue(design.schema(module.source).fields().getFirst().edit());
+        var schema = records.schema(module);
+        assertEquals(List.of("ext_001"), schema.fields().stream().map(v -> v.field().code()).toList());
+        assertFalse(schema.fields().getFirst().create());
+        assertFalse(schema.fields().getFirst().edit());
+        assertEquals(List.of("ext_001"), schema.appearance().order());
+        assertTrue(schema.appearance().requiredFields().isEmpty());
+        assertTrue(schema.buttons().isEmpty());
+
+        String detail = "{\"ext_002\":[\"行值\"]}";
+        assertEquals(1, design.filters(module.source, detail).size());
+        assertThrows(BusinessException.class, () -> design.restrictProjection(new LambdaQueryWrapper<>(), module, detail));
+        String header = "{\"ext_001\":[\"主表值\"]}";
+        var wrapper = new LambdaQueryWrapper<>();
+        design.restrictProjection(wrapper, module, header);
+        assertTrue(wrapper.getSqlSegment().contains("support_page_value"));
+        assertTrue(wrapper.getParamNameValuePairs().containsValue(module.source));
+        when(access.canView(module.source, "ext_001")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> design.restrictProjection(new LambdaQueryWrapper<>(), module, header));
     }
 
     /** 工作区列表、指定键和导出使用相同入库原单约束，不能通过旧入口读取停用物料。 */

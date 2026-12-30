@@ -25,6 +25,7 @@ import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemSizeD
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemColorEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemSizeEntity;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
 import com.diluxue.diplus.boot.module.business.order.dao.*;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.query.MaterialPlanQueryDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.*;
@@ -555,7 +556,9 @@ public class MaterialPlanService {
             filter.exists("SELECT 1 FROM trade_order_line d WHERE d.order_id=trade_order.id AND d.deleted=0 AND LOCATE({0},d.po)>0",
                     query.getPo().strip());
         }
-        if (StringUtils.isNotBlank(query.getExtensionFilter())) pageFields.restrict(filter, "productionOrder", query.getExtensionFilter());
+        if (StringUtils.isNotBlank(query.getExtensionFilter())) {
+            pageFields.restrictProjection(filter, PageModule.materialPlan, query.getExtensionFilter());
+        }
         if (query.getProcessingMode() != null) {
             // 按原计划范围分批扫描，只有已授权明细参与计数和排序。每次仅向客户端返回一个结果页。
             var selected = new ProcessingPlanPage(query, keys, fields);
