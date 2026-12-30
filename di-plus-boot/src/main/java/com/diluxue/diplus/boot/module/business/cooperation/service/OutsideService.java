@@ -4,9 +4,11 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.ExcelUtil.DynamicColumn;
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.OutsideController.Query;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.OutsideDao;
@@ -249,9 +251,9 @@ public class OutsideService {
     private Map<Long, SupplyRecord> lots(CooperationKind kind, List<CooperationLine> rows) {
         // 批号还受库存台账与原领料批次字段控制。
         if (!stock.visible(kind) || !see("batch") && !see("unit")) return Map.of();
-        // 只取真实领料批次，状态变更不重写历史单位。
+        // 只取真实领料批次，状态变更不重写历史单位。通过类型区分采购入库和内部批次。
         var query = Wrappers.lambdaQuery(SupplyRecord.class)
-                .select(SupplyRecord::getId, SupplyRecord::getLotId, SupplyRecord::getWarehouseId,
+                .select(SupplyRecord::getId, SupplyRecord::getKind, SupplyRecord::getLotId, SupplyRecord::getWarehouseId,
                         SupplyRecord::getMaterialId, SupplyRecord::getBatch, SupplyRecord::getUnit)
                 .in(SupplyRecord::getId, rows.stream().map(CooperationLine::getStockId).distinct().toList())
                 .in(SupplyRecord::getKind, SupplyKind.Inbound.name(), SupplyRecord.PROCESSED_LOT, SupplyRecord.STOCK_LOT);
@@ -310,7 +312,7 @@ public class OutsideService {
 
     /** 同类明细一起加载 -> 核对真实来源 -> 将允许统计的领料行放回原查询顺序。 */
     private Map<Long, OutsideVO> candidates(Map<Long, CooperationDocument> headers, List<CooperationLine> rows,
-                                            Query query) {
+                                            Query query, boolean withReferences) {
         // 同一领料行只能属于一个类别，查询次序由数据库的时间及行主键确定。
         var allowed = new HashMap<Long, OutsideVO>();
         var grouped = rows.stream().collect(Collectors.groupingBy(row -> headers.get(row.documentId).kind));
@@ -323,11 +325,47 @@ public class OutsideService {
             for (var line : items) {
                 // 只使用数据库返回的真实归属，拒绝不可追溯的行。
                 var head = headers.get(line.documentId);
-                var row = project(head, origins.get(head.sourceId), line, batches.get(line.stockId), query);
-                if (row != null) allowed.put(line.id, row);
+                // 复用获准查看的加工单和对应领料行的批次，避免为引用列再做逐行查询。
+                var parent = origins.get(head.sourceId);
+                var lot = batches.get(line.stockId);
+                // 原工单、仓库、档案和授权文字全部通过后才提供关联键。
+                var row = project(head, parent, line, lot, query);
+                if (row == null) continue;
+                if (withReferences) fillReferences(row, head, parent, line, lot);
+                allowed.put(line.id, row);
             }
         });
         return allowed;
+    }
+
+    /** 执行流程：仅接受管理页面的请求上下文，开放平台代办和缺少入口的后台任务不输出引用。 */
+    private static boolean adminReferences() {
+        // 同时检查实际入口和应用身份，避免开放平台转发到管理控制器后附带管理端数据。
+        return RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null;
+    }
+
+    /**
+     * 将实际业务引用映射到通过授权的台账字段。只使用本次投影的单头、原单、领料行和批次。
+     * 单据和面辅料分属不同资源，先复核类型权限。批次仅返回原仓原物料的采购入库主键。
+     */
+    private void fillReferences(OutsideVO row, CooperationDocument head, CooperationDocument parent,
+                                CooperationLine line, SupplyRecord lot) {
+        // 未授权领料类型时，禁止通过模块名反推加工类别或面辅料归属。
+        if (row.kind == null) return;
+        // 档案名称可见才能引用该档案，原标签组装已逐项校验各自范围。
+        if (row.factoryName != null) row.factoryId = parent.factoryId.toString();
+        if (row.warehouseName != null) row.warehouseId = head.warehouseId.toString();
+        if (row.materialName != null) row.materialId = line.materialId.toString();
+        // 关联加工单沿用原始来源字段和原单号的交集，不使用台账行主键。
+        var kind = CooperationKind.valueOf(row.kind);
+        if (row.sourceNumber != null && fields.canView(kind.resource, "sourceId")
+                && fields.canView(CooperationKind.valueOf(kind.source).resource, "number")) {
+            row.sourceId = parent.id.toString();
+        }
+        // 批号非空代表已通过原仓、原物料与批次归属校验；内部批次不能冒充采购入库。
+        if (row.batch != null && row.materialId != null && row.warehouseId != null && SupplyKind.Inbound.name().equals(lot.kind)) {
+            row.inboundId = lot.id.toString();
+        }
     }
 
     /** 实耗、损耗和退料均只扣一次 -> 仅待过账预占影响可用 -> 余额和可用量分别裁剪。 */
@@ -384,6 +422,8 @@ public class OutsideService {
         var rows = new ArrayList<OutsideVO>();
         long total = 0;
         long offset = (long) (query.pageNum() - 1) * query.pageSize();
+        // 导出和仅用于流水下钻、备注操作的范围校验均不追加页面引用。
+        boolean withReferences = !export && lineId == null && adminReferences();
         Pick cursor = null;
         while (true) {
             // 同秒按主键递减；始终以原始段末行推进，整段无权或零余额时也不会跳页、重读。
@@ -394,7 +434,7 @@ public class OutsideService {
             var headers = new HashMap<Long, CooperationDocument>();
             chunk.forEach(pick -> headers.computeIfAbsent(pick.documentId(), id -> pick.header()));
             // 聚合范围必须在来源复核之后确定，避免泄露不可见记录的存在与数量。
-            var permitted = candidates(headers, chunk.stream().map(Pick::line).toList(), query);
+            var permitted = candidates(headers, chunk.stream().map(Pick::line).toList(), query, withReferences);
             if (!permitted.isEmpty()) {
                 for (var totals : ledger.totals(permitted.keySet())) {
                     // 冲销后的零余额仍可下钻，除非明确选择隐藏。
@@ -502,7 +542,7 @@ public class OutsideService {
 
     /** 按台账独立授权展示变动 -> 单号还需对应原单的查询、范围与编号授权。 */
     private OutsideVO.Event event(Movement movement, Map<Long, String> numbers) {
-        // 不输出在外流水内部引用的原单或人员主键。
+        // 流水行标识独立于原业务单，禁止用流水行号反查来源。
         var event = new OutsideVO.Event();
         event.id = movement.id().toString();
         if (see("eventTime")) event.eventTime = movement.eventTime().format(TIME);
@@ -513,6 +553,11 @@ public class OutsideService {
             event.actionName = label + ("reverse".equals(movement.action()) ? "冲销" : "过账");
         }
         event.number = numbers.get(movement.documentId());
+        // 原单号已经核验单种、查询权、记录和仓库范围。还须同时允许识别领料类型与实际流水动作。
+        if (event.number != null && event.actionName != null && see("kind") && adminReferences()) {
+            event.documentId = movement.documentId().toString();
+            event.documentKind = movement.kind();
+        }
         if (see("delta")) event.delta = number(movement.delta());
         if (see("lossQuantity") && movement.lossQuantity() != null) event.lossQuantity = number(movement.lossQuantity());
         if (see("runningBalance")) event.runningBalance = number(movement.runningBalance());

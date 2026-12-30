@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -19,11 +20,15 @@ import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.Coopera
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.OutsideEventEntity;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.OutsideExcelVO;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.OutsideVO;
+import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -67,8 +72,13 @@ class OutsideServiceTest {
     private final PageDesignService design = mock(PageDesignService.class);
     /** 生产用 Service，仅模拟本次用例应触达的边界。 */
     private final ReportNotes notes = mock(ReportNotes.class);
-    private final OutsideService service = new OutsideService(ledger, documents, null, references,
-            allocation, mock(CooperationStock.class), resolver, new DataScopeOperations(resolver), fields, design, notes);
+    /** 库存可见性独立于领料和加工单。 */
+    private final CooperationStock stock = mock(CooperationStock.class);
+    /** 模拟原仓、原物料对应的批次来源。 */
+    private final SupplyDao supply = mock(SupplyDao.class);
+    /** 使用正式的数据范围包装器，覆盖台账列表与流水下钻。 */
+    private final OutsideService service = new OutsideService(ledger, documents, supply, references,
+            allocation, stock, resolver, new DataScopeOperations(resolver), fields, design, notes);
 
     /** 开通查询入口 -> 每个负例单独撤销其来源权限。 */
     @BeforeEach
@@ -288,6 +298,136 @@ class OutsideServiceTest {
         var event = service.events(501L, 1, 20).list().getFirst();
         assertEquals("领料过账", event.actionName);
         assertNull(event.number);
+    }
+
+    /** 准备唯一真实关联链。各主键取不同值，避免误用领料行、工单或流水号。 */
+    private SupplyRecord referenceFixture() {
+        // 装载生产环境相同的实体字段映射，用于工单和批次授权查询。
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "outside-reference-test");
+        TableInfoHelper.initTableInfo(assistant, CooperationDocument.class);
+        TableInfoHelper.initTableInfo(assistant, SupplyRecord.class);
+        // 此用例只改变字段授权和请求入口，数据范围统一可读。
+        var all = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of());
+        when(resolver.resolve(any())).thenReturn(all);
+        when(resolver.read(any())).thenReturn(all);
+        when(references.visible(any(), anyString())).thenReturn(true);
+        when(references.canSeeWarehouse(7L)).thenReturn(true);
+        when(allocation.visible(any(), anyString())).thenReturn(true);
+        when(references.label(any(), anyString(), anyLong())).thenReturn("档案原名");
+        when(allocation.label(fabricpick, "sourceLineId", 22L)).thenReturn("工单明细");
+        // 领料行、加工单和退料流水单分别授权。
+        var origin = new CooperationDocument();
+        origin.id = 5L;
+        origin.kind = process.name();
+        origin.number = "XP5";
+        origin.factoryId = 11L;
+        // 退料源单从同仓复核，不能使用领料行号或流水号。
+        var movement = new CooperationDocument();
+        movement.id = 31L;
+        movement.kind = refund.name();
+        movement.number = "RF31";
+        movement.warehouseId = 7L;
+        when(documents.selectList(any())).thenReturn(List.of(origin, movement));
+        // 采购入库批次可在负例中切换为内部批次或错仓。
+        var lot = new SupplyRecord();
+        lot.id = lot.lotId = 4L;
+        lot.warehouseId = 7L;
+        lot.materialId = 6L;
+        lot.kind = SupplyKind.Inbound.name();
+        lot.batch = "批次原名";
+        when(stock.visible(fabricpick)).thenReturn(true);
+        when(supply.selectList(any())).thenReturn(List.of(lot));
+        // 列表和流水共用同一领料行，退料事件来自独立的业务单。
+        var date = LocalDate.of(2026, 12, 30);
+        // 领料行号为 501，领料单号为 1。
+        var row = new Pick(501L, 1L, 22L, 4L, 6L, null, date.atStartOfDay(), fabricpick.name(), "领料1", 5L, 7L, date);
+        when(ledger.picks(any(), any(), isNull(), eq(500))).thenReturn(List.of(row));
+        when(ledger.totals(any())).thenReturn(List.of(new Totals(501L, BigDecimal.TEN, ZERO, ZERO, ZERO, ZERO)));
+        when(ledger.history(501L)).thenReturn(List.of(new OutsideDao.Movement(55L, 31L, refund.name(),
+                "post", date.atStartOfDay(), BigDecimal.ONE.negate(), null, BigDecimal.TEN)));
+        // 按管理端身份开始测试，各场景再分别切换。
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        return lot;
+    }
+
+    /** 核对原单及档案键，内部批次、错仓和失去原字段权限时不得暴露引用。 */
+    @Test
+    void referencesRequireVisibleIdentityAndInboundLot() {
+        // 读取单行台账，核对快照显示和专用主键各自保持原义。
+        var lot = referenceFixture();
+        // 使用无业务筛选的管理端第一页。
+        var query = new Query(1, 20, null, null, null, null, false, null, null, null);
+        var row = service.page(query).list().getFirst();
+        assertEquals("501", row.id);
+        assertEquals("1", row.documentId);
+        assertEquals("5", row.sourceId);
+        assertEquals("11", row.factoryId);
+        assertEquals("7", row.warehouseId);
+        assertEquals("6", row.materialId);
+        assertEquals("4", row.inboundId);
+        assertEquals("批次原名", row.batch);
+        // 内部加工批次不冒充采购入库；换仓后批次也不再属于当行。
+        lot.kind = SupplyRecord.PROCESSED_LOT;
+        assertNull(service.page(query).list().getFirst().inboundId);
+        lot.kind = SupplyKind.Inbound.name();
+        lot.warehouseId = 8L;
+        assertNull(service.page(query).list().getFirst().inboundId);
+        lot.warehouseId = 7L;
+        // 隐藏工单号、加工厂和物料后只保留独立获准的仓库。
+        when(fields.canView("cooperationOutside", "sourceNumber")).thenReturn(false);
+        when(fields.canView("cooperationOutside", "materialName")).thenReturn(false);
+        when(fields.canView("cooperationOutside", "factoryName")).thenReturn(false);
+        var limited = service.page(query).list().getFirst();
+        assertNull(limited.sourceId);
+        assertNull(limited.materialId);
+        assertNull(limited.factoryId);
+        assertNull(limited.inboundId);
+        assertEquals("7", limited.warehouseId);
+        // 类型隐藏后不附带任何新键。
+        when(fields.canView("cooperationOutside", "kind")).thenReturn(false);
+        assertNull(service.page(query).list().getFirst().warehouseId);
+    }
+
+    /** 流水原单要求动作和类型可见。外部调用及开放平台代办仅保留原有返回。 */
+    @Test
+    void movementKeysRequireAdminContextAndVisibleAction() {
+        // 真实流水行和对应退料单主键不能混用。
+        referenceFixture();
+        var event = service.events(501L, 1, 20).list().getFirst();
+        assertEquals("55", event.id);
+        assertEquals("31", event.documentId);
+        assertEquals(refund.name(), event.documentKind);
+        // 动作不可见时，单号仍可独立显示。
+        when(fields.canView("cooperationOutside", "actionName")).thenReturn(false);
+        var hidden = service.events(501L, 1, 20).list().getFirst();
+        assertEquals("RF31", hidden.number);
+        assertNull(hidden.documentId);
+        assertNull(hidden.documentKind);
+        // 还原动作，仅改变调用方，确认对外响应不追加资料关联键。
+        when(fields.canView("cooperationOutside", "actionName")).thenReturn(true);
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+        var query = new Query(1, 20, null, null, null, null, false, null, null, null);
+        var open = service.page(query).list().getFirst();
+        assertNull(open.sourceId);
+        assertNull(open.factoryId);
+        assertNull(open.materialId);
+        assertNull(open.warehouseId);
+        assertNull(open.inboundId);
+        // 开放契约中不能出现空键占位，同时保留既有的领料单定位键和历史单号。
+        var json = new ObjectMapper();
+        var publicRow = json.valueToTree(open);
+        assertEquals("1", publicRow.path("documentId").asText());
+        assertFalse(publicRow.has("sourceId") || publicRow.has("factoryId") || publicRow.has("warehouseId")
+                || publicRow.has("materialId") || publicRow.has("inboundId"));
+        // 流水对外仍展示原来有权的单号，未追加技术引用及业务类别。
+        var publicEvent = json.valueToTree(service.events(501L, 1, 20).list().getFirst());
+        assertEquals("RF31", publicEvent.path("number").asText());
+        assertFalse(publicEvent.has("documentId") || publicEvent.has("documentKind"));
+        // 即便来自后台转发且管理员拥有权限，应用身份同样不提供新键。
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        RequestUtil.setOpenAccount(88L);
+        assertNull(service.page(query).list().getFirst().factoryId);
+        assertNull(service.events(501L, 1, 20).list().getFirst().documentKind);
     }
 
     /** 登记输出及导出模型 -> 检查全部授权只读且不重复注册事件单号。 */

@@ -76,7 +76,7 @@ class ProgressSources {
     }
 
     /** 核对申购类别和原采购行关联的物料，不能仅凭采购快照读取上游单号。 */
-    private Map<Long, String> requests(OrderKind kind, List<OrderLineEntity> rows) {
+    private Map<Long, TradeOrderEntity> requests(OrderKind kind, List<OrderLineEntity> rows) {
         OrderKind type = kind.accessory() ? ACCESSORY_REQUISITION : FABRIC_REQUISITION;
         if (!see(kind.resource + "Line", "requisitionLineId", "requisitionNo") || !query(type)) return Map.of();
         var ids = rows.stream().map(OrderLineEntity::getRequisitionLineId).filter(Objects::nonNull).collect(Collectors.toSet());
@@ -86,11 +86,13 @@ class ProgressSources {
                 .in(OrderLineEntity::getId, ids));
         var heads = documents(type, linked.stream().map(OrderLineEntity::getOrderId).collect(Collectors.toSet()));
         var sourceLines = linked.stream().collect(Collectors.toMap(OrderLineEntity::getId, x -> x));
-        var out = new HashMap<Long, String>();
+        // 按业务行匹配已授权的申购单头，同时保留原单键和原单号。
+        var out = new HashMap<Long, TradeOrderEntity>();
         for (var line : rows) {
             var source = sourceLines.get(line.getRequisitionLineId());
             if (source != null && heads.containsKey(source.getOrderId()) && Objects.equals(source.getItemId(), line.getItemId())) {
-                out.put(line.getId(), heads.get(source.getOrderId()).getOrderNo());
+                // 只有真实申购行和当前采购行的物料一致时允许引用。
+                out.put(line.getId(), heads.get(source.getOrderId()));
             }
         }
         return out;
@@ -135,9 +137,34 @@ class ProgressSources {
         return result;
     }
 
-    /** 每个采购行始终只创建一条结果；分摊按生产明细主键展示一次。 */
+    /**
+     * 复核原始行和分摊行。执行流程：合并生产行主键 -> 任一隐藏或错挂时不提供生产单键 ->
+     * 无分摊行时仅沿用已通过范围校验的直接来源单头。
+     * @param line 当前采购行
+     * @param rows 生产订单范围内且款号可见的真实配码
+     * @return 关联的所有明细均属同一张已授权的生产订单
+     */
+    private static boolean sameProduction(OrderLineEntity line, Map<String, OrderLineEntity> rows) {
+        // 组合和分摊中的来源分别验证，不按单号、色码或相邻行推断。
+        var ids = new LinkedHashSet<String>();
+        if (line.getSourceLineIds() != null) ids.addAll(line.getSourceLineIds());
+        if (line.getDemandShares() != null) ids.addAll(line.getDemandShares().portions().keySet());
+        // 调用点已复核非空的原生产单主键和授权范围。
+        return ids.stream().allMatch(id -> rows.containsKey(id) && line.getSourceOrderId().equals(rows.get(id).getOrderId()));
+    }
+
+    /**
+     * 按采购行归集来源。执行流程：授权供应商、申购单及生产行 -> 按单一采购行装配显示列 ->
+     * 仅为管理端列表和详情同步带出合法来源主键 -> 原进度服务再根据目标字段权裁剪。
+     * @param kind 真实面料或辅料采购入口
+     * @param heads 原采购范围内的单头
+     * @param rows 已核验类别和物料可见范围的采购行
+     * @param writable 具有操作资格的原单头键
+     * @param local 是否为原进度表管理端显示
+     * @return 按真实采购明细键分组的进度行
+     */
     Map<Long, PurchaseProgressVO> rows(OrderKind kind, Map<Long, TradeOrderEntity> heads, List<OrderLineEntity> rows,
-                                       Set<Long> writable) {
+                                       Set<Long> writable, boolean local) {
         String key = kind.resource + "Line";
         var supplierIds = suppliers(kind, heads.values());
         var req = requests(kind, rows);
@@ -158,7 +185,13 @@ class ProgressSources {
             view.setAccessoryFlag(kind.accessory());
             view.setStatus(head.getStatus());
             view.setOrderNo(head.getOrderNo());
-            if (head.getPartyId() != null && supplierIds.contains(head.getPartyId())) view.setSupplierName(head.getPartyName());
+            // 物料已由 materials 按档案和业务范围复核，采购明细、显示名和编码仍按原字段权投影。
+            if (local) view.setMaterialId(line.getItemId());
+            // 真实供应商须在当前可见的往来单位集合内，不能按名称反查。
+            if (head.getPartyId() != null && supplierIds.contains(head.getPartyId())) {
+                view.setSupplierName(head.getPartyName());
+                if (local) view.setSupplierId(head.getPartyId());
+            }
             if (see(kind.resource, "orderDate")) view.setOrderDate(head.getOrderDate());
             if (see(key, "itemCode")) view.setItemCode(line.getItemCode());
             if (see(key, "itemName")) view.setItemName(line.getItemName());
@@ -170,13 +203,20 @@ class ProgressSources {
                 if (line.getDueDate() != null) view.setDueDate(line.getDueDate());
                 else if (see(kind.resource, "deliveryDate")) view.setDueDate(head.getDeliveryDate());
             }
-            view.setRequisitionNo(req.get(line.getId()));
+            // 申购行与申购单头为不同主键，使用批量核验通过的原单。
+            var request = req.get(line.getId());
+            if (request != null) {
+                view.setRequisitionNo(request.getOrderNo());
+                if (local) view.setRequisitionId(request.getId());
+            }
             if (line.getRequisitionLineId() == null || view.getRequisitionNo() != null) {
                 if (line.getSourceOrderId() == null) {
                     if (see(key, "po")) view.setPo(line.getPo());
                     if (see(key, "plannedQty")) view.setPlannedQty(plain(line.getPlannedQty()));
                 } else if (production.containsKey(line.getSourceOrderId()) && see(key, "productionNo")) {
                     view.setProductionNo(production.get(line.getSourceOrderId()).getOrderNo());
+                    // 生产来源头和分摊明细要共同指向唯一可见生产订单，异常记录仅保留原有展示。
+                    if (local && sameProduction(line, productionRows)) view.setProductionId(line.getSourceOrderId());
                     bindProduction(view, line, key, sourceKeys, productionRows);
                 }
             }

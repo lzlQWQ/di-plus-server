@@ -6,6 +6,7 @@ import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.List;
 import java.util.Map;
 import lombok.Getter;
@@ -42,21 +43,46 @@ public class OutsideVO {
     /** 加工单号。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "加工单号", editable = false, order = 4)
     public String sourceNumber;
+    /** 已获准查看的原加工单引用，仅管理端按领料类型读取相应工单资料。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "sourceNumber")
+    @Schema(hidden = true)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String sourceId;
     /** 加工厂。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "加工厂", editable = false, order = 5)
     public String factoryName;
+    /** 加工厂档案引用，随加工厂授权裁剪。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "factoryName")
+    @Schema(hidden = true)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String factoryId;
     /** 原发料仓。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原发料仓", editable = false, order = 6)
     public String warehouseName;
+    /** 原发料仓引用，随仓库名称授权裁剪。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "warehouseName")
+    @Schema(hidden = true)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String warehouseId;
     /** 物料编码与名称。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "物料编码与名称", editable = false, order = 7)
     public String materialName;
+    /** 面辅料档案引用，需同时获准查看领料类型和物料。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "materialName")
+    @Schema(hidden = true)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String materialId;
     /** 领料规格。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "领料规格", editable = false, order = 8)
     public String spec;
     /** 原批号。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "原批号", editable = false, order = 9)
     public String batch;
+    /** 采购入库批次引用，内部加工或盘点批次不提供。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "batch")
+    @Schema(hidden = true)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String inboundId;
     /** 库存单位。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "库存单位", editable = false, order = 10)
     public String unit;
@@ -106,6 +132,16 @@ public class OutsideVO {
         /** 关联业务单号。 */
         @FieldProperty(kind = FieldProperty.Kind.MAP)
         public String number;
+        /** 已经原单范围和单号权限校验的关联单据，仅用于管理端读取业务资料。 */
+        @FieldProperty(kind = FieldProperty.Kind.MAP, value = "number")
+        @Schema(hidden = true)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        public String documentId;
+        /** 实际关联单据种类，动作或领料类型不可见时不提供。 */
+        @FieldProperty(kind = FieldProperty.Kind.MAP, value = "kind")
+        @Schema(hidden = true)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        public String documentKind;
         /** 在外变动数量。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "在外变动数量", editable = false, order = 24)
         public String delta;

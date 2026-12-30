@@ -15,6 +15,7 @@ import com.diluxue.diplus.boot.module.business.stock.service.StockReferences;
 import com.diluxue.diplus.base.common.util.ExcelUtil.DynamicColumn;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.PageUtil;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
@@ -116,7 +117,8 @@ public class PurchaseProgressService {
     public PageResult<PurchaseProgressVO> queryPage(PurchaseProgressQueryDTO query) {
         check(query.getPageNum() > 0 && query.getPageNum() <= 1000000 && query.getPageSize() > 0
                 && query.getPageSize() <= 500, "分页范围无效");
-        var rows = find(query, null);
+        // 只读引用键仅进入普通管理端分页，不参与导出、查证和通知。
+        var rows = find(query, null, null, null, localReferences());
         var page = PageUtil.subListPage(query.getPageNum().intValue(), query.getPageSize().intValue(), rows);
         page.setPageSize(query.getPageSize());
         page.setEmptyFlag(page.getList().isEmpty());
@@ -134,7 +136,7 @@ public class PurchaseProgressService {
             if (query.getAccessoryFlag() != null && source != kind(query) || !sources.query(source)) continue;
             require(allowed("order:" + source.resource.toLowerCase(Locale.ROOT) + ":export"));
         }
-        var rows = find(query, null);
+        var rows = find(query, null, null, null, false);
         check(!rows.isEmpty(), "没有符合条件的采购明细");
         var columns = new ArrayList<DynamicColumn>();
         if (query.getAccessoryFlag() != null) {
@@ -159,7 +161,8 @@ public class PurchaseProgressService {
     @Transactional(readOnly = true)
     public PurchaseProgressVO queryDetail(Long id) {
         var query = new PurchaseProgressQueryDTO();
-        var rows = find(query, id);
+        // 详情按原采购行复核真实上游，不能用手输名称推断。
+        var rows = find(query, id, null, null, localReferences());
         require(rows.size() == 1);
         var row = rows.getFirst();
         if (row.getAccessoryFlag() != null) fillExtensions(row.getAccessoryFlag() ? ACCESSORY_PURCHASE : FABRIC_PURCHASE, rows);
@@ -207,10 +210,10 @@ public class PurchaseProgressService {
         }
     }
 
-    /** 检查查询权限 -> 批量读取授权主单、采购行和供货进度 -> 先脱敏后过滤。 */
-    private List<PurchaseProgressVO> find(PurchaseProgressQueryDTO query, Long lineId) {
-        // 原列表、详情及导出保留原始选择范围。
-        return find(query, lineId, null, null);
+    /** 限定管理端 -> 排除开放代理和非请求上下文，防止增加外部契约字段。 */
+    private static boolean localReferences() {
+        // 实际入口由认证拦截器写入，不接受浏览器自报身份。
+        return RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null;
     }
 
     /**
@@ -229,11 +232,12 @@ public class PurchaseProgressService {
                 && sources.see(kind(query).resource + "Line", "dueDate") && sources.see(RESOURCE, "supplierName")
                 && allowed("partner:supplier:query") && sources.see("partnerSupplier", "name"));
         // 无可见物料时不访问采购单表。
-        return materialIds.isEmpty() ? List.of() : find(query, null, supplierId, materialIds);
+        return materialIds.isEmpty() ? List.of() : find(query, null, supplierId, materialIds, false);
     }
 
     /** 校验进度查询 -> 仅查证时按供方和物料收窄 -> 批量核对来源及仓库 -> 复用可见列过滤。 */
-    private List<PurchaseProgressVO> find(PurchaseProgressQueryDTO query, Long lineId, Long supplierId, Set<Long> materialIds) {
+    private List<PurchaseProgressVO> find(PurchaseProgressQueryDTO query, Long lineId, Long supplierId,
+                                          Set<Long> materialIds, boolean local) {
         require(allowed(PERMISSION + "query"));
         PageUtil.validateHeaders(query);
         // 备注、来源动态列、普通列的排序协议互斥。
@@ -300,7 +304,8 @@ public class PurchaseProgressService {
                 for (int i = 0; i < children.size(); i += CHUNK) {
                     var materials = sources.materials(kind, children.subList(i, Math.min(i + CHUNK, children.size())));
                     if (materials.isEmpty()) continue;
-                    var rows = sources.rows(kind, heads, materials, writable);
+                    // 只有真实采购明细通过原物料范围，且目标面辅类别字段可见时才附加只读来源。
+                    var rows = sources.rows(kind, heads, materials, writable, local && visible.contains("accessoryFlag"));
                     // 禁止档案失效、身份不一致或关联名称不可见的原单通过组合反向归集。
                     if (supplierId != null) rows.values().removeIf(row -> StringUtils.isBlank(row.getSupplierName()));
                     if (rows.isEmpty()) continue;
@@ -429,6 +434,13 @@ public class PurchaseProgressService {
         if (!visible.contains("po")) row.setPo(null);
         if (!visible.contains("productionNo")) row.setProductionNo(null);
         if (!visible.contains("requisitionNo")) row.setRequisitionNo(null);
+        // 不以未授权的隐藏列保留引用键。无面辅类型时不向其他页面暴露可错配的来源。
+        if (row.getAccessoryFlag() == null || StringUtils.isBlank(row.getSupplierName())) row.setSupplierId(null);
+        if (row.getAccessoryFlag() == null || StringUtils.isBlank(row.getItemCode()) && StringUtils.isBlank(row.getItemName())) {
+            row.setMaterialId(null);
+        }
+        if (row.getAccessoryFlag() == null || StringUtils.isBlank(row.getProductionNo())) row.setProductionId(null);
+        if (row.getAccessoryFlag() == null || StringUtils.isBlank(row.getRequisitionNo())) row.setRequisitionId(null);
         if (!visible.contains("shares")) row.setShares(null);
         if (!visible.contains("plannedQty")) row.setPlannedQty(null);
         if (!visible.contains("quantity")) row.setQuantity(null);
