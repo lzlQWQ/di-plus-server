@@ -896,7 +896,15 @@ class PageDesignTest {
                         assertTrue(sql.contains("t.accessory_flag=" + (module == PageModule.materialItem ? 0 : 1)), sql);
                         assertTrue(sql.replace(" ", "").contains("t.create_by=?"), sql);
                     }
-                    default -> assertEquals(PageModule.partnerSupplierAddress, module);
+                    case partnerSupplierAddress -> assertTrue(sql.contains("t.supplier_id") && sql.contains("partner_archive"), sql);
+                    default -> fail("未核对工作簿当前身份 " + module);
+                }
+                if (Set.of(PageModule.partnerSupplier, PageModule.partnerFactory, PageModule.partnerSupplierAddress).contains(module)) {
+                    // 读、锁定、版本推进的身份约束一致。独立地址不套用供应商主档的外部写入限制。
+                    String other = module == PageModule.partnerFactory ? "partner_supplier" : "partner_factory";
+                    var normalized = sql.replace(" ", "").toLowerCase(java.util.Locale.ROOT);
+                    assertTrue(normalized.contains("notexists(select1from" + other), sql);
+                    assertTrue(normalized.split("deleted=0", -1).length >= 4, sql);
                 }
             }
         }

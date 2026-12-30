@@ -5,11 +5,15 @@ import com.baomidou.mybatisplus.core.MybatisXMLMapperBuilder;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.base.module.support.audit.security.AuditContentSanitizer;
+import com.diluxue.diplus.base.module.support.audit.web.AuditRequestState;
+import com.diluxue.diplus.base.module.support.audit.web.AuditResponseBodyAdvice;
 import com.diluxue.diplus.boot.module.business.design.controller.admin.PageRecordController;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
@@ -30,6 +34,13 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.core.MethodParameter;
+import org.springframework.http.MediaType;
+import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter;
+import org.springframework.http.server.ServletServerHttpRequest;
+import org.springframework.http.server.ServletServerHttpResponse;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -207,6 +218,96 @@ class PageReferencesTest {
                 """)));
     }
 
+    /** 地址所属供应商名称、地址归属与供应商操作权缺一不可，编码为可选标签。 */
+    @Test
+    void supplierAddressRequiresOwnerActionAndBothVisibleFields() {
+        var module = PageModule.partnerSupplierAddress;
+        grantSource(module);
+        when(access.canView("partnerSupplier", "name")).thenReturn(true);
+        when(access.canView("partnerSupplierAddress", "supplierId")).thenReturn(true);
+        assertThrows(BusinessException.class, () -> records.references(module, null, ReferenceView.list));
+        var permissions = new UserPermission();
+        permissions.setPermissionList(List.of(module.queryPermission(), module.prefix + "export", "partner:supplier:query"));
+        RequestUtil.setPermissionSource(() -> permissions);
+        for (var missing : List.of("name", "supplierId")) {
+            when(access.canView("partnerSupplier", "name")).thenReturn(!missing.equals("name"));
+            when(access.canView("partnerSupplierAddress", "supplierId")).thenReturn(!missing.equals("supplierId"));
+            assertThrows(BusinessException.class, () -> records.references(module, null, ReferenceView.list));
+            assertThrows(BusinessException.class, () -> records.references(module, List.of(SOURCE), ReferenceView.detail));
+            assertThrows(BusinessException.class, () -> records.list(module, null, null, 1, 10, List.of(SOURCE)));
+            assertThrows(BusinessException.class, () -> records.exportRows(module, null, null));
+            assertThrows(BusinessException.class, () -> records.historyFields(module, SOURCE));
+        }
+        verifyNoInteractions(dao);
+        verify(layouts, never()).cells(any(), any(), any());
+        when(access.canView("partnerSupplier", "name")).thenReturn(true);
+        when(access.canView("partnerSupplierAddress", "supplierId")).thenReturn(true);
+        when(access.canView("partnerSupplier", "code")).thenReturn(false);
+        when(dao.referenceIds(any())).thenReturn(List.of(row(SOURCE)));
+        when(layouts.cells(eq(module.source), eq(List.of(SOURCE)), any()))
+                .thenReturn(List.of(new Cell(SOURCE, "ext_001", "合成地址说明")));
+        var result = records.references(module, List.of(SOURCE, 88L), ReferenceView.list);
+        assertEquals(List.of(new ReferenceRow(SOURCE.toString(), Map.of("ext_001", "合成地址说明"))), result.rows());
+        verify(dao).referenceIds(argThat(q -> q.ids().equals(List.of(SOURCE, 88L))));
+    }
+
+    /** 已分配仓库范围仍要有仓库查询动作，货位自身字段不依赖仓库编码、名称。 */
+    @Test
+    void locationRequiresWarehouseOperationAndPreservesResolvedWarehouseRange() {
+        var module = PageModule.basicLocation;
+        grantSource(module);
+        var range = new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES, 17L, List.of(), null, List.of(46L));
+        when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY)).thenReturn(range);
+        var permissions = new UserPermission();
+        permissions.setPermissionList(List.of(module.queryPermission(), module.prefix + "export"));
+        RequestUtil.setPermissionSource(() -> permissions);
+        assertThrows(BusinessException.class, () -> records.references(module, null, ReferenceView.list));
+        assertThrows(BusinessException.class, () -> records.references(module, List.of(SOURCE), ReferenceView.detail));
+        assertThrows(BusinessException.class, () -> records.list(module, null, null, 1, 10, List.of(SOURCE)));
+        assertThrows(BusinessException.class, () -> records.exportRows(module, null, null));
+        assertThrows(BusinessException.class, () -> records.historyFields(module, SOURCE));
+        verifyNoInteractions(dao);
+        verify(layouts, never()).cells(any(), any(), any());
+        permissions.setPermissionList(List.of(module.queryPermission(), "basic:warehouse:query"));
+        when(dao.referenceIds(any())).thenReturn(List.of(row(SOURCE)));
+        when(layouts.cells(eq(module.source), eq(List.of(SOURCE)), any()))
+                .thenReturn(List.of(new Cell(SOURCE, "ext_001", "合成货位说明")));
+        var result = records.references(module, List.of(SOURCE, 88L), ReferenceView.detail);
+        assertEquals(List.of(new ReferenceRow(SOURCE.toString(), Map.of("ext_001", "合成货位说明"))), result.rows());
+        verify(dao).referenceIds(argThat(q -> q.ids().equals(List.of(SOURCE, 88L)) && q.warehouses().equals(List.of(range))));
+    }
+
+    /** 真实 SQL 校对主档、同身份扩展与冲突身份，地址历史不采用仅新选时有效的启用条件。 */
+    @Test
+    void partnerReadSqlRequiresOneLiveExtensionOfTheExpectedType() throws Exception {
+        var configuration = new MybatisConfiguration();
+        String path = "mapper/system/design/PageRecordDao.xml";
+        try (var in = Resources.getResourceAsStream(path)) {
+            new MybatisXMLMapperBuilder(in, configuration, path, configuration.getSqlFragments()).parse();
+        }
+        for (var module : List.of(PageModule.partnerSupplier, PageModule.partnerFactory, PageModule.partnerSupplierAddress)) {
+            var query = new PageRecords.Query(module.name(), module.source, module.table, module.kind,
+                    false, false, false, false, false, null, List.of(), List.of(SOURCE), null, List.of(), 0, 1,
+                    null, false, false, null);
+            boolean factory = module == PageModule.partnerFactory;
+            var own = factory ? "partner_factory" : "partner_supplier";
+            var other = factory ? "partner_supplier" : "partner_factory";
+            for (String operation : List.of("count", "rows", "referenceIds")) {
+                var statement = configuration.getMappedStatement(PageRecordDao.class.getName() + "." + operation);
+                var sql = statement.getBoundSql(query).getSql().replaceAll("\\s+", " ").toLowerCase(java.util.Locale.ROOT);
+                var predicate = sql.substring(sql.indexOf(" where ")).replace(" ", "");
+                assertTrue(predicate.contains("archive_type=" + (factory ? "2" : "1")), sql);
+                assertTrue(predicate.contains("from" + own) || predicate.contains("join" + own), sql);
+                assertTrue(predicate.contains("notexists(select1from" + other), sql);
+                assertTrue(predicate.split("deleted=0", -1).length >= 4, sql);
+                if (module == PageModule.partnerSupplierAddress) {
+                    assertTrue(predicate.contains("t.supplier_id"), sql);
+                    assertFalse(predicate.contains(".status=1") || predicate.contains(".external_mode"), sql);
+                }
+            }
+        }
+    }
+
     /** SKU 缺少款号规格权时拒绝，获权后按真实归属取一次值，按两个规格键返回。 */
     @Test
     void skuUsesTrustedOwnerAndPreservesSelectionKey() {
@@ -348,6 +449,64 @@ class PageReferencesTest {
         verify(supply).inventoryReferenceIds(List.of(SOURCE, 2L));
         verifyNoMoreInteractions(supply);
         verifyNoInteractions(dao);
+    }
+
+    /** 组合备注仅由原报表按业务键读写，系统管理员也不能将行键交给工作簿或引用接口。 */
+    @Test
+    void reportNotesCannotBeReadOrWrittenUsingASelectedRowId() {
+        var admin = mock(RequestUser.class);
+        when(admin.getAdministratorFlag()).thenReturn(true);
+        when(admin.getUserId()).thenReturn(17L);
+        RequestUtil.setRequestUser(admin);
+        var modules = List.of(PageModule.cooperationOutsideNote, PageModule.financeLedgerNote, PageModule.financeMonthCost,
+                PageModule.mpsCostNote, PageModule.orderTrackNote, PageModule.purchaseProgressNote, PageModule.stockFinishedNote,
+                PageModule.stockMaterialMonthNote, PageModule.stockMonthNote, PageModule.stockReportNote,
+                PageModule.stockSummaryNote, PageModule.stockWarningNote);
+        var keys = List.of(SOURCE);
+        var patch = new PageRecords.Patch(SOURCE, 1, 1, Map.of("ext_001", List.of("合成备注")));
+        for (var module : modules) {
+            assertFalse(module.references(), module.name());
+            assertFalse(PageDesignService.allowed(module.name(), "webhook"), module.name());
+            assertFalse(PrintPreviewService.MODULES.contains(module), module.name());
+            assertThrows(BusinessException.class, () -> records.references(module, null, ReferenceView.list));
+            assertThrows(BusinessException.class, () -> records.references(module, keys, ReferenceView.detail));
+            assertThrows(BusinessException.class, () -> records.list(module, null, null, 1, 10, keys));
+            assertThrows(BusinessException.class, () -> records.historyFields(module, SOURCE));
+            assertThrows(BusinessException.class, () -> records.printSchema(module, keys));
+            assertThrows(BusinessException.class, () -> records.exportRows(module, null, null));
+            assertThrows(BusinessException.class, () -> records.update(module, List.of(patch)));
+        }
+        verifyNoInteractions(dao);
+        verify(layouts, never()).cells(any(), any(), any());
+    }
+
+    /** 管理端和开放应用均仅记录正常状态。只读显示值不进入响应采集器，浏览器原响应仍保真。 */
+    @Test
+    void referenceDisplayTextIsNotCollectedInAuditSummary() throws Exception {
+        var sanitizer = mock(AuditContentSanitizer.class);
+        var advice = new AuditResponseBodyAdvice(sanitizer);
+        var method = PageRecordController.class.getMethod("queryReferences", PageModule.class, List.class, ReferenceView.class);
+        var returnType = new MethodParameter(method, -1);
+        assertTrue(advice.supports(returnType, MappingJackson2HttpMessageConverter.class));
+        var result = new References(List.of(new ReferenceColumn("ext_001", "说明")),
+                List.of(new ReferenceRow(SOURCE.toString(), Map.of("ext_001", "合成只读值"))));
+        var response = ResponseDTO.ok(result);
+        for (boolean external : List.of(false, true)) {
+            var request = new MockHttpServletRequest("GET", (external ? "/openapi" : "/admin") + "/pageFields/productSize/references");
+            if (external) request.addHeader("X-App-Id", "DEMO");
+            var state = new AuditRequestState("DEMO", null, null, false, null, null, null, "DEMO");
+            request.setAttribute(AuditRequestState.ATTRIBUTE, state);
+            assertSame(response, advice.beforeBodyWrite(response, returnType, MediaType.APPLICATION_JSON,
+                    MappingJackson2HttpMessageConverter.class, new ServletServerHttpRequest(request),
+                    new ServletServerHttpResponse(new MockHttpServletResponse())));
+            assertSame(result, response.getData());
+            var summary = state.getResponseSummary();
+            assertNotNull(summary);
+            assertEquals(Boolean.TRUE, summary.ok());
+            assertNull(summary.dataSummary());
+            assertFalse(summary.truncated());
+        }
+        verifyNoInteractions(sanitizer);
     }
 
     /** 真实业务来源必须唯一登记，注册者不能扩大主键范围，空集合也检查额外授权。 */

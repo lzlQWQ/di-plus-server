@@ -228,8 +228,23 @@
         <if test="source == 'materialAccessory'">AND t.accessory_flag=1</if>
         <if test="source == 'partnerFactoryCategory'">AND t.category_type=2</if>
         <if test="source == 'partnerSupplierCategory'">AND t.category_type=1</if>
-        <if test="source == 'partnerFactory'">AND t.archive_type=2</if>
-        <if test="source == 'partnerSupplier'">AND t.archive_type=1</if>
+        <!-- 与原档详情保持同一身份。停用和已审核不影响历史读取，可写状态继续由 editable 判断。 -->
+        <if test="source == 'partnerFactory'">
+            AND t.archive_type=2
+            AND EXISTS (SELECT 1 FROM partner_factory pf WHERE pf.id=t.id AND pf.deleted=0)
+            AND NOT EXISTS (SELECT 1 FROM partner_supplier ps WHERE ps.id=t.id AND ps.deleted=0)
+        </if>
+        <if test="source == 'partnerSupplier'">
+            AND t.archive_type=1
+            AND EXISTS (SELECT 1 FROM partner_supplier ps WHERE ps.id=t.id AND ps.deleted=0)
+            AND NOT EXISTS (SELECT 1 FROM partner_factory pf WHERE pf.id=t.id AND pf.deleted=0)
+        </if>
+        <!-- 地址只核实原供应商的真实归属，不使用新选候选的启用或接入模式条件。 -->
+        <if test="source == 'partnerSupplierAddress'">
+            AND EXISTS (SELECT 1 FROM partner_archive pa JOIN partner_supplier ps ON ps.id=pa.id AND ps.deleted=0
+                        WHERE pa.id=t.supplier_id AND pa.archive_type=1 AND pa.deleted=0
+                        AND NOT EXISTS (SELECT 1 FROM partner_factory pf WHERE pf.id=pa.id AND pf.deleted=0))
+        </if>
     </sql>
     <sql id="from">
         FROM <include refid="table"/> t
@@ -253,7 +268,6 @@
         <if test="module == 'materialPlan'">AND t.status IN ('APPROVED','FINANCED')</if>
         <if test="module == 'supplyInventory'">AND t.status='POSTED'</if>
         <include refid="archiveIdentity"/>
-        <if test="source == 'partnerSupplierAddress'">AND EXISTS (SELECT 1 FROM partner_archive ps WHERE ps.id=t.supplier_id AND ps.archive_type=1 AND ps.deleted=0)</if>
         <if test="source == 'productItemRoute'">AND pi.deleted=0</if>
         <if test="scope != null">
             AND (<include refid="baseRange"/>
@@ -400,7 +414,7 @@
         <if test="!route and table != 'basic_workday' and table != 'material_pricing'">AND t.deleted=0</if>
         <!-- 版本推进复核档案身份、审核和来源条件。面辅料另有部门范围，不能通过本人关联取得修改权。 -->
         <if test="table == 'material_pricing' or table == 'material_item' or table == 'partner_category'
-                or table == 'partner_archive' or table == 'customer_archive'">
+                or table == 'partner_archive' or table == 'partner_supplier_address' or table == 'customer_archive'">
             <bind name="source" value="q.source"/>
             <bind name="writable" value="q.writable"/>
             <include refid="archiveIdentity"/>

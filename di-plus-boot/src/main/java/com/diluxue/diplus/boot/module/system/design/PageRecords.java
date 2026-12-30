@@ -156,6 +156,15 @@ public class PageRecords {
         return schema(m, false);
     }
 
+    /** 原单按关联归属开放读取。空引用与实际选行均须核验，不改变原档编辑所需的定义权限。 */
+    private void requireReadOwner(PageModule module) {
+        // 仓库动作独立于仓库范围。原货位可只展示自身字段，无须额外查看仓库名称和编码。
+        if (module == basicLocation) require(granted("basic:warehouse:query"));
+        // 与供应商地址详情的归属要求一致。供应商编码仅用于补充标签。
+        if (module == partnerSupplierAddress) require(fields.canView("partnerSupplier", "name")
+                && fields.canView("partnerSupplierAddress", "supplierId"));
+    }
+
     /** 规格仅在目标的款号关联和来源的款号编码同时可见时读取原档动态字段。 */
     private boolean skuOwnerVisible(PageModule module) {
         return fields.canView(module.name(), "itemId") && fields.canView(module.source, "code");
@@ -185,6 +194,7 @@ public class PageRecords {
                 && fields.canView(m.source,"orderNo") && fields.canView(m.source,"status"));
         if (m==supplyInventory && !reference) supply.inventoryReferenceIds(List.of());
         if (m==partnerSupplierAddress) require(allowed("partnerSupplier","query"));
+        if (reference) requireReadOwner(m);
         // 无主键时也要核验依赖款号的来源权，不能用空列查询绕过工作簿的关联检查。
         if (reference && (m == productItemRoute || m == supplyBom || m == supplySubstitute)) {
             require(allowed("productItem", "query") && fields.canView("productItem", "code")
@@ -290,6 +300,8 @@ public class PageRecords {
 
     /** 解析单据及仓库范围 -> 交集筛选指定主键 -> 按是否允许本人关联选择查看范围或原始范围。 */
     private Query query(PageModule m,Long id,List<Long> subset,String keyword,String filter,int offset,int limit,QueryUse use) {
+        // 引用已在选择列前检查。历史、工作簿、导出及预览同样读取业务行，锁定写入仍走原操作校验。
+        if (id == null && use != QueryUse.REFERENCE) requireReadOwner(m);
         boolean linkedRead = use != QueryUse.STRICT;
         boolean route=m==productItemRoute;
         boolean style=m==supplyBom || m==supplySubstitute;
