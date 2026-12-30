@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -66,6 +67,10 @@ public class WorkpayService {
     private final BizNoUtil numbers;
     private final PageDesignService design;
     private final AuditEventPublisher publisher;
+    /** 每单最多 200 张工票，每批至多 20,000 个来源键，预留员工及接收人的双份查询参数。 */
+    private static final int WAGE_BATCH = 100;
+    /** 扫码裁床工票的固定计件工序，与原始入账快照一致。 */
+    private static final String CUT_PROCESS = "裁床计件";
     /** 页面设计与字段授权共用的工资单资源码。 */
     private static final String RESOURCE="workpaySheet";
     /** 明细独立授权与扩展分组。 */
@@ -179,6 +184,32 @@ public class WorkpayService {
         return PageUtil.convert2PageResult(result,headers(result.getRecords()));
     }
 
+    /**
+     * 主档扩展按工资单头的可读范围核验，不查询工票明细、金额或绩效值。
+     * @param ids 工资单候选主键
+     * @return 原工资单与员工档案均可见的主键
+     */
+    public List<Long> referenceIds(List<Long> ids) {
+        require(granted("workpay:sheet:query") && view("employeeId"));
+        personnel.requireEmployeeReference();
+        if (ids.isEmpty()) return List.of();
+        var query = Wrappers.lambdaQuery(WorkpayEntity.class)
+                .select(WorkpayEntity::getId, WorkpayEntity::getEmployeeId, WorkpayEntity::getIncludeReward)
+                .in(WorkpayEntity::getId, ids);
+        var rows = sheets.selectList(scopes.query(query, SCOPE, WorkpayEntity::getDepartmentId));
+        var employees = new HashSet<>(personnel.referenceEmployeeIds(rows.stream().map(WorkpayEntity::getEmployeeId)
+                .filter(Objects::nonNull).distinct().toList()));
+        var visible = rows.stream().filter(row -> employees.contains(row.getEmployeeId())).toList();
+        // 只有可见单头本身要求读取合并奖励时才复核应用入口，避免隐藏行影响其他引用。
+        if ((view("reward") || view("amount")) && visible.stream().anyMatch(row -> Boolean.TRUE.equals(row.getIncludeReward()))) {
+            RequestUtil.requireOpenRoute("GET /openapi/performance/account/page");
+            // 上游应用的字段白名单可能进一步收窄员工查看权。
+            require(view("employeeId"));
+            personnel.requireEmployeeReference();
+        }
+        return visible.stream().map(WorkpayEntity::getId).toList();
+    }
+
     /** 批量读取被授权人员名称 -> 输出工资独立字段，不回退到员工编号。 */
     private List<WorkpayVO> headers(List<WorkpayEntity> docs) {
         // 二次复核人员显示名，授权变化时不得通过导出恢复字段。
@@ -231,7 +262,7 @@ public class WorkpayService {
                 RequestUtil.requireOpenRoute("GET /openapi/cutting/plan/tickets");
                 var ticket=cutting.getObject().ticket(row.sourceId,lock);
                 row.sourceNumber=ticket.number();
-                row.processName="裁床计件";
+                row.processName=CUT_PROCESS;
                 row.quantity=ticket.quantity();
             }
             case DISPATCH -> {
@@ -272,8 +303,8 @@ public class WorkpayService {
             current.kind=row.kind;
             current.sourceId=row.sourceId;
             source(doc,current,lock);
-            check(row.quantity.compareTo(current.quantity)==0 && Objects.equals(row.sourceNumber,current.sourceNumber)
-                    && Objects.equals(row.processName,current.processName),"来源资料已变更，请核实工资工票");
+            // 逐单与批查都以原单号、工序和实际数量核对，不用当前值改写快照。
+            check(sameTicket(row,current.sourceNumber,current.processName,current.quantity),"来源资料已变更，请核实工资工票");
         }
     }
 
@@ -358,11 +389,195 @@ public class WorkpayService {
     }
 
     /** 成本分摊只读取已过账的工资快照，金额为元。 */
-    public record Wage(Long id,String number,Long employeeId,String employeeName,String month,BigDecimal amount,Integer version) {}
+    public record Wage(Long id,String number,Long employeeId,String employeeName,String month,BigDecimal amount,Integer version) {
+        /**
+         * 分摊批查只传入已持久化的快照。执行流程：保留工资身份与版本 -> 省略展示名和员工资料。
+         * @param id 工资主键
+         * @param month 分摊归属月份
+         * @param amount 分摊记录保存的工资金额
+         * @param version 分摊时的工资版本
+         */
+        public Wage(Long id, String month, BigDecimal amount, Integer version) {
+            // 单号及人员不作为查找条件，绝不从分摊页面猜测。
+            this(id, null, null, null, month, amount, version);
+        }
+
+        /**
+         * 校验关联。执行流程：匹配同一已过账工资 -> 复核期间及版本 -> 按分核对金额。
+         * @param doc 当前工资范围内的记录，失权或不存在时为空
+         * @return 完整快照与工资一致才可继续复核计件来源
+         */
+        private boolean matches(WorkpayEntity doc) {
+            // 数据库小数尾零不改变金额，超出分的有效精度不能进入成本分摊。
+            return doc != null && id.equals(doc.id) && WorkpayStatus.POSTED.name().equals(doc.status)
+                    && month != null && month.equals(doc.month) && version != null && version.equals(doc.version)
+                    && amount != null && doc.amount != null && amount.compareTo(doc.amount) == 0
+                    && doc.amount.signum() > 0 && doc.amount.stripTrailingZeros().scale() <= 2;
+        }
+    }
+
+    /** 逐单与批量成本复核共用字段授权。执行流程：核对工资身份、归属及金额 -> 任一缺权即隐藏关联。 */
+    private boolean wageFields() {
+        // 摊销涉及实际金额，隐藏金额时也不暴露分摊是否匹配。
+        return List.of("number","status","employeeId","amount","month").stream().allMatch(this::view);
+    }
+
+    /**
+     * 管理端分摊列表读取工资单号。执行流程：核对入口、工资及员工权限 -> 按真实工资键去重分批 ->
+     * 筛选工资与员工范围、绩效和工票来源 -> 按每张分摊的独立快照返回授权单号。
+     * @param snapshots 分摊主键到对应工资快照，仅允许从本页持久化分摊单取得
+     * @return 分摊主键到可读工资单号，不返回人员、工资金额或工票明细
+     */
+    @Transactional(readOnly = true)
+    public Map<Long, String> wageNumbers(Map<Long, Wage> snapshots) {
+        // 即使代办用户有权，也不改变开放接口的字段集合。
+        if (snapshots.isEmpty() || RequestUtil.getInterfaceEntry() != ApiEntryEnum.ADMIN || RequestUtil.getOpenAccount() != null
+                || !granted("workpay:sheet:query") || !wageFields() || !granted("personnel:employee:query")
+                || !fields.canView("personnelEmployee", "name")) return Map.of();
+        // 每个工资主键只在一个批次内核验，保留指向同一工资的不同分摊及版本。
+        var owners = new LinkedHashMap<Long, List<Long>>();
+        snapshots.forEach((share, wage) -> {
+            // 残缺的工资键不能用于查询。
+            if (wage.id() != null && wage.id() > 0) owners.computeIfAbsent(wage.id(), key -> new ArrayList<>()).add(share);
+        });
+        // 账务数据和员工资料仅在分批方法内部使用，调用方只得到原单号。
+        var result = new HashMap<Long, String>();
+        var ids = new ArrayList<>(owners.keySet());
+        for (int start = 0; start < ids.size(); start += WAGE_BATCH) {
+            // 只按本批工资标识查库，避免按明细或按员工调用单笔读取。
+            var batch = ids.subList(start, Math.min(start + WAGE_BATCH, ids.size()));
+            var docs = visibleWages(batch);
+            // 先排除全部快照失效的工资，再复核其他业务来源。
+            docs.values().removeIf(doc -> owners.get(doc.id).stream().noneMatch(share -> snapshots.get(share).matches(doc)));
+            if (docs.isEmpty()) continue;
+            // 复核绩效和原工票，不以列表的工资裸主键或已缓存结果代替。
+            retainVisibleRewards(docs);
+            if (docs.isEmpty()) continue;
+            retainVerifiedTickets(docs);
+            // 精确到每张分摊，多版本共存时禁止把最新单号附给历史版本。
+            docs.forEach((id, doc) -> owners.get(id).forEach(share -> {
+                if (snapshots.get(share).matches(doc)) result.put(share, doc.number);
+            }));
+        }
+        return result;
+    }
+
+    /**
+     * 读取过账工资。执行流程：按正式工资范围查询 -> 仅保留有显示名且归属员工可见的记录。
+     * @param ids 本批去重的工资键
+     * @return 本批已过滤的工资，后续还须核实快照、绩效及工票
+     */
+    private Map<Long, WorkpayEntity> visibleWages(List<Long> ids) {
+        // 只选择校验列，不取得说明、审计资料或具体工价。
+        var query = Wrappers.lambdaQuery(WorkpayEntity.class)
+                .select(WorkpayEntity::getId, WorkpayEntity::getNumber, WorkpayEntity::getEmployeeId, WorkpayEntity::getStatus,
+                        WorkpayEntity::getMonth, WorkpayEntity::getIncludeReward, WorkpayEntity::getAmount, WorkpayEntity::getVersion)
+                .in(WorkpayEntity::getId, ids).eq(WorkpayEntity::getStatus, WorkpayStatus.POSTED.name());
+        // 与 find 一致，仅正式范围内的工资可作为成本来源。
+        var docs = new HashMap<Long, WorkpayEntity>();
+        for (var doc : sheets.selectList(scopes.query(query, SCOPE, WorkpayEntity::getDepartmentId))) {
+            // 姓名、单号和归属字段必须可核验。
+            if (doc.employeeId != null && doc.number != null && !doc.number.isBlank() && doc.includeReward != null)
+                docs.put(doc.id, doc);
+        }
+        if (docs.isEmpty()) return docs;
+        // 与原单使用同一员工范围，离职员工的历史工资仍可追溯。
+        var names = personnel.employeeNames(docs.values().stream().map(WorkpayEntity::getEmployeeId).distinct().toList(), false);
+        docs.values().removeIf(doc -> names.get(doc.employeeId) == null || names.get(doc.employeeId).isBlank());
+        return docs;
+    }
+
+    /**
+     * 复核合并绩效。执行流程：按工资月份及实际员工分组 -> 批查可见范围 -> 移除无权的员工当月工资。
+     * @param docs 已通过员工及原单金额校验的当前批次
+     */
+    private void retainVisibleRewards(Map<Long, WorkpayEntity> docs) {
+        // 只复核计入绩效的工资，互不影响同月其他员工或同员工其他月份。
+        var periods = new HashMap<String, Set<Long>>();
+        for (var doc : docs.values()) if (doc.includeReward)
+            periods.computeIfAbsent(doc.month, key -> new HashSet<>()).add(doc.employeeId);
+        if (periods.isEmpty()) return;
+        // 绩效金额缺权时不触及绩效来源，也不提供可反推金额是否匹配的单号。
+        Map<String, Set<Long>> visible = view("reward") ? performance.getObject().visibleRewardPeriods(periods) : Map.of();
+        docs.values().removeIf(doc -> doc.includeReward && !visible.getOrDefault(doc.month, Set.of()).contains(doc.employeeId));
+    }
+
+    /**
+     * 批查计件依据。执行流程：按授权工资键查明细 -> 逐类型批读来源 -> 一条失权或快照不符即移除整单。
+     * @param docs 已通过员工和绩效校验的本批工资
+     */
+    private void retainVerifiedTickets(Map<Long, WorkpayEntity> docs) {
+        // 必须包含来源键缺失的计件行，不能把缺失的来源误判为合法手填；不读取工资工价和明细金额。
+        var lines = items.selectList(Wrappers.lambdaQuery(WorkpayItemEntity.class)
+                .select(WorkpayItemEntity::getSheetId, WorkpayItemEntity::getKind, WorkpayItemEntity::getSourceId,
+                        WorkpayItemEntity::getActiveSourceId, WorkpayItemEntity::getSourceNumber,
+                        WorkpayItemEntity::getProcessName, WorkpayItemEntity::getQuantity)
+                .in(WorkpayItemEntity::getSheetId, docs.keySet()));
+        if (lines.isEmpty()) return;
+        // 票号可能跨类型重复，按类型与实际来源主键共同定位。
+        var cuts = sourceIds(lines, WorkpayKind.CUT);
+        var jobs = sourceIds(lines, WorkpayKind.DISPATCH);
+        var checks = sourceIds(lines, WorkpayKind.QUALITY);
+        // 每种来源在本批最多一次读取，分别执行扫码、派工签收、质检和返修校验。
+        Map<Long, CuttingService.Ticket> cards = cuts.isEmpty() ? Map.of() : cutting.getObject().payTickets(cuts);
+        Map<Long, WorkshopService.Piece> direct = jobs.isEmpty() ? Map.of() : workshop.getObject().directPayPieces(jobs);
+        Map<Long, WorkshopService.Piece> quality = checks.isEmpty() ? Map.of() : workshop.getObject().qualityPayPieces(checks);
+        for (var line : lines) {
+            // 已被同单其他工票排除的工资不再处理。
+            var doc = docs.get(line.sheetId);
+            if (doc == null) continue;
+            // 手填行不绑定外部来源，计件行必须仍独占真实来源。
+            boolean valid;
+            if (WorkpayKind.TEMP.name().equals(line.kind) || WorkpayKind.HOURS.name().equals(line.kind)) {
+                valid = line.sourceId == null && line.activeSourceId == null;
+            } else if (line.sourceId == null || !line.sourceId.equals(line.activeSourceId)) {
+                valid = false;
+            } else if (WorkpayKind.CUT.name().equals(line.kind)) {
+                // 裁床使用真实扫码票号及当前有效件数。
+                var ticket = cards.get(line.sourceId);
+                valid = ticket != null && sameTicket(line, ticket.number(), CUT_PROCESS, ticket.quantity());
+            } else {
+                // 派工、质检以实际生产员计件，不能用接收人或检验员替代。
+                var piece = WorkpayKind.DISPATCH.name().equals(line.kind) ? direct.get(line.sourceId)
+                        : WorkpayKind.QUALITY.name().equals(line.kind) ? quality.get(line.sourceId) : null;
+                valid = piece != null && doc.employeeId.equals(piece.employeeId())
+                        && sameTicket(line, piece.number(), piece.processName(), piece.quantity());
+            }
+            // 任一来源失效，整张工资不再参与关联。
+            if (!valid) docs.remove(line.sheetId);
+        }
+    }
+
+    /**
+     * 工票键分组。执行流程：限制来源种类与有效占用 -> 按真实主键去重。
+     * @param lines 一批已授权工资的工票
+     * @param kind 工资来源类型
+     * @return 可批量复核的来源主键
+     */
+    private static List<Long> sourceIds(List<WorkpayItemEntity> lines, WorkpayKind kind) {
+        // 无效占用仍会在整单比较时被拒绝，不会触发额外的来源查询。
+        return lines.stream().filter(row -> kind.name().equals(row.kind) && row.sourceId != null && row.sourceId > 0
+                        && row.sourceId.equals(row.activeSourceId))
+                .map(WorkpayItemEntity::getSourceId).distinct().toList();
+    }
+
+    /**
+     * 统一校验计件快照。执行流程：核对件数 -> 核对单号和工序名称，缺失或失配时返回否。
+     * @param row 持久化工票
+     * @param number 当前可见来源单号
+     * @param process 当前可见工序
+     * @param quantity 当前可计件数量
+     * @return 原单数据是否一致
+     */
+    private static boolean sameTicket(WorkpayItemEntity row, String number, String process, BigDecimal quantity) {
+        // 金额精度不参与工票数量比较，已保存值不得被实际来源重写。
+        return quantity != null && row.quantity != null && row.quantity.compareTo(quantity) == 0
+                && number != null && number.equals(row.sourceNumber) && process != null && process.equals(row.processName);
+    }
 
     /** 成本来源复核 -> 按实际工资单锁及员工范围提供可归集值。 */
     public Wage wage(Long id,boolean lock) {
-        require(List.of("number","status","employeeId","amount","month").stream().allMatch(this::view));
+        require(wageFields());
         RequestUtil.requireOpenRoute("GET /openapi/workpay/sheet/{id}");
         var doc=find(id,lock);
         require(canReadSettlement(doc));

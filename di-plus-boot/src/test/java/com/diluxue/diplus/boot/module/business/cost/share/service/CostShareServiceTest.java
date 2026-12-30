@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.cost.share.service;
 
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -12,6 +13,7 @@ import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
@@ -33,6 +35,7 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.IntStream;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.session.Configuration;
@@ -43,6 +46,115 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 验证分摊到分、调账及授权目录。 */
 class CostShareServiceTest {
+
+    /** 管理端分页只补完整且已复核的原单键和单号，重复工资的过期快照及失效分摊不可借用结果。 */
+    @Test
+    void wageLinksRequireMatchingSnapshotsAndNeverExposeAmounts() {
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var payroll = mock(WorkpayService.class);
+        var service = new CostShareService(null, null, null, fields, null, null, payroll, null, null, null, null, null);
+        var amount = new BigDecimal("86.00");
+        var current = new WorkpayService.Wage(90L, "2026-12", amount, 3);
+        var stale = new WorkpayService.Wage(90L, "2026-12", amount, 2);
+        var selected = Map.of(10L, current, 11L, stale);
+        when(payroll.wageNumbers(selected)).thenReturn(Map.of(10L, "W90"));
+        // 所有行指向同一工资，已冲销及作废使用独立版本以复核请求子集。
+        var docs = IntStream.range(0, 4).mapToObj(i -> {
+            var doc = new CostShareEntity();
+            doc.setId(10L + i);
+            doc.setStatus(List.of("POSTED", "DRAFT", "CANCELLED", "REVERSED").get(i));
+            doc.setDate(LocalDate.of(2026, 12, 1));
+            doc.setWageId(90L);
+            doc.setWageAmount(amount);
+            doc.setWageVersion(3 - i);
+            doc.setAmount(amount);
+            return doc;
+        }).toList();
+        var rows = docs.stream().map(doc -> ReflectionTestUtils.<CostShareVO>invokeMethod(service, "header", doc)).toList();
+        try {
+            // 开放代办与管理端身份混用时也不得调用工资域。
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+            ReflectionTestUtils.invokeMethod(service, "attachWageNumbers", docs, rows);
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+            RequestUtil.setOpenAccount(11L);
+            ReflectionTestUtils.invokeMethod(service, "attachWageNumbers", docs, rows);
+            RequestUtil.setOpenAccount(null);
+            when(fields.canView("costShare", "wageAmount")).thenReturn(false);
+            ReflectionTestUtils.invokeMethod(service, "attachWageNumbers", docs, rows);
+            verifyNoInteractions(payroll);
+            // 复核通过后只补真实键和单号，原总额仍保持脱敏。
+            when(fields.canView("costShare", "wageAmount")).thenReturn(true);
+            ReflectionTestUtils.invokeMethod(service, "attachWageNumbers", docs, rows);
+            verify(payroll).wageNumbers(selected);
+            assertEquals(90L, rows.getFirst().getWageId());
+            assertEquals("W90", rows.getFirst().getWageNumber());
+            assertTrue(rows.stream().allMatch(row -> row.getWageAmount() == null && row.getAmount() == null));
+            assertTrue(rows.stream().skip(1).allMatch(row -> row.getWageId() == null && row.getWageNumber() == null));
+        } finally {
+            // 避免遗留模拟代办身份影响同一线程后续测试。
+            RequestUtil.remove();
+        }
+    }
+
+    /**
+     * 引用只从正式范围取分摊单头。执行流程：验证拒绝与空请求 -> 一次查询多个键 ->
+     * 断言本人和指定部门条件、最小投影及结果子集 -> 撤销应用原单路由再拒绝。
+     */
+    @Test
+    void referenceUsesOnlyNormalCostScopeAndNeverLoadsAmounts() {
+        // 只登记本地实体列，复核真实查询包装器，无需连接数据库。
+        if (TableInfoHelper.getTableInfo(CostShareEntity.class) == null) {
+            TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "shareRefs"), CostShareEntity.class);
+        }
+        // 部门和本人授权并集，不能切换为附加人员查看。
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(DataScopeTypeEnum.COST_SHARE)).thenReturn(
+                new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 12L, List.of(25L)));
+        // 不提供工资、制单、项目或页面设计依赖，引用不应读取这些数据。
+        var service = new CostShareService(null, new DataScopeOperations(resolver), resolver, null, null, null,
+                null, null, null, null, null, null);
+        // 以分摊主表 DAO 拦截实际投影及绑定条件。
+        var dao = mock(CostShareDao.class);
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        // 仅一个可见单头，其他主键视为越界或已失效。
+        var row = new CostShareEntity();
+        row.setId(8L);
+        when(dao.selectList(any())).thenAnswer(call -> {
+            // 主键集合与权限条件均须进入同一条 SQL，禁止读取金额或来源列。
+            LambdaQueryWrapper<CostShareEntity> query = call.getArgument(0);
+            var sql = query.getSqlSegment();
+            assertEquals("id", query.getSqlSelect());
+            assertTrue(sql.contains("id IN") && sql.contains("create_by =") && sql.contains(" OR ")
+                    && sql.contains("department_id IN"), sql);
+            assertTrue(query.getParamNameValuePairs().values().containsAll(List.of(8L, 9L, 12L, 25L)));
+            return List.of(row);
+        });
+        // 普通角色最初没有分摊查询权限，空筛选同样拒绝。
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of());
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> grants);
+        try {
+            // 固定资源和授权缺一不可，空集合不能触发数据范围查询。
+            assertEquals(Set.of(PageModule.costShare), service.referenceModules());
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.costShare, List.of()));
+            grants.setPermissionList(List.of("cost:share:query"));
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.financeVoucher, List.of(8L)));
+            assertTrue(service.referenceIds(PageModule.costShare, List.of()).isEmpty());
+            verifyNoInteractions(dao, resolver);
+            // 多条仅查一次，原样返回授权交集，应用无原单详情路由时不得继续。
+            assertEquals(List.of(8L), service.referenceIds(PageModule.costShare, List.of(8L, 9L)));
+            RequestUtil.setOpenAccount(43L);
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.costShare, List.of(8L)));
+            verify(dao).selectList(any());
+            verify(resolver).resolve(DataScopeTypeEnum.COST_SHARE);
+        } finally {
+            // 每个测试独立清理会话和应用授权。
+            RequestUtil.remove();
+        }
+    }
+
     /** 建立不同制造数及成本的受摊项目。 */
     private CostShareProjectEntity row(String quantity, String cost) {
         var row = new CostShareProjectEntity();

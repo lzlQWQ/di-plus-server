@@ -106,6 +106,25 @@ public class AttendanceRecordService extends ServiceImpl<AttendanceRecordDao, At
     private final BizNoUtil numbers;
     private final ObjectProvider<AttendanceRecordService> self;
 
+    /**
+     * 按考勤详情的记录范围和员工范围批量复核真实主键。
+     * @param ids 已通过考勤查询权的候选考勤主键
+     * @return 同时可见的考勤主键，不返回员工字段或考勤内容
+     */
+    public List<Long> referenceIds(List<Long> ids) {
+        // 与原页面一致，开放应用还需单独持有业务员工的详情路由。
+        RequestUtil.requireOpenRoute("GET /openapi/business/personnel/employees/{id}");
+        personnel.requireEmployeeReference();
+        if (ids.isEmpty()) return List.of();
+        var query = Wrappers.lambdaQuery(AttendanceRecordEntity.class)
+                .select(AttendanceRecordEntity::getId, AttendanceRecordEntity::getEmployeeId)
+                .in(AttendanceRecordEntity::getId, ids);
+        var rows = baseMapper.selectList(scopes.query(query, SCOPE, AttendanceRecordEntity::getDepartmentId));
+        var employees = new HashSet<>(personnel.referenceEmployeeIds(rows.stream().map(AttendanceRecordEntity::getEmployeeId)
+                .filter(Objects::nonNull).distinct().toList()));
+        return rows.stream().filter(row -> employees.contains(row.getEmployeeId())).map(AttendanceRecordEntity::getId).toList();
+    }
+
     /** 校验筛选字段 -> 附加记录范围并分页 -> 批量投影关联与扩展。 */
     public PageResult<AttendanceRecordVO> queryPage(AttendanceRecordQueryDTO query) {
         // 禁止请求端自由 SQL 排序。

@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -265,19 +266,66 @@ public class PerformanceService {
                 + " AND EXISTS (" + sql + " AND o.id=t.production_id)";
     }
 
-    /** 先限制来源 -> 再注入核算单本人和部门范围，分页和总数采用同一表达式。 */
+    /**
+     * 仅投影公司共享绩效规则的真实主键，沿用现有规则查询权。
+     * @param ids 规则候选主键
+     * @return 同一批候选中可读取的主键
+     */
+    @Transactional(readOnly = true)
+    public List<Long> referenceRuleIds(List<Long> ids) {
+        require(RULE, "query");
+        if (ids.isEmpty()) return List.of();
+        var query = Wrappers.lambdaQuery(PerformanceRuleEntity.class).select(PerformanceRuleEntity::getId)
+                .in(PerformanceRuleEntity::getId, ids);
+        return rules.selectList(query).stream().map(PerformanceRuleEntity::getId).toList();
+    }
+
+    /**
+     * 复用普通核算详情的来源约束和记录范围，作废核算只能通过单独授权的删除日志读取。
+     * @param ids 核算单候选主键
+     * @return 当前身份可见的有效主键
+     */
+    @Transactional(readOnly = true)
+    public List<Long> referenceAccountIds(List<Long> ids) {
+        require(ACCOUNT, "query");
+        if (ids.isEmpty()) return List.of();
+        // 由原有 visible 处理可能缺失的员工、节点、生产单、款号和冻结规则来源。
+        var query = Wrappers.lambdaQuery(PerformanceAccountEntity.class).select(PerformanceAccountEntity::getId)
+                .in(PerformanceAccountEntity::getId, ids).ne(PerformanceAccountEntity::getStatus, VOID.name());
+        return accounts.selectList(visible(query)).stream().map(PerformanceAccountEntity::getId).toList();
+    }
+
+    /**
+     * 按原有调用顺序求交各来源路由 -> 使用最终字段权限生成过滤条件 -> 附加核算单本人及部门范围。
+     * @param query 已限定本次核算单条件的查询
+     * @return 仅保留各项来源均可读取的核算单，无权来源只能匹配未绑定该项的记录
+     */
     private LambdaQueryWrapper<PerformanceAccountEntity> visible(LambdaQueryWrapper<PerformanceAccountEntity> query) {
+        // 后置接口可以同时收窄已通过的来源字段，先确定入口，再构造各分支的字段条件。
+        boolean task = taskRoutes();
+        // 员工详情只需核验一次，姓名、岗位及入职日按最后交集分别处理。
+        boolean employee = sourceGranted("personnel:employee:query", EMPLOYEE_ROUTE);
+        // 没有入职日时不因工龄主动读取规则入口。
+        boolean tenure = fields.canView("personnelEmployee", "hireDate");
+        // 工龄与岗位使用同一规则路由，固定入口结果，稍后分别验证两套字段。
+        boolean tenureRules = tenure && ruleRoute();
+        // 款号接口还可能撤回任务、生产单、员工及先前的规则字段。
+        boolean hours = canHours();
+        // 仅在工龄分支未核验且工时可见时按需补验规则接口，最后一次授权仍可能收窄工时字段。
+        boolean positionRules = hours && (tenure ? tenureRules : ruleRoute());
         // 关单记录不要求绑定员工，额外奖励没有任务。
         var taskArgs = new ArrayList<Long>();
+        // 仅对具备任务与生产单全部来源字段的记录开放关联任务。
         query.and(g -> {
             g.isNull(PerformanceAccountEntity::getTaskId);
-            if (canTask()) g.or().exists(taskCondition(taskArgs, false), taskArgs.toArray());
+            if (task && taskFields()) g.or().exists(taskCondition(taskArgs, false), taskArgs.toArray());
         });
         // 在分页之前对业务人员范围做原表关联，避免全量枚举员工。
         var employeeArgs = new ArrayList<Long>();
+        // 最终姓名授权不能被前置的路由通过结果代替。
         query.and(g -> {
             g.isNull(PerformanceAccountEntity::getEmployeeId);
-            if (sourceGranted("personnel:employee:query", EMPLOYEE_ROUTE) && fields.canView("personnelEmployee", "name")) {
+            if (employee && fields.canView("personnelEmployee", "name")) {
                 g.or().exists("SELECT 1 FROM personnel_employee e WHERE e.id=performance_account.employee_id"
                         + " AND e.deleted=0 AND " + scopeCondition(DataScopeTypeEnum.PERSONNEL_EMPLOYEE, "e", employeeArgs),
                         employeeArgs.toArray());
@@ -285,26 +333,41 @@ public class PerformanceService {
         });
         // 已冻结岗位、工时、规则及工龄金额仍受来源授权约束。
         if (!fields.canView("personnelEmployee", "positionName")) query.isNull(PerformanceAccountEntity::getPosition);
-        if (!fields.canView("personnelEmployee", "hireDate") || !canReadRule(TENURE)) {
+        // 工龄需同时具备入职日和工龄金额的有效授权。
+        if (!tenureRules || !fields.canView("personnelEmployee", "hireDate") || !ruleFields(TENURE)) {
             query.isNull(PerformanceAccountEntity::getTenureYears);
         }
+        // 款号仅按本人及已授权部门匹配，不沿用任务关联的例外范围。
         var itemArgs = new ArrayList<Long>();
+        // 岗位规则也可收窄订单行及款号工时，按最终交集复核。
         query.and(g -> {
             g.isNull(PerformanceAccountEntity::getItemId);
-            if (canHours() && canReadRule(POSITION)) {
+            if (positionRules && hourFields() && ruleFields(POSITION)) {
                 g.or().exists("SELECT 1 FROM product_item i WHERE i.id=performance_account.item_id AND i.deleted=0 AND "
                         + scopeCondition(DataScopeTypeEnum.PRODUCT_ITEM, "i", itemArgs), itemArgs.toArray());
             }
         });
+        // 来源条件与核算单范围取交集，交给调用方直接执行。
         return scopes.query(query, DataScopeTypeEnum.PERFORMANCE_ACCOUNT, PerformanceAccountEntity::getDepartmentId);
     }
 
     /** 任务和生产单查询授权 -> 检查与绩效相关的任务字段。 */
     private boolean canTask() {
-        // 先校验目标字段，再校验两层来源字段。
+        // 单一任务入口按同一条件核验路由和字段。
+        return taskRoutes() && taskFields();
+    }
+
+    /** 先核验任务再核验生产单，两项操作及开放路由均获授权时返回真。 */
+    private boolean taskRoutes() {
+        // 后一项只在前一项获权时查询。
         return sourceGranted("order:task:query", "GET /openapi/order/task/{id}")
-                && sourceGranted("order:productionorder:query", "GET /openapi/order/production-order/{id}")
-                && fields.canView(ACCOUNT, "taskId") && fields.canView(ACCOUNT, "productionNo")
+                && sourceGranted("order:productionorder:query", "GET /openapi/order/production-order/{id}");
+    }
+
+    /** 复核核算单关联字段 -> 核对任务和生产单字段，任一失权均不匹配任务。 */
+    private boolean taskFields() {
+        // 只读取当前字段交集，不在最终复核时重新查询路由。
+        return fields.canView(ACCOUNT, "taskId") && fields.canView(ACCOUNT, "productionNo")
                 && List.of("number", "productionId", "completedAt", "status").stream()
                 .allMatch(key -> fields.canView("orderTask", key))
                 && List.of("orderNo", "status", "adjustmentStatus").stream()
@@ -314,17 +377,35 @@ public class PerformanceService {
     /** 核算工时 -> 复核订单明细和款号工时查看权。 */
     private boolean canHours() {
         // 不允许从不可见的款号工时反推岗位等级。
-        return sourceGranted("product:item:query", "GET /openapi/product/item/{id}") && fields.canView("productItem", "productionMinutes")
+        return sourceGranted("product:item:query", "GET /openapi/product/item/{id}") && hourFields();
+    }
+
+    /** 复核款号工时及订单行归属，任一失权时不匹配款号。 */
+    private boolean hourFields() {
+        // 只核对当前身份的字段交集。
+        return fields.canView("productItem", "productionMinutes")
                 && fields.canView("productionOrder", "lines") && fields.canView("productionOrderLine", "itemId");
     }
 
     /** 查看规则基本信息 -> 核验当前类型的金额与匹配列。 */
     private boolean canReadRule(PerformanceKind kind) {
+        // 规则详情仍须同时核验入口及该类型金额字段。
+        return ruleRoute() && ruleFields(kind);
+    }
+
+    /** 核验公司规则操作和开放入口，任一未授权时返回假。 */
+    private boolean ruleRoute() {
+        // 同一路由供工龄和岗位两类规则共用。
+        return sourceGranted("performance:rule:query", "GET /openapi/performance/rule/{id}");
+    }
+
+    /** 按规则类型核验金额字段 -> 复核共用状态及岗位字段，缺少任一字段时拒绝使用该规则。 */
+    private boolean ruleFields(PerformanceKind kind) {
         // 公司规则也有字段授权，不可通过核算反查隐藏列。
         var keys = kind == POSITION ? List.of("minHours", "maxHours", "baseAmount", "grade")
                 : List.of("firstMoney", "nextMoney");
-        return sourceGranted("performance:rule:query", "GET /openapi/performance/rule/{id}")
-                && keys.stream().allMatch(k -> fields.canView(RULE, k))
+        // 不依赖此前接口返回的字段快照。
+        return keys.stream().allMatch(k -> fields.canView(RULE, k))
                 && List.of("position", "enabled", "kind", "status").stream().allMatch(k -> fields.canView(RULE, k));
     }
 
@@ -1122,23 +1203,62 @@ public class PerformanceService {
     @Transactional(readOnly = true)
     public Set<Long> rewardVisible(Collection<Long> employeeIds, String month) {
         // 来源不可见时不区分空金额和未授权金额。
-        if (employeeIds.isEmpty() || !sourceGranted("performance:account:query", ACCOUNT_ROUTE)
+        if (employeeIds.isEmpty() || month == null) return Set.of();
+        return visiblePeriods(Map.of(month, new HashSet<>(employeeIds))).getOrDefault(month, Set.of());
+    }
+
+    /**
+     * 管理端成本列表复核绩效。执行流程：排除非管理入口及代办 -> 按原单月份、员工联合复核。
+     * @param periods 按工资月份去重的员工键
+     * @return 已审绩效记录均在范围内的员工，按原月份分组
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Set<Long>> visibleRewardPeriods(Map<String, Set<Long>> periods) {
+        // 不为开放应用提供批量核算入口。
+        if (RequestUtil.getInterfaceEntry() != ApiEntryEnum.ADMIN || RequestUtil.getOpenAccount() != null) return Map.of();
+        return visiblePeriods(periods);
+    }
+
+    /**
+     * 核对工资引用的绩效记录。执行流程：限制真实员工范围 -> 比较完整已审记录与有权子集 ->
+     * 仅剔除存在越界来源的员工与期间组合，其他组合保留。
+     * @param periods 工资单月份及归属员工键
+     * @return 已审绩效均可见的员工与月份，缺少必要权限时为空
+     */
+    private Map<String, Set<Long>> visiblePeriods(Map<String, Set<Long>> periods) {
+        // 基于当前查询权限和开放授权交集复核，不能从工资推导无权的绩效资料。
+        if (periods.isEmpty() || !sourceGranted("performance:account:query", ACCOUNT_ROUTE)
                 || !sourceGranted("personnel:employee:query", EMPLOYEE_ROUTE)
                 || !List.of("status", "employeeId", "period", "actualAmount").stream().allMatch(k -> fields.canView(ACCOUNT, k))) {
-            return Set.of();
+            return Map.of();
         }
-        // 仅评估原员工档案可见的人员。
-        var visibleIds = staff.employeeNames(employeeIds, false).keySet();
-        if (visibleIds.isEmpty()) return Set.of();
+        // 按员工、月份成对限定，避免越过工资页读取员工其他期间的核算记录。
+        var visibleIds = staff.employeeNames(periods.values().stream().flatMap(Set::stream).distinct().toList(), false).keySet();
+        // 使用本次核验的独立集合，避免修改调用方的工资归属分组。
+        var result = new HashMap<String, Set<Long>>();
+        periods.forEach((month, ids) -> {
+            // 每月与真实可见员工求交，无权员工另一个月份的结果不能用于本月。
+            var selected = new HashSet<>(ids);
+            selected.retainAll(visibleIds);
+            if (!selected.isEmpty()) result.put(month, selected);
+        });
+        if (result.isEmpty()) return Map.of();
+        // 月份和对应员工放在同一组内，禁止跨月笛卡尔组合。
         var query = Wrappers.lambdaQuery(PerformanceAccountEntity.class)
-                .select(PerformanceAccountEntity::getId, PerformanceAccountEntity::getEmployeeId)
-                .in(PerformanceAccountEntity::getEmployeeId, visibleIds).eq(PerformanceAccountEntity::getPeriod, month)
-                .eq(PerformanceAccountEntity::getStatus, APPROVED.name());
+                .select(PerformanceAccountEntity::getId, PerformanceAccountEntity::getEmployeeId, PerformanceAccountEntity::getPeriod)
+                .eq(PerformanceAccountEntity::getStatus, APPROVED.name())
+                .and(group -> result.forEach((month, ids) -> group.or(part -> part.eq(PerformanceAccountEntity::getPeriod, month)
+                        .in(PerformanceAccountEntity::getEmployeeId, ids))));
         // 第一遍只查主键及归属，不读取任何奖励金额。
         var full = accounts.selectList(query.clone());
+        // 第二次查询叠加任务、生产来源及正式数据范围。两次均不读取实际金额。
         var permitted = accounts.selectList(visible(query)).stream().map(PerformanceAccountEntity::getId).collect(Collectors.toSet());
-        var result = new HashSet<>(visibleIds);
-        full.stream().filter(row -> !permitted.contains(row.getId())).forEach(row -> result.remove(row.getEmployeeId()));
+        for (var row : full) {
+            if (!permitted.contains(row.getId())) {
+                // 对于多期奖励，只要一个期次不可读，当月该员工的绩效即不可核对。
+                result.get(row.getPeriod()).remove(row.getEmployeeId());
+            }
+        }
         return result;
     }
 

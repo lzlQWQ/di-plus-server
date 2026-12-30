@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -36,6 +37,8 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
@@ -59,7 +62,7 @@ import static java.math.BigDecimal.ZERO;
 @Service
 @RequiredArgsConstructor
 @Slf4j
-public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity> {
+public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity> implements PageRecords.ReferenceSource {
     /** 分摊主表字段。 */
     private static final String MAIN = "costShare";
     /** 项目逐列授权。 */
@@ -83,6 +86,41 @@ public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity>
     private final ObjectProvider<VoucherService> vouchers;
     private final AuditEventPublisher publisher;
     private final DataChangeLogDao logs;
+
+    /**
+     * 声明分摊单头的动态字段来源。执行流程：限定分摊主表 -> 返回独占的来源集合。
+     * @return 分摊单来源，不包含项目行或工资来源
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 分摊项目由父记录和行键共同定位，不能按项目键读取单头。
+        return Set.of(PageModule.costShare);
+    }
+
+    /**
+     * 批量核实分摊单的普通访问范围。执行流程：检查入口和原单查询授权 -> 空集合直接返回 ->
+     * 其余按实际主键和分摊范围求交 -> 只返回有权的本地分摊单键。
+     * @param module 固定分摊单资源
+     * @param ids 经统一入口校验的分摊单主键
+     * @return 允许读取主档扩展的主键，不包含工资及分摊金额
+     * @throws BusinessException 来源不匹配、无菜单权限或应用未获原单授权
+     */
+    @Override
+    public Collection<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 仅记录请求规模，避免输出分摊单号或工资关联。
+        log.info("成本分摊 - 复核引用范围, size: {}", ids.size());
+        // 同时复核用户和开放应用的原单查询权，空列表展示字段也需授权。
+        permit(module == PageModule.costShare);
+        require("query");
+        RequestUtil.requireOpenRoute("GET /openapi/cost/share/{id}");
+        if (ids.isEmpty()) return List.of();
+        // 跨模块引用只使用普通部门和本人范围，不提升为仅限本页的人员附加查看。
+        var query = Wrappers.lambdaQuery(CostShareEntity.class)
+                .select(CostShareEntity::getId).in(CostShareEntity::getId, ids);
+        // 和分摊列表的主档扩展一样，不展开项目、制单或工资来源。
+        return super.list(scopes.query(query, SCOPE, CostShareEntity::getDepartmentId))
+                .stream().map(CostShareEntity::getId).toList();
+    }
 
     /** 凭证模块仅可取得已结转且有来源权限的金额。 */
     public record Source(Long id, String number, LocalDate date, BigDecimal amount, Integer version) {}
@@ -153,11 +191,13 @@ public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity>
     }
 
     /**
-     * 表头及快速条件授权后合并动态条件，再在数据范围内分页，工资仅详情实时投影。
+     * 查询成本分摊。执行流程：合并已授权的表头、快速和动态条件 -> 在原单范围内分页 ->
+     * 管理端补充通过复核的工资标识和单号，其他入口保留原投影 -> 返回本页与计数。
      * @param query 分摊列表及制证原单选择条件
      * @return 同一组条件的总数与已裁剪金额的当前页
      * @throws BusinessException 未授权或表头不合法
      */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public PageResult<CostShareVO> queryPage(CostShareQueryDTO query) {
         // 来源选择和独立列表都需分摊查询权。
         require("query");
@@ -188,7 +228,48 @@ public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity>
         // 仅为当前页补充已授权字段，并按与表头一致的规则裁剪金额。
         var rows = page.getRecords().stream().map(this::header).toList();
         design.fill(MAIN, rows);
+        // 工资关联需要同一事务内的原单、工资和计件来源，不能由页面传入候选键。
+        attachWageNumbers(page.getRecords(), rows);
         return PageUtil.convert2PageResult(page, rows);
+    }
+
+    /**
+     * 补充分摊列表的工资关联。执行流程：检查本地入口与目标列权限 -> 排除终态及不完整的快照 ->
+     * 有待查记录时批量复核工资 -> 依分摊键回填单号与工资键，不改变已屏蔽的工资金额和总额。
+     * @param docs 已按数据范围分页的原单
+     * @param rows 本次新建、已脱敏的输出行
+     * @throws BusinessException 查询期间会话或权限代次失效
+     */
+    private void attachWageNumbers(List<CostShareEntity> docs, List<CostShareVO> rows) {
+        // 开放平台代办、无入口身份或少一项授权时，保持原列表形状。
+        if (docs.isEmpty() || RequestUtil.getInterfaceEntry() != ApiEntryEnum.ADMIN || RequestUtil.getOpenAccount() != null
+                || !view(MAIN, "wageId", "wageNumber", "wageAmount", "date")) return;
+        // 一张工资可能存在不同版本的历史分摊，按分摊原单键独立核验。
+        var snapshots = new HashMap<Long, WorkpayService.Wage>();
+        // 与详情的有效状态一致。未知状态不能凭历史工资编号反查。
+        var active = Set.of(DRAFT.name(), APPROVED.name(), POSTED.name());
+        for (var doc : docs) {
+            // 禁止以本月或当前工资金额补全残缺快照。
+            if (doc.getWageId() == null || doc.getWageId() <= 0 || doc.getDate() == null
+                    || doc.getWageAmount() == null || doc.getWageVersion() == null
+                    || doc.getStatus() == null || !active.contains(doc.getStatus())) continue;
+            // 仅传递原单持有的工资键、月份、金额和版本，不携带人员或项目资料。
+            snapshots.put(doc.getId(), new WorkpayService.Wage(doc.getWageId(), YearMonth.from(doc.getDate()).toString(),
+                    doc.getWageAmount(), doc.getWageVersion()));
+        }
+        if (snapshots.isEmpty()) return;
+        // 所有被允许的分摊单号均由工资域复核，拒绝项不影响同页其他行。
+        var verified = payroll.wageNumbers(snapshots);
+        // 批量核验后重新验证当前会话，避免撤权期间返回旧投影。
+        RequestUtil.verifyCurrentSession();
+        for (var row : rows) {
+            // 同一工资的另一条分摊单不能复用本条的结论。
+            var number = verified.get(row.getId());
+            if (number == null || number.isBlank()) continue;
+            // 仅提供只读查询所需的关联标识及显示名。
+            row.setWageId(snapshots.get(row.getId()).id());
+            row.setWageNumber(number);
+        }
     }
 
     /** 复制本单可展示字段 -> 先屏蔽所有需要复核工资来源的字段。 */

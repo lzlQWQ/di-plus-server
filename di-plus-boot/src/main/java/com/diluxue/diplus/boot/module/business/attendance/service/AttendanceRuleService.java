@@ -79,6 +79,18 @@ public class AttendanceRuleService extends ServiceImpl<AttendanceRuleDao, Attend
     }
     private final AttendanceRecordDao records;
 
+    /**
+     * 公司共享规则按原详情主键和逻辑删除标记核验，不读取时段或奖扣参数。
+     * @param ids 已通过考勤规则查询权的候选主键
+     * @return 仍存在的规则主键
+     */
+    public List<Long> referenceIds(List<Long> ids) {
+        if (ids.isEmpty()) return List.of();
+        var query = Wrappers.lambdaQuery(AttendanceRuleEntity.class).select(AttendanceRuleEntity::getId)
+                .in(AttendanceRuleEntity::getId, ids);
+        return baseMapper.selectList(query).stream().map(AttendanceRuleEntity::getId).toList();
+    }
+
     /** 校验筛选字段 -> 附加记录范围并分页 -> 批量投影关联与扩展。 */
     public PageResult<AttendanceRuleVO> queryPage(AttendanceRuleQueryDTO query) {
         // 禁止请求端自由 SQL 排序。
