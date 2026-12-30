@@ -25,14 +25,18 @@ import org.apache.ibatis.io.Resources;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.mock.web.MockServletContext;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.context.support.StaticWebApplicationContext;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -63,6 +67,104 @@ class PageDesignTest {
         when(dao.pages()).thenReturn(List.of(page));
         when(dao.current(RESOURCE)).thenReturn(page);
         when(dao.choices(eq("ip"),anyBoolean())).thenReturn(List.of(new PageDesignDao.Choice("1","角色一","a")));
+    }
+
+    /**
+     * 授权目录回读旧单头、明细与历史快照，缩小目录整格隐藏，恢复后重现，不改原存储。
+     *
+     * 执行流程：步骤一 -> 构造含主表与明细两个 USERS 字段的已发布页及同名不同人目录 -> 步骤二 -> 依次模拟完整目录、仅本人、
+     * 完整范围但另一人停用、恢复完整四个独立请求并验证裁剪与每请求单次目录查询 -> 步骤三 -> 在同一已缓存请求中撤回姓名权或查询权，
+     * 验证缓存不能绕过权限复核 -> 步骤四 -> 恢复线程原请求上下文并清理会话。
+     *
+     * @throws AssertionError 任一阶段出现部分姓名泄露、原值被删改、目录重复查询或撤权后仍回显时失败
+     */
+    @Test void authorizedPeopleSurviveScopeChangesOnRecordsDetailsAndSnapshots() {
+        // 已发布页面布局，包含主表多人字段 ext_123 与明细组 colors 的多人字段 ext_234
+        var page = new PageDesignDao.Page(RESOURCE,1,"""
+                {"fields":[
+                  {"code":"ext_123","name":"跟单","kind":"USERS","anchor":"name","active":true,"searchable":true},
+                  {"code":"ext_234","name":"参与人","kind":"USERS","anchor":"rows.colors","active":true,"searchable":true}],
+                 "actions":[]}
+                """);
+        when(dao.pages()).thenReturn(List.of(page));
+        when(dao.current(RESOURCE)).thenReturn(page);
+        when(access.canView(RESOURCE,KEY)).thenReturn(true);
+        when(access.canView(RESOURCE,"ext_234")).thenReturn(true);
+        when(access.canView(RESOURCE,"colors")).thenReturn(true);
+        when(access.canView("systemUser","realName")).thenReturn(true);
+        // 员工范围解析器替身，用于在各独立请求间切换员工姓名范围
+        var resolver = mock(DataScopeResolver.class);
+        ReflectionTestUtils.setField(service,"staffResolver",resolver);
+        // 全员可见的员工姓名范围
+        var full = new ResolvedDataScope(ResolvedDataScope.Kind.ALL,17L,List.of());
+        // 仅本人可见的员工姓名范围
+        var self = new ResolvedDataScope(ResolvedDataScope.Kind.SELF,17L,List.of());
+        // 第一个同名员工目录项（主键 17）
+        var first = new PageDesignDao.Choice("17","同名","同名");
+        // 第二个同名员工目录项（主键 18），姓名相同但身份独立，不能因同名合并或互相顶替
+        var second = new PageDesignDao.Choice("18","同名","同名");
+        when(dao.cells(eq(RESOURCE),any(),any())).thenReturn(List.of(
+                new PageDesignDao.Cell(3L,KEY,"18"),new PageDesignDao.Cell(3L,KEY,"17")));
+        when(dao.detailCells(RESOURCE,3L,List.of("ext_234"))).thenReturn(List.of(
+                new PageDesignDao.DetailCell(22L,"ext_234",0,"18"),new PageDesignDao.DetailCell(22L,"ext_234",1,"17")));
+        when(dao.snapshotCells(RESOURCE,Set.of(4L),List.of("ext_234"))).thenReturn(List.of(
+                new PageDesignDao.SnapshotCell(4L,22L,"ext_234",0,"18"),new PageDesignDao.SnapshotCell(4L,22L,"ext_234",1,"17")));
+        // 测试前线程原有的请求属性，用例结束后原样归还，避免污染同线程其他测试
+        var previous = RequestContextHolder.getRequestAttributes();
+        try {
+            grant("product:item:query","system:user:query");
+            // 请求之间分别模拟完整、仅本人、完整范围但另一人停用、恢复完整授权。
+            for (int phase=0;phase<4;phase++) {
+                // 每个阶段使用全新模拟请求，确保请求级缓存跨阶段隔离
+                var request = new MockHttpServletRequest();
+                RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+                // 当前阶段是否持有包含两名员工的完整目录（第 0 与第 3 阶段完整）
+                boolean complete = phase==0 || phase==3;
+                // 当前阶段的员工姓名范围：第 1 阶段缩小为仅本人，其余阶段为全量
+                var scope = phase==1 ? self : full;
+                // 当前阶段 dao.staff 返回的可见员工目录，阶段 1 与阶段 2 只含主键 17
+                var directory = complete ? List.of(first,second) : List.of(first);
+                when(resolver.employeeNameScope()).thenReturn(scope);
+                when(dao.staff(scope)).thenReturn(directory);
+                clearInvocations(dao);
+                // 读取字段 schema 验证人员列选项与当前目录完全一致
+                var columns = service.schema(RESOURCE).fields();
+                assertEquals(2,columns.size());
+                assertTrue(columns.stream().allMatch(column -> column.options().equals(directory)));
+                // 主表回填目标行，原记录主键固定为 3L
+                var row = mock(Row.class);
+                when(row.getId()).thenReturn(3L);
+                // 明细行回填目标对象
+                var detail = mock(DetailColumn.class);
+                // 历史快照明细回填目标对象
+                var snapshot = mock(DetailColumn.class);
+                service.fill(RESOURCE,List.of(row));
+                service.fillRows(RESOURCE,3L,"colors",List.of(detail),d -> 22L);
+                service.fillSnapshots(RESOURCE,"colors",Map.of(4L,List.of(snapshot)),d -> 22L);
+                // 存储层原顺序多人值，授权完整时必须按原序回显且不被改写
+                var stored = List.of("18","17");
+                verify(row).setExtensions(complete ? Map.of(KEY,stored) : Map.of());
+                verify(detail).setRowExtensions(complete ? Map.of("ext_234",stored) : Map.of());
+                verify(snapshot).setRowExtensions(complete ? Map.of("ext_234",stored) : Map.of());
+                assertEquals(complete ? "历史姓名" : null,service.auditOperator(18L,"历史姓名"));
+                verify(dao,times(1)).staff(scope);
+                verify(dao,never()).clear(any(),any(),any());
+                verify(dao,never()).clearDetails(any(),any(),any());
+            }
+            // 即使同一请求内已经加载员工，失去姓名权或查询权也必须先拒绝。
+            when(access.canView("systemUser","realName")).thenReturn(false);
+            assertTrue(service.schema(RESOURCE).fields().isEmpty());
+            assertNull(service.auditOperator(17L,"历史姓名"));
+            when(access.canView("systemUser","realName")).thenReturn(true);
+            // 撤销员工查询操作点授权，验证仅有姓名查看权仍不能读取人员列与历史姓名
+            grant("product:item:query");
+            assertTrue(service.schema(RESOURCE).fields().isEmpty());
+            assertNull(service.auditOperator(17L,"历史姓名"));
+        } finally {
+            // 归还测试前请求上下文并清理请求登录态，保证不泄漏到后续用例
+            RequestContextHolder.setRequestAttributes(previous);
+            RequestUtil.remove();
+        }
     }
 
     @Test void newerModulesInSharedDatabaseCannotBreakOrExpandLocalPermissions() {
@@ -675,12 +777,21 @@ class PageDesignTest {
             String mine=FILTER.replace("1\"","@me\"");
             assertThrows(BusinessException.class,()->service.filters(RESOURCE,mine));
             when(access.canView("systemUser","realName")).thenReturn(true);
-            assertEquals(List.of("17"),service.filters(RESOURCE,mine).getFirst().values());
+            // 当前操作者仅本人可见的员工姓名范围，供多人筛选条件绑定 peopleScope
+            var scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF,17L,List.of());
+            when(resolver.employeeNameScope()).thenReturn(scope);
+            // @me 多人筛选解析后的条件，应把 @me 解析为本人主键并携带同一员工姓名范围
+            var personal = service.filters(RESOURCE,mine).getFirst();
+            assertEquals(List.of("17"),personal.values());
+            assertEquals(scope,personal.peopleScope());
             assertThrows(BusinessException.class,()->service.filters(RESOURCE,FILTER));
             var fixed=mine.replace(KEY,"person_technologistId");
             assertThrows(BusinessException.class,()->service.filters(RESOURCE,fixed));
             when(access.canView(RESOURCE,"technologistId")).thenReturn(true);
-            assertEquals(List.of("17"),service.filters(RESOURCE,fixed).getFirst().values());
+            // 固定人员单选筛选解析后的条件，不属于 USERS，peopleScope 必须保持为空
+            var regular = service.filters(RESOURCE,fixed).getFirst();
+            assertEquals(List.of("17"),regular.values());
+            assertNull(regular.peopleScope());
             var row=mock(Row.class);
             when(row.getId()).thenReturn(8L);
             when(dao.cells(any(),any(),any())).thenReturn(List.of(new PageDesignDao.Cell(8L,KEY,"17"),new PageDesignDao.Cell(8L,KEY,"2")));
@@ -907,6 +1018,60 @@ class PageDesignTest {
                     assertTrue(normalized.split("deleted=0", -1).length >= 4, sql);
                 }
             }
+        }
+    }
+
+    /**
+     * 分页、总数及通用业务列表必须排除同格含失权人员的命中，保留同一行的其他字段独立判断。
+     *
+     * 执行流程：步骤一 -> 构造带 SELF 主条件与 SELF_OR_DEPARTMENTS 同行多人条件的 Filter 并核对 Java 相关子查询占位符与参数顺序
+     * -> 步骤二 -> 解析真实 PageRecordDao.xml 并分别渲染 count 与 rows 的 BoundSql -> 步骤三 -> 核对 count/list 都包含按 ev 和 rv 关联的
+     * 人员整格反连接、员工有效性与逻辑删除条件，且人员范围参数均走参数映射。
+     *
+     * @throws Exception XML 流读取或 MyBatis 解析异常时向上抛出
+     */
+    @Test void usersSearchRequiresEveryPersonInTheMatchingCell() throws Exception {
+        // 主条件的仅本人员工姓名范围
+        var self = new ResolvedDataScope(ResolvedDataScope.Kind.SELF,17L,List.of());
+        // 同行追加多人条件的本人与指定部门员工姓名范围
+        var team = new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS,17L,List.of(31L,37L));
+        // 同一明细行上的第二个 USERS 筛选条件，独立携带自己的 team 范围
+        var other = new Filter("ext_345", List.of("17","19"), false, List.of(), null, team);
+        // 外层 USERS 筛选条件，携带 self 范围并关联 other 同行条件
+        var first = new Filter(KEY, List.of("17"), false, List.of(other), null, self);
+        // Java 子查询绑定参数列表，初始 3 个元素对应资源、字段编码与首个筛选值
+        var args = new ArrayList<Object>(List.of("productionOrder",KEY,"17"));
+        // 生成 Java 端 relatedConditions SQL 片段，验证 pv 与 rv 别名分别关联自身人员格
+        var fragment = first.correlatedConditions(args);
+        assertTrue(fragment.contains("peer.row_id=pv.row_id") && fragment.contains("peer.row_id=rv.row_id"),fragment);
+        assertTrue(fragment.contains("peer.field_code=pv.field_code") && fragment.contains("peer.field_code=rv.field_code"),fragment);
+        assertTrue(fragment.contains("staff.id={3}") && fragment.contains("rv.stored_value IN ({5},{6})")
+                && fragment.contains("staff.id={7} OR staff.department_id IN ({8},{9})"),fragment);
+        assertEquals(List.of("productionOrder",KEY,"17",17L,"ext_345","17","19",17L,31L,37L),args);
+        assertEquals("",new Filter(KEY,List.of("17"),false).correlatedConditions(new ArrayList<>()));
+        // 独立 MyBatis-Plus 配置，仅加载真实 XML 映射解析 BoundSql，不创建数据库连接
+        var cfg = new MybatisConfiguration();
+        // 工作台动态记录 Mapper XML 类路径
+        String path = "mapper/system/design/PageRecordDao.xml";
+        // 读取并解析生产 PageRecordDao.xml，确保 XML 语法、sql 片段引用与占位符定义合法
+        try (var in=Resources.getResourceAsStream(path)) {
+            new MybatisXMLMapperBuilder(in,cfg,path,cfg.getSqlFragments()).parse();
+        }
+        // 携带单条多人筛选条件的工作台查询参数对象，供 count 与 rows 共用渲染
+        var query = new PageRecords.Query("productionOrder","productionOrder","trade_order","PRODUCTION_ORDER",
+                false,false,true,false,true,self,List.of(),null,null,List.of(first),0,20,null,false,false,null);
+        // 分别核对总数与分页明细语句，确保两条语句过滤口径一致
+        for (var id : List.of("count","rows")) {
+            // 当前语句渲染出的 BoundSql，包含 SQL 文本与参数映射列表
+            var bound = cfg.getMappedStatement(PageRecordDao.class.getName()+"."+id).getBoundSql(query);
+            // 折叠连续空白后的 SQL 文本，便于稳定断言固定片段
+            var sql = bound.getSql().replaceAll("\\s+"," ");
+            assertTrue(sql.contains("peer.row_id=ev.row_id") && sql.contains("peer.row_id=rv.row_id"),sql);
+            assertTrue(sql.contains("staff.disabled_flag=0") && sql.contains("staff.user_uid NOT LIKE 'open:%'")
+                    && sql.contains("TRIM(staff.real_name)!=''") && sql.contains("staff.id IS NULL"),sql);
+            assertTrue(sql.contains("staff.id=? OR staff.department_id IN") && !sql.contains("ext_345"),sql);
+            assertEquals(2L,bound.getParameterMappings().stream()
+                    .filter(p -> p.getProperty().endsWith(".peopleScope.userId")).count());
         }
     }
 

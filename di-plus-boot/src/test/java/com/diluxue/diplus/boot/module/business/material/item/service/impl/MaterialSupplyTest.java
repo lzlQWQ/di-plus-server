@@ -33,6 +33,7 @@ import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerA
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import com.diluxue.diplus.boot.module.business.srm.selection.service.SrmSelectionService;
 import java.io.IOException;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
@@ -231,6 +232,11 @@ class MaterialSupplyTest {
     void directoryAndSupplierFiltersAreAppliedBeforePaging() throws IOException {
         // 仅绑定参数，独立验证 Mapper 的条件表达式，不连接业务库。
         var configuration = new Configuration();
+        // 人员筛选与通用档案工作台共用同格权限片段。
+        var rules = "mapper/system/design/PageRecordDao.xml";
+        try (var xml = Resources.getResourceAsStream(rules)) {
+            new XMLMapperBuilder(xml, configuration, rules, configuration.getSqlFragments()).parse();
+        }
         // 定位生产 XML；未使用的跨域单据反查不在本断言范围内。
         var resource = "mapper/business/material/MaterialItemDao.xml";
         try (var xml = Resources.getResourceAsStream(resource)) {
@@ -255,6 +261,16 @@ class MaterialSupplyTest {
         assertTrue(valid.getSql().contains("a.id = material_item.supplier_id"));
         assertFalse(valid.getSql().contains("material_item.supplier_code"));
         assertEquals(Boolean.TRUE, valid.getAdditionalParameter("accessory"));
+        // 携带全量员工范围的多人筛选条件，验证共用人员片段挂接到物料主条件 EXISTS 中
+        var people = new PageDesignService.Filter("ext_123",List.of("17"),false,List.of(),null,
+                new ResolvedDataScope(ResolvedDataScope.Kind.ALL,17L,List.of()));
+        // 在原测试参数副本上替换 filters，避免修改不可变 Map 或影响后续待整理断言的 filters 空列表口径
+        var scoped = new HashMap<String,Object>(args);
+        scoped.put("filters",List.of(people));
+        // 渲染含多人筛选的物料扩展查询 SQL，此时人员范围仍为原参数对象 people 的独立参数
+        var sql = statement.getBoundSql(scoped).getSql();
+        assertTrue(sql.contains("peer.row_id=ev.row_id") && sql.contains("staff.disabled_flag=0")
+                && sql.contains("staff.id IS NULL") && !sql.contains("staff.department_id IN"),sql);
         // 待整理使用相同规范判断的补集，丢失原分类也应进入待整理。
         query.setFirstName(null);
         query.setNormalized(false);

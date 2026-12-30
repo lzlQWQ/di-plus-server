@@ -110,19 +110,42 @@ public class PageWorkbook {
     }
 
     /**
-     * 按原选择顺序解析授权选项 -> 区分只读报表和历史工作簿 -> 隐去失权人员和只读报表的失效字典主键。
+     * 按原选择顺序解析授权选项并区分人员与字典分支：人员分支要求全员可见姓名，字典分支沿用标签和业务编码。
+     *
+     * 执行流程：步骤一 -> 读取列字段类型判断是否为人员字段 -> 步骤二 -> 人员分支按原顺序逐项核对授权目录中的非空姓名，
+     * 任一成员缺失或姓名空白即整格返回「不可见」，全部可见时汇合返回换行拼接的姓名 -> 步骤三 -> 非人员字典分支逐项拼接标签与编码，
+     * 缺失项按只读报表或工作簿分别显示「已停用」或带键提示，并汇合返回换行拼接结果。
+     *
      * @param column 当前字段及已授权的同一字典或人员目录
      * @param values 非空选中值
      * @param report 是否为只读报表
-     * @return 多项换行的展示文字
+     * @return 多项换行的展示文字；人员格含任一失权、缺项或空白姓名时返回「不可见」
      */
     private static String optionText(Visible column, List<String> values, boolean report) {
-        // 人员只能展示姓名，字典沿用标签和业务编码。
-        boolean person = column.field().person();
+        // 判断是否为单选或多人人员字段，人员分支只输出姓名，字典分支才拼接业务编码
+        if (column.field().person()) {
+            // 按原选择顺序累积已核授权的姓名，任一成员不可见时整格弃用，不泄漏部分名单、顺序或人数
+            var names = new StringJoiner("\n");
+            // 遍历当前人员格的全部成员标识，逐项验证其仍存在于本次请求的授权员工目录且姓名非空白
+            for (var id : values) {
+                // 在当前授权目录中按成员主键精确匹配并提取非空白姓名，不返回目录外的姓名或主键
+                var name = column.options().stream().filter(option -> option.id().equals(id))
+                        .map(PageDesignDao.Choice::label).filter(label -> label != null && !label.isBlank()).findFirst();
+                // 任一成员失权、停用、缺项或姓名为空时整格返回不可见标记，供展示、报表与排序共用同一脱敏结果
+                if (name.isEmpty()) {
+                    return "不可见";
+                }
+                // 当前成员姓名已核实可见，按原选择顺序追加到本格拼接器
+                names.add(name.get());
+            }
+            // 全部成员姓名均可见时，按原顺序返回换行分隔的姓名文本
+            return names.toString();
+        }
+        // 普通字典选项沿用标签加业务编码格式，失效项按报表或工作簿口径给出停用提示
         return values.stream().map(id -> column.options().stream().filter(option -> id.equals(option.id()))
                 .filter(option -> !report || option.label() != null && !option.label().isBlank())
-                .map(option -> person ? option.label() : option.label() + " [" + option.code() + "]")
-                .findFirst().orElseGet(() -> person ? "不可见" : report ? "已停用" : "已停用 [" + id + "]"))
+                .map(option -> option.label() + " [" + option.code() + "]")
+                .findFirst().orElseGet(() -> report ? "已停用" : "已停用 [" + id + "]"))
                 .collect(Collectors.joining("\n"));
     }
 

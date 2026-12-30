@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.system.design;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -17,6 +18,7 @@ import com.diluxue.diplus.boot.module.business.srm.bid.service.SrmBidService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.supply.constant.InspectionSource;
 import com.diluxue.diplus.boot.module.business.supply.constant.InspectionType;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.annotation.PostConstruct;
@@ -89,10 +91,47 @@ public class PageDesignService implements DictService.ReferenceGuard {
     public record Candidate(String value, String label, Kind ruleKind) {}
     public record Designer(Publication page, List<Choice> dictionaries, Set<String> targets,
                            List<Map<String,Object>> events, List<Candidate> requiredCandidates, List<String> usedFields) {}
-    public record Filter(String code, List<String> values, boolean partial, List<Filter> sameRow, String setSection) {
+    /**
+     * 已按字段权限、员工范围与选项有效性校验的动态筛选条件。
+     *
+     * @param code 服务端字段编码，客户端不能借别名指定未发布字段
+     * @param values 已规范化且核对过可见选项或员工目录的筛选值
+     * @param partial 是否按文本子串包含匹配，仅文本字段为 true
+     * @param sameRow 必须落在同一条明细行上的追加条件，每项保留各自的员工姓名范围
+     * @param setSection 套装子款或对照分组标识，仅按服务端已发布列位置计算
+     * @param peopleScope 多人人员字段的员工姓名数据范围，仅服务端从员工目录解析写入，禁止经 JSON 外部传入或输出
+     */
+    public record Filter(String code, List<String> values, boolean partial, List<Filter> sameRow, String setSection,
+                         @JsonIgnore ResolvedDataScope peopleScope) {
+        /**
+         * 构造带套装分组标识的单条筛选条件，非多人字段不附加员工范围。
+         *
+         * 执行流程：步骤一 -> 将员工姓名范围置空并委托规范构造器固定筛选值。
+         *
+         * @param code 字段编码
+         * @param values 筛选值列表
+         * @param partial 是否子串匹配
+         * @param sameRow 同一明细行的追加条件
+         * @param setSection 套装分组标识
+         */
+        public Filter(String code, List<String> values, boolean partial, List<Filter> sameRow, String setSection) {
+            this(code,values,partial,sameRow,setSection,null);
+        }
+
+        /**
+         * 构造同一明细行组合筛选条件，不设置套装分组标识。
+         *
+         * 执行流程：步骤一 -> 将套装分组标识置空并委托带分组的构造器。
+         *
+         * @param code 字段编码
+         * @param values 筛选值列表
+         * @param partial 是否子串匹配
+         * @param sameRow 同一明细行的追加条件
+         */
         public Filter(String code, List<String> values, boolean partial, List<Filter> sameRow) {
             this(code,values,partial,sameRow,null);
         }
+
         public boolean applyStaff(com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<?> wrapper) {
             if (!code.startsWith("person_")) return false;
             var slots=new StringJoiner(",");
@@ -102,25 +141,108 @@ public class PageDesignService implements DictService.ReferenceGuard {
             wrapper.and(g->g.apply(predicate,values.toArray()));
             return true;
         }
+
+        /**
+         * 构造仅含主条件的筛选条件，不附加同行条件与套装分组。
+         *
+         * 执行流程：步骤一 -> 将同一明细行条件置为空列表并委托带同行条件的构造器。
+         *
+         * @param code 字段编码
+         * @param values 筛选值列表
+         * @param partial 是否子串匹配
+         */
         public Filter(String code, List<String> values, boolean partial) {
             this(code, values, partial, List.of());
         }
 
-        /** 同表条件必须在同一条实际明细上成立。生成占位符的序号，不拼接业务值。 */
+        /**
+         * 多人查询仍按任一选中人命中，但要求所命中的那一格内每个成员均在当前员工姓名范围内。与员工目录 readableStaff 保持同一口径。
+         * 别名只用于固定的主条件和同一明细行条件，人员范围标识和部门标识全部通过占位符参数绑定，不拼接业务值。
+         *
+         * 执行流程：步骤一 -> 员工范围为空（非多人字段）时返回空串 -> 步骤二 -> 拼接按四元组定位同一格成员的员工反连接子查询
+         * -> 步骤三 -> 按员工范围类型分支处理：ALL 不追加条件；SELF 绑定本人标识；DEPARTMENTS 绑定部门集合；
+         * SELF_OR_DEPARTMENTS 先绑定本人标识再绑定部门集合；NONE 或 WAREHOUSES 返回整条件恒假片段使筛选不命中
+         * -> 步骤四 -> 各可见性分支汇合拼接同资源、同记录、同行、同字段关联条件并返回片段。
+         *
+         * @param args 按占位符序号顺序接收绑定值的参数列表，本方法追加的参数位置与 args 当前长度一致
+         * @param sameDetail 是否作为同一明细行的追加条件：true 关联 rv 别名，false 关联 pv 别名
+         * @return 以 AND 开头的参数化可见性条件；无人员范围时返回空串，范围不可见人员时返回 AND 1=0
+         */
+        private String visiblePeopleCell(List<Object> args, boolean sameDetail) {
+            // 非多人人员筛选没有员工范围，不追加任何子查询以保持原单选、字典和固定人员筛选 SQL 不变
+            if (peopleScope == null) return "";
+            // 反连接子查询外层关联别名，限定死为 pv 或 rv 两个固定内部标识，客户端无法指定
+            String cell = sameDetail ? "rv" : "pv";
+            // 累积同格成员反连接 SQL：员工须未删除、未停用、姓名非空白且非开放服务身份，deleted=0 等员工条件放在 LEFT JOIN 的 ON 中
+            StringBuilder sql = new StringBuilder(" AND NOT EXISTS (SELECT 1 FROM support_page_value peer")
+                    .append(" LEFT JOIN `user` staff ON staff.id=CAST(peer.stored_value AS UNSIGNED)")
+                    .append(" AND CAST(staff.id AS CHAR)=peer.stored_value AND staff.deleted=0 AND staff.disabled_flag=0")
+                    .append(" AND TRIM(staff.real_name)!='' AND (staff.user_uid IS NULL OR staff.user_uid NOT LIKE 'open:%')");
+            // 按员工姓名范围分支生成绑定条件，部门集合由 ResolvedDataScope 构造契约保证非空且去重
+            switch (peopleScope.kind()) {
+                case ALL -> { }
+                case SELF -> {
+                    // 仅本人姓名范围时只绑定当前员工标识，子查询中其他成员将无法关联到 staff 而触发整格排除
+                    sql.append(" AND staff.id={").append(args.size()).append("}");
+                    args.add(peopleScope.userId());
+                }
+                case DEPARTMENTS, SELF_OR_DEPARTMENTS -> {
+                    sql.append(" AND (");
+                    // 本人与部门并存范围额外绑定本人标识并做 OR 汇合，括号保证 OR 只作用于员工范围本身
+                    if (peopleScope.kind()==ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS) {
+                        sql.append("staff.id={").append(args.size()).append("} OR ");
+                        args.add(peopleScope.userId());
+                    }
+                    // 部门标识占位符列表，数量与员工范围中的授权部门集合一一对应
+                    var slots = new StringJoiner(",");
+                    // 逐个部门标识生成连续序号占位符并同步追加到绑定列表，不拼接部门值本身
+                    for (Long department : peopleScope.departmentIds()) {
+                        slots.add("{" + args.size() + "}");
+                        args.add(department);
+                    }
+                    sql.append("staff.department_id IN (").append(slots).append("))");
+                }
+                // NONE 或仓库范围不能作为员工姓名范围使用，直接令本筛选不命中任何记录
+                default -> { return " AND 1=0"; }
+            }
+            // 汇合分支后补齐四元组关联条件与 staff.id IS NULL 反连接判定，确保只统计本格内的失权成员
+            return sql.append(" WHERE peer.resource_code=").append(cell).append(".resource_code")
+                    .append(" AND peer.record_id=").append(cell).append(".record_id")
+                    .append(" AND peer.row_id=").append(cell).append(".row_id")
+                    .append(" AND peer.field_code=").append(cell).append(".field_code AND staff.id IS NULL)").toString();
+        }
+
+        /**
+         * 同表条件必须在同一条实际明细上成立，且每个多人人员条件所在格的所有成员均可见。只生成参数占位符序号，不拼接业务值。
+         *
+         * 执行流程：步骤一 -> 生成外层 pv 条件的整格人员可见片段并绑定其范围参数 -> 步骤二 -> 遍历同一明细行追加条件，
+         * 先绑定字段编码与筛选值占位符，再追加该字段以 rv 关联的整格人员可见片段 -> 步骤三 -> 全部同行条件拼完后汇合返回。
+         *
+         * @param args 按顺序累积绑定值的参数列表，占位符序号等于追加前的列表长度
+         * @return 以 AND 开头或空串的同行组合及人员整格可见性 SQL 片段
+         */
         public String correlatedConditions(List<Object> args) {
-            StringBuilder sql = new StringBuilder();
+            // 累积主条件 pv 的整格可见性片段及后续同行 rv 条件，主条件的人员范围参数先按序入列
+            StringBuilder sql = new StringBuilder(visiblePeopleCell(args, false));
+            // 逐项拼接同一明细行 EXISTS 子查询，保持各子查询共享 row_id 从而禁止跨明细行串配
             for (var f : sameRow) {
+                // 固定 rv 关联 pv 的资源、记录和明细行键，字段编码先写入绑定列表获得当前序号占位符
                 sql.append(" AND EXISTS (SELECT 1 FROM support_page_value rv WHERE rv.resource_code=pv.resource_code")
                         .append(" AND rv.record_id=pv.record_id AND rv.row_id=pv.row_id AND rv.field_code={")
                         .append(args.size()).append("} AND ");
                 args.add(f.code());
+                // 当前同行字段的筛选值占位符列表，与 values 顺序一致
                 var slots = new StringJoiner(",");
+                // 逐个筛选值分配占位符序号并追加绑定值，杜绝任何值直接拼入 SQL
                 for (String value : f.values()) {
                     slots.add("{" + args.size() + "}");
                     args.add(value);
                 }
-                sql.append(f.partial() ? "LOCATE("+slots+",rv.stored_value)>0" : "rv.stored_value IN ("+slots+")").append(")");
+                // 按字段类型选择子串或精确匹配，再拼接该同行字段自身的整格人员可见片段并闭合 EXISTS 括号
+                sql.append(f.partial() ? "LOCATE("+slots+",rv.stored_value)>0" : "rv.stored_value IN ("+slots+")")
+                        .append(f.visiblePeopleCell(args, true)).append(")");
             }
+            // 返回完整的相关子查询后缀片段，由调用方接在主条件表达式之后
             return sql.toString();
         }
     }
@@ -1086,17 +1208,54 @@ public class PageDesignService implements DictService.ReferenceGuard {
         return granted("system:user:query") && access.canView("systemUser","realName");
     }
 
-    /** 同一请求只查一次获授权且在用的员工，不使用系统账号或主键作为显示名称。 */
-    @SuppressWarnings("unchecked")
-    private List<Choice> staff() {
+    /**
+     * 单次请求内共用的员工姓名范围与已授权姓名目录，确保筛选范围与展示裁剪使用同一份员工集合。
+     *
+     * @param scope 本次员工姓名目录对应的数据权限范围
+     * @param people 该范围内未删除、未停用、姓名非空且非开放服务身份的员工业态选项
+     * @author Codex
+     * @since 2026/12/31
+     */
+    private record StaffDirectory(ResolvedDataScope scope, List<Choice> people) {}
+
+    /**
+     * 同一请求共用一次员工范围和姓名目录，筛选不可另行扩大授权。
+     *
+     * 执行流程：步骤一 -> 校验员工查询操作权与姓名查看权 -> 步骤二 -> 读取当前请求上下文与缓存键，
+     * 命中已缓存的员工目录时直接返回 -> 步骤三 -> 未命中时先解析员工姓名范围，再按同一范围查询员工目录并组装目录对象
+     * -> 步骤四 -> 请求上下文存在时写入请求级缓存，各分支汇合返回目录对象。
+     *
+     * @return 当前请求的员工姓名范围及对应姓名目录，范围与目录严格配套
+     */
+    private StaffDirectory staffDirectory() {
+        // 每次读取前先复核员工查询与姓名查看权限，避免同一请求内撤权后命中旧缓存
         require(canSelectStaff());
+        // 当前线程绑定的 Servlet 请求属性，非请求线程（如离线构造）可能为空
         var ctx=RequestContextHolder.getRequestAttributes();
+        // 请求级缓存键，沿用原员工目录缓存键后缀，值类型固定为 StaffDirectory
         var key=CACHE+".staff";
-        if(ctx!=null && ctx.getAttribute(key,RequestAttributes.SCOPE_REQUEST) instanceof List<?> saved)
-            return (List<Choice>)saved;
-        var people=dao.staff(staffResolver.employeeNameScope());
-        if(ctx!=null) ctx.setAttribute(key,people,RequestAttributes.SCOPE_REQUEST);
-        return people;
+        // 请求缓存已存在本类型目录时直接复用，避免同请求多次查询员工表和重复解析范围
+        if(ctx!=null && ctx.getAttribute(key,RequestAttributes.SCOPE_REQUEST) instanceof StaffDirectory saved)
+            return saved;
+        // 从数据权限解析器读取当前操作者真实的员工姓名范围，不接收请求参数传入的范围
+        var scope=staffResolver.employeeNameScope();
+        // 按同一员工范围查询目录并封装范围与目录对，保证筛选 peopleScope 与可见 ID 集合同源
+        var directory=new StaffDirectory(scope,dao.staff(scope));
+        // 请求上下文可用时缓存本组合对象，供本请求后续回填、引用和筛选共享
+        if(ctx!=null) ctx.setAttribute(key,directory,RequestAttributes.SCOPE_REQUEST);
+        return directory;
+    }
+
+    /**
+     * 返回当前请求共用的已授权员工姓名目录。
+     *
+     * 执行流程：步骤一 -> 读取共用员工目录（内部复核员工姓名权限与请求级缓存） -> 步骤二 -> 返回目录中的选项列表。
+     *
+     * @return 已授权且在职可用的员工选项列表，不含无姓名员工
+     */
+    private List<Choice> staff() {
+        // 复用同一请求的员工目录组合对象，提取姓名选项供 schema、回填和筛选值校验使用
+        return staffDirectory().people();
     }
 
     private Set<String> staffIds() {
@@ -1757,7 +1916,12 @@ public class PageDesignService implements DictService.ReferenceGuard {
             require(f.searchable() && (!headerOnly || !f.detail()));
             var values = normalize(f,entry.getValue(),true);
             check(!values.isEmpty(),"请填写筛选值");
-            var filter = new Filter(f.code(),values,f.kind()==Kind.TEXT);
+            // 仅多人人员字段附加当前员工姓名范围；单选 USER、普通字典和固定人员字段保持空范围
+            var peopleScope = f.kind()==Kind.USERS ? staffDirectory().scope() : null;
+            // 多人字段必须具备已解析的员工姓名范围，禁止空范围退化为不校验成员可见性
+            require(f.kind()!=Kind.USERS || peopleScope!=null);
+            // 单字段筛选对象：同行追加列表先置空，若属于明细字段后续按明细组归并时再填充 other 条件
+            var filter = new Filter(f.code(),values,f.kind()==Kind.TEXT,List.of(),null,peopleScope);
             if (f.detail()) groups.computeIfAbsent(DetailColumn.group(f.section()), k -> new ArrayList<>()).add(filter);
             else filters.add(filter);
         }
@@ -1767,7 +1931,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
             // 仅根据后台已发布的列位置判断是否须复核子款范围，客户端不能指定查询关联。
             String setSection = "productItem".equals(resource) && Set.of("parts","mappings").contains(entry.getKey())
                     ? entry.getKey() : null;
-            filters.add(new Filter(first.code(),first.values(),first.partial(),List.copyOf(group.subList(1,group.size())),setSection));
+            // 主条件沿用首项自身的员工范围，其余明细条件作为 sameRow 逐项保留各自独立的员工范围对象
+            filters.add(new Filter(first.code(),first.values(),first.partial(),List.copyOf(group.subList(1,group.size())),
+                    setSection,first.peopleScope()));
         }
         return filters;
     }

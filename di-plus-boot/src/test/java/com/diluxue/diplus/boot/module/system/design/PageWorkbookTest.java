@@ -6,8 +6,10 @@ import com.diluxue.diplus.boot.module.business.supply.domain.entity.InspectionDe
 import com.diluxue.diplus.boot.module.business.supply.domain.vo.InspectionWorkbookVO;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockMultipartFile;
@@ -56,6 +58,67 @@ class PageWorkbookTest {
         var schema = new Schema(1, List.of(field(Kind.SINGLE)), List.of(), null);
         PageWorkbook.sortRows(records, schema, "ext_1", true, id -> Map.of("ext_1", List.of(id)));
         assertEquals(List.of("9007199254740993", "3"), records);
+    }
+
+    /**
+     * 使用新目录渲染旧的多人快照，报表、排序和工作簿均不能泄露部分姓名。
+     *
+     * 执行流程：步骤一 -> 构造含正常姓名与空白姓名选项的 USERS 可见列 -> 步骤二 -> 对缺项或含空白姓名成员的单元格断言展示与报表均返回不可见
+     * -> 步骤三 -> 核对全员可见时保持原选择顺序，且排序遇到整格隐藏行时保持原行序不泄露成员顺序。
+     *
+     * @throws AssertionError 出现部分姓名、成员顺序或人数泄漏时断言失败
+     */
+    @Test void mixedPeopleAreHiddenAsOneCell() {
+        // 多人跟单员动态字段定义，非明细锚点且允许列表展示与筛选
+        var field = new Field("ext_2", "跟单员", Kind.USERS, null, "record", true, true, true, false, true);
+        // 当前授权人员目录：1、2 姓名正常，3 在目录中但姓名仅含空白字符
+        var people = new Visible(field, true, false, List.of(new PageDesignDao.Choice("1", "甲", "甲"),
+                new PageDesignDao.Choice("2", "乙", "乙"), new PageDesignDao.Choice("3", "  ", "旧编码")));
+        // 覆盖目录外失权成员 4 在末尾或中间、以及目录内空白姓名成员 3 三类缺项组合
+        for (var ids : List.of(List.of("1", "4"), List.of("4", "2", "1"), List.of("1", "3"))) {
+            assertEquals("不可见", PageWorkbook.display(people, ids));
+            assertEquals("不可见", PageWorkbook.reportText(people, ids));
+        }
+        assertEquals("乙\n甲", PageWorkbook.reportText(people, List.of("2", "1")));
+        // 两行原值首项顺序不同但都含失权成员 4，排序键同为整格不可见标记后必须保持输入顺序
+        var rows = new ArrayList<>(List.of("2", "1"));
+        PageWorkbook.sortRows(rows, new Schema(1, List.of(people), List.of(), null), "ext_2", true,
+                id -> Map.of("ext_2", List.of(id, "4")));
+        assertEquals(List.of("2", "1"), rows);
+    }
+
+    /**
+     * 隐藏成员主键不参与报表排序，且单选人员与普通字典口径不受多人整格隐藏规则影响。
+     *
+     * 执行流程：步骤一 -> 构造两条隐藏成员标识字典序相反的多人值并双向排序，验证同标记下稳定保序
+     * -> 步骤二 -> 分别核对单选 USER 与普通多选字典的展示、报表文本和回填解析行为保持原契约。
+     *
+     * @throws AssertionError 隐藏主键影响排序或单选、字典行为被多人规则改变时断言失败
+     */
+    @Test void hiddenPeopleIdsDoNotOrderRowsAndSingleOrDictKeepContract() {
+        // 多人列仅含可见选项 1，成员 4 为当前不可见成员
+        var multi = new Visible(new Field("ext_2", "跟单员", Kind.USERS, null, "record", true, true, true, false, true),
+                true, true, List.of(new PageDesignDao.Choice("1", "甲", "甲")));
+        // 第一组行顺序：值以 4 开头在前，值含 1 在后，若泄露隐藏主键会按 1 排前
+        var rows = new ArrayList<>(List.of("r4", "r14"));
+        // 报表排序只取每行对应字段的原值映射
+        Function<String, Map<String, List<String>>> values = row ->
+                Map.of("ext_2", "r4".equals(row) ? List.of("4") : List.of("1", "4"));
+        PageWorkbook.sortRows(rows, new Schema(1, List.of(multi), List.of(), null), "ext_2", true, values);
+        assertEquals(List.of("r4", "r14"), rows);
+        PageWorkbook.sortRows(rows, new Schema(1, List.of(multi), List.of(), null), "ext_2", false, values);
+        assertEquals(List.of("r4", "r14"), rows);
+        // 全员可见的多人工作簿显示同样按原值顺序拼接姓名，而不是目录顺序
+        assertEquals("乙\n甲", PageWorkbook.display(
+                new Visible(multi.field(), true, true, List.of(new PageDesignDao.Choice("1", "甲", "甲"),
+                        new PageDesignDao.Choice("2", "乙", "乙"))), List.of("2", "1")));
+        // 单选 USER 命中授权姓名仍只返回姓名，未命中仍只返回整格不可见
+        var single = new Visible(new Field("ext_3", "负责人", Kind.USER, null, "record", true, true, true, false, true),
+                true, true, List.of(new PageDesignDao.Choice("1", "张三", "1")));
+        assertEquals("张三", PageWorkbook.display(single, List.of("1")));
+        assertEquals("不可见", PageWorkbook.display(single, List.of("9")));
+        // 普通字典多选失效项仍按原规则显示标签加编码与停用提示，不整格变为不可见
+        assertEquals("线下 [A]\n已停用 [9]", PageWorkbook.display(field(Kind.MULTI), List.of("1", "9")));
     }
 
     @Test void personnelOnlyMatchUniqueVisibleNames() {

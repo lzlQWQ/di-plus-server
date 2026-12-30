@@ -21,6 +21,7 @@ import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -42,7 +43,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * @since 2026/12/28
  */
 class MpsExcelTest {
-    /** 模拟真实头行，员工 92 无可见姓名，价格与内部主键不应进入工作表。 */
+    /** 模拟含两名成员的动态人员原值或经预裁剪的数据，验证未预裁剪兜底整格隐藏与预裁剪省略键留空两条链路均不露姓名和主键。 */
     private static final Map<String, Object> ORDER = Map.of(
             "number", "ZD-Demo", "status", "APPROVED", "totalQuantity", "30.00000000",
             "extensions", Map.of("staff", List.of("91", "92")),
@@ -62,7 +63,14 @@ class MpsExcelTest {
             new Visible(new Field("note", "批次备注", Kind.TEXT, null, "rows.lines",
                     true, true, true, false, true), false, false, List.of()));
 
-    /** 重读真实工作簿，检查各行对应的权限、精度与布局。 */
+    /**
+     * 重读真实工作簿，核对组装层收到未预裁剪人员原值时的整格兜底及各行权限精度；生产服务先经 design.fill 省略键时另见留空对照用例。
+     *
+     * 执行流程：步骤一 -> 组装含两名成员但目录仅授权一人的未预裁剪多人导出数据 -> 步骤二 -> 写入真实 Excel 并重新打开核对行数、标题及原生列
+     * -> 步骤三 -> 验证组装兜底输出整格「不可见」而非部分姓名，不含任何姓名或内部主键，其余明细行绑定保持不变。
+     *
+     * @throws Exception 工作簿读写或断言失败时向上抛出
+     */
     @Test
     void independentRowsAndDynamicColumnsSurviveDownload() throws Exception {
         // 两个子表均可导出，但工价、行主键不允许导出。
@@ -78,11 +86,15 @@ class MpsExcelTest {
             var titles = new ArrayList<String>();
             page.getRow(0).forEach(cell -> titles.add(cell.getStringCellValue()));
             assertFalse(titles.contains("工价"));
-            // 单据合计及人员只在首行显示一次，授权外人员不泄露原始键。
+            // 单据合计及人员只在首行显示一次，多人格含失权成员时不泄露部分姓名、人数或原始主键。
             assertEquals(4, page.getLastRowNum());
             assertEquals("已审核", page.getRow(1).getCell(titles.indexOf("状态")).getStringCellValue());
             assertEquals("30", page.getRow(1).getCell(titles.indexOf("总件数")).getStringCellValue());
-            assertEquals("跟单甲\n不可见", page.getRow(1).getCell(titles.indexOf("单头 · 跟单员 [staff]")).getStringCellValue());
+            // 未预裁剪原值直达组装层时的兜底格文本必须严格等于整格不可见标记，不能夹带可见成员「跟单甲」。
+            String staffCellText = page.getRow(1).getCell(titles.indexOf("单头 · 跟单员 [staff]")).getStringCellValue();
+            assertEquals("不可见", staffCellText);
+            assertFalse(staffCellText.contains("跟单甲"));
+            assertFalse(staffCellText.contains("91") || staffCellText.contains("92"));
             // PO 原文和明细动态值绑定于其自身行，工序另行输出。
             assertEquals("0001", page.getRow(1).getCell(titles.indexOf("PO")).getStringCellValue());
             assertEquals("第二组", page.getRow(2).getCell(titles.indexOf("配码 · 批次备注 [note]")).getStringCellValue());
@@ -93,6 +105,77 @@ class MpsExcelTest {
             assertEquals("工序", page.getRow(4).getCell(titles.indexOf("行类型")).getStringCellValue());
             // 如果制单总数量随每行重复出现，会导致 Excel 汇总翻倍。
             assertEquals(1L, sheet.rows().stream().filter(row -> row.containsKey("totalQuantity")).count());
+        }
+    }
+
+    /**
+     * 未预裁剪输入下，多人格全员在授权目录且姓名非空白时按原顺序导出全部姓名，任一姓名空白由组装兜底整格隐藏。
+     *
+     * 执行流程：步骤一 -> 构造包含 91、92 两名可见员工的目录并生成导出工作簿 -> 步骤二 -> 回读首行多人格验证按原值顺序输出两人姓名
+     * -> 步骤三 -> 将其中一名员工姓名替换为空白后重新生成组装结果，验证兜底整格输出「不可见」且不泄露另一人姓名。
+     *
+     * @throws Exception 工作簿读写或断言失败时向上抛出
+     */
+    @Test
+    void fullyVisibleMultiPersonExportsOrderedNamesAndBlankNameMasksWholeCell() throws Exception {
+        // 跟单员动态字段定义，复用原单头字段配置
+        Field staffField = new Field("staff", "跟单员", Kind.USERS, null, "date", true, true, true, false, true);
+        // 两名成员均可见的完整授权目录，标签刻意与原值顺序不同以验证按值顺序输出
+        List<Visible> fullFields = List.of(
+                new Visible(staffField, false, false, List.of(new Choice("91", "跟单甲", null), new Choice("92", "跟单乙", null))),
+                FIELDS.get(1), FIELDS.get(2));
+        // 第一份导出结果应包含完整两名成员姓名
+        var fullSheet = MpsExcelVO.assemble(List.of(ORDER), fullFields, key -> !"price".equals(key));
+        assertEquals("跟单甲\n跟单乙", fullSheet.rows().getFirst().get("dynamic:staff"));
+        // 记录全员可见场景的 Excel 下载响应
+        var fullResponse = new MockHttpServletResponse();
+        ExcelUtil.exportExcelWithDynamicColumns(fullResponse, "生产制单.xlsx", null, fullSheet.rows(), fullSheet.columns());
+        try (var file = new XSSFWorkbook(new ByteArrayInputStream(fullResponse.getContentAsByteArray()))) {
+            // 导出工作表首个工作表页
+            var page = file.getSheetAt(0);
+            // 首行标题列表，用于按名称定位动态跟单员列
+            var titles = new ArrayList<String>();
+            page.getRow(0).forEach(cell -> titles.add(cell.getStringCellValue()));
+            assertEquals("跟单甲\n跟单乙", page.getRow(1).getCell(titles.indexOf("单头 · 跟单员 [staff]")).getStringCellValue());
+        }
+        // 目录虽含两人但 92 姓名仅空白时，仍应整格隐藏而不只输出 91 的姓名
+        List<Visible> blankFields = List.of(
+                new Visible(staffField, false, false, List.of(new Choice("91", "跟单甲", null), new Choice("92", " ", null))),
+                FIELDS.get(1), FIELDS.get(2));
+        var blankSheet = MpsExcelVO.assemble(List.of(ORDER), blankFields, key -> !"price".equals(key));
+        assertEquals("不可见", blankSheet.rows().getFirst().get("dynamic:staff"));
+    }
+
+    /**
+     * 生产导出先经 design.fill/protectPeople 省略不可见人员键时，授权列头保留但单元格留空，不泄露姓名、人数或人员主键。
+     *
+     * 执行流程：步骤一 -> 构造模拟 protectPeople 删键后的 extensions 空 Map 并调用 assemble 组装 -> 步骤二 -> 写出真实 Excel 并重新打开
+     * -> 步骤三 -> 验证人员动态键未进入行 Map、表头列仍在且对应 Excel 单元格为空，与预裁剪前不泄露部分姓名的兜底规则互不冲突。
+     *
+     * @throws Exception 工作簿读写或断言失败时向上抛出
+     */
+    @Test
+    void precroppedInvisiblePeopleKeyExportsBlankWithoutNamesOrIds() throws Exception {
+        // 模拟 PageDesignService.protectPeople 已从返回 Map 中移除 staff 键后的导出源数据，保留其他业务字段不变
+        var precroppedOrder = new LinkedHashMap<String, Object>(ORDER);
+        // 用空 extensions 覆盖含原始人员列表的 extensions，模拟上游整格省略键而非删除字段目录
+        precroppedOrder.put("extensions", Map.of());
+        // 组装导出数据并断言行 Map 中不存在 dynamic:staff 键
+        var sheet = MpsExcelVO.assemble(List.of(precroppedOrder), FIELDS, key -> !"price".equals(key));
+        assertFalse(sheet.rows().getFirst().containsKey("dynamic:staff"));
+        // 写入真实工作簿响应以核对最终下载单元格为空
+        var response = new MockHttpServletResponse();
+        ExcelUtil.exportExcelWithDynamicColumns(response, "生产制单.xlsx", null, sheet.rows(), sheet.columns());
+        try (var file = new XSSFWorkbook(new ByteArrayInputStream(response.getContentAsByteArray()))) {
+            // 读取首个工作表与标题定位授权人员列
+            var page = file.getSheetAt(0);
+            var titles = new ArrayList<String>();
+            page.getRow(0).forEach(cell -> titles.add(cell.getStringCellValue()));
+            int staffIndex = titles.indexOf("单头 · 跟单员 [staff]");
+            // 人员列因字段目录仍有权而保留，但其数据单元格留空且不包含任何成员标识
+            assertTrue(staffIndex >= 0);
+            var cell = page.getRow(1).getCell(staffIndex);
+            assertTrue(cell == null || cell.getStringCellValue().isEmpty());
         }
     }
 
