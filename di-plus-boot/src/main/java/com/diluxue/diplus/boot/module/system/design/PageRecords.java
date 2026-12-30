@@ -14,6 +14,7 @@ import com.diluxue.diplus.boot.module.business.material.pricing.service.Material
 import com.diluxue.diplus.boot.module.business.quality.service.QualityPlanService;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.notice.service.NoticeService;
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import com.diluxue.diplus.boot.module.business.workday.service.WorkdayService;
 import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import com.fasterxml.jackson.annotation.JsonIgnore;
@@ -81,6 +82,17 @@ public class PageRecords {
                         boolean showCode,boolean showName,boolean writable,ResolvedDataScope scope,
                         List<ResolvedDataScope> warehouses,List<Long> ids,String keyword,List<Filter> filters,
                         int offset,int limit,Long id,boolean lock,boolean canTransfer,ResolvedDataScope warehouseEdit) {
+        /**
+         * 取原档资源 -> 核对实际请求身份 -> 由 SQL 逐行判断可信来源，供列表、导入和直接修改共用。
+         * @return 普通开放入口须排除外部档案时为 true
+         */
+        public boolean restrictExternalWrite() {
+            // 加工厂主档及独立的供应商地址沿用自身业务权限，不继承供应商主档的同步限制。
+            return (partnerSupplier.name().equals(source) || customer.name().equals(source)
+                    || partnerSupplierCategory.name().equals(source) || partnerFactoryCategory.name().equals(source))
+                    && PartnerArchiveService.isOpenRequest();
+        }
+
         /** 调拨与盘点共用库存明细，但使用各自的分类权限。 */
         public boolean transferFabric() {
             // 不信任外部传入的类别或筛选值。

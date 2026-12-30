@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -835,6 +836,70 @@ class PageDesignTest {
             assertTrue(hidden.values().isEmpty());
             assertNull(service.design(RESOURCE).page().appearance().preset());
         } finally { RequestUtil.setPermissionSource(null); RequestUtil.setRequestUser(null); }
+    }
+
+    /** 列表、锁定读和版本更新使用相同的来源、审核及身份限制。 */
+    @Test void archiveWorkspaceUsesNativeSourceGuardsOnlyForOpenRequests() throws Exception {
+        var configuration = new MybatisConfiguration();
+        String path = "mapper/system/design/PageRecordDao.xml";
+        try (var in = Resources.getResourceAsStream(path)) {
+            new MybatisXMLMapperBuilder(in, configuration, path, configuration.getSqlFragments()).parse();
+        }
+        try {
+            for (var module : List.of(PageModule.partnerSupplier, PageModule.partnerSupplierCategory,
+                    PageModule.partnerFactoryCategory, PageModule.customer, PageModule.partnerFactory,
+                    PageModule.partnerSupplierAddress, PageModule.materialItem, PageModule.materialAccessory)) {
+                // 本地、绑定应用和缺失应用身份的开放请求，均不能改变原业务的审核状态约束。
+                RequestUtil.remove();
+                assertArchiveSql(configuration, module, false);
+                RequestUtil.setOpenAccount(71L);
+                assertArchiveSql(configuration, module, true);
+                RequestUtil.remove();
+                RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+                assertArchiveSql(configuration, module, true);
+            }
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 按真实映射生成 SQL；独立地址不继承供应商来源锁，面辅料还须复核待审、合并和操作范围。 */
+    private void assertArchiveSql(MybatisConfiguration configuration, PageModule module, boolean open) {
+        var scope = module.scope() == null ? null : new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 17L, List.of());
+        var rows = configuration.getMappedStatement(PageRecordDao.class.getName() + ".rows");
+        var touch = configuration.getMappedStatement(PageRecordDao.class.getName() + ".touch");
+        boolean guarded = open && Set.of(PageModule.partnerSupplier, PageModule.partnerSupplierCategory,
+                PageModule.partnerFactoryCategory, PageModule.customer).contains(module);
+        for (boolean lock : List.of(false, true)) {
+            var query = new PageRecords.Query(module.name(), module.source, module.table, module.kind,
+                    false, false, true, true, true, scope, List.of(), null, null, List.of(),
+                    0, 20, lock ? 9L : null, lock, false, null);
+            String select = rows.getBoundSql(query).getSql().replaceAll("\\s+", " ");
+            assertEquals(lock, select.contains("FOR UPDATE"), select);
+            // 来源约束只影响可写标志，不从查询结果中移除外部档案。
+            assertFalse(select.substring(select.indexOf(" editable")).contains("t.source_tenant_id"), select);
+            var statements = lock ? List.of(select, touch.getBoundSql(Map.of("q", query, "version", 3, "user", 17L))
+                    .getSql().replaceAll("\\s+", " ")) : List.of(select);
+            for (String sql : statements) {
+                assertEquals(guarded, sql.contains("TRIM(COALESCE(t.source_tenant_id,''))=''"), sql);
+                assertEquals(guarded, sql.contains("TRIM(COALESCE(t.source_id,''))=''"), sql);
+                assertEquals(open && module == PageModule.partnerSupplier, sql.contains("t.external_mode IS NULL"), sql);
+                switch (module) {
+                    case partnerSupplier -> assertTrue(sql.contains("ps.check_state=0") && sql.contains("t.archive_type=1"), sql);
+                    case partnerFactory -> assertTrue(sql.contains("t.archive_type=2"), sql);
+                    case partnerSupplierCategory -> assertTrue(sql.contains("t.category_type=1"), sql);
+                    case partnerFactoryCategory -> assertTrue(sql.contains("t.category_type=2"), sql);
+                    case customer -> assertTrue(sql.contains("t.check_state=0"), sql);
+                    case materialItem, materialAccessory -> {
+                        assertTrue(sql.contains("t.merged_into_id IS NULL") && sql.contains("t.change_state IS NULL")
+                                && sql.contains("t.change_state!='PENDING'"), sql);
+                        assertTrue(sql.contains("t.accessory_flag=" + (module == PageModule.materialItem ? 0 : 1)), sql);
+                        assertTrue(sql.replace(" ", "").contains("t.create_by=?"), sql);
+                    }
+                    default -> assertEquals(PageModule.partnerSupplierAddress, module);
+                }
+            }
+        }
     }
 
     @Test void workspaceSqlSeparatesLinkedReadFromEditAndBindsStaffPredicates() throws Exception {
