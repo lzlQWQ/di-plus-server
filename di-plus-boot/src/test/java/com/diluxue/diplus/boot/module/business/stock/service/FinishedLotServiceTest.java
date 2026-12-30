@@ -3,9 +3,16 @@ package com.diluxue.diplus.boot.module.business.stock.service;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageParam.HeaderFilter;
 import com.diluxue.diplus.base.common.domain.PageParam.HeaderSort;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
+import com.diluxue.diplus.boot.module.business.order.service.FinishedHoldService;
 import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.FinishedLotController;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.FinishedLotController.SkcQuery;
@@ -13,11 +20,15 @@ import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockRepor
 import com.diluxue.diplus.boot.module.business.stock.dao.FinishedLotDao;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.FinishedLotChange;
+import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.FinishedLotVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.FinishedLotUpdateDTO;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.FinishedLotUpdateDTO.Snapshot;
 import com.diluxue.diplus.boot.module.business.stock.service.StockLots.Lot;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.Item;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.Product;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.util.*;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
@@ -25,6 +36,7 @@ import org.apache.ibatis.io.Resources;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
 import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -341,6 +353,92 @@ class FinishedLotServiceTest {
             verify(audit).rebatch(1L, 3L);
             verify(audit).rebatch(2L, 3L);
             session.verify(RequestUtil::verifyCurrentSession);
+        }
+    }
+
+    /** 执行流程：批量读取同键异类原单 -> 核验单头与行身份 -> 检查失权、预留、越仓和开放入口的输出。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void traceReferencesFollowAuthorizedHeadsAndNeverReuseClaimIds() {
+        // 模拟来源权限与已授权批次，不访问真实库存。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        var fields = mock(FieldAccess.class);
+        var stock = mock(StockService.class);
+        var dao = mock(FinishedLotDao.class);
+        var cooperation = mock(CooperationService.class);
+        var heads = mock(CooperationDocumentDao.class);
+        var holds = mock(FinishedHoldService.class);
+        ObjectProvider<FinishedHoldService> provider = mock(ObjectProvider.class);
+        when(provider.getObject()).thenReturn(holds);
+        var service = spy(new FinishedLotService(null, null, null, stock, null, null, fields, dao,
+                heads, cooperation, mock(DataScopeOperations.class), provider));
+        // 只有追溯来源类型和编号可见，状态、数量和历史字段保持隐藏。
+        doReturn(List.of(lot(9L, "6"))).when(service).selected(List.of(9L), true);
+        when(fields.canView(finished.resource, "sourceKind")).thenReturn(true);
+        when(fields.canView(finished.resource, "sourceNumber")).thenReturn(true);
+        when(stock.authorized(eq(StockKind.adjust), anyString())).thenReturn(true);
+        when(cooperation.authorized(eq(CooperationKind.buyreturn), anyString())).thenReturn(true);
+        // 长整型原单键与占用行主键不同，库存和外协允许同键但必须指向各自模块。
+        var adjustment = new StockDocument();
+        adjustment.id = 9007199254740993L;
+        adjustment.warehouseId = 1L;
+        adjustment.number = "A1";
+        var outside = new StockDocument();
+        outside.id = 18L;
+        outside.warehouseId = 2L;
+        outside.number = "A2";
+        var purchase = new CooperationDocument();
+        purchase.id = adjustment.id;
+        purchase.warehouseId = 1L;
+        purchase.number = "B1";
+        // 同类两条记录使用一次单头查询，另一仓记录排除，生产预留保留原行身份。
+        when(dao.claims(9L)).thenReturn(List.of(
+                new FinishedLotDao.Claim(11L, adjustment.id, StockKind.adjust.name(), BigDecimal.ONE, false, true),
+                new FinishedLotDao.Claim(12L, outside.id, StockKind.adjust.name(), BigDecimal.ONE, false, false),
+                new FinishedLotDao.Claim(13L, purchase.id, CooperationKind.buyreturn.name(), BigDecimal.ONE, true, false)));
+        when(stock.finishedHeads(StockKind.adjust, List.of(adjustment.id, outside.id), true))
+                .thenReturn(List.of(adjustment, outside));
+        when(heads.selectList(any())).thenReturn(List.of(purchase));
+        when(holds.finishedClaims(9L)).thenReturn(List.of(new FinishedLotVO("14", "生产订单成品预留", "P1",
+                null, "1", null, null, null)));
+        // 逐项验证真正序列化出的主键、资源名及缺失键。
+        var json = new ObjectMapper();
+        RequestUtil.setRequestUser(user);
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        try {
+            // 占用记录与原单分别使用自己的主键，合并方向不得改写模块。
+            var result = service.trace(9L);
+            assertEquals(List.of("11", "13", "14"), result.stream().map(FinishedLotVO::id).toList());
+            assertEquals("合并转入", result.getFirst().sourceKind());
+            assertEquals("stockAdjust", result.getFirst().referenceModule());
+            assertEquals("9007199254740993", result.getFirst().documentId());
+            assertEquals("cooperationBuyreturn", result.get(1).referenceModule());
+            assertEquals("9007199254740993", result.get(1).documentId());
+            assertFalse(json.valueToTree(result.getLast()).has("documentId"));
+            assertFalse(json.valueToTree(result.getLast()).has("referenceModule"));
+            verify(stock).finishedHeads(StockKind.adjust, List.of(adjustment.id, outside.id), true);
+            verify(heads).selectList(any());
+            // 开放平台即使有管理员身份也保持原结构。
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+            assertNull(json.valueToTree(service.trace(9L)).findValue("documentId"));
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+            RequestUtil.setOpenAccount(2L);
+            assertNull(json.valueToTree(service.trace(9L)).findValue("referenceModule"));
+            RequestUtil.setOpenAccount(null);
+            // 撤回原单号查看权仅影响该来源，台账单号隐藏则全部省略。
+            when(stock.authorized(StockKind.adjust, "number")).thenReturn(false);
+            var restricted = service.trace(9L);
+            assertNull(restricted.getFirst().sourceNumber());
+            assertNull(restricted.getFirst().documentId());
+            assertEquals("cooperationBuyreturn", restricted.get(1).referenceModule());
+            when(fields.canView(finished.resource, "sourceNumber")).thenReturn(false);
+            var hidden = json.valueToTree(service.trace(9L));
+            assertNull(hidden.findValue("documentId"));
+            assertNull(hidden.findValue("referenceModule"));
+        } finally {
+            // 其他测试不得继承模拟身份和接口入口。
+            RequestUtil.remove();
         }
     }
 

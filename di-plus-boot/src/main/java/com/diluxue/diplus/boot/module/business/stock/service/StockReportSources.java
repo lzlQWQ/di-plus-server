@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.stock.service;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.module.support.dict.service.DictService;
@@ -57,10 +58,38 @@ class StockReportSources {
     @org.springframework.beans.factory.annotation.Autowired
     private PageDesignService design;
 
-    /** 按批量来源范围裁剪制单号，其他维度仍按仓库及商品授权。 */
+    /**
+     * 执行流程：确认管理端入口 -> 排除开放应用身份及缺失上下文的内部调用。
+     * @return 是否允许在管理端报表额外回显可见标签的档案关联键
+     */
+    static boolean adminReferences() {
+        // 开放平台转发到同一控制器时仍需维持原响应范围。
+        return RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null;
+    }
+
+    /**
+     * 执行流程：调用方先复核生效规则及报表字段 -> 另验单头编号查看权，缺权仅隐藏单头关联。
+     * @return 是否可关联安全库存单头
+     */
+    boolean canReferenceSafety() {
+        // 规则明细本身可见不等于可以按单头归组或查看其档案。
+        return see(StockKind.safety.resource, "number");
+    }
+
+    /**
+     * 执行流程：无制单行则跳过查询 -> 按已授权批次的执行行批量回查可见制单单头。
+     * @param ids 来源执行行主键，已按商品和仓库收窄
+     * @return 执行行到已授权制单单头的对应关系，缺权记录不返回
+     */
+    Map<Long, MpsService.Source> mpsOrders(Set<Long> ids) {
+        // 单头主键和编号必须来自同一次制单及生产来源范围校验。
+        return ids.isEmpty() ? Map.of() : mps.historyLines(ids);
+    }
+
+    /** 执行流程：批量复核执行行 -> 只为原批次追溯入口投影制单编号。 */
     Map<Long, String> mpsNumbers(Set<Long> ids) {
-        if (ids.isEmpty()) return Map.of();
-        return mps.historyLines(ids).entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().number()));
+        // 批次追溯仍使用原有编号契约。
+        return mpsOrders(ids).entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().number()));
     }
 
     @Autowired
@@ -137,7 +166,12 @@ class StockReportSources {
     record Product(Long materialId, Long styleId) {}
 
     /** 权限按商品类别计算一次，避免按每一行反复查询。 */
-    record Item(String category, String code, String name, Set<String> visible, Map<String, String> extensions) {
+    record Item(String category, String code, String name, Set<String> visible, Map<String, String> extensions,
+                Boolean accessoryFlag) {
+        /** 其他商品未提供物料归属，不从分类文本推断真实类别。 */
+        Item(String category, String code, String name, Set<String> visible, Map<String, String> extensions) {
+            this(category, code, name, visible, extensions, null);
+        }
         /** 同一商品的所有批次共享当前请求内的展示值，避免按批次重复加载。 */
         Item(String category, String code, String name, Set<String> visible) {
             this(category, code, name, visible, new LinkedHashMap<>());
@@ -193,15 +227,15 @@ class StockReportSources {
 
     /** 只接收来源授权服务已裁剪的当前档案值，人员与字典按工作簿统一口径展示。 */
     private record ArchiveRow(Long getId, Map<String, Visible> columns, Map<String, String> display) implements PageDesignService.Row {
+        /**
+         * 按已授权档案列读取 -> 跳过缺失值 -> 以只读报表口径写入带来源前缀的字段。
+         * @param values 在当前档案范围内已授权的主表动态值
+         */
         @Override
         public void setExtensions(Map<String, List<String>> values) {
             columns.forEach((key, column) -> {
-                // 真实零值保留；缺失的值不补成零或空字符串。
-                var raw = values.get(column.field().code());
-                if (raw == null || raw.isEmpty()) return;
-                // 纯文本保留原始井号。可导入工作簿才需要对井号转义。
-                var value = column.field().kind() == PageDesignService.Kind.TEXT
-                        ? raw.getFirst() : PageWorkbook.display(column, raw);
+                // 保留真实零值和文本井号，失效的字典项不回显内部键。
+                var value = PageWorkbook.reportText(column, values.get(column.field().code()));
                 if (!value.isEmpty()) display.put(key, value);
             });
         }
@@ -419,7 +453,8 @@ class StockReportSources {
             if (categoryIds != null) q.in(MaterialItemEntity::getCategoryId, categoryIds);
             materials.selectList(scopes.query(q, type.scope, MaterialItemEntity::getDepartmentId))
                     .forEach(row -> out.put(new Product(row.getId(), null),
-                            new Item(type.accessory() ? "辅料" : "面料", row.getCode(), row.getName(), visible)));
+                            new Item(type.accessory() ? "辅料" : "面料", row.getCode(), row.getName(), visible,
+                                    new LinkedHashMap<>(), type.accessory())));
         }
         return out;
     }

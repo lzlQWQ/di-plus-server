@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.common.domain.SelectOptionVO;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.DateFormatterEnum;
 import com.diluxue.diplus.base.common.util.DateUtil;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.FinishedLotController.SkcQuery;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockReportController.Query;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockReportController.Note;
@@ -307,8 +308,14 @@ public class StockReportService {
         rows.removeIf(entry -> !visible.contains(entry.lot.id));
     }
 
-    /** 按仓、款、颜色、单位分账。历史无确定款色的批次仍在原台账查看。 */
-    private static List<Entry> byColor(List<Entry> rows, Long groupKey) {
+    /**
+     * 执行流程：按仓、款、颜色、单位分组 -> 下钻返回匹配批次，汇总仅带分组维度和同款档案值。
+     * @param rows 已经来源、仓库、商品及字段授权的批次
+     * @param groupKey 下钻的可见分组键，汇总时为空
+     * @param references 仅在管理端显示同款来源扩展
+     * @return 无确定款色的批次仍在原台账查看，失效分组返回空列表
+     */
+    private static List<Entry> byColor(List<Entry> rows, Long groupKey, boolean references) {
         // 授权先于分组，颜色缺权不能通过汇总数量推算。
         var groups = new LinkedHashMap<List<Object>, List<Entry>>();
         for (var row : rows) {
@@ -335,6 +342,10 @@ public class StockReportService {
             total.itemName = first.row.itemName;
             total.color = first.row.color;
             total.unit = first.row.unit;
+            // 同一款号的授权主档值由全部批次共享，不带入首批的备注、库位或制单。
+            if (references && first.item.visible().containsAll(List.of("itemCode", "itemName"))) {
+                total.extensions = first.item.extensions();
+            }
             for (var member : members) accumulate(total, member.row);
             totals.add(new Entry(first.lot, first.item, Sku.UNKNOWN, total));
         }
@@ -388,9 +399,11 @@ public class StockReportService {
         // 规格复核先于数量汇总、关键词、分页和导出。
         var skus = sources.skus(stock, items);
         // 只将已核准仓库和商品的批次交给制单服务，禁止按裸主键或无权编号匹配。
-        var mpsNumbers = kind == finished && keys.contains("mpsNo") ? sources.mpsNumbers(stock.stream()
+        var mpsOrders = kind == finished && keys.contains("mpsNo") ? sources.mpsOrders(stock.stream()
                 .filter(l -> l.mpsLineId != null && items.containsKey(stock(l).product()))
-                .map(l -> l.mpsLineId).collect(Collectors.toSet())) : Map.<Long, String>of();
+                .map(l -> l.mpsLineId).collect(Collectors.toSet())) : Map.<Long, MpsService.Source>of();
+        // 财务、导出、嵌入反查及开放接口不承接管理端的新增关联键。
+        boolean references = !export && styleId == null && StockReportSources.adminReferences();
         // 安全库存以整仓商品判定，缺少任一规格时不能把部分余额误报为低库存。
         var incomplete = new HashSet<Stock>();
         var entries = new ArrayList<Entry>();
@@ -403,7 +416,7 @@ public class StockReportService {
                 visible.removeAll(lot.hiddenSourceFields);
                 if (lot.hiddenSourceFields.contains("binId")) visible.remove("binName");
                 if (Collections.disjoint(displayed, visible)) continue;
-                item = new Item(item.category(), item.code(), item.name(), visible, item.extensions());
+                item = new Item(item.category(), item.code(), item.name(), visible, item.extensions(), item.accessoryFlag());
             }
             var sku = Sku.read(lot, item, skus);
             if (sku == null) {
@@ -411,7 +424,16 @@ public class StockReportService {
                 continue;
             }
             var row = dimensions(lot, item, sku, warehouses.get(lot.warehouseId));
-            if (lot.mpsLineId != null && item.visible().contains("mpsNo")) row.mpsNo = mpsNumbers.get(lot.mpsLineId);
+            // 按真实执行行取已授权的单头，历史记录缺失或隐藏编号时不得暴露单头键。
+            if (lot.mpsLineId != null && item.visible().contains("mpsNo")) {
+                // 可见单头和编号共用一次批量回查。
+                var order = mpsOrders.get(lot.mpsLineId);
+                if (order != null) {
+                    // 保留原有制单号显示及筛选口径。
+                    row.mpsNo = order.number();
+                    if (references && StringUtils.isNotBlank(row.mpsNo)) row.mpsId = order.id().toString();
+                }
+            }
             // 预警先按完整规则归集，再筛规则颜色和规格，避免将通配规则的库存截断。
             if (kind != warning && !matches(kind, q, row, sku)) continue;
             if (kind == report) {
@@ -440,7 +462,7 @@ public class StockReportService {
         // 先用台账的全部字段及备注筛选，再按款色汇总，禁止只在当前页合计。
         if (skc) {
             // 定位组键时不能提前按批次窗口过滤，否则排除最小批号会改变分组键。
-            rows = byColor(rows, q.groupKey());
+            rows = byColor(rows, q.groupKey(), references);
             // 明细的库位查排只需补齐当前组，台账已批量读取时沿用原值。
             if (!details && view.needsDetails()) {
                 fillDetails(rows);
@@ -457,9 +479,43 @@ public class StockReportService {
             if (noteRows && !noteQuery) fillNotes(noteResource, slice);
             if (!details && (kind == finished || q.groupKey() != null)) fillDetails(slice);
         }
+        // 在分组和分页之后只用当前可见行的标签定位仓库、库位和生效规则。
+        if (references) {
+            fillReferences(slice, kind == warning && q.groupKey() == null ? limits : List.of());
+        }
         Set<String> visible = export ? slice.stream().map(e -> e.item.visible()).distinct()
                 .flatMap(Set::stream).collect(Collectors.toSet()) : Set.of();
         return new Result(new StockReportVO.Page(slice.stream().map(Entry::row).toList(), rows.size(), archives), visible);
+    }
+
+    /**
+     * 执行流程：核验当前行的仓库及同仓库位标签 -> 仅为可见的预警主行匹配已授权的安全库存单头。
+     * @param rows 管理端已完成分组和分页的展示行
+     * @param limits 预警汇总的有效且有权规则，其他视图为空
+     */
+    private void fillReferences(List<Entry> rows, List<Safety> limits) {
+        // 仅按当前页规则行键关联，避免将下钻批次或最小批次键当作单头键。
+        var warnings = new HashMap<Long, StockReportVO>();
+        // 安全库存单号和规则字段拆分授权，上限可以没有实际值。
+        boolean safety = !limits.isEmpty() && sources.canReferenceSafety();
+        for (var entry : rows) {
+            // 仓库标签已通过仓库查询范围，库位标签还须由同仓批次回查得到。
+            var row = entry.row;
+            if (StringUtils.isNotBlank(row.warehouseName)) row.warehouseId = entry.lot.warehouseId.toString();
+            if (entry.lot.binId != null && StringUtils.isNotBlank(row.binName)) row.binId = entry.lot.binId.toString();
+            // 仅在商品身份明确且仓库、类别、编码、名称和两条安全线均可读时关联规则单头。
+            if (safety && row.warehouseId != null && StringUtils.isNotBlank(row.category)
+                    && StringUtils.isNotBlank(row.itemCode) && StringUtils.isNotBlank(row.itemName)
+                    && entry.item.visible().containsAll(List.of("lowerQuantity", "upperQuantity"))) {
+                warnings.put(entry.lot.id, row);
+            }
+        }
+        if (warnings.isEmpty()) return;
+        for (var limit : limits) {
+            // 安全库存明细键只用于匹配，最终关联键必须来自所属安全库存单头。
+            var warning = warnings.get(limit.id());
+            if (warning != null) warning.safetyId = limit.documentId().toString();
+        }
     }
 
     /** 从授权后的批次建立输出行，筛选和分组不使用隐藏字段。 */
@@ -557,6 +613,8 @@ public class StockReportService {
                 if (item == null || !warehouses.containsKey(limit.warehouseId())) continue;
                 var lot = new Lot();
                 lot.id = limit.id();
+                // 零库存规则同样属于已核准的真实仓库，不能从首个命中批次推断。
+                lot.warehouseId = limit.warehouseId();
                 if (limit.color() != null && !item.visible().contains("color")
                         || limit.spec() != null && !item.visible().contains("spec")) continue;
                 lot.unit = limit.unit();

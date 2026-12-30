@@ -303,8 +303,8 @@ public class StockMonthService {
         var window = window(selected, start, keys, q, Boolean.TRUE.equals(q.getAbnormalOnly()), export, items, skus, page.warehouseName, archives);
         page.total = window.total();
         // 库位来源按批次主键保存已核准标签，无库位或不可见时仍使用非空批次键。
-        page.list = window.rows().stream().map(b -> row(b, items.get(new Product(null, b.styleId)), skus.get(b.id), page.warehouseName,
-                window.bins().get(b.id), window.amounts().get(b.id.toString()))).toList();
+        page.list = window.rows().stream().map(b -> row(b, items.get(new Product(null, b.styleId)), skus.get(b.id),
+                page.warehouseName, window)).toList();
         return page;
     }
 
@@ -412,8 +412,9 @@ public class StockMonthService {
         var window = window(selected, start, keys, q, Boolean.TRUE.equals(q.getAbnormalOnly()), export,
                 items, Map.of(), page.warehouseName, archives);
         page.total = window.total();
+        // 只向已通过本账本授权的批次提供当前页来源。
         page.list = window.rows().stream().map(b -> materialRow(b, items.get(new Product(b.materialId, null)),
-                page.warehouseName, window.bins().get(b.id), window.amounts().get(b.id.toString()))).toList();
+                page.warehouseName, window)).toList();
         return page;
     }
 
@@ -429,8 +430,18 @@ public class StockMonthService {
                 || keys.contains("batch") && matchesPart(q.getKeyword(), batch.batch);
     }
 
-    /** 试算、已结、导出均只写入当前档案可见的维度及数量。 */
-    private static StockMaterialMonthVO materialRow(Batch batch, Item item, String warehouse, String bin, StockReportVO amounts) {
+    /**
+     * 执行流程：取当批期间数量 -> 按物料来源权限显示标签及管理端关联 -> 裁剪本账本统计。
+     * @param batch 物料过账批次
+     * @param item 通过对应面料或辅料授权的档案
+     * @param warehouse 可见仓库标签
+     * @param window 按批次匹配的期间数量与库位信息
+     * @return 仅包含当批次有权维度和数量的物料月结行
+     */
+    private static StockMaterialMonthVO materialRow(Batch batch, Item item, String warehouse, Window window) {
+        // 库位和数量均以实际批次键匹配。
+        var amounts = window.amounts().get(batch.id.toString());
+        // 来源物料类型与目标账本的字段权限取交集。
         var keys = item.visible();
         var row = new StockMaterialMonthVO();
         row.note = amounts.note;
@@ -445,7 +456,21 @@ public class StockMonthService {
         if (keys.contains("itemCode")) row.itemCode = item.code();
         if (keys.contains("itemName")) row.itemName = item.name();
         if (keys.contains("batch")) row.batch = batch.batch;
-        if (keys.contains("binName")) row.binName = bin;
+        // 库位标签仅来自批量核准的同仓映射，仓库键与实际批次不符时禁止联动。
+        if (keys.contains("binName")) row.binName = window.bins().get(batch.id);
+        if (window.referenceWarehouse() != null && window.referenceWarehouse().equals(batch.warehouseId)) {
+            // 财务端的全量业务读取只附内部键。分类取既有物料查询的过滤值，缺一项即不提供。
+            if (batch.materialId != null && batch.styleId == null && item.accessoryFlag() != null
+                    && StringUtils.isNotBlank(row.itemCode) && StringUtils.isNotBlank(row.category)) {
+                row.materialId = batch.materialId;
+                row.accessoryFlag = item.accessoryFlag();
+            }
+            if (!window.export()) {
+                // 关联键和原展示标签同步裁剪，隐藏库位时不下发库位键。
+                if (keys.contains("warehouseName")) row.warehouseId = batch.warehouseId.toString();
+                if (batch.binId != null && StringUtils.isNotBlank(row.binName)) row.binId = batch.binId.toString();
+            }
+        }
         if (keys.contains("unit")) row.unit = batch.unit;
         if (keys.contains("color")) row.color = batch.color;
         if (keys.contains("spec")) row.spec = batch.spec;
@@ -457,7 +482,8 @@ public class StockMonthService {
     }
 
     /** 两本账共用同一流水计算及分页口径，批次已在调用处按各自来源授权。 */
-    private record Window(int total, List<Batch> rows, Map<Long, String> bins, Map<String, StockReportVO> amounts) {}
+    private record Window(int total, List<Batch> rows, Map<Long, String> bins, Map<String, StockReportVO> amounts,
+                          Long referenceWarehouse, boolean export) {}
 
     /** 月结明细按已授权的批次及其档案取值，未授权的面料或辅料维度始终为空。 */
     private record Cells(Batch batch, Item item, Sku sku, String warehouse, String bin, StockReportVO amounts) {
@@ -558,7 +584,10 @@ public class StockMonthService {
         var rows = filtered.subList(offset, export ? total : (int) Math.min(offset + query.getPageSize(), total));
         if (!noteQuery && supportsNotes(keys)) fillNotes(query, noteResource, rows, amounts, items);
         var bins = !byBin && keys.contains("binName") ? sources.bins(new ArrayList<>(rows)) : labels;
-        return new Window(total, rows, bins, amounts);
+        // 先核本仓和真实仓库标签。分页可展示仓库及库位，财务全量读取仅保留服务内部的商品键。
+        Long referenceWarehouse = StockReportSources.adminReferences() && StringUtils.isNotBlank(warehouse)
+                ? query.getWarehouseId() : null;
+        return new Window(total, rows, bins, amounts, referenceWarehouse, export);
     }
 
     /** 取成品款号集合 -> 按来源档案和当前人员范围批量复核。 */
@@ -602,8 +631,18 @@ public class StockMonthService {
         return StringUtils.isBlank(query) || StringUtils.containsIgnoreCase(value, query.trim());
     }
 
-    /** 构造授权批次行 -> 只填写独立可读的标签和期间数量。 */
-    private static StockMonthVO row(Batch batch, Item item, Sku sku, String warehouse, String bin, StockReportVO amounts) {
+    /**
+     * 执行流程：取当批期间数量 -> 按成品来源权限投影标签及管理端关联 -> 裁剪期间统计。
+     * @param batch 成品过账批次
+     * @param item 通过款号授权的档案
+     * @param sku 已复核款号归属的规格
+     * @param warehouse 可见仓库标签
+     * @param window 按批次匹配的期间数量与库位信息
+     * @return 仅包含本批次可见维度和数量的成品月结行
+     */
+    private static StockMonthVO row(Batch batch, Item item, Sku sku, String warehouse, Window window) {
+        // 同批次关联期间数量和库位，不根据批号或标签反查。
+        var amounts = window.amounts().get(batch.id.toString());
         // 权限由月结、台账和款号三者共同决定。
         var keys = item.visible();
         // 唯一行键来自服务端批次。
@@ -624,7 +663,17 @@ public class StockMonthService {
         row.subItemCode = sku.subItemCode();
         row.subItemName = sku.subItemName();
         if (keys.contains("batch")) row.batch = batch.batch;
-        if (keys.contains("binName")) row.binName = bin;
+        // 库位标签仅来自批量核准的同仓映射，仓库键与实际批次不符时禁止联动。
+        if (keys.contains("binName")) row.binName = window.bins().get(batch.id);
+        if (window.referenceWarehouse() != null && window.referenceWarehouse().equals(batch.warehouseId)) {
+            // 仅保留已核验批次且款号字段可见的内部商品键，整仓核算与页面共用同一来源。
+            if (batch.materialId == null && StringUtils.isNotBlank(row.itemCode)) row.styleId = batch.styleId;
+            if (!window.export()) {
+                // 关联键和原展示标签同步裁剪，隐藏库位时不下发库位键。
+                if (keys.contains("warehouseName")) row.warehouseId = batch.warehouseId.toString();
+                if (batch.binId != null && StringUtils.isNotBlank(row.binName)) row.binId = batch.binId.toString();
+            }
+        }
         if (keys.contains("unit")) row.unit = batch.unit;
         if (keys.contains("po")) row.po = batch.po;
         if (keys.contains("color")) row.color = batch.color;

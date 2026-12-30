@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.stock.domain.vo;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
 import com.fasterxml.jackson.databind.util.StdConverter;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
@@ -22,6 +23,18 @@ import lombok.Getter;
 public class StockReportVO {
     /** 汇总行的分组键或明细行的批次主键。 */
     public String id;
+    /** 管理端按可见仓库联动档案，使用真实仓库键。 */
+    @Schema(hidden = true)
+    public String warehouseId;
+    /** 仅实际批次返回已通过同仓校验的库位键。 */
+    @Schema(hidden = true)
+    public String binId;
+    /** 可见制单号对应的单头键，不能用执行行键代替。 */
+    @Schema(hidden = true)
+    public String mpsId;
+    /** 预警汇总行对应的安全库存单头键，与预警规则行键分离。 */
+    @Schema(hidden = true)
+    public String safetyId;
     /** 仓库。 */
     public String warehouseName;
     /** 商品类别。 */

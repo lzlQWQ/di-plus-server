@@ -4,6 +4,7 @@ import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.DateUtil;
@@ -35,6 +36,7 @@ import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.YearMonth;
@@ -176,6 +178,38 @@ class StockMonthServiceTest {
         sort.setField(key);
         sort.setAsc(asc);
         return sort;
+    }
+
+    /** 执行流程：复核同仓库位 -> 撤销库位权 -> 校验开放平台入口及跨仓批次均无附加关联。 */
+    @Test
+    void monthlyReferencesRequireAuthorizedWarehouseAndVisibleBin() {
+        // 批次和库位分开定位。
+        var current = batch(101L, 7L);
+        current.binId = 901L;
+        when(months.batches(1L)).thenReturn(List.of(current));
+        when(reports.periods(eq(List.of(101L)), any(), any())).thenReturn(List.of(amounts("101")));
+        when(sources.bins(anyList())).thenReturn(Map.of(101L, "库位甲"));
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        // 管理端只取得已核准的同仓库位。
+        var row = service.page(QUERY).list.getFirst();
+        assertEquals("1", row.warehouseId);
+        assertEquals("901", row.binId);
+        // 财务整仓读取复用同一授权款号，内部键不进入月报序列化或仓库、库位导出列。
+        var costRow = service.finishedForCost(1L, "2025-01").list.getFirst();
+        assertEquals(7L, costRow.styleId);
+        assertNull(costRow.warehouseId);
+        assertNull(costRow.binId);
+        assertFalse(new ObjectMapper().valueToTree(row).has("styleId"));
+        // 缺权或外部入口均不能利用原始批次恢复隐藏键。
+        when(fields.canView("stockMonth", "binName")).thenReturn(false);
+        assertNull(service.page(QUERY).list.getFirst().binId);
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+        assertNull(service.page(QUERY).list.getFirst().warehouseId);
+        assertNull(service.page(QUERY).list.getFirst().styleId);
+        // 批次与授权仓不符时拒绝关联，不能以查询入参直接替代批次键。
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        current.warehouseId = 2L;
+        assertNull(service.page(QUERY).list.getFirst().warehouseId);
     }
 
     /** 月结后的期间、未来批次和没有仓库操作权的期间不能保存。 */
@@ -368,7 +402,7 @@ class StockMonthServiceTest {
         }
     }
 
-    /** 面辅料同名列保持独立，月结的数量及可操作范围不会因来源筛选改变。 */
+    /** 分别填充面辅料同名列 -> 跨页核对各自来源 -> 按零值筛选及导出 -> 交叉条件不串档。 */
     @Test
     void materialMonthArchivesPreserveSourceAndFilterBeforePagination() {
         materialSetup();
@@ -388,6 +422,11 @@ class StockMonthServiceTest {
         var page = service.materialPage(query);
         assertEquals(2, page.total);
         assertEquals(Map.of(field, "0"), page.list.getFirst().extensions);
+        // 另一页只显示归属辅料的同名列，不能混入首页面料的零值。
+        query.setPageNum(2L);
+        assertEquals(Map.of(other, "8"), service.materialPage(query).list.getFirst().extensions);
+        // 回到第一页核对按全部可见批次筛选和导出。
+        query.setPageNum(1L);
         query.setHeaderFilters(List.of(filter(field, "0")));
         assertEquals(1, service.materialPage(query).total);
         var sheet = service.materialExport(query);
@@ -648,7 +687,7 @@ class StockMonthServiceTest {
         verify(months, never()).insert(any(StockMonth.class));
     }
 
-    /** 仅给物料页权限，另设可见面料、无颜色权限的辅料。 */
+    /** 授予物料月结操作 -> 按次创建可填充的面辅料档案并限制辅料颜色 -> 返回两条同仓批次。 */
     private void materialSetup() {
         permissions.setPermissionList(List.of("stock:materialMonth:query", "stock:materialMonth:export",
                 "stock:materialMonth:close", "stock:materialMonth:reopen", "material:item:query"));
@@ -657,9 +696,10 @@ class StockMonthServiceTest {
         when(sources.materialMonthKeys(anyList())).thenReturn(visible);
         var restricted = new HashSet<>(visible);
         restricted.remove("color");
-        when(sources.items(eq(StockReportKind.report), anySet(), anySet())).thenReturn(Map.of(
-                new Product(17L, null), new Item("面料", "M-1", "棉布", visible),
-                new Product(18L, null), new Item("辅料", "F-1", "纽扣", restricted)));
+        // 与 StockReportSources.items 一致，每次查询为每个档案分配独立的可写映射供 fillArchives 填充。
+        when(sources.items(eq(StockReportKind.report), anySet(), anySet())).thenAnswer(call -> Map.of(
+                new Product(17L, null), new Item("面料", "M-1", "棉布", visible, new LinkedHashMap<>(), false),
+                new Product(18L, null), new Item("辅料", "F-1", "纽扣", restricted, new LinkedHashMap<>(), true)));
         var fabric = batch(101L, 0L);
         fabric.styleId = null;
         fabric.materialId = 17L;
@@ -693,9 +733,19 @@ class StockMonthServiceTest {
         materialSetup();
         assertThrows(BusinessException.class, () -> service.page(QUERY));
         when(reports.periods(eq(List.of(101L)), any(), any())).thenReturn(List.of(amounts("101")));
+        // 物料月结仓库权与库位权独立。
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
         var page = service.materialPage(q);
+        assertEquals("1", page.list.getFirst().warehouseId);
+        assertNull(page.list.getFirst().binId);
         assertEquals(1, page.total);
         assertEquals("棉布", page.list.getFirst().itemName);
+        // 物料键来自真实批次和上游类型，不与当前批次编号 101 或分类名称混用。
+        assertEquals(17L, page.list.getFirst().materialId);
+        assertEquals(Boolean.FALSE, page.list.getFirst().accessoryFlag);
+        var json = new ObjectMapper().valueToTree(page.list.getFirst());
+        assertFalse(json.has("materialId"));
+        assertFalse(json.has("accessoryFlag"));
         assertNull(page.list.getFirst().inbound);
         assertTrue(page.canOperate);
         assertEquals("2024-12", page.nextMonth);

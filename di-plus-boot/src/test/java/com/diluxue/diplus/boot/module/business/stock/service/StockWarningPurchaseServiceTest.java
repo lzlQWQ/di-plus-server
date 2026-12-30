@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -25,6 +26,7 @@ import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
@@ -104,6 +106,28 @@ class StockWarningPurchaseServiceTest {
     /** 建立已授权的采购行，安全库存来源为空表示普通采购。 */
     private static Purchase row(long id, String status, long quantity, Long source) {
         return new Purchase(id, id + 100L, "CG" + id, status, valueOf(quantity), source, true, false);
+    }
+
+    /** 执行流程：管理端测算原规则 -> 核对各单头和仓库键 -> 撤回安全库存单号权并切换开放平台复核。 */
+    @Test
+    void previewKeepsRuleDocumentWarehouseAndPurchaseIdentitiesSeparate() {
+        // 采购行键为 105，回显历史只可使用采购单主键 5。
+        when(dao.purchases("FABRIC_PURCHASE", 30L, 40L, "米", 10L, null))
+                .thenReturn(List.of(row(5, "DRAFT", 2, 10L)));
+        when(sources.canReferenceSafety()).thenReturn(true, false);
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        // 管理端四种主键不能混用。
+        var preview = service.preview(10L);
+        assertEquals("10", preview.id());
+        assertEquals("20", preview.safetyId());
+        assertEquals("30", preview.warehouseId());
+        assertEquals("5", preview.purchaseHistory().getFirst().id());
+        // 撤权和外部访问不会以 null 键或真实键泄露关联。
+        assertNull(service.preview(10L).safetyId());
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+        var external = new ObjectMapper().valueToTree(service.preview(10L));
+        assertFalse(external.has("warehouseId") || external.has("safetyId"));
+        assertEquals("A · 原料仓", external.path("warehouseName").asText());
     }
 
     /** 逐行扣除已入库和占用，超出的部分不得挪到其他采购行；释放单据只进入历史。 */

@@ -2,8 +2,12 @@ package com.diluxue.diplus.boot.module.business.stock.service;
 
 import com.diluxue.diplus.base.common.domain.PageParam.HeaderFilter;
 import com.diluxue.diplus.base.common.domain.PageParam.HeaderSort;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
+import com.diluxue.diplus.boot.module.business.stock.controller.admin.FinishedLotController.SkcQuery;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockReportController.Query;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao.Safety;
@@ -20,6 +24,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.*;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import static com.diluxue.diplus.boot.module.business.stock.service.StockReportKind.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -67,6 +72,113 @@ class StockReportServiceTest {
     /** 列表和下钻用完全相同的筛选。 */
     private static Query filter(String keyword, Long group) {
         return new Query(1, 20, keyword, null, null, null, null, null, null, false, null, null, null, group, null, null, null);
+    }
+
+    /** 执行流程：同批查询制单和库位 -> 检查真实单头及缺失标签 -> 开放请求和撤权后不恢复关联键。 */
+    @Test
+    void referencesFollowVisibleLabelsAndNeverUseExecutionLineAsOrder() {
+        // 两批共用制单行，第二批缺少同仓库位标签。
+        var a = lot(1L, "3");
+        // 缺失库位标签不能由批次的原始库位键还原。
+        var b = lot(2L, "4");
+        a.binId = 81L;
+        b.binId = 82L;
+        a.mpsLineId = b.mpsLineId = 91L;
+        // 行键和制单头键刻意不同，并覆盖超出浏览器精确整数范围的值。
+        visible(finished, Set.of("warehouseName", "itemCode", "binName", "mpsNo"));
+        when(lots.list(Set.of(1L), false)).thenReturn(List.of(a, b));
+        when(sources.bins(anyList())).thenReturn(Map.of(1L, "A-1"));
+        when(sources.mpsOrders(Set.of(91L))).thenReturn(Map.of(91L,
+                new MpsService.Source(9007199254740993L, "ZD-1", 3L, List.of())));
+        try {
+            // 管理端批量回显，并验证同一制单只查一次。
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+            var rows = service.page(finished, filter(null, null)).list();
+            assertEquals("1", rows.getFirst().warehouseId);
+            assertEquals("81", rows.getFirst().binId);
+            assertNull(rows.getLast().binId);
+            assertEquals("9007199254740993", rows.getFirst().mpsId);
+            assertEquals("ZD-1", rows.getLast().mpsNo);
+            verify(sources).mpsOrders(Set.of(91L));
+            // 开放请求仍可读取原有编号和标签，新增键完全省略。
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+            var json = new ObjectMapper().valueToTree(service.page(finished, filter(null, null)).list().getFirst());
+            assertEquals("ZD-1", json.path("mpsNo").asText());
+            assertFalse(json.has("warehouseId") || json.has("binId") || json.has("mpsId"));
+            // 隐藏目标字段后，即使来源仍有值也不回填。
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+            visible(finished, Set.of("itemCode"));
+            var hidden = service.page(finished, filter(null, null)).list().getFirst();
+            assertNull(hidden.warehouseId);
+            assertNull(hidden.binId);
+            assertNull(hidden.mpsId);
+        } finally {
+            // 清理现场，避免复用线程时继承管理端身份。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 执行流程：无实存时核对预警主行 -> 复核单头号查看权 -> 撤回安全线上限查看权。 */
+    @Test
+    void warningUsesApprovedDocumentOnlyWhenRuleAndHeadAreVisible() {
+        // 规则键 123、单头键 2、仓库键 1 互不等价。
+        var keys = new HashSet<>(warning.columns);
+        visible(warning, keys);
+        when(sources.safety(Set.of(1L))).thenReturn(List.of(LIMIT));
+        when(sources.canReferenceSafety()).thenReturn(true, false, true);
+        try {
+            // 即使无库存也应使用规则本身的仓库和单头。
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+            var row = service.page(warning, filter(null, null)).list().getFirst();
+            assertEquals("123", row.id);
+            assertEquals("1", row.warehouseId);
+            assertEquals("2", row.safetyId);
+            // 规则单号或任一安全线缺权均不输出关联单头。
+            assertNull(service.page(warning, filter(null, null)).list().getFirst().safetyId);
+            keys.remove("upperQuantity");
+            assertNull(service.page(warning, filter(null, null)).list().getFirst().safetyId);
+        } finally {
+            // 不向后续用例遗留管理端上下文。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 执行流程：同款不同批次及库位汇总 -> 验证主档零值 -> 排除首批专有属性和开放平台新增值。 */
+    @Test
+    void skcCarriesAuthorizedStyleExtensionsOnly() {
+        // SKU 及批次明细仍由原入口按批复核。
+        var origins = mock(FinishedLotService.class);
+        ReflectionTestUtils.setField(service, "finishedLots", origins);
+        when(origins.origins(anyList(), eq(true))).thenReturn(Set.of(1L, 2L));
+        // 两批同仓同款同色单位相同，主档零值必须保留。
+        var keys = Set.copyOf(finished.columns);
+        visible(finished, keys);
+        var ext = Map.of("productItem_ext_88", "0");
+        when(sources.items(eq(finished), eq(keys), anySet())).thenReturn(
+                Map.of(new Product(null, 9L), new Item("成品", "SC-01", "套装", keys, ext)));
+        when(sources.archiveFields(finished, null, keys, false)).thenReturn(Map.of("productItem_ext_88", archiveNumber()));
+        when(lots.list(Set.of(1L), false)).thenReturn(List.of(lot(1L, "3"), lot(2L, "4")));
+        try (var permissions = mockStatic(StockService.class)) {
+            // 入口需独立操作权。
+            permissions.when(() -> StockService.granted("stock:finished:skc")).thenReturn(true);
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+            var row = service.skc(filter(null, null), false, new SkcQuery(null, null)).list().getFirst();
+            assertEquals("1", row.warehouseId);
+            assertEquals(ext, row.extensions);
+            assertEquals(new BigDecimal("7"), row.balance);
+            assertNull(row.batch);
+            assertNull(row.size);
+            assertNull(row.binId);
+            assertNull(row.mpsId);
+            // 网关即使进入管理端转发路径，也不能额外取得汇总扩展。
+            RequestUtil.setOpenAccount(7L);
+            var external = service.skc(filter(null, null), false, new SkcQuery(null, null)).list().getFirst();
+            assertNull(external.extensions);
+            assertNull(external.warehouseId);
+        } finally {
+            // 清理开放平台及管理端入口。
+            RequestUtil.remove();
+        }
     }
 
     /** 两种专用台账均先验证原单范围，再按建批来源字段裁剪筛选、明细和导出。 */
@@ -729,6 +841,31 @@ class StockReportServiceTest {
             assertTrue(real.archiveFields(warning, "成品", keys, false).isEmpty());
             assertTrue(real.archiveFields(summary, null, Set.of("itemName", "itemCode"), false).isEmpty());
         }
+    }
+
+    /** 批量回填已授权的库存档案值 -> 失效字典只展示状态，文本保留井号。 */
+    @Test
+    void archiveDisplayKeepsTextAndHidesUnresolvedDictionaryKeys() {
+        // 复用档案读取路径，只替换原档授权后的数据提供方。
+        var design = mock(PageDesignService.class);
+        var real = new StockReportSources(null, null, null, null, null, null, null, null, dao, null, null);
+        ReflectionTestUtils.setField(real, "design", design);
+        // 同一档案下已停用的分类、普通文本和没有查看权的原档值。
+        var category = new Visible(new PageDesignService.Field("ext_91", "分类", PageDesignService.Kind.SINGLE,
+                "category", "record", true, true, true, false, true), false, false, List.of());
+        var note = new Visible(new PageDesignService.Field("ext_92", "标注", PageDesignService.Kind.TEXT,
+                null, "record", true, true, true, false, true), false, false, List.of());
+        doAnswer(call -> {
+            // 模拟原档数据，未加入报表列的字段不应进入最终展示。
+            List<PageDesignService.Row> rows = call.getArgument(1);
+            rows.getFirst().setExtensions(Map.of("ext_91", List.of("9007199254740993"), "ext_92", List.of("#原样"),
+                    "ext_93", List.of("未公开字段")));
+            return null;
+        }).when(design).fill(eq("productItem"), anyList());
+        // 按已授权商品主键回填，不把批次键带入报表动态值。
+        var item = new Item("成品", "A", "外套", Set.of("itemCode", "itemName"));
+        real.fillArchives(Map.of(new Product(null, 7L), item), Map.of("productItem_ext_91", category, "productItem_ext_92", note));
+        assertEquals(Map.of("productItem_ext_91", "已停用", "productItem_ext_92", "#原样"), item.extensions());
     }
 
     /** 库位与库龄也要完整回填后再分页，不能按字符串把 9 排在 100 前面。 */

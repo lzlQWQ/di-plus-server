@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.stock.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -380,12 +381,29 @@ public class FinishedLotService {
         return result;
     }
 
-    /** 复核台账目标字段 -> 只返回可见值。 */
+    /**
+     * 执行流程：按台账权限裁剪原单号 -> 管理端且单号可见时按真实来源模块及原单键配对，
+     * 其余入口省略引用 -> 独立裁剪状态和数量。
+     * @param claim 已按所属模块、仓库和原单范围核验的占用行
+     * @param title 原单名称或合并方向，不用作模块判断
+     * @param number 已经原单字段授权裁剪的编号
+     * @param status 已通过原单状态查看权的状态
+     * @param canReadQuantity 原单数量及必要派生列是否可见
+     * @return 保留占用行身份的追溯记录，不可见或缺失的单号不带引用
+     */
     private FinishedLotVO project(Claim claim, String title, String number, String status, boolean canReadQuantity) {
+        // 台账与原单的单号查看权取交集，来源类型权限已在追溯入口复核。
+        var visibleNumber = view("sourceNumber") ? number : null;
+        // 开放应用与非管理端入口保持原契约，明细 id 不可替代原单主键。
+        boolean reference = visibleNumber != null && !visibleNumber.isBlank() && claim.documentId() != null
+                && RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null;
+        // 只使用原单 SQL 提供的模块分支和业务枚举，合并转入和转出均指向实际调整单。
+        String module = reference ? (claim.cooperation() ? CooperationKind.valueOf(claim.kind()).resource
+                : StockKind.valueOf(claim.kind()).resource) : null;
         // 数量保留原精度；来源的占用和已经过账的合并不可相加。
-        return new FinishedLotVO(claim.id().toString(), title, view("sourceNumber") ? number : null,
+        return new FinishedLotVO(claim.id().toString(), title, visibleNumber,
                 view("sourceStatus") ? status : null,
                 canReadQuantity && view("sourceQuantity") ? claim.quantity().stripTrailingZeros().toPlainString() : null,
-                null, null, null);
+                null, null, null, module, reference ? claim.documentId().toString() : null);
     }
 }

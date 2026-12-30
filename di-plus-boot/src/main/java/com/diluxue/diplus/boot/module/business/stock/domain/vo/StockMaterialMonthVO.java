@@ -7,6 +7,7 @@ import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMonthVO.Hist
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
@@ -31,12 +32,30 @@ public class StockMaterialMonthVO {
     @JsonIgnore
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     public String costGroup;
+    /** 成本结算使用的原始物料键，不从批次号或计价分组串解析。 */
+    @JsonIgnore
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    public Long materialId;
+    /** 同一已授权档案的真实面辅料分类，仅在类别可见时供财务域核对。 */
+    @JsonIgnore
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    public Boolean accessoryFlag;
     /** 按授权来源商品主键回填的当前档案展示值，非历史过账快照。 */
     public Map<String, String> extensions;
     /** 独立备注由原报表核验来源，按备注资源的逐字段权限投影。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     public ReportNotes.Value note;
+    /** 管理端使用已核准的批次仓库，沿用仓库标签查看权。 */
+    @Schema(hidden = true)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "warehouseName")
+    public String warehouseId;
+    /** 仅同仓且可读取标签的实际库位可作为档案关联来源。 */
+    @Schema(hidden = true)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "binName")
+    public String binId;
     /** 仓库，受月结和来源双重授权。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "仓库", editable = false, order = 10)
     public String warehouseName;

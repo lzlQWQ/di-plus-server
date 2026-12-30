@@ -79,7 +79,7 @@ public class StockWarningPurchaseService {
     public StockWarningPurchaseVO preview(Long id) {
         // 预览不申请写锁，不预先占用额度。
         var current = readSources(List.of(id)).getFirst();
-        return calculate(current, null, lots.list(Set.of(current.rule.warehouseId()), false));
+        return calculate(current, null, lots.list(Set.of(current.rule.warehouseId()), false), StockReportSources.adminReferences());
     }
 
     /**
@@ -117,7 +117,7 @@ public class StockWarningPurchaseService {
         }
         // 批量读取本仓实存，逐行复核在途、占用、来源和数量。任何一条变化都终止整张草稿。
         var stock = lots.list(Set.of(selected.getFirst().rule.warehouseId()), false);
-        var results = selected.stream().map(source -> calculate(source, null, stock)).toList();
+        var results = selected.stream().map(source -> calculate(source, null, stock, false)).toList();
         validate(input, results);
         // 复用采购单号、阶梯价、调价授权、扩展字段、审核与变更审计。
         var orderId = orders.getObject().create(input);
@@ -181,8 +181,15 @@ public class StockWarningPurchaseService {
         return after;
     }
 
-    /** 执行流程：沿用预警的批次可用量 -> 核对采购与过账范围 -> 一次计算草稿、在途与转单历史。 */
-    private StockWarningPurchaseVO calculate(Source source, Long reopening, List<Lot> inventory) {
+    /**
+     * 执行流程：沿用预警的批次可用量 -> 核对采购与过账范围 -> 计算草稿、在途与转单历史 -> 仅管理端预览关联来源。
+     * @param source 已核准的安全库存规则、仓库、物料和采购类型
+     * @param reopening 重新开启的采购单，普通测算为空
+     * @param inventory 当前仓库可见的批次
+     * @param references 只有管理端预览可携带额外档案键
+     * @return 预警补货结果，无法完整核对采购范围时拒绝测算
+     */
+    private StockWarningPurchaseVO calculate(Source source, Long reopening, List<Lot> inventory, boolean references) {
         var rule = source.rule;
         var warehouse = source.warehouse;
         // 与库存预警按仓库、物料和单位分组合计，预占已从可用量中扣减，不能二次扣减。
@@ -203,7 +210,9 @@ public class StockWarningPurchaseService {
                 item.code(), item.name(), warehouse, rule.unit(), rule.color(), rule.spec(),
                 item.visible().contains("materialBarcode") ? rule.materialBarcode() : null, number(balance), number(balance.subtract(available)),
                 number(available), number(rule.lowerQuantity()), number(rule.upperQuantity()), number(quantities.draft),
-                number(quantities.transit), number(quantities.suggestion), quantities.history);
+                number(quantities.transit), number(quantities.suggestion), quantities.history,
+                references ? rule.warehouseId().toString() : null,
+                references && sources.canReferenceSafety() ? rule.documentId().toString() : null);
     }
 
     /**
@@ -351,7 +360,7 @@ public class StockWarningPurchaseService {
         if (ids.isEmpty()) return;
         var selected = locked(ids);
         var stock = lots.list(Set.of(selected.getFirst().rule.warehouseId()), false);
-        for (var source : selected) calculate(source, orderId, stock);
+        for (var source : selected) calculate(source, orderId, stock, false);
     }
 
     /** 不使用科学计数法，保留未设上限的空值。 */
