@@ -5,6 +5,7 @@ import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.boot.module.business.stock.transport.service.TransportService;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonValue;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.List;
 import java.util.Map;
 
@@ -36,10 +37,10 @@ public class TransportVO extends TransportVOBase {
      * @param skuId 已按批次与款号核对的规格主键，历史未分规格时省略
      */
     public record Source(String value, String label, String available,
-                         @JsonInclude(JsonInclude.Include.NON_NULL) String sourceParentId,
-                         @JsonInclude(JsonInclude.Include.NON_NULL) String sourceParentKind,
-                         @JsonInclude(JsonInclude.Include.NON_NULL) String itemId,
-                         @JsonInclude(JsonInclude.Include.NON_NULL) String skuId) {
+                         @Schema(hidden = true) @JsonInclude(JsonInclude.Include.NON_NULL) String sourceParentId,
+                         @Schema(hidden = true) @JsonInclude(JsonInclude.Include.NON_NULL) String sourceParentKind,
+                         @Schema(hidden = true) @JsonInclude(JsonInclude.Include.NON_NULL) String itemId,
+                         @Schema(hidden = true) @JsonInclude(JsonInclude.Include.NON_NULL) String skuId) {
         /** 保留原候选的标识、标签与可用量 -> 省略不适用或未授权的关联键。 */
         public Source(String value, String label, String available) {
             // 原选项不根据文案推测采购、款号和规格归属。

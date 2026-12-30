@@ -4,6 +4,7 @@ import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonValue;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +28,7 @@ public record MpsVO(@JsonValue Map<String, Object> fields) {
     public record SuitOption(String partId, @FieldProperty("itemCode") String setItemCode,
                              @FieldProperty String itemCode, @FieldProperty String itemName,
                              @FieldProperty String quantity, boolean occupied,
+                             @Schema(hidden = true)
                              @JsonInclude(JsonInclude.Include.NON_NULL) @FieldProperty String itemId) {
         /** 兼容原有的无引用选项 -> 没有授权子款时只保留原始业务行。 */
         public SuitOption(String partId, String setItemCode, String itemCode, String itemName,

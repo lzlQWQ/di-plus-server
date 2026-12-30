@@ -83,6 +83,7 @@ public record ScheduleCapacityVO(@SerializeAsString Long id, Integer version, @F
                        @FieldProperty String status, @FieldProperty("productionId") String productionIdLabel,
                        @FieldProperty @Schema(type = "string") BigDecimal quantity,
                        @FieldProperty("productionId") @JsonInclude(JsonInclude.Include.NON_EMPTY)
+                       @Schema(hidden = true)
                        @AuditField(policy = AuditFieldPolicy.IGNORE) Map<String, SupplyFields.Reference> referenceKeys) {
         /** 保留原构造方式，不能从生产行标签推测订单。 */
         public Plan(Long id, String number, LocalDate bizDate, String status, String productionIdLabel, BigDecimal quantity) {

@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.supply.domain.vo;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.Map;
 
 /**
@@ -19,6 +20,7 @@ import java.util.Map;
  */
 public record InspectionOptionVO(String value, String label, String remaining, Boolean exempt, String rollNumber, String materialId,
                                  @JsonInclude(JsonInclude.Include.NON_EMPTY) @AuditField(policy = AuditFieldPolicy.IGNORE)
+                                 @Schema(hidden = true)
                                  Map<String, SupplyFields.Reference> referenceKeys) {
     /** 沿用原构造方式时不提供额外主键。 */
     public InspectionOptionVO(String value, String label, String remaining, Boolean exempt, String rollNumber, String materialId) {

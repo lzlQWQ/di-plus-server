@@ -7,6 +7,7 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.system.design.DetailColumn;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.List;
 import java.util.Map;
 import lombok.Data;
@@ -179,6 +180,7 @@ public class PalletVO implements UserService.AuditRow, com.diluxue.diplus.boot.m
         @FieldProperty(kind = FieldProperty.Kind.MAP, value = "boxCode")
         @SerializeAsString
         @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(hidden = true)
         private Long packingId;
 
         /** 箱码。 */
@@ -218,6 +220,7 @@ public class PalletVO implements UserService.AuditRow, com.diluxue.diplus.boot.m
         @FieldProperty(kind = FieldProperty.Kind.MAP, value = "warehouseId")
         @SerializeAsString
         @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(hidden = true)
         private Long warehouseId;
 
         /** 仅保留所属汇总组同时可见且属于该仓库的库位主键。 */
@@ -225,6 +228,7 @@ public class PalletVO implements UserService.AuditRow, com.diluxue.diplus.boot.m
         @FieldProperty(kind = FieldProperty.Kind.MAP, value = "locationId")
         @SerializeAsString
         @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(hidden = true)
         private Long locationId;
 
         /** 仓库名称。 */

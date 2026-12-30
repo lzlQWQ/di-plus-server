@@ -8,6 +8,7 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.business.cutting.constant.CuttingState;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -42,6 +43,7 @@ public class CuttingVO implements PageDesignService.Row {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty("mpsLineId")
+    @Schema(hidden = true)
     private Long mpsId;
     /** 来源排产。 */
     @SerializeAsString
@@ -216,5 +218,5 @@ public class CuttingVO implements PageDesignService.Row {
                          @FieldProperty(resource = "mpsOrder") String itemCode, @FieldProperty(resource = "mpsOrder") String color,
                          @FieldProperty(resource = "mpsOrder") String sizeName, @FieldProperty LocalDate cutDate,
                          @FieldProperty Integer quantity, Integer sourceVersion,
-                         @FieldProperty("mpsLineId") @SerializeAsString Long mpsId) {}
+                         @FieldProperty("mpsLineId") @SerializeAsString @Schema(hidden = true) Long mpsId) {}
 }

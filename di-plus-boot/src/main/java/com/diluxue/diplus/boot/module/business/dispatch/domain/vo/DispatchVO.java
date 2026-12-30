@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -64,6 +65,7 @@ public class DispatchVO implements PageDesignService.Row {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty("ticketId")
+    @Schema(hidden = true)
     private Long planId;
     /** 生产工序。 */
     @SerializeAsString

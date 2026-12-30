@@ -166,6 +166,7 @@ class OpenCatalogTest {
                     () -> verifySupplierManagement(mvc, routes, docs),
                     () -> verifyBusinessExtensions(routes, docs),
                     () -> verifyReferences(routes, docs),
+                    () -> verifyBusinessReferenceModels(docs),
                     () -> verifyReferenceMappings(mvc, routes, docs),
                     () -> verifyNumberExamples(docs),
                     () -> verifyCooperation(routes, docs),
@@ -202,6 +203,46 @@ class OpenCatalogTest {
             assertTrue(OpenGateway.api(new MockHttpServletRequest("GET","/openapi/product/item/page")));
             assertFalse(OpenGateway.api(new MockHttpServletRequest("GET","/admin/product/item/page")));
         }
+    }
+
+    /**
+     * 管理端为显示引用补充的定位键不属于原业务开放契约。逐个核对响应类型，同时保留合法的同名业务键。
+     * @param docs 实际开放接口说明
+     */
+    private void verifyBusinessReferenceModels(OpenSpecification docs) {
+        verifyProperties(docs, "GET /openapi/basic/freight/page", "BasicFreightVO", "id", "extensions");
+        verifyProperties(docs, "GET /openapi/basic/trade/tree", "BasicTradeVO", "id", "extensions");
+        verifyProperties(docs, "GET /openapi/basic/pallet/{id}", "Line", "boxCode", "packingId");
+        verifyProperties(docs, "GET /openapi/basic/pallet/report", "Report", "warehouseName", "warehouseId", "locationId");
+        verifyProperties(docs, "POST /openapi/basic/currency/month", "MonthResult", "code", "sourceId");
+        verifyProperties(docs, "GET /openapi/mps/order/suit/candidates", "SuitOption", "partId", "itemId");
+        verifyProperties(docs, "GET /openapi/product/label/{id}", "Line", "skuId", "colorId", "sizeId");
+        for (var pair : Map.of("barcode", "ProductBarcodeVO", "price", "ProductPriceVO", "customer-price", "ProductCustomerPriceVO").entrySet()) {
+            verifyProperties(docs, "GET /openapi/product/" + pair.getKey() + "/page", pair.getValue(), "itemId", "brandId", "sizeId", "colorId");
+        }
+        verifyProperties(docs, "GET /openapi/cutting/plan/page", "CuttingVO", "id", "mpsId");
+        // 记录组件的 @SerializeAsString 自带字符串模型，@Schema(hidden = true) 放在它后面才能覆盖该模型。
+        verifyProperties(docs, "GET /openapi/cutting/plan/sources", "Source", "mpsLineId", "mpsId");
+        verifyProperties(docs, "GET /openapi/cutting/plan/tickets", "Ticket", "mpsId", "planId");
+        verifyProperties(docs, "GET /openapi/dispatch/jobs/page", "DispatchVO", "id", "planId");
+        verifyProperties(docs, "GET /openapi/order/purchase-progress/page", "PurchaseProgressVO", "orderId",
+                "supplierId", "materialId", "productionId", "requisitionId");
+        verifyProperties(docs, "GET /openapi/quality/physical/{id}", "PhysicalVO", "id", "sourceDocumentId");
+        verifyProperties(docs, "GET /openapi/quality/physical/sources", "Candidate", "sourceId", "sourceDocumentId");
+        verifyProperties(docs, "GET /openapi/stock/transport/sources", "Source", "value", "sourceParentId", "sourceParentKind", "itemId", "skuId");
+        verifyProperties(docs, "GET /openapi/production/schedule/macro-plans", "Plan", "number", "referenceKeys");
+        verifyProperties(docs, "GET /openapi/supply/FabricQuality/inspection-sources", "InspectionOptionVO", "value", "referenceKeys");
+        verifyProperties(docs, "GET /openapi/supply/Accept/options/{field}", "Option", "label", "referenceKeys");
+        assertFalse(operation(docs, "POST /openapi/basic/currency/month").get("x-response-example").toString().contains("sourceId"));
+        assertFalse(operation(docs, "GET /openapi/supply/Accept/options/{field}").get("x-response-example").toString().contains("referenceKeys"));
+    }
+
+    /** 正向字段必须存在，防止因整个模型消失而误判隔离成功。 */
+    private void verifyProperties(OpenSpecification docs, String key, String model, String retained, String... internal) {
+        var document = io.swagger.v3.core.util.Json.mapper().valueToTree(docs.document(key));
+        var properties = document.path("components").path("schemas").path(model).path("properties");
+        assertTrue(properties.has(retained), key + " " + model + "." + retained);
+        for (String field : internal) assertFalse(properties.has(field), key + " " + model + "." + field);
     }
 
     /**

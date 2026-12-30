@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.basic.freight.domain.vo;
 
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.List;
 import java.util.Map;
 import lombok.EqualsAndHashCode;
@@ -32,6 +33,7 @@ public class BasicFreightVO implements UserService.AuditRow, PageDesignService.R
     @JsonInclude(JsonInclude.Include.NON_EMPTY)
     @EqualsAndHashCode.Exclude
     @ToString.Exclude
+    @Schema(hidden = true)
     private Map<String, List<String>> extensions;
 
     /** 主键。 */

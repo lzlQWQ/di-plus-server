@@ -7,6 +7,7 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -38,6 +39,7 @@ public class PurchaseProgressVO {
     @FieldProperty("supplierName")
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @SerializeAsString
+    @Schema(hidden = true)
     private Long supplierId;
 
     /** 管理端只读关联，与已授权面辅类别及物料编码或名称绑定的物料主键。 */
@@ -45,6 +47,7 @@ public class PurchaseProgressVO {
     @FieldProperty("accessoryFlag")
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @SerializeAsString
+    @Schema(hidden = true)
     private Long materialId;
 
     /** 管理端只读关联，当前采购行唯一归属的生产订单主键。 */
@@ -52,6 +55,7 @@ public class PurchaseProgressVO {
     @FieldProperty("productionNo")
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @SerializeAsString
+    @Schema(hidden = true)
     private Long productionId;
 
     /** 管理端只读关联，采购行绑定的真实申购行所属申购单头主键。 */
@@ -59,6 +63,7 @@ public class PurchaseProgressVO {
     @FieldProperty("requisitionNo")
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @SerializeAsString
+    @Schema(hidden = true)
     private Long requisitionId;
 
     /** 原单并发版本。 */

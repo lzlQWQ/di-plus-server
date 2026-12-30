@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -66,6 +67,7 @@ public class ProductBarcodeVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @SerializeAsString
     @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(hidden = true)
     private Long colorId;
 
     /** 尺码。 */
@@ -84,6 +86,7 @@ public class ProductBarcodeVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @SerializeAsString
     @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(hidden = true)
     private Long sizeId;
 
     /** 品牌。 */
@@ -102,6 +105,7 @@ public class ProductBarcodeVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @SerializeAsString
     @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(hidden = true)
     private Long brandId;
 
     /** 条码。 */

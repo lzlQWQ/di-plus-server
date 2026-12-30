@@ -8,6 +8,7 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.system.design.DetailColumn;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -116,6 +117,7 @@ public class ProductLabelVO implements PageDesignService.Row {
         @AuditField(policy = AuditFieldPolicy.IGNORE)
         @SerializeAsString
         @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(hidden = true)
         private Long colorId;
         /** 尺码。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺码", editable = false, order = 7)
@@ -127,6 +129,7 @@ public class ProductLabelVO implements PageDesignService.Row {
         @AuditField(policy = AuditFieldPolicy.IGNORE)
         @SerializeAsString
         @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Schema(hidden = true)
         private Long sizeId;
         /** 打印数量。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "打印数量", editable = true, order = 8)

@@ -7,6 +7,7 @@ import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.business.product.item.constant.ProductPriceSourceEnum;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -74,6 +75,7 @@ public class ProductCustomerPriceVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @SerializeAsString
     @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(hidden = true)
     private Long colorId;
 
     /** 尺码。 */
@@ -86,6 +88,7 @@ public class ProductCustomerPriceVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @SerializeAsString
     @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(hidden = true)
     private Long sizeId;
 
     /** 品牌。 */
@@ -98,6 +101,7 @@ public class ProductCustomerPriceVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @SerializeAsString
     @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(hidden = true)
     private Long brandId;
 
     /** 子款号。 */

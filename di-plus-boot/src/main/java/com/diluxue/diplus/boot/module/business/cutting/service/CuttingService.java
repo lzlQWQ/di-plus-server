@@ -48,6 +48,7 @@ import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.design.PageModule;
 import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.util.*;
 import java.util.function.Function;
@@ -195,7 +196,8 @@ public class CuttingService implements PageRecords.ReferenceSource {
                          @FieldProperty @SerializeAsString BigDecimal ticketQty,
                          @FieldProperty("mpsLineId") @SerializeAsString Long mpsId,
                          @FieldProperty @SerializeAsString Long mpsLineId, Integer version,
-                         @JsonInclude(JsonInclude.Include.NON_NULL) @FieldProperty("number") @SerializeAsString Long planId) {
+                         @JsonInclude(JsonInclude.Include.NON_NULL) @FieldProperty("number")
+                         @SerializeAsString @Schema(hidden = true) Long planId) {
         /** 保留原工票调用契约 -> 未经可见计划复核的调用方不携带计划标识。 */
         public Ticket(Long id, String ticketNo, BigDecimal ticketQty, Long mpsId, Long mpsLineId, Integer version) {
             // 与旧投影一致，禁止用工票或配码键填充来源计划。

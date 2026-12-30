@@ -10,6 +10,7 @@ import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -49,6 +50,7 @@ public class PhysicalVO implements UserService.AuditRow, PageDesignService.Row {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty("sourceId")
+    @Schema(hidden = true)
     private Long sourceDocumentId;
     /** 状态。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 4)
@@ -129,7 +131,7 @@ public class PhysicalVO implements UserService.AuditRow, PageDesignService.Row {
 
     /** 来源已复核上游权限，订单色行及制单配码分别使用对应主单版本。 */
     public record Candidate(@SerializeAsString Long sourceId, Integer sourceVersion, String sourceNumber,
-                            @JsonInclude(JsonInclude.Include.NON_NULL) @SerializeAsString Long sourceDocumentId) {
+                            @JsonInclude(JsonInclude.Include.NON_NULL) @SerializeAsString @Schema(hidden = true) Long sourceDocumentId) {
         /** 没有独立来源主单时沿用原三项候选字段 -> 不重复或推测归属。 */
         public Candidate(Long sourceId, Integer sourceVersion, String sourceNumber) {
             // 普通送货、入库和检验候选不携带额外主键。
