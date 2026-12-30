@@ -710,12 +710,23 @@ class OpenCatalogTest {
             assertFalse(row.containsKey("eventMark"));
             assertEquals(document.stocktake(), line.containsKey("eventMark"));
             assertEquals(document.lot() && document != StockKind.salereturn, line.containsKey("lotId"));
+            // 区分入库规格候选、销售行规格筛选和调拨扫码，不能因共用 Lookup 跨单据发布。
+            var option = operation(docs, "GET " + path + "/options/{field}");
+            var query = verifyReceiptOptions(option, document == StockKind.selfin || document == StockKind.otherin, path);
+            var notes = option.get("description").toString();
+            assertFalse(query.contains("editingId"), path);
+            assertEquals(document == StockKind.sale || document == StockKind.allocate, query.contains("skuId"), path);
+            assertEquals(document == StockKind.transfer, query.contains("materialCode"), path);
+            assertEquals(document == StockKind.transfer, notes.contains("不得同时传 barcode、parent 或 keyword"), path);
+            assertEquals(document == StockKind.selfin, notes.contains("GET /openapi/dispatch/jobs/options"), path);
+            assertEquals(document.warehouseTransfer(), notes.contains("targetBinId 的 warehouseId"), path);
+            assertEquals(document == StockKind.safety || document == StockKind.otherin, optionSelectors(option).contains("color"), path);
+            if (document == StockKind.safety) assertTrue(query.contains("parent") && notes.contains("color 的 parent"), path);
             if (document == StockKind.salereturn || document == StockKind.factoryreject) {
                 // 退货接口用主键，Excel 用标签。候选示例必须锁定对应仓和客户或工厂。
                 String field = document == StockKind.salereturn ? "sourceLineId" : "factoryId";
                 assertNotEquals(row.get(field), (document == StockKind.salereturn ? line : create).get(field));
                 // 真实查询示例需要同时提供父记录和仓库。
-                var option = operation(docs, "GET " + path + "/options/{field}");
                 var request = (Map<?, ?>) option.get("x-request-example");
                 assertEquals(Map.of("parent", "10003", "warehouseId", "10005"), request.get("query"));
                 assertTrue(request.get("url").toString().endsWith(document == StockKind.salereturn ? "/sourceLineId" : "/lotId"));
@@ -942,7 +953,7 @@ class OpenCatalogTest {
                 var write = operation(docs, upload);
                 var stream = operation(docs, read);
                 for (var entry : List.of(write, stream)) {
-                    assertEquals(List.of("imageFileId1", "imageFileId2"), financeSelectors(entry));
+                    assertEquals(List.of("imageFileId1", "imageFileId2"), optionSelectors(entry));
                     var example = (Map<?, ?>) entry.get("x-request-example");
                     assertEquals(Map.of("documentId", "10001"), example.get("query"));
                     assertTrue(example.get("url").toString().contains("/imageFileId1/"));
@@ -956,7 +967,7 @@ class OpenCatalogTest {
                 assertTrue(stream.get("x-response-example").toString().contains("image/png"));
                 assertFalse(stream.toString().contains("demo.xlsx"));
             }
-            assertEquals(selectors, financeSelectors(options));
+            assertEquals(selectors, optionSelectors(options));
             assertEquals(Map.of("id", "10001", "version", 1), stockRequest(docs, path + "/transitions/post"));
         }
     }
@@ -1147,14 +1158,35 @@ class OpenCatalogTest {
         });
     }
 
-    /** 仅提取路径字段，避免候选枚举误用图片槽位或反向串用。 */
-    private List<String> financeSelectors(Map<?, ?> operation) {
+    /** 仅提取路径字段，避免候选枚举误用查询参数或图片槽位。 */
+    private List<String> optionSelectors(Map<?, ?> operation) {
         var field = ((List<?>) operation.get("parameters")).stream().map(v -> (Map<?, ?>) v)
                 .filter(v -> "field".equals(v.get("name"))).findFirst().orElseThrow();
         var result = io.swagger.v3.core.util.Json.mapper().valueToTree(field.get("schema")).path("enum");
         var names = new ArrayList<String>();
         result.forEach(v -> names.add(v.asText()));
         return names;
+    }
+
+    /**
+     * 执行流程：核对本单可选规格 -> 校验款号父级、授权检索与返回标签 -> 提取实际查询参数。
+     * @param option 候选接口说明
+     * @param receipt 是否为支持选择货品规格的四种入库单之一
+     * @param path 当前单据路径
+     * @return 查询参数名称，不含路径字段
+     */
+    private List<String> verifyReceiptOptions(Map<?, ?> option, boolean receipt, String path) {
+        // 规格主键作为路径选项时，必须说明父级和可见编码。派生规格不可作为可选字段。
+        var notes = option.get("description").toString();
+        assertEquals(receipt, optionSelectors(option).contains("skuId"), path);
+        var query = ((List<?>) option.get("parameters")).stream().map(p -> (Map<?, ?>) p)
+                .filter(p -> "query".equals(p.get("in"))).map(p -> p.get("name").toString()).toList();
+        if (receipt) assertTrue(query.containsAll(List.of("parent", "keyword")), path);
+        for (String term : List.of("skuId 的 parent 传款号主键", "product:item:query", "product:barcode:query",
+                "productBarcode.barcode", "productBarcode.externalBarcode", "保留前导零", "筛选后最多返回 100 条", "skuName")) {
+            assertEquals(receipt, notes.contains(term), path + "/" + term);
+        }
+        return query;
     }
 
     /**
@@ -1271,6 +1303,41 @@ class OpenCatalogTest {
                 ((Map<?, ?>) sources.get("x-request-example")).get("query"));
         assertTrue(((List<?>) sources.get("parameters")).stream().map(item -> (Map<?, ?>) item)
                 .anyMatch(item -> "sourceType".equals(item.get("name")) && Boolean.TRUE.equals(item.get("required"))));
+        // 合报通过两个有序数组传参，版本可重复，输出保持报告顺序且没有文件地址。
+        var printKey = "GET /openapi/quality/physical/order-color-prints";
+        verifyGrants(routes, printKey, Set.of("quality:physical:query", "quality:physical:print"));
+        var prints = operation(docs, printKey);
+        assertTrue(prints.get("description").toString().contains("GET /openapi/quality/physical/{id}/print"));
+        var printParams = ((List<?>) prints.get("parameters")).stream().map(item -> (Map<?, ?>) item)
+                .filter(item -> "query".equals(item.get("in"))).toList();
+        assertEquals(2, printParams.size());
+        for (var parameter : printParams) {
+            // 参数顺序不影响调用，每个参数内部的元素次序必须保留。
+            assertTrue(Set.of("ids", "versions").contains(parameter.get("name")));
+            assertEquals(Boolean.TRUE, parameter.get("required"));
+            assertEquals(Boolean.TRUE, parameter.get("explode"));
+            var array = (Map<?, ?>) parameter.get("schema");
+            assertEquals("array", array.get("type"));
+            assertEquals(2, array.get("minItems"));
+            assertEquals(50, array.get("maxItems"));
+            assertEquals("ids".equals(parameter.get("name")), array.get("uniqueItems"));
+        }
+        assertEquals(Map.of("ids", List.of("7101", "7102"), "versions", List.of(2, 3)),
+                ((Map<?, ?>) prints.get("x-request-example")).get("query"));
+        var reports = (List<?>) ((Map<?, ?>) prints.get("x-response-example")).get("data");
+        assertEquals(List.of("7101", "7102"), reports.stream().map(report -> ((Map<?, ?>) report).get("id")).toList());
+        // 工票不是派工单，示例需传已扫工票键并标出各个授权入口。
+        var ticketKey = "GET /openapi/dispatch/jobs/tickets/{id}/processes";
+        verifyGrants(routes, ticketKey, Set.of("dispatch:job:query"));
+        var tickets = operation(docs, ticketKey);
+        assertEquals("/openapi/dispatch/jobs/tickets/103/processes", ((Map<?, ?>) tickets.get("x-request-example")).get("url"));
+        for (String prerequisite : List.of("cutting/plan/tickets", "process/operation/options",
+                "business/personnel/employees/options", "mps/order/{id}")) {
+            assertTrue(tickets.get("description").toString().contains("GET /openapi/" + prerequisite), prerequisite);
+        }
+        var steps = (List<?>) ((Map<?, ?>) tickets.get("x-response-example")).get("data");
+        assertEquals(Set.of("stepId", "processId", "processName", "processCode", "workHours", "price"),
+                ((Map<?, ?>) steps.getFirst()).keySet());
         // 工价审批流只允许传单据定位字段，拒绝把工价动作拼在其他业务路径上。
         for (String action : List.of("submit", "unsubmit", "reject", "financeApprove", "financeReverse")) {
             // 完整方法与路径各自授权，不能用原审核权限替代。
@@ -2056,6 +2123,29 @@ class OpenCatalogTest {
                 }
             }
             assertTrue(expected.isEmpty(), expected.toString());
+            // 排除本单只允许两条选行路径，并且不能把编辑主键写入普通查询示例。
+            var option = operation(docs, "GET " + path + "/options/{field}");
+            var query = verifyReceiptOptions(option, document == CooperationKind.buyin || document == CooperationKind.processin, path);
+            var notes = option.get("description").toString();
+            boolean editing = document == CooperationKind.process || document == CooperationKind.processin;
+            assertEquals(editing, query.contains("editingId"), path);
+            assertEquals(editing, notes.contains("editingId"), path);
+            assertEquals(document == CooperationKind.process, query.contains("mpsId"), path);
+            assertEquals(document == CooperationKind.process, query.contains("processId"), path);
+            assertFalse(optionSelectors(option).contains("sourceBomId"), path);
+            if (editing) {
+                String field = document == CooperationKind.process ? "productionLineId" : "sourceLineId";
+                assertTrue(optionSelectors(option).contains(field) && query.contains("parent"), path);
+                assertTrue(notes.contains("仅 " + field + " 可传 editingId"), path);
+                assertTrue(notes.contains(document == CooperationKind.process ? "parent 为生产单 ID" : "parent 传加工单主键"), path);
+                for (String term : List.of("转单权", "修改权", "状态和数量查看权", "明细编辑权", "新建和复制不传")) {
+                    assertTrue(notes.contains(term), path + "/" + term);
+                }
+                var parameter = ((List<?>) option.get("parameters")).stream().map(p -> (Map<?, ?>) p)
+                        .filter(p -> "editingId".equals(p.get("name"))).findFirst().orElseThrow();
+                assertEquals(false, parameter.get("required"), path);
+                assertFalse(option.get("x-request-example").toString().contains("editingId"), path);
+            }
             // 通过公开文档检查根单和下游单据的必填键与类型。
             var paths = (Map<?, ?>) docs.document("POST " + path).get("paths");
             var operation = (Map<?, ?>) ((Map<?, ?>) paths.get(path)).get("post");

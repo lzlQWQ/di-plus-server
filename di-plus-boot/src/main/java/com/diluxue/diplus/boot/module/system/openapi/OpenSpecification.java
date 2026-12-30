@@ -44,6 +44,11 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 public class OpenSpecification {
+    /** 四种入库共用 StockSkuCatalog，只有明细可选规格才发布此说明。 */
+    private static final String RECEIPT_SKU_OPTIONS = "skuId 的 parent 传款号主键，缺少款号时返回空列表。"
+            + "需有本单明细、款号、颜色、尺码及规格查看权、product:item:query 和 product:barcode:query，并可查看款号、款名、款色、款码、货品规格及条码档案的款号和色码关联字段。"
+            + "在授权款号及品牌范围内只查同款启用组合。keyword 支持完整款号或可见标签中的文字，主条码和外部码分别按 productBarcode.barcode 和 productBarcode.externalBarcode 查看权参与检索和展示。"
+            + "完整编码优先匹配，保留前导零，筛选后最多返回 100 条。value 是规格主键字符串，label 含可见编码，skuName 为原规格名，color、size 为颜色和尺码。";
     private final OpenRoutes routes;
     private final ConfigService config;
 
@@ -660,6 +665,13 @@ public class OpenSpecification {
                 op.put("description", op.get("description") + "。OrderColor 按已审生产订单色行送检，不要求制单。"
                         + "FabricPurchase、AccessoryPurchase 选择已审或已财审采购单的未结明细。"
                         + "从 sources 取得 sourceId 和单头 sourceVersion，另验来源、档案和仓库权限。");
+            } else if (path.equals("/openapi/quality/physical/order-color-prints")) {
+                // 打印权限与单张报告一致。同一订单的各色行只按报告顺序汇集，不合并检测结果。
+                op.put("description", op.get("description") + "。另授 GET /openapi/quality/physical/{id}/print，"
+                        + "须有理化查询、打印及来源类型、来源、状态、检测项目、项目名称查看权，并可访问原生产订单和款号。"
+                        + "仅限同一已审生产订单不同色行的 2 至 50 份 OrderColor 报告，须有检测项目且处于待检测、已提交或已审核状态。"
+                        + "示例 ids=7101&ids=7102&versions=2&versions=3，每个键分别重复传参。按位置核对报告版本，"
+                        + "原订单版本、色行归属和权限同时复核，任一不符则整批拒绝。按请求顺序返回独立报告，不签发临时图片地址。");
             } else if (path.equals("/openapi/quality/physical/generate")) {
                 // 默认生成需同时有参数读取和报告写入授权。
                 op.put("description", op.get("description") + "。启用默认物测项目时，另授 GET /openapi/quality/criterion/page。"
@@ -2672,7 +2684,9 @@ public class OpenSpecification {
                     // 限定到本单支持的上游选择器，仓库列表筛选与实际开单分别提供选项。
                     var selectors = new ArrayList<>(List.of("warehouseFilter"));
                     stock.headers.stream().filter(k -> k.endsWith("Id")).forEach(selectors::add);
-                    stock.columns.stream().filter(k -> k.endsWith("Id") || Set.of("color", "size").contains(k)).forEach(selectors::add);
+                    // 工具和耗材行的颜色为自由文本，只有款号下的色码可独立查询。
+                    stock.columns.stream().filter(k -> k.endsWith("Id")
+                            || stock.columns.contains("styleId") && Set.of("color", "size").contains(k)).forEach(selectors::add);
                     type = Json.mapper().valueToTree(Map.of("type", "string", "enum", selectors));
                     example = stock == StockKind.salereturn ? "sourceLineId" : stock.lot() ? "lotId"
                             : stock == StockKind.selfin ? "progressId" : "warehouseId";
@@ -2681,13 +2695,18 @@ public class OpenSpecification {
                     query.put(name, "10005");
                     example = "10005";
                 }
-                if (name.equals("parent") && stock != StockKind.otherin && stock != StockKind.selfin) {
+                if (name.equals("parent") && stock != StockKind.otherin && stock != StockKind.selfin && stock != StockKind.safety) {
                     // 退厂批次按工厂、退货行按客户选取。销售仅承接配货时传客户。
                     if (stock != StockKind.factoryreject && stock != StockKind.salereturn && stock != StockKind.sale && stock != StockKind.allocate) return;
                     example = "10003";
                     if (stock == StockKind.factoryreject || stock == StockKind.salereturn) query.put(name, example);
                 }
                 if (path.contains("/options/") && name.equals("skuId") && stock != StockKind.sale && stock != StockKind.allocate) return;
+                // 物料扫码专用于调拨选批，不与普通关键词、成品扫码或父级条件拼成示例。
+                if (path.contains("/options/") && name.equals("materialCode")) {
+                    if (stock != StockKind.transfer) return;
+                    example = "框#DEMO-001";
+                }
                 if (name.equals("documentId") && stock != StockKind.sale && stock != StockKind.salereturn) return;
                 if (name.equals("sourceDocumentIds")) {
                     // 批选原单仅用于可承接销售和配货的来源行。
@@ -2734,9 +2753,14 @@ public class OpenSpecification {
                             "description", "ANY 仅选已设置有效工序的加工单，EMBROIDERY 仅选绣花工序，另需查看工序业务类型。"));
                     example = "ANY";
                 }
-                // 主档选项不需要 parent 参数，适合作为可直接替换的调用示例。
+                // 主档选项不需要 parent。用料行通过物料计划带入，不能作为独立选项。
                 if (pathValue && name.equals("field")) {
-                    example = cooperation.headers.stream().filter(f -> f.endsWith("Id")).findFirst().orElseThrow();
+                    var selectors = new ArrayList<String>();
+                    cooperation.headers.stream().filter(k -> k.endsWith("Id")).forEach(selectors::add);
+                    cooperation.columns.stream().filter(k -> k.endsWith("Id") && !"sourceBomId".equals(k)
+                            || Set.of("color", "size").contains(k)).forEach(selectors::add);
+                    type = Json.mapper().valueToTree(Map.of("type", "string", "enum", selectors));
+                    example = selectors.getFirst();
                 }
                 // 通用查询 DTO 中其余单据的筛选项不会通过本单字段复核。
                 if ((path.endsWith("/page") || path.endsWith("/exports")) && name.endsWith("Id")
@@ -2746,7 +2770,8 @@ public class OpenSpecification {
                     if ("warehouseId".equals(name) && !cooperation.pick() && !cooperation.columns.contains("binId")) return;
                     if ("materialId".equals(name) && !cooperation.pick()) return;
                     if ((name.equals("processId") || name.equals("mpsId")) && cooperation != CooperationKind.process) return;
-                    if (name.equals("editingId") && cooperation != CooperationKind.processin) return;
+                    // 仅加工选生产行、外协入库选加工行支持排除当前草稿的数量。
+                    if (name.equals("editingId") && cooperation != CooperationKind.process && cooperation != CooperationKind.processin) return;
                 }
                 // Query 使用带下限约束的原生 int，不传时会绑定为零。
                 if (name.equals("pageNum") || name.equals("pageSize")) required = true;
@@ -2800,6 +2825,19 @@ public class OpenSpecification {
                         "YARD_PERCENT", "METRE_FACTOR", "GRAM_PER_YARD", "INCH_ALLOWANCE", "INCH_YARD_KG")));
                 example = "NET_METRE";
             }
+            if (path.equals("/openapi/quality/physical/order-color-prints") && Set.of("ids", "versions").contains(name)) {
+                // 报告版本可重复。两个数组各自保持勾选顺序，禁止按值去重版本。
+                boolean ids = name.equals("ids");
+                var array = Map.of("type", "array", "minItems", 2, "maxItems", 50, "uniqueItems", ids, "items",
+                        ids ? Map.of("type", "string", "pattern", "^[1-9][0-9]{0,18}$")
+                                : Map.of("type", "integer", "format", "int32", "minimum", 0));
+                var values = ids ? List.of("7101", "7102") : List.of(2, 3);
+                parameters.add(Map.of("in", "query", "name", name, "required", true, "schema", array,
+                        "style", "form", "explode", true, "example", values, "description",
+                        ids ? "按打印顺序传理化报告主键，不可重复" : "与 ids 等长的报告版本，版本相同时也须逐项传入"));
+                query.put(name, values);
+                return;
+            }
             if (name.equals("ids") && path.endsWith("/print-preview")) {
                 var ids = Map.of("type", "array", "minItems", 1, "maxItems", 20, "uniqueItems", true,
                         "items", Map.of("type", "string", "pattern", "^[1-9][0-9]{0,18}$"));
@@ -2848,7 +2886,9 @@ public class OpenSpecification {
             }
             // 款色看板仅以成品批次作为来源。仓库和分组键均按十进制主键示例，避免前端丢失精度。
             if (skc && name.equals("category")) example = "成品";
+            if (path.equals("/openapi/dispatch/jobs/tickets/{id}/processes") && name.equals("id")) example = "103";
             if ((path.equals("/openapi/sample/schedule/orders/{id}/progress") && name.equals("id"))
+                    || (path.equals("/openapi/dispatch/jobs/tickets/{id}/processes") && name.equals("id"))
                     || (path.startsWith("/openapi/order/production-order/snapshots") && name.equals("itemId"))
                     || (path.startsWith("/openapi/pieces/stock/") && name.equals("ticketId"))
                     || (path.startsWith("/openapi/product/item/{itemId}/tech/") && name.equals("sourceItemId"))
@@ -3443,12 +3483,22 @@ public class OpenSpecification {
             if (path.contains("/options/")) {
                 // 候选字段来自入口白名单，关联项还要检查可见范围。
                 return "field 取本单可选关联字段。"
-                        + (cooperation.posting ? "查询来源需转单权，sourceLineId 的 parent 为来源单 ID。" : "")
-                        + (cooperation == CooperationKind.processin ? "sourceLineId 可传 editingId 排除有权编辑的本入库草稿。可用量取加工行与关联生产行剩余额度的较小值，已扣自制入库。新建和复制不传。" : "")
-                        + (cooperation == CooperationKind.process ? "查询生产来源需转单权。mpsId 与 productionLineId 的 parent 为生产单 ID。生产行可按 mpsId 和 processId 筛选。" : "")
+                        + (cooperation.posting ? "查询 sourceLineId 需转单权，parent 为来源单 ID。" : "")
+                        + (cooperation == CooperationKind.processin ? "仅 sourceLineId 可传 editingId，填当前外协入库草稿主键，parent 传加工单主键。"
+                        + "须能访问原仓库、原加工单及其已选明细。可用量取加工行与关联生产行剩余额度的较小值，已扣自制入库。" : "")
+                        + (cooperation == CooperationKind.process ? "查询生产来源需转单权。mpsId 与 productionLineId 的 parent 为生产单 ID。"
+                        + "仅 productionLineId 可传 editingId，填当前外协加工草稿主键。原生产单和原制单如有选择须仍可见。"
+                        + "可传 mpsId 限定制单配码，processId 用于按工序计算可用量。普通行取生产行与制单行较小余额，子件按制单配码独立计算。" : "")
+                        + (cooperation == CooperationKind.process || cooperation == CooperationKind.processin
+                        ? "使用 editingId 排除本单占用还需本单修改权、状态和数量查看权及明细编辑权。新建和复制不传。"
+                        + "仅在本单可用量及双方数量可见时返回 available，无需自行加回原数量。" : "")
+                        + (cooperation == CooperationKind.material ? "查询 productionId 需转单权，sourceBomId 通过物料计划带入。" : "")
                         + (cooperation.columns.contains("styleId") ? "color、size 的 parent 为款号 ID。" : "")
+                        + (cooperation.columns.contains("skuId") ? RECEIPT_SKU_OPTIONS : "")
                         + (cooperation.columns.contains("binId") ? "binId 需同传 warehouseId，库位须属于入库仓。" : "")
-                        + (cooperation.pick() ? "stockId 同传 warehouseId 与 materialId。" : "");
+                        + (cooperation.pick() ? "stockId 同传 warehouseId 与 materialId。" : "")
+                        + (cooperation == CooperationKind.fabricissue || cooperation == CooperationKind.accessoryissue
+                        ? "选 stockId 时 parent 可传有权访问且物料一致的加工用料行主键，另需转单权。" : "");
             }
             if (path.endsWith("/page") || path.endsWith("/exports")) {
                 // 导出和列表共享筛选权限。
@@ -3547,6 +3597,11 @@ public class OpenSpecification {
                 case "/openapi/stock/sale/transitions/approve", "/openapi/stock/sale/transitions/forceapprove" ->
                         "已附凭图时，另需 stock:sale:proofApprove、凭图查看权和有效图片。";
                 case "/openapi/stock/incoming/direct-receipts" -> "无需做板，核验客户、仓库、工序和字段权限，条码保留前导零。仅生成直接收货草稿。";
+                case "/openapi/dispatch/jobs/tickets/{id}/processes" -> "id 为裁剪工票主键。另授 GET /openapi/cutting/plan/tickets、"
+                        + "GET /openapi/process/operation/options、GET /openapi/business/personnel/employees/options 和 GET /openapi/mps/order/{id}。"
+                        + "按派工、工票、人员、制单、原订单、款号和工序权限复核，依制单顺序列出已审核且启用的工序。"
+                        + "使用 processId 派工，stepId 仅标识制单工序行。工序编码、快照工时和工价另验制单及工序字段查看权。"
+                        + "空列表表示没有可选制单工序，保留原独立派工入口。";
                 case "/openapi/dispatch/jobs/receipt" -> "用最新版本签收，receiptQuantity 传正整件数，须有数量修改权。省略时签收剩余全部。";
                 case "/openapi/dispatch/jobs/repair" -> "用最新版本返工，repairQuantity 传正整件数，须有返工量修改权。省略时处理本轮剩余全部。";
                 case "/openapi/cutting/plan/batches" -> "每批 2 至 50 个不同配码行，逐行转裁剪草稿，按提交顺序返回主键。"
@@ -3600,15 +3655,22 @@ public class OpenSpecification {
                         + (stock.columns.contains("lotId") ? "lotId 需同传 warehouseId，按仓库和来源权限筛选。" : "")
                         + (stock.columns.contains("lotId") && stock.derived.contains("styleId")
                         ? "barcode 可精确筛选成品批次，另验款号、条码及其审核状态权限。" : "")
-                        + (stock.source() != null ? "批选时 sourceDocumentIds 可传至多 50 个逗号分隔的原单主键。" : "")
-                        + (stock == StockKind.allocate || stock == StockKind.sale ? "salesLineId 的 parent 传客户主键，skuId 可限定规格，需转单权。" : "")
-                        + (stock == StockKind.otherin || stock == StockKind.selfin ? "skuId 的 parent 传款号主键。" : "")
-                        + (stock == StockKind.factoryreject ? "lotId 的 parent 传加工厂主键，只选原厂批次。" : "")
+                        + (stock == StockKind.count ? "使用 barcode 另需盘点扫码权。" : "")
+                        + (stock == StockKind.transfer ? "仅选 lotId 时可传 materialCode，需调拨扫码权及 scanCode 查看权。"
+                        + "可填入库条码、卷码或框#框号，URL 中 # 编为 %23。不得同时传 barcode、parent 或 keyword。" : "")
+                        + (stock.source() != null ? "批选 sourceLineId 时 sourceDocumentIds 可传至多 50 个逗号分隔的原单主键，另需新增权及明细、来源行和必填字段的新增填写权。" : "")
+                        + (stock == StockKind.allocate || stock == StockKind.sale ? "salesLineId 的 parent 传客户主键，skuId 可限定规格，需转单权。普通 lotId 选批时 parent 可传规格主键。" : "")
+                        + (stock.columns.contains("skuId") ? RECEIPT_SKU_OPTIONS : "")
+                        + (stock == StockKind.factoryreject ? "lotId 的 parent 传加工厂主键，只选原厂批次，需转单权。" : "")
                         + (stock.source() != null ? "sourceLineId 需转单权，parent 传客户主键，同时传 warehouseId。keyword 可填单号或单号#行号，编辑时可传 documentId 排除本单占用。" : "")
+                        + (stock.source() != null || stock == StockKind.selfin ? "排除占用仅限当前草稿，需修改权、状态和数量查看权及原仓库、原明细和来源权限。新建和复制不排除。" : "")
                         + (stock != null && stock.stocktake() ? "盘点新行或换批次时带回 eventMark，即该批次的非零流水条数字符串快照。" : "")
-                        + (stock == StockKind.transfer ? "targetBinId 的 warehouseId 取目标仓库。" : "")
-                        + (stock == StockKind.selfin ? "progressId 需转单权和来源查询权。仅修改原草稿时可用 parent 传本单 id，排除自身占用。binId 需同传 warehouseId。" : "")
-                        + (stock == StockKind.otherin ? "binId 需同传 warehouseId，color、size 的 parent 为款号主键。" : "");
+                        + (stock.warehouseTransfer() ? "targetBinId 的 warehouseId 取目标仓库。" : "")
+                        + (stock.columns.contains("binId") ? "binId 需同传 warehouseId。" : "")
+                        + (stock == StockKind.selfin ? "progressId 需转单权和来源查询权。仅修改原草稿时可用 parent 传本单 id，排除自身占用。"
+                        + "dispatchId 需转单权并另授 GET /openapi/dispatch/jobs/options。" : "")
+                        + (stock == StockKind.otherin ? "color、size 的 parent 为款号主键。" : "")
+                        + (stock == StockKind.safety ? "color 的 parent 为款号主键。" : "");
             }
             if (path.contains("/import")) return "同一 groupKey 的单头须一致，关联列传可见的完整标签或唯一首段编码。"
                     + (stock.source() != null ? "来源行填单号#行号，承接来源时需要转单权限。" : "")

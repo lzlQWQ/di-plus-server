@@ -618,6 +618,10 @@ final class OpenExamples {
                     "GET /openapi/dispatch/jobs/options" ->
                     Map.of("data", List.of(Map.of("label", "PG001 · GP001", "value", "10001")), "query",
                     Map.of("keyword", "GP001"));
+            case "GET /openapi/dispatch/jobs/tickets/{id}/processes" ->
+                    // 工票主键来自裁剪扫码，派工引用工序档案键，保留制单工序行键供对照。
+                    Map.of("data", List.of(Map.of("stepId", "251", "processId", "104", "processCode", "GX-01",
+                            "processName", "缝合侧缝", "workHours", "0.25", "price", "1.80")));
             case "GET /openapi/dispatch/jobs/page" ->
                     Map.of("data", Map.of("emptyFlag", false, "list", List.of(Map.of("employeeId",
                     "11", "id", "10001", "planDate", "2026-12-29", "planQuantity", "10", "processId", "104", "remark",
@@ -1703,6 +1707,16 @@ final class OpenExamples {
                     // 订单色行以候选主键送检，校验的是所属生产订单版本。
                     Map.of("data", List.of(Map.of("sourceId", "11", "sourceNumber", "DEMO-MO-01", "sourceVersion",
                     2)), "query", Map.of("sourceType", "OrderColor", "keyword", "MO-01"));
+            case "GET /openapi/quality/physical/order-color-prints" ->
+                    // 按请求顺序返回两份独立的报告，报告版本与生产订单版本分别核对。
+                    Map.of("query", Map.of("ids", List.of("7101", "7102"), "versions", List.of(2, 3)),
+                            "data", List.of(
+                                    Map.of("id", "7101", "version", 2, "sourceId", "11", "sourceType", "OrderColor",
+                                            "status", "SUBMITTED",
+                                            "tests", List.of(Map.of("rowKey", "101", "testName", "缩水率", "measured", "1"))),
+                                    Map.of("id", "7102", "version", 3, "sourceId", "12", "sourceType", "OrderColor",
+                                            "status", "APPROVED",
+                                            "tests", List.of(Map.of("rowKey", "102", "testName", "缩水率", "measured", "1.1")))));
             case "GET /openapi/quality/physical/{id}",
                     "GET /openapi/quality/physical/{id}/print" ->
                     Map.of("data", Map.of("id", "10001", "remark", "送检", "sourceId", "11", "sourceType",
