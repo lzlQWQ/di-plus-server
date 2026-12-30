@@ -612,7 +612,7 @@ public class VoucherService implements PageRecords.ReferenceSource {
         return rows;
     }
 
-    /** 锁定模板及来源 -> 逐笔检查旧版占用 -> 一次创建全部分录与关联。 */
+    /** 锁定模板及来源 -> 批量核对表头和未释放的合并占用 -> 一次创建全部分录与关联。 */
     private List<VoucherUpdateDTO.Line> generate(VoucherEntity d, VoucherUpdateDTO in, boolean fromApproval) {
         // 传入来源版本，不允许替换任何模板取数。
         check(in.templateId() != null && in.lines() == null && in.date() == null && in.bookId() == null,
@@ -644,11 +644,15 @@ public class VoucherService implements PageRecords.ReferenceSource {
             loadSource(d,item,true,fromApproval,config.adjustmentId != null);
             d.sources.add(item);
         }
-        // 历史凭证未创建关联行，须检查全部输入，不能仅比较表头的首单。
+        // 旧凭证可能只有表头。新合并凭证的非首单只存在于关联表，两边都须在发号前检查。
+        var sourceIds = ordered.stream().map(VoucherUpdateDTO.Source::id).toList();
         check(!documents.exists(Wrappers.lambdaQuery(VoucherEntity.class)
                 .eq(VoucherEntity::getBookId,d.bookId).eq(VoucherEntity::getSourceType,d.sourceType)
-                .in(VoucherEntity::getSourceId,ordered.stream().map(VoucherUpdateDTO.Source::id).toList())
-                .ne(VoucherEntity::getStatus,VOID.name())),"本账套已有原单制证，请核对");
+                .in(VoucherEntity::getSourceId,sourceIds).ne(VoucherEntity::getStatus,VOID.name()))
+                && !links.exists(Wrappers.lambdaQuery(VoucherSourceEntity.class)
+                .eq(VoucherSourceEntity::getBookId,d.bookId).eq(VoucherSourceEntity::getSourceType,d.sourceType)
+                .in(VoucherSourceEntity::getSourceId,sourceIds).eq(VoucherSourceEntity::getReleased,false)),
+                "本账套已有原单制证，请核对");
         return entries(config,d.sources);
     }
 
@@ -815,7 +819,11 @@ public class VoucherService implements PageRecords.ReferenceSource {
             d.lines = rows;
         }
         design.validateRequired(k.resource,d,before);
-        if (add) d.number = numbers.generateOrderNo(k.numbering);
+        if (add) {
+            // 等待账套、科目或来源锁期间会话可能失效。先复核再申请编号，写入时仍须复核。
+            RequestUtil.verifyCurrentSession();
+            d.number = numbers.generateOrderNo(k.numbering);
+        }
         // 已有凭证在主单版本更新成功后才可追加新账套占用。
         persist(k,d,add ? null : before.status,add ? null : before.bookId);
         design.save(k.resource,d.id,in.extensions(),add);

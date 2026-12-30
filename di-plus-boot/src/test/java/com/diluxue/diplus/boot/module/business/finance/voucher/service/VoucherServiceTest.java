@@ -606,7 +606,7 @@ class VoucherServiceTest {
         }
     }
 
-    /** 多选按稳定顺序锁定 -> 第二张来源跨日、过期或失权时整张拒绝，不能先发号写入第一张。 */
+    /** 多选按稳定顺序锁定 -> 第二张跨日、过期、失权或已占用均须在发号前拒绝。 */
     @Test void secondOriginMustBeVisibleCurrentAndOnTheSameDay() {
         ensureColumns();
         // 用实际的制证入口，模拟受控的科目、模板及来源服务。
@@ -616,7 +616,8 @@ class VoucherServiceTest {
         var fields = mock(FieldAccess.class);
         var scope = mock(DataScopeResolver.class);
         var numbers = mock(BizNoUtil.class);
-        var service = new VoucherService(dao,null,links,null,null,supply,fields,scope,null,numbers,null,null,null);
+        var service = new VoucherService(dao,null,links,null,null,supply,fields,scope,null,numbers,
+                mock(PageDesignService.class),null,null);
         var finance = mock(FinanceService.class);
         ReflectionTestUtils.setField(service,"finance",finance);
         var actor = mock(RequestUser.class);
@@ -637,7 +638,12 @@ class VoucherServiceTest {
         var account = new VoucherEntity();
         account.status = ENABLED.name();
         when(dao.lock(anyString(),anyLong(),isNull())).thenReturn(1L);
-        when(dao.selectOne(any())).thenReturn(config,account,config,account,config,account);
+        when(dao.selectOne(any())).thenAnswer(call -> {
+            // 多次尝试共用同一组配置，区分模板与账套，不依赖查询次数。
+            LambdaQueryWrapper<VoucherEntity> query = call.getArgument(0);
+            query.getSqlSegment();
+            return query.getParamNameValuePairs().containsValue(template.name()) ? config : account;
+        });
         var debit = new SupplyRecord();
         debit.id = 10L;
         var credit = new SupplyRecord();
@@ -656,7 +662,7 @@ class VoucherServiceTest {
         last.baseAmount = BigDecimal.TEN;
         when(finance.voucherSource(FinanceKind.payablestatement,2L,true,false,false)).thenReturn(first);
         when(finance.voucherSource(FinanceKind.payablestatement,5L,true,false,false))
-                .thenReturn(last,last).thenThrow(new BusinessException(UserErrorCode.NO_PERMISSION));
+                .thenReturn(last,last).thenThrow(new BusinessException(UserErrorCode.NO_PERMISSION)).thenReturn(last);
         RequestUtil.setRequestUser(actor);
         RequestUtil.setPermissionSource(UserPermission::new);
         try {
@@ -671,6 +677,34 @@ class VoucherServiceTest {
                 order.verify(finance).voucherSource(FinanceKind.payablestatement,5L,true,false,false);
             }
             verifyNoInteractions(links,numbers);
+            // 两张单均已核权且版本有效。旧凭证的首单另有其人，仅末单 5 在未释放关联中命中。
+            last.version = 3;
+            when(links.exists(any(Wrapper.class))).thenAnswer(call -> {
+                LambdaQueryWrapper<VoucherSourceEntity> query = call.getArgument(0);
+                var sql = query.getSqlSegment();
+                var args = query.getParamNameValuePairs().values();
+                assertTrue(sql.contains("book_id =") && sql.contains("source_type =")
+                        && sql.contains("source_id IN") && sql.contains("released ="),sql);
+                assertEquals(5,args.size());
+                assertTrue(args.containsAll(List.of(4L,FinanceKind.payablestatement.name(),2L,5L,false)));
+                return true;
+            }).thenReturn(false);
+            assertThrows(BusinessException.class,() -> service.save(voucher,"generate",request));
+            verify(dao).exists(any(Wrapper.class));
+            verify(links).exists(any(Wrapper.class));
+            verifyNoInteractions(numbers);
+            // 占用解除后若会话已失效，仍不得抢先占用 Redis 号位。
+            var expired = new BusinessException(UserErrorCode.NO_PERMISSION);
+            RequestUtil.setSessionVerifier(() -> { throw expired; });
+            assertSame(expired,assertThrows(BusinessException.class,() -> service.save(voucher,"generate",request)));
+            verifyNoInteractions(numbers);
+            RequestUtil.setSessionVerifier(null);
+            // 会话有效且关联已释放时可继续发号。以本地异常标记发号边界，不插入实际凭证。
+            var reached = new IllegalStateException("已到发号边界");
+            when(numbers.generateOrderNo(voucher.numbering)).thenThrow(reached);
+            assertSame(reached,assertThrows(IllegalStateException.class,() -> service.save(voucher,"generate",request)));
+            verify(links,times(3)).exists(any(Wrapper.class));
+            verify(links,never()).insert(any(VoucherSourceEntity.class));
             verify(dao,never()).insert(any(VoucherEntity.class));
         } finally {
             RequestUtil.remove();
