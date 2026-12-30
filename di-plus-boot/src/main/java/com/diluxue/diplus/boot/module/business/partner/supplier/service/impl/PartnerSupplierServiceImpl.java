@@ -179,7 +179,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     private final RoleDao roleDao;
     private final FieldAccess fieldAccess;
 
-    /** 仅首次供货分类初始化才加载，避免供方准入反向依赖本服务。 */
+    /** 初始化供货分类及详情投影时延迟取用，避免供方准入反向依赖本服务。 */
     @Autowired
     private ObjectProvider<ProfileService> externalProfiles;
 
@@ -276,8 +276,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         PartnerSupplierVO detail = buildBaseSupplierVo(archive, extension);
         // 批量装配关联信息并裁剪受控联系人
         assembleSupplierDetails(List.of(detail));
-        // 详情和列表沿用相同准入查看权，未授权时保留空值，不把未知状态当成未准入。
-        detail.setAdmitted(partnerArchiveService.admissionStates(PartnerArchiveEnum.SUPPLIER, List.of(id)).get(id));
+        // 已授权的详情只读一次准入记录，复用清退和在审校验，不加载申请资料。
+        externalProfiles.getObject().fillSupplierAdmission(detail);
         fillEditCapabilities(archive, extension, detail);
         auditUsers.fillAuditNames(List.of(detail), RESOURCE_SUPPLIER, true);
         var actor = RequestUtil.getRequestUser();

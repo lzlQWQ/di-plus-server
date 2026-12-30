@@ -1737,13 +1737,19 @@ public class PartnerArchiveServiceImpl extends ServiceImpl<PartnerArchiveDao, Pa
         log.error("往来单位档案 - {}, target: {}", action, targetKey, exception);
         return exception;
     }
+    /** 资料页和两类原档统一复核准入字段的可见性。 */
+    @Override
+    public boolean canViewAdmission(PartnerArchiveEnum type) {
+        return type != null && hasOperationPermission(type.getQueryPermission())
+                && hasOperationPermission("srm:profile:query") && fieldAccess.canView("srmProfile", "archiveType")
+                && fieldAccess.canView("srmProfile", "admitted");
+    }
+
     /** 先复核两端入口及字段权限，再仅按本页档案主键批量读取公司共享准入记录，不涉及按部门隔离的审批申请。 */
     @Override
     public Map<Long, Boolean> admissionStates(PartnerArchiveEnum type, Collection<Long> archiveIds) {
         // 与准入页的身份及字段检查保持一致，不向无权者返回可推断的真假值。
-        if (type == null || archiveIds.isEmpty() || !hasOperationPermission(type.getQueryPermission())
-                || !hasOperationPermission("srm:profile:query") || !fieldAccess.canView("srmProfile", "archiveType")
-                || !fieldAccess.canView("srmProfile", "admitted")) {
+        if (archiveIds.isEmpty() || !canViewAdmission(type)) {
             return Map.of();
         }
         // 仅已获权且出现在当前页的档案可标记为未准入。

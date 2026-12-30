@@ -44,6 +44,7 @@ import com.diluxue.diplus.boot.module.business.partner.archive.domain.entity.Par
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.entity.PartnerSupplierEntity;
 import com.diluxue.diplus.boot.module.business.partner.supplier.service.PartnerSupplierService;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.vo.PartnerSupplierVO;
 import com.diluxue.diplus.boot.module.business.srm.profile.dao.ProfileDao;
 import com.diluxue.diplus.boot.module.business.srm.profile.domain.entity.ProfileEntity;
 import com.diluxue.diplus.boot.module.business.srm.score.service.SrmScoreService;
@@ -293,6 +294,56 @@ class ProfileServiceImplTest {
             assertNull(hidden.getCategoryIds());
             assertNull(hidden.getCategoryPaths());
             verify(relations, times(1)).queryArchive(44L);
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 同时拥有原档、组合与分类读取权限的应用可取回完整版本，拒绝的依赖不能泄露路径。 */
+    @Test
+    void openProfileReturnsVersionsOnlyForGrantedRoutesAndFinalFields() {
+        var actor = mock(RequestUser.class);
+        when(actor.getAdministratorFlag()).thenReturn(true);
+        when(archives.canReference(PartnerArchiveEnum.SUPPLIER)).thenReturn(true);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var detail = new ProfileVO();
+        detail.setArchiveId(44L);
+        var active = category(44, 1, "面料", true, true);
+        var inactive = category(44, 2, "辅料", false, false);
+        inactive.setVersion(3);
+        when(relations.queryArchive(44L)).thenReturn(List.of(active, inactive));
+        RequestUtil.setRequestUser(actor);
+        RequestUtil.setOpenAccount(8L);
+        try {
+            RequestUtil.setOpenRouteVerifier(key -> {
+                assertEquals("GET /openapi/srm/relation/archive/{archiveId}", key);
+                throw new BusinessException(UserErrorCode.NO_PERMISSION);
+            });
+            ReflectionTestUtils.invokeMethod(service, "currentCategories", PartnerArchiveEnum.SUPPLIER, detail);
+            verify(relations, never()).queryArchive(44L);
+            assertNull(detail.getCategoryVersions());
+            RequestUtil.setOpenRouteVerifier(key -> assertEquals("GET /openapi/srm/relation/archive/{archiveId}", key));
+            ReflectionTestUtils.invokeMethod(service, "currentCategories", PartnerArchiveEnum.SUPPLIER, detail);
+            assertEquals(List.of(1L), detail.getCategoryIds());
+            assertEquals(1L, detail.getPrimaryCategoryId());
+            assertEquals(Map.of(1L, 0, 2L, 3), detail.getCategoryVersions());
+            // 依赖接口只给分类路径，不能把历史分类及主次字段带回原档。
+            when(fields.canView("srmRelation", "primaryFlag")).thenReturn(true, false);
+            var limited = new ProfileVO();
+            limited.setArchiveId(44L);
+            ReflectionTestUtils.invokeMethod(service, "currentCategories", PartnerArchiveEnum.SUPPLIER, limited);
+            assertEquals(List.of(1L), limited.getCategoryIds());
+            assertNull(limited.getPrimaryCategoryId());
+            assertNull(limited.getCategoryVersions());
+            when(relations.queryArchive(44L)).thenThrow(new BusinessException(UserErrorCode.NO_PERMISSION))
+                    .thenThrow(new BusinessException(UserErrorCode.PARAM_ERROR));
+            var unavailable = new ProfileVO();
+            unavailable.setArchiveId(44L);
+            ReflectionTestUtils.invokeMethod(service, "currentCategories", PartnerArchiveEnum.SUPPLIER, unavailable);
+            assertNull(unavailable.getCategoryIds());
+            assertNull(unavailable.getCategoryVersions());
+            assertThrows(BusinessException.class, () ->
+                    ReflectionTestUtils.invokeMethod(service, "currentCategories", PartnerArchiveEnum.SUPPLIER, unavailable));
         } finally {
             RequestUtil.remove();
         }
@@ -578,6 +629,70 @@ class ProfileServiceImplTest {
         assertEquals(7, patch.getValue().getVersion());
         assertEquals(3, patch.getValue().getSupplierType());
         assertNull(patch.getValue().getCheckState());
+    }
+
+    /** 详情仅在权限、申请范围、审核与准入状态均可办时允许经资料变更调整类型。 */
+    @Test
+    void supplierTypeEntrySharesExitAndPendingRulesWithoutReturningReasons() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "supplier-change-entry"),
+                ProfileEntity.class);
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        var actor = mock(RequestUser.class);
+        var permission = new UserPermission();
+        permission.setPermissionList(List.of("srm:profile:change", "partner:supplier:detail", "partner:supplier:update"));
+        RequestUtil.setRequestUser(actor);
+        RequestUtil.setPermissionSource(() -> permission);
+        try {
+            var detail = new PartnerSupplierVO();
+            detail.setId(44L);
+            detail.setCheckState(0);
+            when(archives.canViewAdmission(PartnerArchiveEnum.SUPPLIER)).thenReturn(false, true);
+            service.fillSupplierAdmission(detail);
+            assertNull(detail.getAdmitted());
+            assertNull(detail.getSupplierTypeChangeAllowed());
+            verifyNoInteractions(dao, changes);
+
+            var profile = new ProfileEntity();
+            profile.setArchiveId(44L);
+            profile.setExited(true);
+            when(dao.selectOne(any(), eq(true))).thenReturn(profile);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+            when(fields.canEdit("srmProfileChangeCreate", "reason")).thenReturn(false, true);
+            service.fillSupplierAdmission(detail);
+            assertTrue(detail.getAdmitted());
+            assertNull(detail.getSupplierTypeChangeAllowed());
+            verifyNoInteractions(scopes, changes);
+
+            when(actor.getDepartmentId()).thenReturn(8L);
+            when(scopes.resolve(DataScopeTypeEnum.SRM_PROFILE)).thenReturn(
+                    new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 9L, List.of()),
+                    new ResolvedDataScope(ResolvedDataScope.Kind.NONE, 9L, List.of()),
+                    new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 9L, List.of()));
+            service.fillSupplierAdmission(detail);
+            assertFalse(detail.getSupplierTypeChangeAllowed());
+            profile.setExited(false);
+            service.fillSupplierAdmission(detail);
+            assertFalse(detail.getSupplierTypeChangeAllowed());
+            detail.setCheckState(1);
+            service.fillSupplierAdmission(detail);
+            assertFalse(detail.getSupplierTypeChangeAllowed());
+            verifyNoInteractions(changes);
+
+            detail.setCheckState(0);
+            when(changes.exists(any())).thenReturn(true, false);
+            service.fillSupplierAdmission(detail);
+            assertFalse(detail.getSupplierTypeChangeAllowed());
+            service.fillSupplierAdmission(detail);
+            assertTrue(detail.getSupplierTypeChangeAllowed());
+            verify(changes, times(2)).exists(any());
+            permission.setPermissionList(List.of("partner:supplier:detail"));
+            service.fillSupplierAdmission(detail);
+            assertNull(detail.getSupplierTypeChangeAllowed());
+            verifyNoInteractions(suppliers, relations);
+        } finally {
+            RequestUtil.remove();
+        }
     }
 
     /** 未初始化本地供货组合 -> 从资料页读原档 -> 返回真实的未准入基线且不下发来源禁写提示。 */

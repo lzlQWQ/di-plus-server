@@ -67,6 +67,13 @@ public class PartnerSupplierVO implements UserService.AuditRow, PartnerBasicRefe
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "supplierType")
     private Boolean supplierTypeWritable;
 
+    /** 对已准入供方，单独核对供货类型的资料变更申请能否发起，不披露受限原因。 */
+    @Schema(description = "当前能否通过本地资料变更办理供货类型调整")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "supplierType")
+    private Boolean supplierTypeChangeAllowed;
+
     /** 付款方式由独立的子表操作和字段权限控制。 */
     @Schema(description = "详情付款方式当前是否可编辑")
     @JsonInclude(JsonInclude.Include.NON_NULL)

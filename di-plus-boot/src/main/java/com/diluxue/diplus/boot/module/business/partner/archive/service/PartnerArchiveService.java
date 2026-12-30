@@ -343,6 +343,9 @@ public interface PartnerArchiveService extends IService<PartnerArchiveEntity> {
                                 DataChangeLogActionEnum action,
                                 String operation,
                                 List<AuditFieldChange> fields);
+    /** 列表和详情共用两端查询权及准入字段查看权。 */
+    boolean canViewAdmission(PartnerArchiveEnum type);
+
     /**
      * 在已查询到的本页供应商或加工厂范围内批量补充准入状态。
      * @param type 来源档案身份

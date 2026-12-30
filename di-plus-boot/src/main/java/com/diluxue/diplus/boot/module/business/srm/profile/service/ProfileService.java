@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.srm.profile.service;
 import java.util.List;
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.vo.PartnerSupplierVO;
 import com.diluxue.diplus.boot.module.business.srm.profile.domain.dto.ProfileAddDTO;
 import com.diluxue.diplus.boot.module.business.srm.profile.domain.dto.ProfileAdmissionDTO;
 import com.diluxue.diplus.boot.module.business.srm.profile.domain.dto.ProfileUpdateDTO;
@@ -18,6 +19,9 @@ import com.diluxue.diplus.boot.module.business.srm.profile.domain.entity.Profile
  * @since 2026/12/29
  */
 public interface ProfileService extends IService<ProfileEntity> {
+    /** 仅为服务端已读取的供应商详情补齐准入状态和供货类型变更入口，不附带申请或清退信息。 */
+    void fillSupplierAdmission(PartnerSupplierVO detail);
+
     /** 外部准入仅初始化本地供货分类与组合，不建立虚假本地申请或审批记录。 */
     void initializeExternal(Long archiveId, Integer supplierType, List<Long> categoryIds, Long primaryCategoryId, Long ownerId);
 

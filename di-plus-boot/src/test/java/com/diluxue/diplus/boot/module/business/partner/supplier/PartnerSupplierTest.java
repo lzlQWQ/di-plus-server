@@ -89,6 +89,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import com.diluxue.diplus.boot.module.business.srm.profile.service.ProfileService;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -168,6 +170,7 @@ class PartnerSupplierTest {
     private PartnerSupplierPayTypeDao partnerSupplierPayTypeDao;
     private PartnerSupplierAttachmentDao partnerSupplierAttachmentDao;
     private PartnerArchiveService partnerArchiveService;
+    private ProfileService profiles;
     private PartnerCategoryService partnerCategoryService;
     private DictDao dictDao;
     private DictDataDao dictDataDao;
@@ -262,6 +265,11 @@ class PartnerSupplierTest {
                 roleDao,
                 fieldAccess, org.mockito.Mockito.mock(com.diluxue.diplus.boot.module.system.user.service.UserService.class));
         ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
+        profiles = mock(ProfileService.class);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ProfileService> provider = mock(ObjectProvider.class);
+        when(provider.getObject()).thenReturn(profiles);
+        ReflectionTestUtils.setField(service, "externalProfiles", provider);
         ReflectionTestUtils.setField(service, "basicReferences", org.mockito.Mockito.mock(PartnerBasicReferences.class));
         ReflectionTestUtils.setField(service, "baseMapper", partnerSupplierDao);
         ReflectionTestUtils.setField(service, "entityClass", PartnerSupplierEntity.class);
@@ -1556,10 +1564,21 @@ class PartnerSupplierTest {
                 .thenReturn(makeArchive(SUPPLIER_ID_1, "PS001", "华盛面料", PartnerArchiveEnum.STATUS_ENABLED, 2));
         when(partnerSupplierDao.selectById(SUPPLIER_ID_1)).thenReturn(makeExtension(SUPPLIER_ID_1, 10, 0, 0, 0));
         // 三次打开同一记录分别返回已准入、尚未准入和无查看权。
-        when(partnerArchiveService.admissionStates(PartnerArchiveEnum.SUPPLIER, List.of(SUPPLIER_ID_1)))
-                .thenReturn(Map.of(SUPPLIER_ID_1, true)).thenReturn(Map.of(SUPPLIER_ID_1, false)).thenReturn(Map.of());
+        Mockito.doAnswer(call -> {
+            var vo = call.getArgument(0, PartnerSupplierVO.class);
+            vo.setAdmitted(true);
+            vo.setSupplierTypeChangeAllowed(false);
+            return null;
+        }).doAnswer(call -> {
+            call.getArgument(0, PartnerSupplierVO.class).setAdmitted(false);
+            return null;
+        }).doNothing().when(profiles).fillSupplierAdmission(any(PartnerSupplierVO.class));
         // 无查看权时不可默认返回 false，以免披露准入信息。
-        assertEquals(Boolean.TRUE, service.queryDetail(SUPPLIER_ID_1).getAdmitted());
+        var linked = service.queryDetail(SUPPLIER_ID_1);
+        assertEquals(Boolean.TRUE, linked.getAdmitted());
+        assertEquals(Boolean.FALSE, linked.getSupplierTypeChangeAllowed());
+        assertEquals(Boolean.FALSE, linked.getSupplierTypeWritable());
+        assertEquals(Boolean.TRUE, linked.getBasicWritable());
         assertEquals(Boolean.FALSE, service.queryDetail(SUPPLIER_ID_1).getAdmitted());
         assertNull(service.queryDetail(SUPPLIER_ID_1).getAdmitted());
         // 前两次已有投影，不为同一次详情发起重复准入查询。
@@ -1574,7 +1593,6 @@ class PartnerSupplierTest {
         var extension = makeExtension(SUPPLIER_ID_1, 10, 0, 0, 1);
         when(partnerArchiveService.getOne(any(Wrapper.class), eq(false))).thenReturn(archive);
         when(partnerSupplierDao.selectById(SUPPLIER_ID_1)).thenReturn(extension);
-        when(partnerArchiveService.admissionStates(PartnerArchiveEnum.SUPPLIER, List.of(SUPPLIER_ID_1))).thenReturn(Map.of());
         when(partnerArchiveService.allowsIdentityEdit(SUPPLIER_ID_1)).thenReturn(false, true);
         var grants = List.of(grant("partnerSupplier", "supplierType", true, true),
                 grant("partnerSupplier", "code", true, false), grant("partnerSupplierAttachment", "name", true, true),

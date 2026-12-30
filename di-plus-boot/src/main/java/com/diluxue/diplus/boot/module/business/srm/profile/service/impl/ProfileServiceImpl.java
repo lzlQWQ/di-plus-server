@@ -47,6 +47,7 @@ import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerAr
 import com.diluxue.diplus.boot.module.business.partner.supplier.constant.PartnerSupplierEnum;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.dto.PartnerSupplierAddDTO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.domain.entity.PartnerSupplierEntity;
+import com.diluxue.diplus.boot.module.business.partner.supplier.domain.vo.PartnerSupplierVO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.service.PartnerSupplierService;
 import com.diluxue.diplus.boot.module.business.partner.factory.domain.dto.PartnerFactoryAddDTO;
 import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFactoryService;
@@ -224,10 +225,24 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
         return detail;
     }
 
-    /** 核对来源权限 -> 仅管理端档案详情附带实时分类，外部应用须单独查询组合台账。 */
+    /** 供货组合是可选的关联资料。缺少组合路由时仍可查看获授权的原档字段。 */
     private void currentCategories(PartnerArchiveEnum type, ProfileVO detail) {
-        // 外部应用不通过档案详情扩大组合读取权限。
-        if (RequestUtil.getOpenAccount() == null) loadCategories(type, detail);
+        try {
+            // 读取与变更沿用同一组合路由。后续档案、分类等依赖也要分别核验。
+            RequestUtil.requireOpenRoute("GET /openapi/srm/relation/archive/{archiveId}");
+            loadCategories(type, detail);
+        } catch (BusinessException ex) {
+            if (RequestUtil.getOpenAccount() == null || ex.getErrorCode() != UserErrorCode.NO_PERMISSION) throw ex;
+            // 仅允许省略无读取授权的关联资料。应用授权或会话在本次请求内失效仍须终止。
+            RequestUtil.verifyCurrentSession();
+        }
+    }
+
+    /** 核对组合所属档案和路径字段。下游开放接口可能进一步收窄本次请求的可见范围。 */
+    private boolean categorySourceVisible(PartnerArchiveEnum type) {
+        return allowed("srm:relation:query") && allowed("srm:directory:query") && archives.canReference(type)
+                && List.of("archiveId", "categoryId", "enabled").stream().allMatch(key -> fields.canView("srmRelation", key))
+                && List.of("mainName", "firstName", "name").stream().allMatch(key -> fields.canView("srmDirectory", key));
     }
 
     /**
@@ -237,16 +252,19 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
      */
     private void loadCategories(PartnerArchiveEnum type, ProfileVO detail) {
         // 沿用组合台账的来源、字段和档案身份校验。
-        if (detail.getArchiveId() == null || !allowed("srm:relation:query")
-                || !allowed("srm:directory:query") || !archives.canReference(type)
-                || !List.of("archiveId", "categoryId", "enabled").stream().allMatch(key -> fields.canView("srmRelation", key))
-                || !List.of("mainName", "firstName", "name").stream().allMatch(key -> fields.canView("srmDirectory", key))) return;
+        if (detail.getArchiveId() == null || !categorySourceVisible(type)) return;
         boolean categories = fields.canView(PROFILE, "categoryIds");
         boolean primary = fields.canView(PROFILE, "primaryCategoryId") && fields.canView("srmRelation", "primaryFlag");
         if (!categories && !primary) return;
         // 一次读取本档全部组合。解除的行仅用于识别恢复及核验版本，不列入当前供货分类。
         var rows = relations.queryArchive(detail.getArchiveId()).stream()
                 .filter(row -> detail.getArchiveId().equals(row.getArchiveId())).toList();
+        if (RequestUtil.getOpenAccount() != null) {
+            // 子查询完成后按最终交集裁剪。主次不可见时不允许通过历史版本推测分类。
+            if (!categorySourceVisible(type)) return;
+            categories &= fields.canView(PROFILE, "categoryIds");
+            primary &= fields.canView(PROFILE, "primaryCategoryId") && fields.canView("srmRelation", "primaryFlag");
+        }
         // 实际展示以有效组合为准，缺失路径不能当作可编辑的完整基线。
         var active = rows.stream().filter(row -> Boolean.TRUE.equals(row.getEnabled()))
                 .filter(row -> row.getCategoryId() != null && StringUtils.isNotBlank(row.getCategoryPath()))
@@ -323,6 +341,42 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
                 "matchTargetId", "matchAmount", "matchStatus", "matchRemaining").stream().allMatch(key -> fields.canView(kind.resource, key));
     }
 
+    /**
+     * 复用原档准入查看条件，只投影当前详情可办理的动作。保存仍须重新加锁校验。
+     * @param detail 已核验身份和范围的供应商详情
+     */
+    @Override
+    public void fillSupplierAdmission(PartnerSupplierVO detail) {
+        detail.setAdmitted(null);
+        detail.setSupplierTypeChangeAllowed(null);
+        if (!archives.canViewAdmission(PartnerArchiveEnum.SUPPLIER)) return;
+        var profile = super.getOne(Wrappers.lambdaQuery(ProfileEntity.class)
+                .select(ProfileEntity::getArchiveId, ProfileEntity::getExited)
+                .eq(ProfileEntity::getArchiveId, detail.getId()));
+        detail.setAdmitted(profile != null);
+        // 未准入时走原档直接修改。无申请、原档或字段权限时不查询申请记录。
+        if (profile == null || RequestUtil.getOpenAccount() != null || !allowed("srm:profile:change")
+                || !allowed("partner:supplier:detail") || !allowed("partner:supplier:update")
+                || !fields.canEdit("partnerSupplier", "supplierType") || !fields.canEdit(PROFILE, "supplyType")
+                || !fields.canView(CHANGE, "action") || !fields.canView(CHANGE, "reason")
+                || !fields.canEdit("srmProfileChangeCreate", "action") || !fields.canEdit("srmProfileChangeCreate", "reason")) return;
+        Long department = RequestUtil.getRequestUser().getDepartmentId();
+        boolean available = Objects.equals(detail.getCheckState(), PartnerSupplierEnum.AUDIT_UNCHECKED)
+                && department != null && department > 0 && inApplicantScope(scopes.resolve(DataScopeTypeEnum.SRM_PROFILE), department)
+                && changeRestriction(profile) == null;
+        detail.setSupplierTypeChangeAllowed(available);
+    }
+
+    /** 资料明细与供货类型入口共用相同的变更条件，普通已停用档案仍按原流程处理。 */
+    private String changeRestriction(ProfileEntity profile) {
+        if (Boolean.TRUE.equals(profile.getExited())) {
+            return fields.canView(PROFILE, "exited") ? "已清退，请先办理启用" : "当前档案不可变更";
+        }
+        return changes.exists(Wrappers.lambdaQuery(ProfileChangeEntity.class)
+                .eq(ProfileChangeEntity::getArchiveId, profile.getArchiveId()).eq(ProfileChangeEntity::getStatus, State.PENDING))
+                ? "当前档案有在审申请，请先处理申请" : null;
+    }
+
     /** 以本页主键聚合供货类型、扩展、影响范围 -> 统一裁剪返回字段。 */
     private List<ProfileVO> profiles(PartnerArchiveEnum type, List<PartnerArchiveEntity> rows, boolean detail) {
         if (rows.isEmpty()) return List.of();
@@ -347,12 +401,7 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
             // 仅详情提示原因，提交仍在事务中重检，不依赖浏览器传回的状态。
             if (detail && RequestUtil.getOpenAccount() == null && allowed("srm:profile:change")) {
                 // 来源仅说明接入方式。清退、在审和原档审核锁对本地及同步供方使用相同条件。
-                if (profile != null && Boolean.TRUE.equals(profile.getExited())) {
-                    vo.setChangeRestriction(fields.canView(PROFILE, "exited") ? "已清退，请先办理启用" : "当前档案不可变更");
-                } else if (profile != null && changes.exists(Wrappers.lambdaQuery(ProfileChangeEntity.class)
-                        .eq(ProfileChangeEntity::getArchiveId, row.getId()).eq(ProfileChangeEntity::getStatus, State.PENDING))) {
-                    vo.setChangeRestriction("当前档案有在审申请，请先处理申请");
-                }
+                if (profile != null) vo.setChangeRestriction(changeRestriction(profile));
                 if (supplier != null && Objects.equals(supplier.getCheckState(), PartnerSupplierEnum.AUDIT_CHECKED)
                         && fields.canEdit(PROFILE, "supplyType") && fields.canEdit("partnerSupplier", "supplierType")) {
                     vo.setSupplyTypeRestriction(fields.canView("partnerSupplier", "checkState")
@@ -755,15 +804,19 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
     /** 校验本人部门 -> 按创建人或部门范围决定能否建单，仓库范围不能用于档案申请。 */
     static void requireApplicant(ResolvedDataScope scope, Long department) {
         require(department != null && department > 0, "申请人缺少所属部门");
-        boolean writable = switch (scope.kind()) {
+        if (!inApplicantScope(scope, department)) {
+            log.error("供方准入 - 申请超出数据范围, department: {}", department);
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "无本人部门的档案申请权限");
+        }
+    }
+
+    /** 预判办理入口与实际受理均要求本人属于申请范围。 */
+    private static boolean inApplicantScope(ResolvedDataScope scope, Long department) {
+        return switch (scope.kind()) {
             case ALL, SELF, SELF_OR_DEPARTMENTS -> true;
             case DEPARTMENTS -> scope.departmentIds().contains(department);
             default -> false;
         };
-        if (!writable) {
-            log.error("供方准入 - 申请超出数据范围, department: {}", department);
-            throw new BusinessException(UserErrorCode.NO_PERMISSION, "无本人部门的档案申请权限");
-        }
     }
 
     /**
