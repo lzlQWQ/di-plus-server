@@ -27,6 +27,9 @@ public class HelpDocDetailVO {
     @Schema(description = "标题")
     private String title;
 
+    @Schema(description = "排序")
+    private Integer sort;
+
     @Schema(description = "分类")
     @SerializeAsString
     private Long helpDocCatalogId;

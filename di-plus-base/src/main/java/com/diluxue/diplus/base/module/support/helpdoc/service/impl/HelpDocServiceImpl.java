@@ -64,7 +64,7 @@ public class HelpDocServiceImpl extends ServiceImpl<HelpDocDao, HelpDocEntity> i
     public String add(HelpDocAddDTO addDTO) {
         HelpDocEntity helpDaoEntity = BeanUtil.copy(addDTO, HelpDocEntity.class);
         helpDaoManager.save(helpDaoEntity, addDTO.getRelationList());
-        return null;
+        return helpDaoEntity.getId().toString();
     }
 
 

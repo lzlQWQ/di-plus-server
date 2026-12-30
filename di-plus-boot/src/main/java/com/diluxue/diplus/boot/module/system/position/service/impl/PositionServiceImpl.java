@@ -48,7 +48,7 @@ public class PositionServiceImpl extends ServiceImpl<PositionDao, PositionEntity
     public String add(PositionAddDTO addDTO) {
         PositionEntity positionEntity = BeanUtil.copy(addDTO, PositionEntity.class);
         super.baseMapper.insert(positionEntity);
-        return null;
+        return positionEntity.getId().toString();
     }
 
     /**

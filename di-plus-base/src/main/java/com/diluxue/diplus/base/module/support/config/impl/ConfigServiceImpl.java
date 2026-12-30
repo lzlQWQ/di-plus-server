@@ -136,7 +136,7 @@ public class ConfigServiceImpl extends ServiceImpl<ConfigDao, ConfigEntity> impl
         entity = BeanUtil.copy(configAddDTO, ConfigEntity.class);
         super.baseMapper.insert(entity);
         this.refreshConfigCache(entity.getId());
-        return null;
+        return entity.getId().toString();
     }
 
     @Override
