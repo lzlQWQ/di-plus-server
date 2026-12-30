@@ -416,6 +416,13 @@ public class ProductItemVO implements UserService.AuditRow, PageDesignService.Ro
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private List<ProductSkuVO> skus;
 
+    /** 管理端详情的兼容标记，缺少标记时不得向旧服务发送局部范围写入。 */
+    @io.swagger.v3.oas.annotations.media.Schema(hidden = true)
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean skuScopeSupported;
+
     /** 套装规格对照明细。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "套装规格对照明细", editable = true, order = 106)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

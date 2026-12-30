@@ -2508,7 +2508,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     /**
      * 仅为缺失的有效组合创建规格，外部条码不得覆盖旧规格。
      *
-     * 执行流程：锁定款号 -> 按启用色码和品牌计算差集 -> 批量发号并保存。
+     * 执行流程：锁定款号 -> 校验勾选范围及外码与实际缺失组合一致 -> 批量发号并保存。
      *
      * @param input 已经绑定并校验的请求
      * @return 本次新生成数量
@@ -2519,8 +2519,20 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "按款号批量生成规格")
     public Integer generateSkus(ProductItemActionDTO input) {
         log.info("款号档案 - 生成规格, itemId: {}", input.getId());
+        // 防止误把调价选择发至补发入口后按默认范围执行。
+        check(input.getPriceTargets() == null, "生成规格不能提交调价范围");
         fields.requireEdit(ITEM, "skus");
         requireView(ITEM, "code", "colors", "sizes");
+        if (input.getSkuCombinations() != null) {
+            // 勾选组合需要能辨认已有原款及子款，禁止只凭盲传的关系键补发。
+            StpAdminUtil.checkPermission("product:item:query");
+            StpAdminUtil.checkPermission("product:barcode:query");
+            requireView(ITEM, "skus", "splitBrandFlag", "disabledFlag");
+            requireView(BARCODE, "subItemCode");
+            requireView("productItemColor", "disabledFlag");
+            requireView("productItemSize", "disabledFlag");
+            check(!input.getSkuCombinations().isEmpty(), "请勾选需要生成的规格组合");
+        }
         // 自动发号和手填条码都须取得规格首次填写权。
         requireBarcodeCreation();
         // 来自已校验的款号或本次合法创建输入。
@@ -2542,7 +2554,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             check(readableSku(BARCODE, "itemBrandId"), "无权使用关联品牌");
             fields.requireEdit("productBarcodeCreate", "itemBrandId");
         }
-        brands = selectedSkuBrands(brands,input.getItemBrandIds());
+        brands = selectedSkuBrands(brands, input.getItemBrandIds());
         // 外部条码仅可绑定未生成的有效组合。
         Map<List<Long>, String> manual = new HashMap<>();
         if (input.getBarcodes() != null) {
@@ -2559,18 +2571,38 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 s -> spec(s.getItemColorId(), s.getItemSizeId(), s.getItemBrandId()));
         // 仅保存本次缺失的组合，保留历史价格和状态。
         List<ProductSkuEntity> drafts = new ArrayList<>();
-        for (var color : colors) {
-            for (var size : sizes) {
-                for (Long brand : brands) {
-                    // 按品牌规则生成与数据库一致的组合标识。
-                    List<Long> key = spec(color.getId(), size.getId(), brand);
-                    if (!taken.containsKey(key)) {
-                        drafts.add(draft(item, color, size, brand, manual.remove(key)));
+        if (input.getSkuCombinations() == null) {
+            // 旧调用未提供精确范围，保留其按启用品牌补齐全部色码的语义。
+            for (var color : colors) {
+                for (var size : sizes) {
+                    for (Long brand : brands) {
+                        // 按品牌规则生成与数据库一致的组合标识。
+                        List<Long> key = spec(color.getId(), size.getId(), brand);
+                        if (!taken.containsKey(key)) {
+                            drafts.add(draft(item, color, size, brand, manual.remove(key)));
+                        }
                     }
                 }
             }
+        } else {
+            // 按本次锁定的实际款内关系建立索引，只处理指定组合，无须展开全部色码品牌。
+            var byColor = index(colors, ProductItemColorEntity::getId);
+            // 价格和码号不得使用客户端提供的快照。
+            var bySize = index(sizes, ProductItemSizeEntity::getId);
+            // 不分品牌只接受空关系，分品牌只接受当前可用且在指定范围内的关系。
+            var allowedBrands = new HashSet<>(brands);
+            // 重复选择和已存在的原款都不允许在确认后静默跳过。
+            var selected = index(input.getSkuCombinations(),
+                    row -> spec(row.itemColorId(), row.itemSizeId(), row.itemBrandId()));
+            selected.forEach((key, row) -> {
+                check(byColor.containsKey(row.itemColorId()) && bySize.containsKey(row.itemSizeId())
+                        && allowedBrands.contains(row.itemBrandId()), "请勾选本款启用且在本次范围内的款色、款码和品牌");
+                check(!taken.containsKey(key), "所选组合已有原款规格，请刷新后重新勾选");
+                drafts.add(draft(item, byColor.get(row.itemColorId()), bySize.get(row.itemSizeId()),
+                        row.itemBrandId(), manual.remove(key)));
+            });
         }
-        check(manual.isEmpty(), "外部条码必须对应尚未生成的本款有效组合");
+        check(manual.isEmpty(), "外部条码必须对应本次选中的本款缺失组合");
         if (drafts.isEmpty()) {
             return 0;
         }
@@ -2703,7 +2735,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     /**
      * 显式刷新原款未审核价格，款码零出货价要优先于款号出货价。
      *
-     * 执行流程：核验来源与目标权限 -> 跳过已审核规格 -> 仅写变化的价格。
+     * 执行流程：核验来源与目标权限 -> 锁定并核对所选规格版本和状态 -> 仅写有来源且变化的价格。
      *
      * @param input 已经绑定并校验的请求
      * @return 已刷新的未审规格数量
@@ -2714,6 +2746,18 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "按款号刷新规格价格")
     public Integer updatePrices(ProductItemActionDTO input) {
         log.info("款号档案 - 刷新未审规格价格, itemId: {}", input.getId());
+        // 错传了生成范围时不得回退为整款调价。
+        check(input.getSkuCombinations() == null && input.getItemBrandIds() == null && input.getBarcodes() == null,
+                "更新价格请使用规格和版本列表指定范围");
+        if (input.getPriceTargets() != null) {
+            // 批次预览涉及原价及审核状态，不能仅凭主键绕过价格页和款内规格的查看权。
+            StpAdminUtil.checkPermission("product:item:query");
+            StpAdminUtil.checkPermission("product:price:query");
+            requireView(ITEM, "splitBrandFlag", "disabledFlag");
+            requireView(SKU, "tagPrice", "outPrice", "costPrice", "priceApprovedFlag");
+            requireView(PRICE, "tagPrice", "outPrice", "costPrice", "priceApprovedFlag");
+            check(!input.getPriceTargets().isEmpty(), "请勾选需要更新价格的规格");
+        }
         requireView(ITEM, "skus", "tagPrice", "outPrice", "costPrice");
         requireView(ITEM, "sizes");
         requireView("productItemSize", "outPrice");
@@ -2730,13 +2774,28 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         var brands = skuBrands(item, PRICE);
         // 锁定实际规格，避免并发改配或启停。
         List<ProductSkuEntity> skus = super.baseMapper.lockSkus(List.of(item.getId()), scope());
+        if (input.getSkuId() != null) {
+            // 旧动作共用请求模型。先验证真实归属与原品牌权限，不能把单个未带版本的标识解释成整款。
+            requirePriceIdentity(ownedSku(skus, item.getId(), input.getSkuId()), brands);
+            throw failure(UserErrorCode.PARAM_ERROR, "更新价格请同时指定规格及版本");
+        }
         // 价格和组合以款内实际尺码为准。
         Map<Long, ProductItemSizeEntity> sizes = index(super.baseMapper.readSizes(item.getId(), false, scope()), ProductItemSizeEntity::getId);
-        // 仅累计真正刷新价格的未审规格。
-        int affected = 0;
+        // 收到重复主键立即拒绝，省略时才沿用旧调用的整款未审范围。
+        var remaining = input.getPriceTargets() == null ? null
+                : index(input.getPriceTargets(), ProductItemActionDTO.PriceTarget::id);
+        // 先核对所有目标与原值，再保存历史和价格，避免后续行校验失败时提前写库。
+        Map<ProductSkuEntity, LambdaUpdateWrapper<ProductSkuEntity>> changes = new LinkedHashMap<>();
         for (ProductSkuEntity sku : skus) {
-            // 款号默认价只适用于原款。子款即使尚未审价，也只能通过明确选定的规格调价。
-            if (sku.getPriceApprovedFlag() || StringUtils.isNotEmpty(sku.getSubItemCode())) {
+            if (remaining != null) {
+                // 仅消费当前款已锁定且在勾选范围内的规格。
+                var target = remaining.remove(sku.getId());
+                if (target == null) continue;
+                matched(item.getId().equals(sku.getItemId()) && target.version().equals(sku.getVersion()));
+                check(Boolean.FALSE.equals(sku.getPriceApprovedFlag()) && StringUtils.isEmpty(sku.getSubItemCode()),
+                        "所选规格包含已审价格或子款，请重新勾选原款未审规格");
+            } else if (sku.getPriceApprovedFlag() || StringUtils.isNotEmpty(sku.getSubItemCode())) {
+                // 旧调用仍跳过已审核价格及独立定价的子款。
                 continue;
             }
             requirePriceIdentity(sku, brands);
@@ -2745,28 +2804,36 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             check(size != null, "规格所属款码不可用");
             // 款码价为零时仍优先于款号默认价。
             BigDecimal out = size.getOutPrice() == null ? item.getOutPrice() : size.getOutPrice();
-            if (!sameAmount(sku.getTagPrice(), item.getTagPrice()) || !sameAmount(sku.getOutPrice(), out)
-                    || !sameAmount(sku.getCostPrice(), item.getCostPrice())) {
-                // 未定价行与已定价行分别核对填写权限，防止由另一页面覆盖或移除价格。
-                check(item.getTagPrice() != null || out != null || item.getCostPrice() != null, "不能清空全部规格价格");
-                if (!priced(sku)) {
-                    if (item.getTagPrice() != null) fields.requireEdit("productPriceCreate", "tagPrice");
-                    if (out != null) fields.requireEdit("productPriceCreate", "outPrice");
-                    if (item.getCostPrice() != null) fields.requireEdit("productPriceCreate", "costPrice");
-                }
-                // 按款号刷新与人工改价共用同一原价保护。
-                retainPrice(sku);
-                saveSku(sku, Wrappers.lambdaUpdate(ProductSkuEntity.class)
-                        .set(ProductSkuEntity::getTagPrice, item.getTagPrice())
-                        .set(ProductSkuEntity::getOutPrice, out)
-                        .set(ProductSkuEntity::getCostPrice, item.getCostPrice()));
-                affected++;
+            // 缺价不代表清空，只有有值且与原价不同的列进入更新语句。
+            boolean tagChanged = item.getTagPrice() != null && !sameAmount(sku.getTagPrice(), item.getTagPrice());
+            // 款码与款号均未维护出货价时保留规格原价。
+            boolean outChanged = out != null && !sameAmount(sku.getOutPrice(), out);
+            // 成本价使用同一精确比较规则。
+            boolean costChanged = item.getCostPrice() != null && !sameAmount(sku.getCostPrice(), item.getCostPrice());
+            if (!tagChanged && !outChanged && !costChanged) continue;
+            if (!priced(sku)) {
+                // 首次定价只核对本行确实要写入的列。
+                if (tagChanged) fields.requireEdit("productPriceCreate", "tagPrice");
+                if (outChanged) fields.requireEdit("productPriceCreate", "outPrice");
+                if (costChanged) fields.requireEdit("productPriceCreate", "costPrice");
             }
+            changes.put(sku, Wrappers.lambdaUpdate(ProductSkuEntity.class)
+                    .set(tagChanged, ProductSkuEntity::getTagPrice, item.getTagPrice())
+                    .set(outChanged, ProductSkuEntity::getOutPrice, out)
+                    .set(costChanged, ProductSkuEntity::getCostPrice, item.getCostPrice()));
         }
-        if (affected > 0) {
+        // 锁定结果缺少任意指定行即整批失败，不允许跨款、删除或无权行静默漏掉。
+        check(remaining == null || remaining.isEmpty(), "所选规格不属于本款或已不可访问，请刷新后重新勾选");
+        if (!changes.isEmpty()) {
+            RequestUtil.verifyCurrentSession();
+            changes.forEach((sku, update) -> {
+                // 按款号刷新与人工改价共用同一原价保护和版本检查。
+                retainPrice(sku);
+                saveSku(sku, update);
+            });
             touch(item);
         }
-        return affected;
+        return changes.size();
     }
 
     /**

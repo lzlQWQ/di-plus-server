@@ -4,6 +4,9 @@ import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.annotation.Nulls;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
@@ -62,8 +65,35 @@ public class ProductItemActionDTO implements DetailColumn {
     /** 分品牌补发时指定本款品牌关系主键，省略则按全部有效品牌补齐。 */
     @SerializeElementsAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonSetter(nulls = Nulls.FAIL, contentNulls = Nulls.FAIL)
     @Size(min = 1)
     private List<@NotNull @Positive Long> itemBrandIds;
+
+    /** 精确限定待补发的缺失原款组合。旧调用省略时仍按品牌范围补齐，显式空值不回退。 */
+    @Valid
+    @Size(min = 1)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonSetter(nulls = Nulls.FAIL, contentNulls = Nulls.FAIL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<@NotNull SkuCombination> skuCombinations;
+
+    /** 生成范围只含款内关系键，自动发号行也可选择，外码仍通过 barcodes 独立校验。 */
+    public record SkuCombination(@NotNull @Positive @SerializeAsString Long itemColorId,
+                                 @NotNull @Positive @SerializeAsString Long itemSizeId,
+                                 @Positive @SerializeAsString Long itemBrandId) {}
+
+    /** 精确限定按默认价刷新的规格及其原版本。旧调用省略时保留整款范围。 */
+    @Valid
+    @Size(min = 1)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonSetter(nulls = Nulls.FAIL, contentNulls = Nulls.FAIL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<@NotNull PriceTarget> priceTargets;
+
+    /** 调价只接收已有规格身份与版本，不接受调用方传入价格或状态。 */
+    public record PriceTarget(@NotNull @Positive @SerializeAsString Long id,
+                              @NotNull @PositiveOrZero Integer version) {}
 
     /** 当前套装 SKU 的全部拆件对照。 */
     @Valid

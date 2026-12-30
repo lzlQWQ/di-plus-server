@@ -23,6 +23,8 @@ import cn.dev33.satoken.annotation.SaMode;
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemActionDTO;
@@ -112,7 +114,7 @@ public class ProductItemController {
     }
 
     /**
-     * 读取款号档案。执行流程：接收请求 -> 委托服务核对范围和业务条件 -> 返回统一响应。
+     * 读取款号档案。执行流程：接收请求 -> 委托服务核对范围 -> 在管理端详情附带规格范围兼容标记。
      *
      * @param id 待查款号
      * @param ownerSetId 内建款限定的套装 ID
@@ -124,7 +126,13 @@ public class ProductItemController {
     @OperateLog(recordResponseData = false)
     public ResponseDTO<ProductItemVO> queryDetail(@PathVariable Long id, @RequestParam(required = false) Long ownerSetId) {
         // 交由款号服务执行读取款号档案，拒绝时由全局异常处理器响应
-        return ResponseDTO.ok(service.queryDetail(id, ownerSetId));
+        var detail = service.queryDetail(id, ownerSetId);
+        // 仅向已取得规格明细的管理端返回标记，避免新版界面在旧服务忽略范围参数时整款操作。
+        if (detail.getSkus() != null && RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN
+                && RequestUtil.getOpenAccount() == null) {
+            detail.setSkuScopeSupported(true);
+        }
+        return ResponseDTO.ok(detail);
     }
 
     /**
@@ -343,7 +351,9 @@ public class ProductItemController {
      */
     @PostMapping("/sku")
     @SaCheckPermission(value = "product:item:generate", type = "admin")
-    @Operation(summary = "生成缺失规格", description = "仅补齐原款组合。分品牌款可用 itemBrandIds 指定本款品牌关系主键，省略按全部启用品牌补齐。rowExtensions 只初始化新增行。子款通过条码管理单独发号。")
+    @Operation(summary = "生成缺失规格", description = "skuCombinations 精确指定缺失原款的款色、款码和可选品牌关系。"
+            + "分品牌可用 itemBrandIds 进一步限定品牌。省略组合时沿用旧的按品牌补齐方式，范围不能为 null 或空数组。"
+            + "barcodes 只能为本批组合指定外码。rowExtensions 只初始化新增行。子款通过条码管理单独发号。")
     @OperateLog(recordResponseData = false)
     @RepeatSubmit
     public ResponseDTO<Integer> generateSkus(@Valid @RequestBody ProductItemActionDTO input) {
@@ -380,7 +390,8 @@ public class ProductItemController {
      */
     @PutMapping("/sku/price")
     @SaCheckPermission(value = "product:item:price", type = "admin")
-    @Operation(summary = "按默认价刷新未审规格", description = "仅刷新子款号为空且价格未审的原款，子款通过价格管理独立调价。")
+    @Operation(summary = "按默认价刷新未审规格", description = "priceTargets 以规格 id 和 version 限定原款未审核行，不能为 null 或空数组。"
+            + "省略范围沿用整款未审原款。款码出货价优先，缺价保留原值，零价生效。子款通过价格管理独立调价。")
     @OperateLog(recordResponseData = false)
     @RepeatSubmit
     public ResponseDTO<Integer> updatePrices(@Valid @RequestBody ProductItemActionDTO input) {

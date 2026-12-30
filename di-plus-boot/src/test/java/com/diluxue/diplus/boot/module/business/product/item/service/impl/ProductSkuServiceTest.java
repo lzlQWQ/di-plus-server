@@ -5,10 +5,12 @@ import cn.dev33.satoken.annotation.SaMode;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.baomidou.mybatisplus.extension.toolkit.Db;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -24,6 +26,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBa
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemActionDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductPriceAddDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductPriceUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductSkuAddDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.query.ProductSkuQueryDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBarcodeExcelVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBarcodeVO;
@@ -34,10 +37,14 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.entity.Produc
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemSizeEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemBrandEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSkuVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSkuEntity;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -397,6 +404,228 @@ class ProductSkuServiceTest {
         assertEquals(0, entry.generateSkus(action));
         assertEquals(0, entry.updatePrices(action));
         verifyNoInteractions(skus);
+    }
+
+    /** 执行流程：核对管理端详情开关 -> 隐藏无规格权限、开放平台及后台跨入口应用的兼容标记。 */
+    @Test
+    void scopeCapabilityIsOnlyReturnedForAuthorizedAdminDetail() throws ReflectiveOperationException {
+        // 空明细与无明细查看权必须分开，开放请求不受管理端版本控制影响。
+        var reader = mock(ProductItemService.class);
+        var controller = new ProductItemController(reader, null);
+        when(reader.queryDetail(10L, null)).thenAnswer(call -> {
+            var item = new ProductItemVO();
+            item.setSkus(List.of());
+            return item;
+        });
+        when(reader.queryDetail(11L, null)).thenReturn(new ProductItemVO());
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        assertTrue(controller.queryDetail(10L, null).getData().getSkuScopeSupported());
+        assertNull(controller.queryDetail(11L, null).getData().getSkuScopeSupported());
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+        var external = controller.queryDetail(10L, null).getData();
+        assertFalse(new ObjectMapper().valueToTree(external).has("skuScopeSupported"));
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        RequestUtil.setOpenAccount(15L);
+        assertNull(controller.queryDetail(10L, null).getData().getSkuScopeSupported());
+        assertTrue(ProductItemVO.class.getDeclaredField("skuScopeSupported")
+                .getAnnotation(io.swagger.v3.oas.annotations.media.Schema.class).hidden());
+    }
+
+    /** 执行流程：反序列化旧版省略范围与新版显式空范围，后者不能回退为整款处理。 */
+    @Test
+    void explicitNullScopeCannotRevertToAll() throws Exception {
+        // 使用真实 Jackson 绑定区分没有发送的字段、空值及空行。
+        var mapper = new ObjectMapper();
+        var legacy = mapper.readValue("{\"id\":\"10\",\"version\":6}", ProductItemActionDTO.class);
+        assertNull(legacy.getSkuCombinations());
+        assertNull(legacy.getPriceTargets());
+        for (String field : List.of("itemBrandIds", "skuCombinations", "priceTargets")) {
+            assertThrows(JsonMappingException.class,
+                    () -> mapper.readValue("{\"" + field + "\":null}", ProductItemActionDTO.class));
+            assertThrows(JsonMappingException.class,
+                    () -> mapper.readValue("{\"" + field + "\":[null]}", ProductItemActionDTO.class));
+        }
+    }
+
+    /** 执行流程：建立两种有效款色与一个历史子款 -> 拒绝越界和重复 -> 仅生成指定原款。 */
+    @Test
+    void scopedGenerationChecksEveryCombinationBeforeAssigningBarcodes() {
+        // 一条子款使用本次待生成的相同组合，另一个未选款色不可自动补发。
+        var scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
+        var parent = new ProductItemEntity();
+        parent.setId(10L);
+        parent.setDisabledFlag(false);
+        parent.setVersion(6);
+        parent.setSplitBrandFlag(false);
+        when(items.lockItems(Set.of(10L), scope)).thenReturn(List.of(parent));
+        var color = new ProductItemColorEntity();
+        color.setId(51L);
+        color.setDisabledFlag(false);
+        var second = new ProductItemColorEntity();
+        second.setId(53L);
+        second.setDisabledFlag(false);
+        var size = new ProductItemSizeEntity();
+        size.setId(52L);
+        size.setDisabledFlag(false);
+        when(items.readColors(10L, false, scope)).thenReturn(List.of(color, second));
+        when(items.readSizes(10L, false, scope)).thenReturn(List.of(size));
+        first.setItemColorId(51L);
+        first.setItemSizeId(52L);
+        first.setSubItemCode("01");
+        when(items.lockSkus(List.of(10L), scope)).thenReturn(List.of(first));
+        // 初始化真实的款号局部更新条件，检查只推进一次主档。
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "scoped-generation");
+        TableInfoHelper.initTableInfo(assistant, ProductItemEntity.class);
+        var access = mock(FieldAccess.class);
+        when(access.canView(anyString(), anyString())).thenReturn(true);
+        var scopes = mock(DataScopeOperations.class);
+        when(scopes.update(ArgumentMatchers.<LambdaUpdateWrapper<ProductItemEntity>>any(), any(), any()))
+                .thenAnswer(call -> call.getArgument(0));
+        var entry = new ProductItemServiceImpl(null, null, null, null, null,
+                skus, null, null, null, null, null, access, resolver, scopes, null);
+        ReflectionTestUtils.setField(entry, "baseMapper", items);
+        var design = mock(PageDesignService.class);
+        ReflectionTestUtils.setField(entry, "pageDesign", design);
+        var action = new ProductItemActionDTO();
+        action.setId(10L);
+        action.setVersion(6);
+        var target = new ProductItemActionDTO.SkuCombination(51L, 52L, null);
+        var barcode = new ProductSkuAddDTO();
+        barcode.setItemColorId(53L);
+        barcode.setItemSizeId(52L);
+        barcode.setBarcode("0008");
+        action.setBarcodes(List.of(barcode));
+        try (var grants = mockStatic(StpAdminUtil.class); var db = mockStatic(Db.class)) {
+            // 空列表、重复、外款、错品牌、错外码、已有原款和撤权均不写入。
+            action.setSkuCombinations(List.of());
+            assertThrows(BusinessException.class, () -> entry.generateSkus(action));
+            for (var invalid : List.of(target, new ProductItemActionDTO.SkuCombination(54L, 52L, null),
+                    new ProductItemActionDTO.SkuCombination(51L, 52L, 1L))) {
+                action.setSkuCombinations(List.of(target, invalid));
+                assertThrows(BusinessException.class, () -> entry.generateSkus(action));
+            }
+            action.setSkuCombinations(List.of(target));
+            assertThrows(BusinessException.class, () -> entry.generateSkus(action));
+            barcode.setItemColorId(51L);
+            first.setSubItemCode("");
+            assertThrows(BusinessException.class, () -> entry.generateSkus(action));
+            first.setSubItemCode("01");
+            when(access.canView("productBarcode", "subItemCode")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> entry.generateSkus(action));
+            when(access.canView("productBarcode", "subItemCode")).thenReturn(true);
+            db.verifyNoInteractions();
+            verifyNoInteractions(design);
+            // 仅指定的一条原款使用本次外码，未选组合不会触发自动发号。
+            db.when(() -> Db.saveBatch(ArgumentMatchers.<ProductSkuEntity>anyCollection())).thenAnswer(call -> {
+                List<ProductSkuEntity> rows = call.getArgument(0);
+                assertEquals(1, rows.size());
+                var saved = rows.getFirst();
+                assertEquals(51L, saved.getItemColorId());
+                assertEquals(52L, saved.getItemSizeId());
+                assertEquals("0008", saved.getBarcode());
+                assertTrue(saved.getDisabledFlag());
+                saved.setId(88L);
+                return true;
+            });
+            when(items.update(any(), any())).thenReturn(1);
+            assertEquals(1, entry.generateSkus(action));
+            verify(items).update(any(), any());
+            verify(design).saveRowChanges("productItem", 10L, "skus", List.of(action),
+                    java.util.Collections.singletonList(null), List.of(88L), Set.of());
+        }
+    }
+
+    /** 执行流程：先验证全批版本与状态 -> 刷新所选行 -> 检查缺值保留、分码零价和历史。 */
+    @Test
+    void scopedRefreshPreflightsWholeBatchAndNeverClearsMissingPrices() {
+        // 两条待审原款共享价格来源，只有第一条应更新。
+        var scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
+        var parent = new ProductItemEntity();
+        parent.setId(10L);
+        parent.setDisabledFlag(false);
+        parent.setVersion(6);
+        parent.setSplitBrandFlag(false);
+        parent.setOutPrice(BigDecimal.TEN);
+        when(items.lockItems(Set.of(10L), scope)).thenReturn(List.of(parent));
+        var size = new ProductItemSizeEntity();
+        size.setId(52L);
+        size.setOutPrice(BigDecimal.ZERO);
+        when(items.readSizes(10L, false, scope)).thenReturn(List.of(size));
+        first.setItemSizeId(52L);
+        first.setTagPrice(BigDecimal.TEN);
+        first.setOutPrice(BigDecimal.ONE);
+        first.setCostPrice(BigDecimal.ONE);
+        var second = new ProductSkuEntity();
+        second.setId(21L);
+        second.setItemId(10L);
+        second.setItemSizeId(52L);
+        second.setVersion(4);
+        second.setOutPrice(BigDecimal.TEN);
+        second.setPriceApprovedFlag(true);
+        when(items.lockSkus(List.of(10L), scope)).thenReturn(List.of(first, second));
+        // 校验真实更新条件与历史快照，不仅检查响应数量。
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "scoped-prices");
+        TableInfoHelper.initTableInfo(assistant, ProductSkuEntity.class);
+        TableInfoHelper.initTableInfo(assistant, ProductItemEntity.class);
+        var access = mock(FieldAccess.class);
+        when(access.canView(anyString(), anyString())).thenReturn(true);
+        var scopes = mock(DataScopeOperations.class);
+        when(scopes.update(ArgumentMatchers.<LambdaUpdateWrapper<ProductItemEntity>>any(), any(), any()))
+                .thenAnswer(call -> call.getArgument(0));
+        var entry = new ProductItemServiceImpl(null, null, null, null, null,
+                skus, null, null, null, null, null, access, resolver, scopes, null);
+        ReflectionTestUtils.setField(entry, "baseMapper", items);
+        var history = mock(ProductPriceHistoryDao.class);
+        ReflectionTestUtils.setField(entry, "priceHistory", history);
+        var action = new ProductItemActionDTO();
+        action.setId(10L);
+        action.setVersion(6);
+        var selected = new ProductItemActionDTO.PriceTarget(20L, 3);
+        var other = new ProductItemActionDTO.PriceTarget(21L, 4);
+        try (var grants = mockStatic(StpAdminUtil.class)) {
+            // 即使第一行可改，第二行不符合要求也不会写入第一行。
+            action.setPriceTargets(List.of());
+            assertThrows(BusinessException.class, () -> entry.updatePrices(action));
+            for (var invalid : List.of(selected, other, new ProductItemActionDTO.PriceTarget(22L, 1),
+                    new ProductItemActionDTO.PriceTarget(21L, 2))) {
+                action.setPriceTargets(List.of(selected, invalid));
+                assertThrows(BusinessException.class, () -> entry.updatePrices(action));
+            }
+            second.setPriceApprovedFlag(false);
+            second.setSubItemCode("01");
+            action.setPriceTargets(List.of(selected, other));
+            assertThrows(BusinessException.class, () -> entry.updatePrices(action));
+            second.setSubItemCode("");
+            action.setPriceTargets(List.of(selected));
+            action.setSkuId(20L);
+            assertThrows(BusinessException.class, () -> entry.updatePrices(action));
+            action.setSkuId(null);
+            when(access.canView("productPrice", "costPrice")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> entry.updatePrices(action));
+            when(access.canView("productPrice", "costPrice")).thenReturn(true);
+            verifyNoInteractions(history, skus);
+            when(history.insert(any(ProductPriceHistoryEntity.class))).thenAnswer(call -> {
+                ProductPriceHistoryEntity previous = call.getArgument(0);
+                assertEquals(20L, previous.getSkuId());
+                assertEquals(BigDecimal.TEN, previous.getTagPrice());
+                assertEquals(BigDecimal.ONE, previous.getOutPrice());
+                assertEquals(BigDecimal.ONE, previous.getCostPrice());
+                return 1;
+            });
+            when(skus.update(any(), any())).thenAnswer(call -> {
+                LambdaUpdateWrapper<ProductSkuEntity> update = call.getArgument(1);
+                assertTrue(update.getSqlSet().contains("out_price"));
+                assertFalse(update.getSqlSet().contains("tag_price"));
+                assertFalse(update.getSqlSet().contains("cost_price"));
+                assertTrue(update.getParamNameValuePairs().containsValue(BigDecimal.ZERO));
+                return 1;
+            });
+            when(items.update(any(), any())).thenReturn(1);
+            assertEquals(1, entry.updatePrices(action));
+            verify(skus).update(any(), any());
+            verify(history).insert(any(ProductPriceHistoryEntity.class));
+            verify(items).update(any(), any());
+        }
     }
 
     /** 批量改价先校验整批 -> 拒绝跨款、重复、过期和已审行 -> 零价可写，等值不改版。 */
