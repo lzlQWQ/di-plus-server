@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -38,6 +39,8 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import java.util.*;
@@ -62,7 +65,7 @@ import static com.diluxue.diplus.boot.module.system.datascope.constant.DataScope
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class PieceService {
+public class PieceService implements PageRecords.ReferenceSource {
     /** 公司布局、动态值及查看和修改权。 */
     private static final String RESOURCE = "pieceStock";
     /** 新增填写权。 */
@@ -96,15 +99,31 @@ public class PieceService {
                 || permissions != null && permissions.getPermissionList() != null && permissions.getPermissionList().contains(key);
     }
 
-    /** 汇总仓库与工票依赖，阻止通过单号或统计间接枚举。 */
+    /**
+     * 汇总仓库与工票依赖，阻止通过单号或统计间接枚举。
+     * 执行流程：检查专账及依赖操作 -> 叠加应用的仓库和工票路由 -> 按交集核对仓库字段。
+     * @param action 当前专账动作
+     * @throws BusinessException 入口、关联操作或必要仓库字段缺权
+     */
     private void access(String action) {
-        // 来源仓库按档案编码、名称及业务类型选择。
+        // 在查询来源前拒绝没有专账、仓库或工票操作权的身份。
         require(granted(PREFIX + "query") && granted(PREFIX + action) && granted("basic:warehouse:query")
-                && fields.canView("basicWarehouse", "name") && fields.canView("basicWarehouse", "code")
-                && fields.canView("basicWarehouse", "type") && granted("cutting:plan:query"));
+                && granted("cutting:plan:query"));
         // 开放请求不能跳过下游操作白名单。
         RequestUtil.requireOpenRoute("GET /openapi/basic/warehouse/tree");
         RequestUtil.requireOpenRoute("GET /openapi/cutting/plan/tickets");
+        // 工票接口也可能收窄仓库可用字段。
+        requireWarehouseFields();
+    }
+
+    /**
+     * 执行流程：取当前授权交集 -> 检查仓库名称、编码和业务类型 -> 任一缺权则拒绝本批。
+     * @throws BusinessException 仓库必要字段已被任一来源隐藏
+     */
+    private void requireWarehouseFields() {
+        // 仓库显示依赖完整标签和类型，不以仓库主键补值。
+        require(fields.canView("basicWarehouse", "name") && fields.canView("basicWarehouse", "code")
+                && fields.canView("basicWarehouse", "type"));
     }
 
     /** 每个字段都必须有查看权。 */
@@ -138,7 +157,16 @@ public class PieceService {
         var ids = cutting.ticketIds(ticketNo);
         var query = Wrappers.lambdaQuery(PieceEntity.class);
         if (ids.isEmpty()) return query.isNull(PieceEntity::getId);
-        query.in(PieceEntity::getTicketId, ids);
+        // 列表与已知主键的跨页展示共用工厂、调出仓和调入仓的范围。
+        return restrictWarehouses(query.in(PieceEntity::getTicketId, ids));
+    }
+
+    /**
+     * 委外来源失权时去掉工厂单据 -> 全仓可见时沿用原条件，仓库受限时核对两端，无可见仓时匹配零行。
+     * @param query 已按工票或专账主键限定的查询
+     * @return 附加仓库和工厂条件的查询，仍需调用原专账数据范围
+     */
+    private LambdaQueryWrapper<PieceEntity> restrictWarehouses(LambdaQueryWrapper<PieceEntity> query) {
         // 未授权工厂参考时隐藏委外领取。
         if (!partners.canReference(PartnerArchiveEnum.FACTORY)) query.isNull(PieceEntity::getFactoryId);
         // 同时核验来源和调入仓。
@@ -195,6 +223,65 @@ public class PieceService {
         return row;
     }
 
+    /**
+     * 登记裁片与半成品专账 -> 只接收单据主键，不把工票号或收货箱码用作扩展键。
+     * @return 本服务独占的只读展示来源
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 两本专账使用同一张主表和同一资源。
+        return Set.of(PageModule.pieceStock);
+    }
+
+    /**
+     * 复核专账及工票、仓库权限 -> 空键不读业务表 -> 按专账范围筛出主键和来源 ->
+     * 无候选时直接返回，否则批量核验工票及两个业务仓 -> 只返回来源仍可见的专账主键。
+     * @param module 已通过资源查询权检查的专账模块
+     * @param ids 本次需要展示动态值的专账主键
+     * @return 符合原详情读取条件的单据主键子集
+     * @throws BusinessException 来源类型或操作权限不符时拒绝
+     */
+    @Override
+    public List<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 复用原档操作许可和外部应用的来源白名单，空选择只校验入口。
+        require(module == PageModule.pieceStock);
+        access("query");
+        if (ids.isEmpty()) return List.of();
+        // 先按传入主单收敛，避免通过 ticketIds(null) 拉取全公司可见工票。
+        var query = Wrappers.lambdaQuery(PieceEntity.class)
+                .select(PieceEntity::getId, PieceEntity::getTicketId, PieceEntity::getWarehouseId,
+                        PieceEntity::getTargetWarehouseId, PieceEntity::getFactoryId)
+                .in(PieceEntity::getId, ids).orderByDesc(PieceEntity::getCreateTime, PieceEntity::getId);
+        // 仅作详情展示，复用页面对部门、本人及人员关联的只读范围。
+        var candidates = documents.selectList(scoped(restrictWarehouses(query), true));
+        if (candidates.isEmpty()) return List.of();
+        // 委外单据需要显示工厂身份时，沿用原详情的外部来源授权。
+        if (fields.canView(RESOURCE, "factoryId") && candidates.stream().anyMatch(row -> row.getFactoryId() != null)) {
+            RequestUtil.requireOpenRoute("GET /openapi/partner/factory/page");
+            // 委外路由可能进一步隐藏工厂名称、编码或仓库字段，旧的候选判定不再有效。
+            require(partners.canReference(PartnerArchiveEnum.FACTORY));
+            requireWarehouseFields();
+        }
+        // 按真实工票复核制单和裁剪计划，不从票号或箱码反推。
+        var tickets = cutting.ticketNumbers(candidates.stream().map(PieceEntity::getTicketId).distinct().toList());
+        if (tickets.isEmpty()) return List.of();
+        // 对应源仓和调入仓必须仍存在，避免仅凭仓库范围命中已删除仓库。
+        var keys = candidates.stream().flatMap(row -> Stream.of(row.getWarehouseId(), row.getTargetWarehouseId()))
+                .filter(Objects::nonNull).distinct().toList();
+        if (keys.isEmpty()) return List.of();
+        // 主档逻辑删除由 MP 内置查询处理，不读取仓库名称或其扩展。
+        var storage = warehouses.selectList(Wrappers.lambdaQuery(BasicWarehouseEntity.class)
+                .select(BasicWarehouseEntity::getId).in(BasicWarehouseEntity::getId, keys)
+                .orderByAsc(BasicWarehouseEntity::getSortOrder)
+                .orderByDesc(BasicWarehouseEntity::getCreateTime, BasicWarehouseEntity::getId))
+                .stream().map(BasicWarehouseEntity::getId).collect(Collectors.toSet());
+        // 缺失来源按单据剔除，保留同批其余可见单据的原始身份。
+        return candidates.stream().filter(row -> tickets.containsKey(row.getTicketId())
+                        && storage.contains(row.getWarehouseId())
+                        && (row.getTargetWarehouseId() == null || storage.contains(row.getTargetWarehouseId())))
+                .map(PieceEntity::getId).toList();
+    }
+
     /** 公司设计和扩展功能反查可见记录。 */
     public List<Long> visibleIds(List<Long> subset) {
         if (subset != null && subset.isEmpty()) return List.of();
@@ -215,13 +302,15 @@ public class PieceService {
     @Transactional(readOnly = true)
     public PageResult<PieceVO> page(PieceQueryDTO input) {
         Page<PieceEntity> page = documents.selectPage(PageUtil.convert2PageQuery(input), filtered(input));
-        return PageUtil.convert2PageResult(page, project(page.getRecords()));
+        // 当前页按已核准工票和配码批量补充只读来源。
+        return PageUtil.convert2PageResult(page, project(page.getRecords(), true));
     }
 
     /** 详情和导出都复用列表的来源投影。 */
     @Transactional(readOnly = true)
     public PieceVO detail(Long id) {
-        return project(List.of(read(id, true))).getFirst();
+        // 详情沿用列表的工票来源权限和真实关联键。
+        return project(List.of(read(id, true)), true).getFirst();
     }
 
     /** 查询两仓权限交集内的启用业务仓，禁止选择根节点。 */
@@ -254,8 +343,24 @@ public class PieceService {
         return row.getCode() + " · " + row.getName();
     }
 
-    /** 批量解析来源，不把无权或已移除的来源键留作显示值。 */
-    private List<PieceVO> project(List<PieceEntity> rows) {
+    /**
+     * 核对管理端入口 -> 排除开放应用身份 -> 仅允许浏览器按既有字段查看权追溯动态值。
+     * @return 管理端请求且没有开放应用身份时允许继续核验关联
+     */
+    private static boolean adminReferences() {
+        // 无入口上下文时同样不提供管理端的只读键。
+        return RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null;
+    }
+
+    /**
+     * 空集直接返回 -> 复核工票及仓库、工厂、原单 -> 仅获授权的管理端主单批查工票上游 ->
+     * 逐行投影仍可见的来源并填充审计姓名和扩展值。
+     * @param rows 已按专账范围筛选的单据
+     * @param includeTicketRefs 仅列表和详情需要工票的计划及制单键，导出和库存查询跳过
+     * @return 保持原单顺序的只读投影
+     * @throws BusinessException 必需的工票或仓库来源不可见时拒绝
+     */
+    private List<PieceVO> project(List<PieceEntity> rows, boolean includeTicketRefs) {
         if (rows.isEmpty()) return List.of();
         // 工票服务复核制单和扫码来源。
         var tickets = cutting.ticketNumbers(rows.stream().map(PieceEntity::getTicketId).distinct().toList());
@@ -281,6 +386,15 @@ public class PieceService {
             documents.selectList(scoped(criteria().select(PieceEntity::getId, PieceEntity::getNumber)
                     .in(PieceEntity::getId, refs), false)).forEach(r -> sources.put(r.getId(), r.getNumber()));
         }
+        // 工票号授权与原专账字段权均有效时才取上游来源，缺失的历史关联不按编号猜测。
+        boolean traceTickets = includeTicketRefs && adminReferences() && fields.canView(RESOURCE, "ticketId");
+        // 裁剪服务按历史工票所属计划复核计划范围、工票及单号权限。
+        Map<Long, Long> plans = traceTickets ? cutting.ticketPlanIds(tickets.keySet()) : Map.of();
+        // 只使用可信单据在入账时绑定的制单配码行，去重后一次批查。
+        var lineIds = traceTickets ? rows.stream().filter(row -> tickets.containsKey(row.getTicketId()))
+                .map(PieceEntity::getMpsLineId).filter(Objects::nonNull).collect(Collectors.toSet()) : Set.<Long>of();
+        // 制单服务与原工票查询共用查询、单号、生产配码、生产订单及款号授权。
+        Map<Long, MpsService.Source> sourcesByLine = lineIds.isEmpty() ? Map.of() : mps.historyLines(lineIds);
         var result = new ArrayList<PieceVO>();
         for (var row : rows) {
             // 不接受来源权限改变后的缓存标签。
@@ -289,6 +403,11 @@ public class PieceService {
             var view = new PieceVO();
             BeanUtils.copyProperties(row, view);
             view.setTicketNo(tickets.get(row.getTicketId()));
+            // 工票主键、父计划和制单配码分别定位，缺失或无权的来源保持空值。
+            view.setPlanId(plans.get(row.getTicketId()));
+            // 部分历史单据没有制单行，不能通过工票号或款号猜测。
+            var source = row.getMpsLineId() == null ? null : sourcesByLine.get(row.getMpsLineId());
+            if (source != null) view.setMpsId(source.id());
             view.setWarehouseName(storage.get(row.getWarehouseId()));
             view.setTargetWarehouseName(storage.get(row.getTargetWarehouseId()));
             view.setFactoryName(factories.get(row.getFactoryId()));
@@ -314,7 +433,8 @@ public class PieceService {
     @Transactional(readOnly = true)
     public ExportData exportRows(PieceQueryDTO input) {
         access("export");
-        var rows = project(documents.selectList(filtered(input)));
+        // 导出沿用专账固定列和自有动态列，不附加管理端工票来源键。
+        var rows = project(documents.selectList(filtered(input)), false);
         check(!rows.isEmpty(), "当前筛选没有可导出记录");
         // ExcelUtil 校验固定列权限，来源字段使用真实名称。
         var fixed = rows.stream().map(row -> {
@@ -779,7 +899,12 @@ public class PieceService {
         }
     }
 
-    /** 只返回整张工票均可见的余额和流水，不把部分明细伪装成实存。 */
+    /**
+     * 复核整张工票可见性 -> 按仓汇总余额 -> 按事件投影流水，获授权的管理端另带原单键。
+     * @param ticketId 原工票主键
+     * @return 各仓汇总及独立的正反向流水
+     * @throws BusinessException 工票、专账或仓库来源不完整时拒绝
+     */
     @Transactional(readOnly = true)
     public List<PieceVO> stock(Long ticketId) {
         access("stock");
@@ -790,7 +915,8 @@ public class PieceService {
         require(!rows.isEmpty() && documents.selectCount(Wrappers.lambdaQuery(PieceEntity.class)
                 .eq(PieceEntity::getTicketId, ticketId)) == rows.size());
         if (rows.stream().anyMatch(r -> r.getTargetWarehouseId() != null)) visible("targetWarehouseId");
-        var docs = project(rows).stream().collect(Collectors.toMap(PieceVO::getId, x -> x));
+        // 库存只核对流水原单，无需加载父计划及制单键。
+        var docs = project(rows, false).stream().collect(Collectors.toMap(PieceVO::getId, x -> x));
         // 既展示每笔原始动作，也展示每仓的净余额，流水不使用当前单据日期代替实际发生日。
         var history = flows.selectList(Wrappers.lambdaQuery(PieceFlowEntity.class)
                 .eq(PieceFlowEntity::getTicketId, ticketId).orderByDesc(PieceFlowEntity::getCreateTime, PieceFlowEntity::getId));
@@ -811,12 +937,16 @@ public class PieceService {
             summary.setAvailable(balance - summary.getReserved());
             result.add(summary);
         });
+        // 管理端原单引用与专账单号共用查看权，开放应用仍只返回原有流水内容。
+        boolean showDocument = adminReferences() && fields.canView(RESOURCE, "number");
         for (var event : history) {
             // 原向和反向保留独立事件主键。
             var doc = docs.get(event.getDocumentId());
             require(doc != null);
             var row = new PieceVO();
             row.setId(event.getId());
+            // 只从已通过整票和仓库范围复核的原单取键，汇总行无关联。
+            if (showDocument) row.setDocumentId(doc.getId());
             row.setNumber(doc.getNumber());
             row.setKind(doc.getKind());
             row.setStatus(event.getReversal() ? REVERSED.name() : POSTED.name());
@@ -829,7 +959,13 @@ public class PieceService {
         return result;
     }
 
-    /** 使用订单冻结套装组成，逐件核量后按最缺子件向下取整。 */
+    /**
+     * 核对工票、生产来源与全部子件范围 -> 对照订单冻结套装组成 -> 逐件核量并按最缺子件取整，
+     * 仅管理端有权查看款号关联时补充子款档案键。
+     * @param ticketId 套装拆单的工票主键
+     * @return 同一生产配码下各子件的库存及齐套数
+     * @throws BusinessException 缺少必要权限、组成不完整或用量无效时拒绝
+     */
     @Transactional(readOnly = true)
     public List<PieceVO> kits(Long ticketId) {
         access("kits");
@@ -871,9 +1007,13 @@ public class PieceService {
         var rows = documents.selectList(scoped(criteria().in(PieceEntity::getMpsLineId, ids).in(PieceEntity::getKind, kinds), true));
         require(documents.selectCount(Wrappers.lambdaQuery(PieceEntity.class)
                 .in(PieceEntity::getMpsLineId, ids).in(PieceEntity::getKind, kinds)) == rows.size());
+        // 专账款号已在入口验证，制单款号键还需原款号查询、编码和生产配码权限。
+        boolean showItem = adminReferences() && mps.authorized("itemId");
         var result = new ArrayList<PieceVO>();
         for (var part : parts) {
             var item = new PieceVO();
+            // 复用已按订单快照、制单及款号范围核实的实际子款，不返回套装父款或配码行键。
+            if (showItem) item.setItemId(part.getItemId());
             item.setItemCode(part.getItemCode());
             item.setColor(part.getColor());
             item.setSizeName(part.getSizeName());

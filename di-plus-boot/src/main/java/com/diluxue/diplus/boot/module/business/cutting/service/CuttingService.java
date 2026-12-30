@@ -16,6 +16,7 @@ import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.PageUtil;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeAudit;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogActionEnum;
@@ -44,6 +45,9 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.math.BigDecimal;
 import java.util.*;
 import java.util.function.Function;
@@ -65,7 +69,7 @@ import static com.diluxue.diplus.boot.module.business.cutting.constant.CuttingSt
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class CuttingService {
+public class CuttingService implements PageRecords.ReferenceSource {
     /** 计划和工票逐字段控制，创建权限另用 Create 后缀。 */
     private static final String RESOURCE = "cuttingPlan";
     /** 版本冲突统一终止当前动作。 */
@@ -190,7 +194,14 @@ public class CuttingService {
     public record Ticket(@SerializeAsString Long id, @FieldProperty String ticketNo,
                          @FieldProperty @SerializeAsString BigDecimal ticketQty,
                          @FieldProperty("mpsLineId") @SerializeAsString Long mpsId,
-                         @FieldProperty @SerializeAsString Long mpsLineId, Integer version) {
+                         @FieldProperty @SerializeAsString Long mpsLineId, Integer version,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) @FieldProperty("number") @SerializeAsString Long planId) {
+        /** 保留原工票调用契约 -> 未经可见计划复核的调用方不携带计划标识。 */
+        public Ticket(Long id, String ticketNo, BigDecimal ticketQty, Long mpsId, Long mpsLineId, Integer version) {
+            // 与旧投影一致，禁止用工票或配码键填充来源计划。
+            this(id, ticketNo, ticketQty, mpsId, mpsLineId, version, null);
+        }
+
         /** 下游票据编号取扎号，禁止使用计划号。 */
         public String number() {
             return ticketNo;
@@ -305,7 +316,9 @@ public class CuttingService {
     private CuttingVO project(CuttingEntity row) {
         // 不复制实体状态到任何可写对象。
         var result = new CuttingVO();
-        BeanUtils.copyProperties(row, result);
+        BeanUtils.copyProperties(row, result, "mpsId");
+        // 原计划在查询阶段已核验制单、配码权限和来源范围，只在管理端提供制单主键。
+        if (localReference() && see(RESOURCE, "mpsLineId") && mps.authorized("number")) result.setMpsId(row.getMpsId());
         // 制单自身的查看权与生产单行、款号档案权限共同决定投影。
         if (!mps.authorized("itemCode")) result.setItemCode(null);
         if (!mps.authorized("color")) result.setColor(null);
@@ -376,6 +389,9 @@ public class CuttingService {
         var reservations = plans.selectList(claims(keys)).stream().collect(Collectors.groupingBy(CuttingEntity::getMpsLineId));
         var result = new ArrayList<CuttingVO.Source>();
         // 每列独立复核上游许可，失去尺码查看权不会使整条工票失效。
+        // 候选只使用前面已查到的制单主档，开放调用不增加制单键。
+        boolean local = localReference();
+        // 原制单展示列继续独立裁剪。
         boolean showItem = mps.authorized("itemCode");
         boolean showColor = mps.authorized("color");
         boolean showSize = mps.authorized("sizeName");
@@ -387,12 +403,12 @@ public class CuttingService {
                 var count = available(item.quantity, schedule, used);
                 if (count > 0) result.add(new CuttingVO.Source(item.id, doc.number, schedule.id, schedule.number,
                         showItem ? item.itemCode : null, showColor ? item.color : null, showSize ? item.sizeName : null,
-                        schedule.bizDate, count, schedule.version));
+                        schedule.bizDate, count, schedule.version, local ? doc.id : null));
             }
             var count = available(item.quantity, null, used);
             if (count > 0) result.add(new CuttingVO.Source(item.id, doc.number, null, null,
                     showItem ? item.itemCode : null, showColor ? item.color : null, showSize ? item.sizeName : null,
-                    DateUtil.today(), count, doc.version));
+                    DateUtil.today(), count, doc.version, local ? doc.id : null));
         }
         return result;
     }
@@ -907,6 +923,58 @@ public class CuttingService {
         return history(null, keyword).stream().map(CuttingTicketEntity::getId).toList();
     }
 
+    /**
+     * 限定本机管理入口 -> 排除开放应用和非请求内部调用。
+     * @return 当前响应能否附带只读关联主键
+     */
+    private static boolean localReference() {
+        // 开放代办可能具备完整业务授权，但原开放响应仍保持原有形状。
+        return RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null;
+    }
+
+    /**
+     * 批量核对历史工票归属。执行流程：拒绝无权限及空请求 -> 查询真实工票和计划键 ->
+     * 无工票时返回空集，否则复核正式计划、制单、排程范围 -> 按工票返回精简的只读归属。
+     * @param ids 来自已授权派工单或裁片单的工票主键
+     * @return 工票到裁剪计划的映射，只含可见的计划键及制单键，不含状态、用量、版本或其他资料
+     */
+    public Map<Long, CuttingVO> ticketOwners(Collection<Long> ids) {
+        // 历史工票可追溯，但查看原工票和计划号都需原授权。禁止空条件扫描。
+        if (ids == null || ids.isEmpty() || !localReference() || !ticketVisible() || !see(RESOURCE, "number")) return Map.of();
+        // 先以真实的工票主键收窄，仅提取关系键，不从工票号、显示次序或派工键推断计划。
+        var links = cards.selectList(Wrappers.lambdaQuery(CuttingTicketEntity.class)
+                .select(CuttingTicketEntity::getId, CuttingTicketEntity::getPlanId)
+                .in(CuttingTicketEntity::getId, ids).isNotNull(CuttingTicketEntity::getPlanId));
+        if (links.isEmpty()) return Map.of();
+        // 与 ticketNumbers 的历史可见范围保持一致，按已提交的真实工票归属批查。
+        var owners = plans.selectList(visible(false).select(CuttingEntity::getId, CuttingEntity::getMpsId)
+                .in(CuttingEntity::getId, links.stream().map(CuttingTicketEntity::getPlanId).distinct().toList()))
+                .stream().collect(Collectors.toMap(CuttingEntity::getId, Function.identity()));
+        // 只保留通过正式计划范围和制单可见性校验的归属关系。
+        var result = new HashMap<Long, CuttingVO>();
+        for (var card : links) {
+            // 已删除或越界原单与未引用保持相同的缺省结果。
+            var plan = owners.get(card.getPlanId());
+            if (plan == null) continue;
+            // 精简只读投影，杜绝把未授权的计划数据带给其他业务。
+            var owner = new CuttingVO();
+            owner.setId(plan.getId());
+            owner.setMpsId(plan.getMpsId());
+            result.put(card.getId(), owner);
+        }
+        return result;
+    }
+
+    /**
+     * 读取工票的计划归属。执行流程：复用历史票据范围 -> 仅交付有权读取的计划主键。
+     * @param ids 业务行引用的工票主键
+     * @return 工票主键到计划主键，未授权或缺失时不包含相应键
+     */
+    public Map<Long, Long> ticketPlanIds(Collection<Long> ids) {
+        // 裁片单只需要计划键，不为其附带制单资料。
+        return ticketOwners(ids).entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().getId()));
+    }
+
     /** 指定主键批量核对历史来源 -> 仅返回授权工票号。 */
     public Map<Long, String> ticketNumbers(Collection<Long> ids) {
         if (ids == null || ids.isEmpty()) return Map.of();
@@ -968,7 +1036,8 @@ public class CuttingService {
     /** 从持久化主单取关联制单与工票数量，不信任下游客户端回传的来源。 */
     private Ticket projectCard(CuttingTicketEntity card, CuttingEntity row) {
         return new Ticket(card.getId(), card.getTicketNo(), BigDecimal.valueOf(card.getTicketQty()),
-                row.getMpsId(), row.getMpsLineId(), card.getVersion());
+                row.getMpsId(), row.getMpsLineId(), card.getVersion(),
+                localReference() && see(RESOURCE, "number") ? row.getId() : null);
     }
 
     /** 按工票定位计划 -> 锁计划和工票 -> 确认仍可供派工、裁片和计件。写操作在调用方事务内加锁。 */
@@ -986,6 +1055,67 @@ public class CuttingService {
                 .eq(CuttingTicketEntity::getTicketStatus, SCANNED.name()).last(lock, LOCK));
         check(card != null, "该工票未扫码或已失效");
         return projectCard(card, row);
+    }
+
+    /**
+     * 管理端成本列表复核工票。执行流程：核验票据列与入口 -> 按工票键查已扫码记录 ->
+     * 筛选有权的已审计划及所属制单、排产 -> 返回仍满足计件条件的工票。
+     * @param ids 已获授权的工资工票或派工所引用的工票键
+     * @return 真实工票到可用计件投影的映射，无权或来源不符时省略
+     */
+    public Map<Long, Ticket> payTickets(Collection<Long> ids) {
+        // 管理端原单可见且仍可计件才可引用，不以历史票号作为查找条件。
+        if (ids.isEmpty() || !localReference() || !ticketVisible()) return Map.of();
+        // 先限定本批扫码票，后续只读取这些票的父计划。
+        var scanned = cards.selectList(Wrappers.lambdaQuery(CuttingTicketEntity.class)
+                .select(CuttingTicketEntity::getId, CuttingTicketEntity::getPlanId, CuttingTicketEntity::getTicketNo,
+                        CuttingTicketEntity::getTicketQty, CuttingTicketEntity::getVersion)
+                .in(CuttingTicketEntity::getId, ids).eq(CuttingTicketEntity::getTicketStatus, SCANNED.name())
+                .isNotNull(CuttingTicketEntity::getPlanId));
+        if (scanned.isEmpty()) return Map.of();
+        // 沿用 ticket 的已审计划及正式部门范围，仅查询本批计划、排产和制单外键。
+        var query = Wrappers.lambdaQuery(CuttingEntity.class)
+                .select(CuttingEntity::getId, CuttingEntity::getMpsId, CuttingEntity::getMpsLineId, CuttingEntity::getScheduleId)
+                .in(CuttingEntity::getId, scanned.stream().map(CuttingTicketEntity::getPlanId).distinct().toList())
+                .eq(CuttingEntity::getStatus, APPROVED.name())
+                .isNotNull(CuttingEntity::getMpsId).isNotNull(CuttingEntity::getMpsLineId);
+        var rows = plans.selectList(scopes.query(query, DataScopeTypeEnum.CUTTING_PLAN, CuttingEntity::getDepartmentId));
+        if (rows.isEmpty()) return Map.of();
+        // 原制单服务按配码键批量复核制单、生产订单及款号范围，避免枚举无关制单。
+        var ordersByLine = mps.historyLines(rows.stream().map(CuttingEntity::getMpsLineId).collect(Collectors.toSet()));
+        if (ordersByLine.isEmpty()) return Map.of();
+        // 绑定排产的计划另核原排产范围，未绑定者不要求排产权限。
+        var schedulesById = paySchedules(rows);
+        var parents = new HashMap<Long, CuttingEntity>();
+        for (var row : rows) {
+            // 配码键必须仍属于计划保存的制单；排产亦须指向同一配码行。
+            var owner = ordersByLine.get(row.getMpsLineId());
+            if (owner == null || !owner.id().equals(row.getMpsId())) continue;
+            if (row.getScheduleId() != null && !row.getMpsLineId().equals(schedulesById.get(row.getScheduleId()))) continue;
+            parents.put(row.getId(), row);
+        }
+        // 原投影仅在可见计划上使用，票号或件数缺失不能用于工资核算。
+        return scanned.stream().filter(card -> parents.containsKey(card.getPlanId()) && card.getTicketQty() != null
+                        && card.getTicketQty() > 0 && card.getTicketNo() != null && !card.getTicketNo().isBlank())
+                .collect(Collectors.toMap(CuttingTicketEntity::getId, card -> projectCard(card, parents.get(card.getPlanId()))));
+    }
+
+    /**
+     * 复核计件排产。执行流程：按计划取排产并去重 -> 验证操作范围 -> 只返回本批实际配码关系。
+     * @param rows 本批已审且位于裁剪计划正式范围内的记录
+     * @return 原排产键及实际配码键，无权或未绑定时为空
+     */
+    private Map<Long, Long> paySchedules(List<CuttingEntity> rows) {
+        // 排产只对已绑定的计划生效，避免空条件查询。
+        var ids = rows.stream().map(CuttingEntity::getScheduleId).filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty() || !scheduleAllowed()) return Map.of();
+        // 与历史票据授权相同，排产按真实类别、正式数据范围及所属行校验。
+        var query = Wrappers.lambdaQuery(SupplyRecord.class).select(SupplyRecord::getId, SupplyRecord::getMpsLineId)
+                .eq(SupplyRecord::getKind, SupplyKind.Schedule.name()).in(SupplyRecord::getId, ids)
+                .isNotNull(SupplyRecord::getMpsLineId);
+        // 仅使用排产键及其行键，不读取排产的数量、日期等业务值。
+        return supplies.selectList(scopes.query(query, DataScopeTypeEnum.SUPPLY_SCHEDULE, SupplyRecord::getDepartmentId))
+                .stream().collect(Collectors.toMap(SupplyRecord::getId, SupplyRecord::getMpsLineId));
     }
 
     /** 审核排产反向释放 -> 已有裁剪计划时先作废计划，不自动撤销已下达工票。 */
@@ -1016,5 +1146,32 @@ public class CuttingService {
             log.error("裁剪计划 - 校验失败, reason: {}", message);
             throw new BusinessException(UserErrorCode.PARAM_ERROR, message);
         }
+    }
+
+    /**
+     * 登记裁剪计划的只读扩展来源。
+     * 执行流程：选定本服务拥有的主档 -> 返回固定来源集合。
+     * @return 可复用现有范围校验的来源
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 仅声明业务归属，注册阶段不读取用户、设计或业务资料。
+        return Set.of(PageModule.cuttingPlan);
+    }
+
+    /**
+     * 验证裁剪计划主键所属的可见记录。
+     * 执行流程：核验计划、制单和来源字段权限 -> 空请求只校验授权 -> 有键时批查范围内的计划键，保留原排程约束。
+     * @param module 固定的本地业务资源
+     * @param ids 公共入口已去重、限量的来源主键
+     * @return 授权范围内仍存在的本地记录键
+     * @throws BusinessException 入口不匹配或缺少原业务读取权限时拒绝
+     */
+    @Override
+    public Collection<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 限于计划主键，禁止以工票、排程单或制单配码行替代。
+        require(module == PageModule.cuttingPlan);
+        // 复用原计划的单据与排程来源范围，空集合只核验计划和制单的操作及字段权限。
+        return visibleIds(ids);
     }
 }

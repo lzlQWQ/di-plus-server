@@ -17,6 +17,7 @@ import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
@@ -45,6 +46,8 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
@@ -69,7 +72,7 @@ import static com.diluxue.diplus.boot.module.system.datascope.constant.DataScope
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class WorkshopService {
+public class WorkshopService implements PageRecords.ReferenceSource {
     /** 质检授权资源。 */
     private static final String RESOURCE = "qualityWorkshop";
     /** 单次汇总或导出的授权任务上限，超限需收窄条件。 */
@@ -144,14 +147,30 @@ public class WorkshopService {
                 && fields.canView("bidProject", "lines") && fields.canView("bidProject", "materialId");
     }
 
-    /** 按派工和中标项目分别收敛 -> 在查询前排除无权的来源。 */
+    /**
+     * 核验派工和项目来源 -> 复核项目路由收窄后的派工字段及制单范围 -> 查询前排除无权分支。
+     * @param query 当前质检任务查询，附加两个独立来源的可见条件
+     * @param project 真值只看项目，假值只看派工，空值分别核验两者
+     * @param read 查询时允许已授予的制单关联查看，操作时仅使用原始范围
+     * @throws BusinessException 必要来源接口或业务权限缺失
+     */
     private void restrictSources(LambdaQueryWrapper<Workshop> query, Boolean project, boolean read) {
         // 空权限分支不发起上游读取。
         boolean factory = !Boolean.TRUE.equals(project) && canDispatch();
+        // 先核验制单入口，再按派工、工票、工序及人员的应用权限求交。
         if (factory) RequestUtil.requireOpenRoute("GET /openapi/mps/order/{id}");
+        // 只保留原业务授权后的派工候选。
         var jobs = factory ? dispatch.visibleQualityIds() : List.<Long>of();
-        var orders = factory ? mps.visibleOrderIds(read) : List.<Long>of();
+        // 中标单及材料接口可能收回先前的派工、制单字段。
+        var beforeProject = RequestUtil.getUserPermission();
+        // 项目行按项目及材料最终权限独立过滤。
         var lines = !Boolean.FALSE.equals(project) && canProject() ? projects.getObject().visibleInspectionLineIds() : List.<Long>of();
+        // 仅在权限源发生变化时复核。派工失权不能影响独立获权的项目行。
+        if (factory && beforeProject != RequestUtil.getUserPermission()) {
+            factory = canDispatch() && mps.authorized("productionId") && mps.authorized("lines");
+        }
+        // 最后一次才解析制单范围，确保本人关联授权也已完成求交。
+        var orders = factory ? mps.visibleOrderIds(read) : List.<Long>of();
         // 两条来源链不交叉关联，任一分支缺失时仅保留有权来源。
         query.and(w -> {
             w.eq(Workshop::getId, 0L);
@@ -581,12 +600,82 @@ public class WorkshopService {
         return WorkshopStatus.RESULT.name().equals(row.status) && row.badQty.compareTo(row.repairedQty) == 0;
     }
 
+    /** 计件复核。执行流程：核实质检单号、状态及数量 -> 核实工序、制单及派工员工。 */
+    private boolean pieceFields() {
+        // 采用与单笔工资完全一致的数量及来源权限。
+        return view("number") && view("status") && view("acceptedQty") && view("repairedQty")
+                && view("processName") && view("mpsId") && fields.canView("dispatchJob", "employeeId");
+    }
+
+    /**
+     * 直接派工计件。执行流程：核实派工权限与签收状态 -> 检查所有部门的有效质检占用 ->
+     * 无占用时返回计件来源，其他记录不返回。
+     * @param ids 管理端工票工资中直接派工的主键
+     * @return 已签收、授权且不存在有效质检的计件来源
+     */
+    public Map<Long, Piece> directPayPieces(Collection<Long> ids) {
+        // 先由派工域核实来源，未获得派工授权时不查占用。
+        if (ids.isEmpty() || RequestUtil.getInterfaceEntry() != ApiEntryEnum.ADMIN || RequestUtil.getOpenAccount() != null)
+            return Map.of();
+        // 只有当前用户可核实的已签收派工才继续查占用。
+        var jobs = dispatch.paySources(ids);
+        if (jobs.isEmpty()) return Map.of();
+        // 与 requireFree 一致，跨部门检查占用，不向调用方暴露质检单据。
+        var occupied = dao.selectList(Wrappers.lambdaQuery(Workshop.class).select(Workshop::getDispatchId)
+                .in(Workshop::getDispatchId, jobs.keySet()).ne(Workshop::getStatus, WorkshopStatus.VOID.name()))
+                .stream().map(Workshop::getDispatchId).collect(Collectors.toSet());
+        // 只对有效可计件派工回传，不返回占用方。
+        var result = new HashMap<Long, Piece>();
+        jobs.forEach((id, job) -> {
+            // 员工按生产人员归属，不能以接收人替代。
+            if (!occupied.contains(id)) result.put(id, new Piece(job.getEmployeeId(), job.getProcessName(),
+                    job.getNumber(), job.getQuantity(), job.getMpsId()));
+        });
+        return result;
+    }
+
+    /**
+     * 核对成本引用的质检结果。执行流程：限制普通质检范围 -> 排除项目验收、未完成返修 ->
+     * 复核已签收派工的制单归属 -> 计算可计件件数。
+     * @param ids 工资中的质检记录键
+     * @return 对应有效计件记录，未完成返修、来源越界或制单不一致时省略
+     */
+    public Map<Long, Piece> qualityPayPieces(Collection<Long> ids) {
+        // 项目验收不能生成派工工资。
+        if (ids.isEmpty() || RequestUtil.getInterfaceEntry() != ApiEntryEnum.ADMIN || RequestUtil.getOpenAccount() != null
+                || !granted("quality:workshop:query") || !canDispatch() || !pieceFields()) return Map.of();
+        // 当前必须仍有明确的派工和制单，不能用工序或质检编号推断。
+        var query = Wrappers.lambdaQuery(Workshop.class)
+                .select(Workshop::getId, Workshop::getNumber, Workshop::getDispatchId, Workshop::getMpsId,
+                        Workshop::getStatus, Workshop::getBadQty, Workshop::getRepairedQty, Workshop::getAcceptedQty)
+                .in(Workshop::getId, ids).isNull(Workshop::getProjectId)
+                .isNotNull(Workshop::getDispatchId).isNotNull(Workshop::getMpsId);
+        // 跨模块引用采用正式范围，不能借用仅关联本人查看权。
+        var rows = dao.selectList(scopes.query(query, QUALITY_WORKSHOP, Workshop::getDepartmentId)).stream()
+                .filter(row -> row.badQty != null && row.repairedQty != null && row.acceptedQty != null && ready(row)).toList();
+        if (rows.isEmpty()) return Map.of();
+        // paySources 复核有效工票及其制单普通范围，质检必须指向同一张授权制单。
+        var jobs = dispatch.paySources(rows.stream().map(Workshop::getDispatchId).distinct().toList());
+        if (jobs.isEmpty()) return Map.of();
+        // 允许的制单已经在 payTickets 经 historyLines 按配码及普通范围复核，不用附加查看范围再次放宽。
+        var result = new HashMap<Long, Piece>();
+        for (var row : rows) {
+            // 一个质检任务只能引用自身派工的同一张制单。
+            var job = jobs.get(row.dispatchId);
+            if (job == null || row.mpsId == null || !row.mpsId.equals(job.getMpsId())) continue;
+            // 使用合格量加已修复量，原件数和工价不随结果返回。
+            result.put(row.id, new Piece(job.getEmployeeId(), job.getProcessName(), row.number,
+                    row.acceptedQty.add(row.repairedQty), row.mpsId));
+        }
+        return result;
+    }
+
     /** 从已完成质检取工资来源 -> 复核员工派工及已修复量，禁止未返修就发薪。 */
     public Piece piece(Long id, boolean lock) {
         // 工资及质检均须基于同一来源员工，避免将检验员误作生产人员。
         require("query");
-        permit(view("number") && view("status") && view("acceptedQty") && view("repairedQty")
-                && view("processName") && view("mpsId") && fields.canView("dispatchJob", "employeeId"));
+        // 数量及派工员工授权与批量复核保持一致。
+        permit(pieceFields());
         var row = find(id, lock);
         check(row.dispatchId != null && ready(row), "请选已生成结果并完成返工的派工任务");
         // 仅签收后的派工由工资单引用，不能用普通追溯入口跳过签收。
@@ -947,4 +1036,39 @@ public class WorkshopService {
                 .userType(user == null || user.getUserType() == null ? null : user.getUserType().getValue()).build();
     }
 
+
+    /**
+     * 登记车间质检任务的只读扩展来源。
+     * 执行流程：选定本服务拥有的主档 -> 返回固定来源集合。
+     * @return 可复用现有范围校验的来源
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 仅声明业务归属，注册阶段不读取用户、设计或业务资料。
+        return Set.of(PageModule.qualityWorkshop);
+    }
+
+    /**
+     * 验证车间质检任务主键所属的可见记录。
+     * 执行流程：检查任务及其派工或招投标来源 -> 空请求只校验授权 -> 有键时批查任务与实际来源的可见交集。
+     * @param module 固定的本地业务资源
+     * @param ids 公共入口已去重、限量的来源主键
+     * @return 授权范围内仍存在的本地记录键
+     * @throws BusinessException 入口不匹配或缺少原业务读取权限时拒绝
+     */
+    @Override
+    public Collection<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 任务既可引用派工，也可引用中标物料，不能以其中一种操作权代替另一种。
+        permit(module == PageModule.qualityWorkshop);
+        // 与原任务列表相同，查询权独立于确认、报检和处置权。
+        require("query");
+        if (ids.isEmpty()) return List.of();
+        // 仅枚举本批任务，未经授权的来源由原列表规则分别排除。
+        var query = Wrappers.lambdaQuery(Workshop.class).select(Workshop::getId).in(Workshop::getId, ids);
+        // 复核派工和制单范围，或有效中标项目及其材料范围。
+        restrictSources(query, null, true);
+        // 与任务详情一致，保留明确授予的本人关联查看，只投影任务主键。
+        return dao.selectList(scopes.read(query, QUALITY_WORKSHOP, Workshop::getDepartmentId))
+                .stream().map(Workshop::getId).toList();
+    }
 }

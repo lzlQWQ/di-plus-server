@@ -59,6 +59,12 @@ public class DispatchVO implements PageDesignService.Row {
     /** 工票号。 */
     @FieldProperty("ticketId")
     private String ticketNumber;
+    /** 管理端通过已授权的历史工票读取计划主键，不允许作为派工行写回。 */
+    @SerializeAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty("ticketId")
+    private Long planId;
     /** 生产工序。 */
     @SerializeAsString
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "生产工序", order = 6)

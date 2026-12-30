@@ -14,6 +14,7 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.PageUtil;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.audit.async.AuditEventPublisher;
 import com.diluxue.diplus.base.module.support.audit.context.AuditContext;
@@ -46,6 +47,8 @@ import com.diluxue.diplus.boot.module.business.workpay.service.WorkpayService;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import java.math.BigDecimal;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
@@ -68,7 +71,7 @@ import static com.diluxue.diplus.boot.module.system.datascope.constant.DataScope
 @Service
 @Slf4j
 @RequiredArgsConstructor
-public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
+public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> implements PageRecords.ReferenceSource {
     /** 单据字段与动态设计共用资源。 */
     private static final String RESOURCE = "dispatchJob";
     /** 业务操作权限前缀。 */
@@ -130,13 +133,18 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
                 && fields.canView(ProcessEnums.RESOURCE_PROCESS_OPERATION, "name");
     }
 
-    /** 复核来源模块及投影列 -> 对应用补查来源接口授权。 */
+    /**
+     * 汇总派工来源的授权。
+     * 执行流程：依次收窄工票、工序、员工接口权限 -> 按最终交集核验来源操作及投影字段。
+     * @throws BusinessException 任一来源操作或必要字段不可见
+     */
     private void sources() {
-        permit(mayReadSources());
-        // 内外接口共同核验实际来源，避免仅授权派工时跨域取数。
+        // 每条应用路径都可能收窄任一资源，不得使用最后一条路径生效前的字段判断。
         RequestUtil.requireOpenRoute("GET /openapi/cutting/plan/tickets");
         RequestUtil.requireOpenRoute("GET /openapi/process/operation/options");
         RequestUtil.requireOpenRoute("GET /openapi/business/personnel/employees/options");
+        // 网页不切换权限来源，继续按当前操作者核验。
+        permit(mayReadSources());
     }
 
     /** 逐一校验可见字段 -> 任一不可见时拒绝派生、过滤和下游引用。 */
@@ -211,6 +219,8 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
         input.setSortItemList(null);
         var page = super.page(PageUtil.convert2PageQuery(input), scopes.query(query, DISPATCH_JOB, DispatchEntity::getDepartmentId));
         var rows = page.getRecords().stream().map(this::project).toList();
+        // 当前页工票统一取数，避免逐张派工单查询对应裁剪计划。
+        attachTicketOwners(rows);
         design.fill(RESOURCE, rows);
         return PageUtil.convert2PageResult(page, rows);
     }
@@ -227,8 +237,34 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
     public DispatchVO queryDetail(Long id) {
         // 历史记录仍按原工票及人员授权判断。
         var row = project(read(id, false));
+        // 已复核派工和工票后，按可见工票键反查计划及制单键。
+        attachTicketOwners(List.of(row));
         design.fill(RESOURCE, List.of(row));
         return row;
+    }
+
+    /**
+     * 补充可见工票的真实归属。执行流程：非管理端、无工票查看权或空记录时不填 ->
+     * 对可见派工单上的工票去重 -> 批量核对历史计划及制单 -> 缺失项不回显。
+     * @param rows 当前有权读取的派工列表或详情
+     */
+    private void attachTicketOwners(List<DispatchVO> rows) {
+        // 限管理端展示。委派应用即使有计划查询权也不改变原响应。
+        if (rows.isEmpty() || RequestUtil.getInterfaceEntry() != ApiEntryEnum.ADMIN
+                || RequestUtil.getOpenAccount() != null || !fields.canView(RESOURCE, "ticketId")) return;
+        // 列表及详情都取真实工票键，不按工票号匹配历史单。
+        var ids = rows.stream().map(DispatchVO::getTicketId).filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) return;
+        // 裁剪领域一次复核真实归属及计划、制单、排程的读取权限。
+        var owners = cutting.ticketOwners(ids);
+        for (var row : rows) {
+            // 只能读取该行引用的历史工票，无归属时保留现有工票展示。
+            var owner = owners.get(row.getTicketId());
+            if (owner == null) continue;
+            // 不追加配码、排程、金额或其他记录信息。
+            row.setPlanId(owner.getId());
+            row.setMpsId(owner.getMpsId());
+        }
     }
 
     /** 按目标业务选择状态 -> 在有效来源范围内执行扫码搜索。 */
@@ -305,7 +341,10 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
         // 外部调用按源单详情授权。
         RequestUtil.requireOpenRoute("GET /openapi/dispatch/jobs/{id}");
         referenceFields();
-        return visibleIds(null);
+        // 查询过程会继续收窄应用可用字段，返回前按最终交集复核派工来源。
+        var ids = visibleIds(null);
+        referenceFields();
+        return ids;
     }
 
     /** 校验查看权及主单范围 -> 必要时锁定最新状态 -> 再复核来源。 */
@@ -340,8 +379,16 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
 
     /** 校验关联字段 -> 仅向下游提供复核过的业务列。 */
     private void referenceFields() {
-        view("number", "quantity", "employeeId", "processId", "ticketId", "status");
-        permit(fields.canView("cuttingPlan", "ticketQty") && fields.canView("cuttingPlan", "mpsLineId"));
+        // 单据操作缺少必要字段时直接拒绝，可选批查则省略该来源。
+        permit(canReference());
+    }
+
+    /** 校验追溯字段。执行流程：验证派工业务列 -> 核对裁剪工票数量及制单配码权。 */
+    private boolean canReference() {
+        // 单笔追溯与工资批量复核共用同一组权限。
+        return List.of("number", "quantity", "employeeId", "processId", "ticketId", "status").stream()
+                .allMatch(key -> fields.canView(RESOURCE, key))
+                && fields.canView("cuttingPlan", "ticketQty") && fields.canView("cuttingPlan", "mpsLineId");
     }
 
     /** 读取任意状态的有效派工 -> 复核工票与制单配码行 -> 按下游契约投影。 */
@@ -351,6 +398,8 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
         referenceFields();
         var row = read(id, lock);
         var ticket = cutting.ticket(row.getTicketId(), lock);
+        // 工票、工序及人员路由都可能收窄派工字段，按最后的交集核权后才拼接投影。
+        referenceFields();
         check(ticket.mpsId() != null && ticket.mpsLineId() != null, "工票缺少明确的制单配码行");
         // 来源部门及人员权限由 read 与工票服务双重校验。
         var result = new DispatchVO();
@@ -367,6 +416,64 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
         var source = trace(id, lock);
         check(OFFLINE.name().equals(source.getStatus()), "派工尚未下线或已进入后续交接");
         return source;
+    }
+
+    /**
+     * 管理端工资复核。执行流程：按正式范围读取已签收派工 -> 批量核实工票、工序、员工和接收人 ->
+     * 对失权或来源失效的派工跳过，其余提供快照核对所需字段。
+     * @param ids 工资或车间质检持有的派工键
+     * @return 当前可见且满足 paySource 规则的最小计件来源
+     */
+    public Map<Long, DispatchVO> paySources(Collection<Long> ids) {
+        // 与 trace 共用原权限，不使用附加查看范围。
+        if (ids.isEmpty() || RequestUtil.getInterfaceEntry() != ApiEntryEnum.ADMIN || RequestUtil.getOpenAccount() != null
+                || !mayReadSources() || !canReference()) return Map.of();
+        // 已签收的派工方可计件，员工及工序必须有真实关联。
+        var query = Wrappers.lambdaQuery(DispatchEntity.class)
+                .select(DispatchEntity::getId, DispatchEntity::getNumber, DispatchEntity::getTicketId, DispatchEntity::getEmployeeId,
+                        DispatchEntity::getReceiverId, DispatchEntity::getProcessId, DispatchEntity::getProcessName, DispatchEntity::getQuantity)
+                .in(DispatchEntity::getId, ids).eq(DispatchEntity::getStatus, RECEIVED.name())
+                .isNotNull(DispatchEntity::getTicketId).isNotNull(DispatchEntity::getProcessId)
+                .isNotNull(DispatchEntity::getEmployeeId);
+        // 只取原正式范围，禁止使用仅限本人查看的额外派工记录。
+        var jobs = super.list(scopes.query(query, DISPATCH_JOB, DispatchEntity::getDepartmentId));
+        if (jobs.isEmpty()) return Map.of();
+        // 现行有效票同时覆盖历史工票原范围。不能只凭派工上的编号快照。
+        var tickets = cutting.payTickets(jobs.stream().map(DispatchEntity::getTicketId).distinct().toList());
+        if (tickets.isEmpty()) return Map.of();
+        // 员工及接收人分别受员工范围限制，任一人失权都不可沿用历史派工。
+        var people = new HashSet<Long>();
+        for (var job : jobs) {
+            people.add(job.getEmployeeId());
+            if (job.getReceiverId() != null) people.add(job.getReceiverId());
+        }
+        // 同一批员工仅核验一次，保留已离职人员的历史可读性。
+        var names = employees.employeeNames(people, false);
+        if (names.isEmpty()) return Map.of();
+        // 复用历史派工的工序存在性规则，不能仅凭工序名称快照认定来源有效。
+        var operations = new HashSet<Long>();
+        processes.selectList(Wrappers.lambdaQuery(ProcessOperationEntity.class).select(ProcessOperationEntity::getId)
+                .in(ProcessOperationEntity::getId, jobs.stream().map(DispatchEntity::getProcessId).distinct().toList()))
+                .forEach(row -> operations.add(row.getId()));
+        // 仅返回比较快照需要的字段，不返回接收人、价格、备注等资料。
+        var result = new HashMap<Long, DispatchVO>();
+        for (var job : jobs) {
+            // 同一张派工的来源和接收人一并复核，不从其他派工借用工票。
+            if (!names.containsKey(job.getEmployeeId()) || job.getReceiverId() != null && !names.containsKey(job.getReceiverId())
+                    || !operations.contains(job.getProcessId())) continue;
+            // 必须能通过已扫码工票准确反查制单及配码。
+            var ticket = tickets.get(job.getTicketId());
+            if (ticket == null || ticket.mpsId() == null || ticket.mpsLineId() == null) continue;
+            // 只复制工资快照校验使用的字段，接收人、备注和其他资料不离开本域。
+            var source = new DispatchVO();
+            source.setNumber(job.getNumber());
+            source.setEmployeeId(job.getEmployeeId());
+            source.setProcessName(job.getProcessName());
+            source.setQuantity(job.getQuantity());
+            source.setMpsId(ticket.mpsId());
+            result.put(job.getId(), source);
+        }
+        return result;
     }
 
     /** 复核实际完工数量 -> 已签收记录方可计件和入库。 */
@@ -885,5 +992,37 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
                 log.info("工序派工 - 已提交, 动作: {}", operation);
             }
         });
+    }
+
+    /**
+     * 登记派工单的只读扩展来源。
+     * 执行流程：选定本服务拥有的主档 -> 返回固定来源集合。
+     * @return 可复用现有范围校验的来源
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 仅声明业务归属，注册阶段不读取用户、设计或业务资料。
+        return Set.of(PageModule.dispatchJob);
+    }
+
+    /**
+     * 验证派工单主键所属的可见记录。
+     * 执行流程：检查派工、工票、工序与人员来源 -> 空请求只校验授权 -> 有键时按既有派工批量可见范围取得单头键。
+     * @param module 固定的本地业务资源
+     * @param ids 公共入口已去重、限量的来源主键
+     * @return 授权范围内仍存在的本地记录键
+     * @throws BusinessException 入口不匹配或缺少原业务读取权限时拒绝
+     */
+    @Override
+    public Collection<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 错误模块必须在读取工票和员工之前拒绝。
+        permit(module == PageModule.dispatchJob);
+        if (ids.isEmpty()) {
+            // 无引用时也复核跨模块操作、字段及开放路由，不枚举候选记录。
+            sources();
+            return List.of();
+        }
+        // 走正式派工范围，缺工票、员工、接收人或工序授权的单据不可见。
+        return visibleIds(ids);
     }
 }

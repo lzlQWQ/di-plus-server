@@ -38,6 +38,11 @@ public class CuttingVO implements PageDesignService.Row {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "制单配码行", editable = false, order = 3)
     private Long mpsLineId;
+    /** 管理端按可见配码关联制单主档，与配码行主键区分。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty("mpsLineId")
+    private Long mpsId;
     /** 来源排产。 */
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -210,5 +215,6 @@ public class CuttingVO implements PageDesignService.Row {
                          @FieldProperty @SerializeAsString Long scheduleId, @FieldProperty("scheduleId") String scheduleNumber,
                          @FieldProperty(resource = "mpsOrder") String itemCode, @FieldProperty(resource = "mpsOrder") String color,
                          @FieldProperty(resource = "mpsOrder") String sizeName, @FieldProperty LocalDate cutDate,
-                         @FieldProperty Integer quantity, Integer sourceVersion) {}
+                         @FieldProperty Integer quantity, Integer sourceVersion,
+                         @FieldProperty("mpsLineId") @SerializeAsString Long mpsId) {}
 }

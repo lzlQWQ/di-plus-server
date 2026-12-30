@@ -7,6 +7,8 @@ import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -35,6 +37,13 @@ public class PieceVO implements UserService.AuditRow, PageDesignService.Row {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "专账单号", editable = false, order = 1)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String number;
+    /** 管理端流水对应的专账原单，汇总行没有原单，流水本身仍以事件主键定位。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "number")
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(hidden = true)
+    private Long documentId;
     /** 业务类型。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务类型", editable = false, order = 2)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -56,6 +65,20 @@ public class PieceVO implements UserService.AuditRow, PageDesignService.Row {
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "ticketId")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String ticketNo;
+    /** 管理端专账列表和详情中工票所属的可见裁剪计划。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "ticketId")
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(hidden = true)
+    private Long planId;
+    /** 管理端专账列表和详情中由入账时绑定的配码行追溯的可见制单。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "ticketId")
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(hidden = true)
+    private Long mpsId;
     /** 仓库。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "仓库", editable = false, order = 5)
     @SerializeAsString
@@ -124,6 +147,13 @@ public class PieceVO implements UserService.AuditRow, PageDesignService.Row {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款号", editable = false, order = 16)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String itemCode;
+    /** 管理端齐套明细中当前子件对应的款号档案。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "itemCode")
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(hidden = true)
+    private Long itemId;
     /** 颜色。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "颜色", editable = false, order = 17)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
