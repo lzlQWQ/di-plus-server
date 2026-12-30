@@ -2,20 +2,25 @@ package com.diluxue.diplus.boot.module.business.stock.service;
 
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao.Visibility;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBarcodeVO;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockSkuDao;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.Strings;
 import org.springframework.stereotype.Service;
 
 /**
@@ -26,9 +31,12 @@ import org.springframework.stereotype.Service;
 @Service
 @RequiredArgsConstructor
 public class StockSkuCatalog {
+    /** 关键词在完整同款候选中匹配后才应用入库选项上限。 */
+    private static final int OPTION_LIMIT = 100;
     private final StockSkuDao dao;
     private final FieldAccess fields;
     private final DataScopeResolver scopes;
+    private final ProductCustomerPriceDao products;
 
     /** 内部使用，向客户端返回前还须复核单据字段权限。 */
     public record Entry(Long id, Long styleId, String brandName, String subItemCode,
@@ -133,12 +141,52 @@ public class StockSkuCatalog {
         return matches.size() == 1 ? matches.getFirst().id() : null;
     }
 
-    /** 选择器及导入共用相同的可见标签。 */
+    /**
+     * 执行流程：缺少款号或基础权限时返回空集合 -> 在授权款号、品牌范围内查询可选规格
+     * -> 只检索可见资料 -> 返回含编码的选项和可用于历史导入的完整规格名。
+     * @param style 选中的独立款号
+     * @param keyword 款号、可见条码或规格文字
+     * @return 库存、外购及外协入库共用的候选，不包含价格和原始档案
+     */
     public List<Map<String, Object>> options(Long style, String keyword) {
-        if (style == null) return List.of();
-        return select(null, style, true, false, null, Map.of()).stream()
-                .filter(e -> StringUtils.isBlank(keyword) || StringUtils.containsIgnoreCase(e.label(), keyword.trim()))
-                .limit(100).map(e -> Map.<String, Object>of("label", e.label(), "value", e.id.toString(),
-                        "color", StringUtils.defaultString(e.color), "size", StringUtils.defaultString(e.size))).toList();
+        // 规格不得脱离所属款号检索，来源权限缺失时不访问任何候选。
+        if (style == null || !allowed()) return List.of();
+        // 品牌和非空子款号分别限定可参与选择的规格集合。
+        var brand = canRead("brandName") ? scopes.resolve(DataScopeTypeEnum.PRODUCT_BRAND) : null;
+        var visibility = new Visibility(brand, canRead("subItemCode"));
+        // 可选字段按来源逐列授权，不用主条码的查看权推断外部码可见。
+        var columns = Stream.of("subItemName", "barcode", "externalBarcode")
+                .filter(field -> fields.canView("productBarcode", field)).collect(Collectors.toSet());
+        // 完整码值优先，保留前导零和编码中的分隔符。
+        var term = StringUtils.stripToNull(keyword);
+        // 查询只取同款启用组合，按已授权编码精确命中优先，扫码的审核要求另行校验。
+        var rows = products.queryStockOptions(style, scopes.read(DataScopeTypeEnum.PRODUCT_ITEM), visibility, columns, term);
+        // 有权候选先做模糊筛选，避免首百项以外的目标规格丢失。
+        var result = new ArrayList<Map<String, Object>>();
+        for (var row : rows) {
+            // 原规格名供旧表格完整匹配，不能将只有颜色或局部条码的输入当成唯一键。
+            var name = new Entry(row.getId(), style, row.getBrandName(), row.getSubItemCode(),
+                    columns.contains("subItemName") ? row.getSubItemName() : null, row.getColorName(), row.getSizeName()).label();
+            // 只在选项中展示可见编码，历史单据、台账和报表保持原字段边界。
+            var label = optionLabel(row, columns, name);
+            // 款号已在上游确定，只接受完整款号，单字母尺码不能因碰巧命中款号而返回全部规格。
+            if (term != null && !Strings.CI.equals(row.getItemCode(), term) && !Strings.CI.contains(label, term)) continue;
+            // 主键仅用于内部选择，用户所见文字由已核权的业务字段生成。
+            result.add(Map.of("label", label, "skuName", name, "value", row.getId().toString(),
+                    "color", StringUtils.defaultString(row.getColorName()), "size", StringUtils.defaultString(row.getSizeName())));
+            if (result.size() == OPTION_LIMIT) break;
+        }
+        return result;
+    }
+
+    /** 执行流程：逐列核对条码权限 -> 去除空值和重复编码 -> 与原规格名组装可检索标签。 */
+    private static String optionLabel(ProductBarcodeVO row, Set<String> columns, String name) {
+        // 子款号已经在原标签内，主条码与外部码相同也只显示一次。
+        var codes = Stream.of(columns.contains("barcode") ? row.getBarcode() : null,
+                        columns.contains("externalBarcode") ? row.getExternalBarcode() : null)
+                .filter(StringUtils::isNotBlank).filter(code -> !code.equals(row.getSubItemCode())).distinct()
+                .collect(Collectors.joining(" · "));
+        // 无编码读权时保留原有颜色尺码搜索及导入能力。
+        return Stream.of(name, codes).filter(StringUtils::isNotBlank).collect(Collectors.joining(" · "));
     }
 }

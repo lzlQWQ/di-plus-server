@@ -456,7 +456,9 @@ public class StockImporter extends AbstractExcelImporter<StockImportDTO, StockUp
                 case "lotId" -> Objects.toString(option.get("lotName"), StringUtils.substringBefore(label, " · "));
                 default -> StringUtils.substringBefore(label, " · ");
             };
-            return label.equals(raw) || !Set.of("skuId", "salesLineId").contains(key) && raw.equals(code);
+            // 规格允许原完整标签或带授权编码的新完整标签，重复命中仍由下方拒绝。
+            if ("skuId".equals(key)) return label.equals(raw) || raw.equals(option.get("skuName"));
+            return label.equals(raw) || !"salesLineId".equals(key) && raw.equals(code);
         }).toList();
         // 显式条码不得静默解释为恰好同名的历史批号；完整标签由批号和商品组成，可以独立消歧。
         if (lot && kind.dedicatedLedger() == null && (raw.startsWith("条码:") || raw.startsWith("条码："))) {

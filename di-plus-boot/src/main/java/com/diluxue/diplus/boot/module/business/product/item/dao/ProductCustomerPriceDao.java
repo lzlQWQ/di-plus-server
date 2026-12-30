@@ -5,9 +5,11 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.query.ProductCustomerPriceQueryDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductCustomerPriceEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBarcodeVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Set;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
@@ -37,6 +39,20 @@ public interface ProductCustomerPriceDao extends BaseMapper<ProductCustomerPrice
             this(brandScope, subItem, false, null);
         }
     }
+
+    /**
+     * 查询入库选择器使用的启用规格，不读取客户、价格或未授权的编码。
+     *
+     * @param style 已选独立款号，缺失或超出范围时返回空列表
+     * @param scope 款号读取范围
+     * @param visibility 品牌范围和子款号可见性
+     * @param columns 经服务端确认可见的附加字段
+     * @param keyword 去除首尾空白后的检索条件，仅对已授权的条码做精确命中优先排序
+     * @return 指定款下的有效组合，完整标签匹配后再截取候选
+     */
+    List<ProductBarcodeVO> queryStockOptions(@Param("style") Long style,
+            @Param("scope") ResolvedDataScope scope, @Param("visibility") Visibility visibility,
+            @Param("columns") Set<String> columns, @Param("keyword") String keyword);
 
     /**
      * 在授权的款号及品牌范围内查询价格。

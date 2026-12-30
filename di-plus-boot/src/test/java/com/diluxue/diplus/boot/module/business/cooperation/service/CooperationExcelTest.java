@@ -69,6 +69,47 @@ class CooperationExcelTest {
         return input;
     }
 
+    /** 执行流程：准备已选外购来源行 -> 允许原规格名或完整可见标签 -> 拒绝重名的原规格名。 */
+    @Test
+    void purchasedSkuNamesRequireOneAuthorizedOption() {
+        // 入库先绑定仓库和来源，规格必须按已选款号查询。
+        var kind = CooperationKind.buyin;
+        when(service.options(kind, "sourceId", "WG01", null, null, null, null))
+                .thenReturn(List.of(Map.of("label", "WG01", "value", "501")));
+        when(service.options(kind, "warehouseId", "WH", null, null, null, null))
+                .thenReturn(List.of(Map.of("label", "WH · 主仓", "value", "100")));
+        when(service.options(kind, "sourceLineId", "WG01#1", 501L, null, null, null))
+                .thenReturn(List.of(Map.of("label", "WG01#1", "value", "601", "styleId", "200", "styleName", "K1 · 款一")));
+        when(service.options(kind, "styleId", "K1", null, null, null, null))
+                .thenReturn(List.of(Map.of("label", "K1 · 款一", "value", "200")));
+        // 旧模板保留原名称，当前模板也可复制带条码的完整可见标签。
+        var sku = Map.<String, Object>of("label", "藏青 · S · 00071", "skuName", "藏青 · S", "value", "781");
+        when(service.options(kind, "skuId", "藏青 · S", 200L, null, null, null)).thenReturn(List.of(sku));
+        when(service.options(kind, "skuId", "藏青 · S · 00071", 200L, null, null, null)).thenReturn(List.of(sku));
+        var input = request();
+        for (var row : input.getRows()) {
+            var data = row.getData();
+            data.setDueDate(null);
+            data.setSupplierId(null);
+            data.setWarehouseId("WH");
+            data.setSourceId("WG01");
+            data.setSourceLineId("WG01#1");
+            data.setSkuId(row.getRowNumber() == 2 ? "藏青 · S" : "藏青 · S · 00071");
+        }
+        assertEquals(2, importer.forKind(kind).importRows(input).getSavedCount());
+        verify(writer).saveAll(eq(kind), argThat(batch -> batch.getFirst().getLines().stream()
+                .allMatch(line -> "781".equals(line.getValues().get("skuId")))));
+        // 同名无法确认唯一组合时，不得直接选择第一条。
+        clearInvocations(writer);
+        // 模拟上传新工作簿，使用请求独立的导入实例重新核对候选。
+        importer = new CooperationImporter(Validation.buildDefaultValidatorFactory().getValidator(),
+                service, writer, fields, design).forKind(kind);
+        when(service.options(kind, "skuId", "藏青 · S", 200L, null, null, null)).thenReturn(List.of(sku,
+                Map.of("label", "藏青 · S · 00072", "skuName", "藏青 · S", "value", "782")));
+        importer.forKind(kind).importRows(input);
+        verifyNoInteractions(writer);
+    }
+
     /** 同一套装生产行分两张子件制单导入，不能跨制单命中生产行选项缓存。 */
     @Test
     void importProductionRowsUnderEachMps() {

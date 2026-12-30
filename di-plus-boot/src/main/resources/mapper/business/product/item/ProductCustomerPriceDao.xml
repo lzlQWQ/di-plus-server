@@ -65,6 +65,31 @@
         p.code, c.sort_order, z.sort_order, s.id
     </select>
 
+    <!-- 入库按已选款号查启用规格。条码与外部码分别核权，隐藏列也不能影响候选顺序。 -->
+    <select id="queryStockOptions" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBarcodeVO">
+        SELECT s.id, p.code AS item_code, b.name AS brand_name, c.name AS color_name, z.name AS size_name
+        <if test="visibility.subItem">, s.sub_item_code</if>
+        <if test="columns.contains('subItemName')">, s.sub_item_name</if>
+        <if test="columns.contains('barcode')">, s.barcode</if>
+        <if test="columns.contains('externalBarcode')">, s.external_barcode</if>
+        <include refid="sku"/>
+        WHERE <include refid="visible"/>
+        <include refid="enabled"/>
+        AND p.id = #{style}
+        ORDER BY
+        <if test="keyword != null and columns.contains('barcode')">
+            CASE WHEN s.barcode = #{keyword} THEN 0 ELSE 1 END,
+        </if>
+        <if test="keyword != null and columns.contains('externalBarcode')">
+            CASE WHEN s.external_barcode = #{keyword} THEN 0 ELSE 1 END,
+        </if>
+        <!-- 来源预填 S 等短尺码时，保留真正的配码行在含 SKU 前缀的模糊命中之前。 -->
+        <if test="keyword != null">
+            CASE WHEN c.name = #{keyword} OR z.name = #{keyword} THEN 0 ELSE 1 END,
+        </if>
+        s.create_time DESC, s.id DESC
+    </select>
+
     <select id="queryBarcode" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO">
         SELECT p.id AS item_id, c.name AS color_name, z.name AS size_name
         <include refid="sku"/>

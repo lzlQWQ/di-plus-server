@@ -308,10 +308,13 @@ public class CooperationImporter extends AbstractExcelImporter<CooperationImport
         var options = references.computeIfAbsent(context,
                 ignored -> mps == null ? service.options(kind, key, keyword, parent, warehouse, material, process)
                         : service.options(kind, key, keyword, parent, warehouse, material, process, null, mps));
-        if (parent == null && options.size() >= OPTIONS_LIMIT) throw new IllegalArgumentException();
+        // 规格候选有上限，截断后无法证明原完整标签唯一，不能猜测导入目标。
+        if ((parent == null || "skuId".equals(key)) && options.size() >= OPTIONS_LIMIT) throw new IllegalArgumentException();
         // 对歧义、超出授权和不存在使用相同提示，不透露候选项。
         var matches = options.stream().filter(option -> {
             var label = Objects.toString(option.get("label"), "");
+            // 已填写主条码或外部码时仍要求完整标签匹配，旧表原规格名只接受唯一命中。
+            if ("skuId".equals(key)) return label.equals(raw) || raw.equals(option.get("skuName"));
             return label.equals(raw) || coded && label.startsWith(raw + " · ");
         }).toList();
         if (matches.size() != 1) throw new IllegalArgumentException();

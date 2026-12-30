@@ -81,6 +81,34 @@ class StockExcelTest {
         return input;
     }
 
+    /** 执行流程：用旧标签和带编码的新标签导入同款 -> 重名旧标签或不完整编码均整批拒绝。 */
+    @Test
+    void stockSkuImportAcceptsOnlyUniqueCompleteNames() {
+        // 同一业务规格允许完整旧标签与完整新标签，写入时仍使用真实规格键。
+        var sku = Map.<String, Object>of("label", "藏青 · S · 00071", "skuName", "藏青 · S", "value", "781");
+        var another = Map.<String, Object>of("label", "藏青 · S · 00072", "skuName", "藏青 · S", "value", "782");
+        when(service.options(otherin, "skuId", "藏青 · S", 200L, null)).thenReturn(List.of(sku));
+        when(service.options(otherin, "skuId", "藏青 · S · 00071", 200L, null)).thenReturn(List.of(sku));
+        var input = request();
+        input.getRows().getFirst().getData().setSkuId("藏青 · S");
+        input.getRows().getLast().getData().setSkuId("藏青 · S · 00071");
+        assertEquals(2, importer.importRows(input).getSavedCount());
+        verify(writer).saveAll(eq(otherin), argThat(batch -> batch.getFirst().getLines().stream()
+                .allMatch(line -> "781".equals(line.getValues().get("skuId")))));
+        // 修改后重新导入，标签对应两个选项或只有码值均不可代替完整匹配。
+        clearInvocations(writer);
+        // 公共导入入口每次请求获取独立的原型实例，防止沿用上一工作簿的匹配。
+        importer = new StockImporter(Validation.buildDefaultValidatorFactory().getValidator(),
+                service, writer, fields, design).forKind(otherin);
+        when(service.options(otherin, "skuId", "藏青 · S", 200L, null)).thenReturn(List.of(sku, another));
+        importer.forKind(otherin).importRows(input);
+        verifyNoInteractions(writer);
+        when(service.options(otherin, "skuId", "00071", 200L, null)).thenReturn(List.of(sku));
+        input.getRows().getFirst().getData().setSkuId("00071");
+        importer.forKind(otherin).importRows(input);
+        verifyNoInteractions(writer);
+    }
+
     /** 子款报工导入 -> 只依据授权的唯一规格带入，拒绝其他同色同码的规格。 */
     @Test
     void importChildProgressUsesOnlyTheAssignedSku() {
