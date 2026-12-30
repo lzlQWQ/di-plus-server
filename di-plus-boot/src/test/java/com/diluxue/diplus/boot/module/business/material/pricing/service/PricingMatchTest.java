@@ -903,7 +903,7 @@ class PricingMatchTest {
         var rules = mock(MaterialPricingDao.class);
         when(rules.lock(rate.getId())).thenReturn(rate);
         when(rules.exists(any())).thenReturn(true);
-        when(rules.lockSources(eq(rate), any(), eq(false))).thenReturn(1L);
+        when(rules.lockSources(eq(rate), any(), eq(false))).thenReturn(new MaterialItemEntity());
         when(rules.updateById(rate)).thenReturn(1);
         // 三项报价开关全开也不应给纯损耗增加审批前置节点。
         var automation = mock(AutomationService.class);
