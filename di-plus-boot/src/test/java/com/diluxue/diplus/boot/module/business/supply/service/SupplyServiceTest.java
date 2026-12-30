@@ -1,5 +1,14 @@
 package com.diluxue.diplus.boot.module.business.supply.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.diluxue.diplus.base.common.domain.SelectOptionVO;
+import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
+import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
+import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
+import com.diluxue.diplus.boot.module.business.partner.supplieraddress.dao.PartnerSupplierAddressDao;
+import com.diluxue.diplus.boot.module.business.supply.domain.dto.SupplyQueryDTO;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import java.math.BigDecimal;
@@ -32,7 +41,203 @@ import static org.mockito.Mockito.*;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
+/** 供给单据的来源、权限隔离、库存占用与状态流转回归。 */
 class SupplyServiceTest {
+    /** 入库来源、赠量和条码共用一条检验链 -> 逐层核实来源 -> 再次打开时对已消失来源只检查一次。 */
+    @Test
+    void inboundDetailReusesOnlyCurrentAuthorizedTraceIncludingMissingSource() {
+        // 按主键和记录范围生成真实查询条件，单独执行该用例无需其他测试初始化。
+        var builder = new MapperBuilderAssistant(new MybatisConfiguration(), "inboundTrace");
+        builder.setCurrentNamespace("inboundTrace");
+        TableInfoHelper.initTableInfo(builder, SupplyRecord.class);
+        // 按真实类型和字段进行权限判断，持久层模拟收货、送货和质检记录。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            // 单据范围保持可见，通过移除直接来源验证缺失部分不会由旧结果补回。
+            var resolver = mock(DataScopeResolver.class);
+            var all = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of());
+            when(resolver.read(any())).thenReturn(all);
+            when(resolver.resolve(any())).thenReturn(all);
+            var fields = mock(FieldAccess.class);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            // 完整入库链为入库、检验、收货、送货。
+            var inbound = claim(1, "Inbound", "POSTED", 5);
+            inbound.sourceId = 2L;
+            inbound.giftQuantity = BigDecimal.ONE;
+            inbound.materialBarcode = "ROLL-77";
+            var quality = claim(2, "Quality", "APPROVED", 5);
+            quality.number = "QC-2";
+            quality.sourceId = 3L;
+            var receipt = claim(3, "Receipt", "APPROVED", 5);
+            receipt.sourceId = 4L;
+            var delivery = claim(4, "FabricDelivery", "APPROVED", 5);
+            delivery.deliveryBarcode = inbound.materialBarcode;
+            // 第二次读取检验单时已不可用，之前授权的送货结果也不得沿用。
+            var dao = mock(SupplyDao.class);
+            when(dao.selectById(2L)).thenReturn(quality).thenReturn(null);
+            when(dao.selectById(3L)).thenReturn(receipt);
+            when(dao.selectById(4L)).thenReturn(delivery);
+            when(dao.deliveryReferences(false, all, all, List.of(4L))).thenReturn(List.of(4L));
+            // 只有首次核实每一层时才执行带范围的主键查询。
+            var origin = new Page<SupplyRecord>(1, 1, false).setRecords(List.of(inbound));
+            doReturn(origin, new Page<SupplyRecord>(1, 1, false).setRecords(List.of(quality)),
+                    new Page<SupplyRecord>(1, 1, false).setRecords(List.of(receipt)),
+                    new Page<SupplyRecord>(1, 1, false).setRecords(List.of(delivery)), origin)
+                    .when(dao).selectPage(any(), any());
+            var service = new SupplyService(dao, null, fields, null, new DataScopeOperations(resolver), resolver,
+                    null, null, null, null, null, null, null, null, null);
+            // 同一响应涉及三处沿链读取，但每层只识别和校验一次。
+            var detail = service.detail(SupplyKind.Inbound, 1L);
+            assertEquals("QC-2", detail.get("sourceIdLabel"));
+            assertEquals("1", detail.get("giftQuantity"));
+            assertEquals("ROLL-77", detail.get("materialBarcode"));
+            verify(dao, times(4)).selectPage(any(), any());
+            verify(dao).selectById(2L);
+            // 撤权后不沿用上次结果，缺失的质检单也不反复查找。
+            var missing = service.detail(SupplyKind.Inbound, 1L);
+            for (var key : List.of("sourceId", "sourceIdLabel", "giftQuantity", "materialBarcode")) {
+                assertFalse(missing.containsKey(key));
+            }
+            verify(dao, times(5)).selectPage(any(), any());
+            verify(dao, times(2)).selectById(2L);
+            verify(dao).selectById(3L);
+            verify(dao).selectById(4L);
+        } finally {
+            // 释放当前测试身份。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 同页重复采购行只读一次 -> 错配物料不借用同页信息 -> 再次打开时按最新字段、明细和记录权限收敛。 */
+    @Test
+    void receiptPageBatchesPurchaseReadsAndDetailRechecksMissingAndRevokedSources() {
+        // 初始化 lambda 字段映射，保持真实范围包装器，测试不连接数据库。
+        var builder = new MapperBuilderAssistant(new MybatisConfiguration(), "receiptProjection");
+        builder.setCurrentNamespace("receiptProjection");
+        for (var type : List.of(SupplyRecord.class, TradeOrderEntity.class, OrderLineEntity.class, MaterialItemEntity.class)) {
+            TableInfoHelper.initTableInfo(builder, type);
+        }
+        // 先允许操作权限通过，后续分开撤销采购字段与可见明细。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            // 仓库与单据可查，采购、物料仍须使用操作范围。
+            var resolver = mock(DataScopeResolver.class);
+            var all = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of());
+            when(resolver.read(any())).thenReturn(all);
+            when(resolver.resolve(any())).thenReturn(all);
+            // 辅料及辅料采购字段无权，不能借其范围补面料缺失结果。
+            var fields = mock(FieldAccess.class);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            when(fields.canView("materialAccessory", "code")).thenReturn(false);
+            when(fields.canView("accessoryPurchase", "orderNo")).thenReturn(false);
+            // 一张单头被三张收货引用，第三张物料不匹配。
+            var dao = mock(SupplyDao.class);
+            var rows = List.of(claim(1, "Receipt", "DRAFT", 4), claim(2, "Receipt", "DRAFT", 5), claim(3, "Receipt", "DRAFT", 2));
+            for (var row : rows) {
+                row.purchaseOrderId = 99L;
+                row.materialId = row.id == 3L ? 212L : 211L;
+                row.partyId = 400L;
+                row.unit = "米";
+                row.version = 7;
+            }
+            // 列表保留总数，详情精准读取不再查询总数。
+            doAnswer(call -> {
+                Page<SupplyRecord> page = call.getArgument(0);
+                if (page.getSize() == 1) {
+                    assertFalse(page.searchCount());
+                    return page.setRecords(List.of(rows.getFirst()));
+                }
+                assertTrue(page.searchCount());
+                return page.setTotal(rows.size()).setRecords(rows);
+            }).when(dao).selectPage(any(), any());
+            // 采购来源与档案各自只返回授权数据。
+            var orders = mock(TradeOrderDao.class);
+            var head = new TradeOrderEntity();
+            head.setId(99L);
+            head.setOrderNo("PO-01");
+            head.setKind(OrderKind.FABRIC_PURCHASE.name());
+            head.setPartyId(400L);
+            head.setPartyName("供方甲");
+            head.setCurrencyName("人民币");
+            when(orders.selectList(any())).thenReturn(List.of(head));
+            // 采购标签必须取自与单头相符的真实明细。
+            var lines = mock(OrderLineDao.class);
+            var line = new OrderLineEntity();
+            line.setId(100L);
+            line.setOrderId(99L);
+            line.setPositionNo(3);
+            line.setItemId(211L);
+            line.setItemName("梭织布");
+            line.setQuantity(BigDecimal.TEN);
+            when(lines.selectList(any())).thenReturn(List.of(line));
+            // 物料与供应商不通过采购单权限互相替代。
+            var items = mock(MaterialItemDao.class);
+            var item = new MaterialItemEntity();
+            item.setId(211L);
+            item.setName("梭织布");
+            item.setCode("M01");
+            item.setAccessoryFlag(false);
+            when(items.selectList(any())).thenReturn(List.of(item));
+            var parties = mock(PartnerSupplierAddressDao.class);
+            when(parties.suppliers(false, false, Set.of(400L))).thenReturn(List.of(new SelectOptionVO(400L, "供方甲")));
+            // 经公开分页入口验证原有字段和读取次数。
+            var service = new SupplyService(dao, parties, fields, null, new DataScopeOperations(resolver), resolver,
+                    orders, lines, null, null, null, items, null, null, null);
+            var query = new SupplyQueryDTO();
+            query.setPageNum(1L);
+            query.setPageSize(20L);
+            var page = service.queryPage(SupplyKind.Receipt, query, null);
+            assertEquals(3L, page.getTotal());
+            for (var row : page.getList().subList(0, 2)) {
+                assertEquals("PO-01 · 第3行 · 梭织布 × 10", row.get("purchaseIdLabel"));
+                assertEquals("M01 · 梭织布", row.get("materialIdLabel"));
+                assertEquals("供方甲", row.get("party"));
+                assertEquals("人民币", row.get("currency"));
+                assertEquals("米", row.get("unit"));
+                assertEquals(7, row.get("version"));
+            }
+            // 同页不相符的关联不回显，也不能借用单头快照。
+            for (var key : List.of("purchaseId", "purchaseIdLabel", "party", "currency", "unit", "materialId")) {
+                assertFalse(page.getList().getLast().containsKey(key));
+            }
+            verify(orders).selectList(any());
+            verify(lines).selectList(any());
+            verify(items).selectList(any());
+            verify(parties).suppliers(false, false, Set.of(400L));
+            verify(resolver).resolve(DataScopeTypeEnum.FABRIC_PURCHASE);
+            verify(resolver).resolve(DataScopeTypeEnum.MATERIAL_ITEM);
+            verify(resolver, never()).read(DataScopeTypeEnum.FABRIC_PURCHASE);
+            // 第二次打开撤销单位查看、更新单号，详情不应复用先前投影。
+            when(fields.canView("fabricPurchaseLine", "unitName")).thenReturn(false);
+            head.setOrderNo("PO-02");
+            var detail = service.detail(SupplyKind.Receipt, 1L);
+            assertEquals("PO-02 · 第3行 · 梭织布 × 10", detail.get("purchaseIdLabel"));
+            assertFalse(detail.containsKey("unit"));
+            // 采购行移除后不再以单头或其他采购行补回，独立物料标签依然可见。
+            when(lines.selectList(any())).thenReturn(List.of());
+            var missing = service.detail(SupplyKind.Receipt, 1L);
+            assertEquals("M01 · 梭织布", missing.get("materialIdLabel"));
+            assertFalse(missing.containsKey("purchaseId"));
+            assertFalse(missing.containsKey("party"));
+            assertFalse(missing.containsKey("currency"));
+            // 撤销采购基础字段后不应访问对应头行。
+            when(fields.canView("fabricPurchaseLine", "itemName")).thenReturn(false);
+            assertFalse(service.detail(SupplyKind.Receipt, 1L).containsKey("purchaseId"));
+            verify(orders, times(3)).selectList(any());
+            verify(lines, times(3)).selectList(any());
+            verify(parties, times(2)).suppliers(false, false, Set.of(400L));
+            verify(orders, never()).selectById(anyLong());
+            verify(lines, never()).selectById(anyLong());
+        } finally {
+            // 避免测试身份污染相邻用例。
+            RequestUtil.remove();
+        }
+    }
+
     /** 台账中只允许已授权的采购批次详情挂载入库来源，内部批次和列表都不提供标记。 */
     @Test
     void inventoryProjectsInboundExtensionsOnlyForAuthorizedPurchaseDetail() {

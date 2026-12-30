@@ -1,5 +1,11 @@
 package com.diluxue.diplus.boot.module.business.supply.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import java.util.stream.LongStream;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.UserPermission;
@@ -42,6 +48,117 @@ import static org.mockito.Mockito.*;
  * @since 2026/12/28
  */
 class InspectionTest {
+    /** 前一百条来源有一条不可见 -> 仅复核本段候选的上游 -> 再读下一段补齐并保持原有顺序。 */
+    @Test
+    void linkedInspectionsApplySourceScopeBeforeCountingOneHundredVisibleRows() {
+        // 用真实 lambda 字段映射和数据权限包装器，持久层按段返回候选。
+        var builder = new MapperBuilderAssistant(new MybatisConfiguration(), "inspectionLinkPage");
+        builder.setCurrentNamespace("inspectionLinkPage");
+        TableInfoHelper.initTableInfo(builder, SupplyRecord.class);
+        // 让入口和字段检查通过，只在获取来源授权时排除第一条。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            // 本人额外关联范围只用于目标检验单，原收货和采购仍须使用各自操作范围。
+            var resolver = mock(DataScopeResolver.class);
+            var all = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of());
+            when(resolver.read(any())).thenReturn(all);
+            when(resolver.resolve(any())).thenReturn(all);
+            var fields = mock(FieldAccess.class);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            // 每段仅能使用已收敛的候选主键。空集合在来源接口中另有全量含义。
+            var dao = mock(SupplyDao.class);
+            var first = LongStream.rangeClosed(1, 100).boxed().toList();
+            var second = List.of(101L, 102L);
+            doAnswer(call -> {
+                // 按原排序分两段返回，第三段不应触发。
+                Page<SupplyRecord> page = call.getArgument(0);
+                assertFalse(page.searchCount());
+                assertEquals(100, page.getSize());
+                var ids = page.getCurrent() == 1 ? first : second;
+                return page.setRecords(ids.stream().map(id -> claim(id, SupplyKind.FabricQuality, "1")).toList());
+            }).when(dao).selectPage(any(), any());
+            // 第一段的首条不可查，第二段以相反顺序返回授权集合，不能据此重排原始记录。
+            when(dao.inspectionReferences(false, all, all, all, first)).thenReturn(first.subList(1, first.size()));
+            when(dao.inspectionReferences(false, all, all, all, second)).thenReturn(second.reversed());
+            // 执行真实入口，避免只测试无权限约束的私有集合运算。
+            var service = new SupplyService(dao, null, fields, null, new DataScopeOperations(resolver), resolver,
+                    null, null, null, null, null, null, null, null, null);
+            var result = service.inspections(SupplyKind.FabricQuality, 7L, null);
+            assertEquals(100, result.size());
+            assertEquals("2", result.getFirst().id());
+            assertEquals("101", result.getLast().id());
+            verify(dao, times(2)).selectPage(any(), any());
+            verify(dao).independentInspections(eq(false), anyMap(), eq(first));
+            verify(dao, never()).inspectionReferences(anyBoolean(), any(), any(), any(), eq(List.of()));
+            verify(resolver).read(DataScopeTypeEnum.SUPPLY_FABRIC_QUALITY);
+            verify(resolver, never()).read(DataScopeTypeEnum.SUPPLY_RECEIPT);
+        } finally {
+            // 后续用例必须按各自身份重新核权。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 当前收货与两张入库引用同一物料 -> 空检验方向不扫描来源 -> 重开撤权后仅隐藏入库的检验入口。 */
+    @Test
+    void emptyTraceBranchesDoNotScanSourcesOrBorrowAnotherRowsMaterialGrant() {
+        // 批量选列需要供给单及物料的字段映射。
+        var builder = new MapperBuilderAssistant(new MybatisConfiguration(), "inspectionTrace");
+        builder.setCurrentNamespace("inspectionTrace");
+        TableInfoHelper.initTableInfo(builder, SupplyRecord.class);
+        TableInfoHelper.initTableInfo(builder, MaterialItemEntity.class);
+        // 当前用户有入口操作权限，独立撤销入库单物料字段。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            // 单据和档案分别经相同的真实权限包装器。
+            var resolver = mock(DataScopeResolver.class);
+            var all = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of());
+            when(resolver.read(any())).thenReturn(all);
+            when(resolver.resolve(any())).thenReturn(all);
+            var fields = mock(FieldAccess.class);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            // 三张单据使用同一个面料档案，追溯不应逐张查询档案。
+            var receipt = claim(1, SupplyKind.Receipt, "5");
+            receipt.materialId = 7L;
+            var inbound = List.of(claim(2, SupplyKind.Inbound, "2"), claim(3, SupplyKind.Inbound, "3"));
+            inbound.forEach(row -> row.materialId = receipt.materialId);
+            var items = mock(MaterialItemDao.class);
+            var item = new MaterialItemEntity();
+            item.setId(receipt.materialId);
+            item.setAccessoryFlag(false);
+            when(items.selectList(any())).thenReturn(List.of(item));
+            // 三种检验入口均无直接关联，仅最后一个入库方向有数据。
+            var dao = mock(SupplyDao.class);
+            var origin = new Page<SupplyRecord>(1, 1, false).setRecords(List.of(receipt));
+            var empty = new Page<SupplyRecord>(1, 100, false);
+            var children = new Page<SupplyRecord>(1, 100, false).setRecords(inbound);
+            doReturn(origin, empty, empty, empty, children, origin, empty, empty, empty, children)
+                    .when(dao).selectPage(any(), any());
+            // 两次调用必须复核档案，不能使用上次调用的结果。
+            var service = new SupplyService(dao, null, fields, null, new DataScopeOperations(resolver), resolver,
+                    null, null, null, null, null, items, null, null, null);
+            var full = service.links(SupplyKind.Receipt, receipt.id);
+            assertEquals(3, full.size());
+            full.forEach(row -> assertEquals(SupplyKind.FabricQuality.name(), row.inspectionKind()));
+            verify(items).selectList(any());
+            // 原单物料仍有权，但入库表的物料查看权被撤销。
+            when(fields.canView(SupplyKind.Inbound.resource, "materialId")).thenReturn(false);
+            var limited = service.links(SupplyKind.Receipt, receipt.id);
+            assertEquals(SupplyKind.FabricQuality.name(), limited.getFirst().inspectionKind());
+            assertNull(limited.get(1).inspectionKind());
+            assertNull(limited.getLast().inspectionKind());
+            verify(items, times(2)).selectList(any());
+            verify(dao, never()).inspectionReferences(anyBoolean(), any(), any(), any(), any());
+            verify(dao, never()).independentInspections(anyBoolean(), anyMap(), any());
+        } finally {
+            // 避免保留高权限身份。
+            RequestUtil.remove();
+        }
+    }
+
     /** 批量审核只能使用唯一的主键和现有版本，不能借审核改写字段或动态列。 */
     @Test
     void approvalBatchChecksIdentityAndPayloadBeforeExecution() {

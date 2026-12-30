@@ -282,6 +282,10 @@ public class SupplyService {
     private static final String DRAFT = "DRAFT", APPROVED = "APPROVED", POSTED = "POSTED";
     /** 内部批次仅可用于生产与库存预留，不能作为采购退货、应付结算来源。 */
     private static final Set<SupplyKind> LOT_CONSUMERS = Set.of(Issue, Extra, Hold);
+    /** 每个追溯方向最多返回一百张可见单据，来源授权分段沿用同一上限。 */
+    private static final int LINK_LIMIT = 100;
+    /** 来源单号、送货赠量和物料条码均沿供货单据追溯，物料或采购前检不适用。 */
+    private static final Set<SupplyKind> BARCODE_DOCUMENTS = Set.of(Receipt, Inbound, Reject, Return);
 
     public record Command(Long id, Integer version, @AuditField(policy = AuditFieldPolicy.IGNORE) Map<String,String> values,
                           @com.diluxue.diplus.base.module.support.audit.security.AuditField(
@@ -870,31 +874,82 @@ public class SupplyService {
         return DeliveryClaims.gift(receipt.quantity, receipt.giftQuantity, row.quantity, others);
     }
 
-    /** 由收货或入库反向核实原送货 -> 只在完整链路上的赠量都可见时才返回。 */
-    private boolean visibleDeliveryGift(SupplyKind kind, SupplyRecord row) {
+    /**
+     * 识别真实供货类型 -> 按操作范围核对仓库和来源 -> 仅在本次投影内复用有权记录和缺失结果。
+     * @param id 当前授权单据指向的供货主键
+     * @param sources 本次投影的严格来源范围，不存入关联只读范围的结果
+     * @return 未关联、已删除、内部批次或无权时为空。权限解析失败直接向调用方传递
+     */
+    private SupplyRecord visibleSource(Long id, Map<Long, Optional<SupplyRecord>> sources) {
+        if (id == null) return null;
+        // 显式保存未命中，避免来源单号、赠量和条码对同一缺失主键反复查找。
+        return sources.computeIfAbsent(id, key -> {
+            // 首次查找只判定真实类型，不能用未授权的记录进行字段回显。
+            var candidate = dao.selectById(key);
+            if (candidate == null || SupplyRecord.internalLot(candidate.kind)) return Optional.empty();
+            // 不同来源须分别具有操作权和记录范围，拒绝时不影响本单其他字段。
+            var type = valueOf(candidate.kind);
+            if (!allowed(type.permission + "query")) return Optional.empty();
+            // 严格来源不含本人关联扩展，只使用再次核权后的记录。
+            return find(type, key, null, null, 1, 1).getRecords().stream().findFirst();
+        }).orElse(null);
+    }
+
+    /**
+     * 核验直接来源编号 -> 按实际链路复核赠量和条码 -> 分别裁剪字段。
+     * @param kind 只接收支持条码追溯的单据种类
+     * @param row 当前已授权单据
+     * @param sources 本次投影的实际供货来源，不跨请求保存
+     * @param out 当前行的可见结果，来源失权时不回填相应字段
+     */
+    private void bindTrace(SupplyKind kind, SupplyRecord row, Map<Long, Optional<SupplyRecord>> sources,
+                           Map<String, Object> out) {
+        // 来源编号和条码、赠量各自受字段授权，不能互相借权。
+        if (row.sourceId != null && view(kind, "sourceId")) {
+            // 来源不可用时仍可显示本单。
+            var source = visibleSource(row.sourceId, sources);
+            if (source != null && view(valueOf(source.kind), "number")) {
+                putReference(out, "sourceId", source.id, source.number);
+            }
+        }
+        // 赠量沿送货来源逐级验证，单号隐藏不能代替赠量字段判断。
+        if ((kind == Receipt || kind == Inbound) && row.giftQuantity != null && view(kind, "giftQuantity")
+                && visibleDeliveryGift(kind, row, sources)) text(out, kind, "giftQuantity", row.giftQuantity);
+        // 条码来源失权时连同表头筛选、明细和导出一起裁剪。
+        if (row.materialBarcode != null && view(kind, "materialBarcode") && barcodeVisible(row, sources)) {
+            text(out, kind, "materialBarcode", row.materialBarcode);
+        }
+    }
+
+    /**
+     * 区分收货与入库 -> 入库经检验或直接定位到收货 -> 核实原送货赠量字段。
+     * @param kind 收货或入库入口
+     * @param row 当前单据
+     * @param sources 本次投影中已经严格核实的供货来源
+     * @return 仅在完整链路的来源和赠量都可见时返回真
+     */
+    private boolean visibleDeliveryGift(SupplyKind kind, SupplyRecord row, Map<Long, Optional<SupplyRecord>> sources) {
         // 读操作按来源范围做投影，撤权时整列值缺省。
         if (!view(kind, "sourceId") || !view(Receipt, "giftQuantity") || !view(Receipt, "sourceId")
                 || !allowed(Receipt.permission + "query")) return false;
+        // 收货自身已在当前单据范围内，入库须另查收货。
         var receipt = row;
         if (kind == Inbound) {
-            var source = dao.selectById(row.sourceId);
+            // 直接来源可能是检验或收货，必须取实际种类。
+            var source = visibleSource(row.sourceId, sources);
             if (source == null) return false;
+            // 检验的来源字段撤权后不允许跳到收货。
             if (Inbound.sources.contains(source.kind)) {
-                var mode = valueOf(source.kind);
-                if (!allowed(mode.permission + "query") || !view(mode, "sourceId")
-                        || find(mode, source.id, null, null, 1, 1).getRecords().isEmpty()) return false;
-                source = dao.selectById(source.sourceId);
+                if (!view(valueOf(source.kind), "sourceId") || !InspectionSource.receipt(source.sourceType)) return false;
+                source = visibleSource(source.sourceId, sources);
             }
-            if (source == null || !Receipt.name().equals(source.kind)
-                    || find(Receipt, source.id, null, null, 1, 1).getRecords().isEmpty()) return false;
+            // 采购退货等其他种类不能代替原收货。
+            if (source == null || !Receipt.name().equals(source.kind)) return false;
             receipt = source;
         }
-        if (receipt.sourceId == null) return false;
-        var delivery = dao.selectById(receipt.sourceId);
-        if (delivery == null || !List.of(FabricDelivery.name(), AccessoryDelivery.name()).contains(delivery.kind)) return false;
-        var type = valueOf(delivery.kind);
-        return allowed(type.permission + "query") && view(type, "giftQuantity")
-                && !find(type, delivery.id, null, null, 1, 1).getRecords().isEmpty();
+        // 原送货自身还必须有赠量查看权。
+        var delivery = visibleSource(receipt.sourceId, sources);
+        return delivery != null && valueOf(delivery.kind).delivery() && view(valueOf(delivery.kind), "giftQuantity");
     }
     private List<MaterialItemEntity> items(Long id,String search) {
         List<MaterialItemEntity> output=new ArrayList<>();
@@ -1247,8 +1302,17 @@ public class SupplyService {
 
     /** 将仓库查询范围追加到单据筛选 -> 保留没有仓库维度的前检等记录。 */
     private void limitWarehouses(LambdaQueryWrapper<SupplyRecord> query) {
+        // 普通查询在本次调用解析仓库范围。
+        limitWarehouses(query, resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY));
+    }
+
+    /**
+     * 仓库全量授权时保留当前条件 -> 其他范围追加无仓或授权仓限制。
+     * @param query 已设置业务条件的查询
+     * @param scope 当前身份在本次查询中解析的仓库范围，不能复用单据部门或操作范围
+     */
+    private void limitWarehouses(LambdaQueryWrapper<SupplyRecord> query, ResolvedDataScope scope) {
         // 仓库和单据两层条件必须同时命中。
-        var scope = resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY);
         if (scope.kind() != ResolvedDataScope.Kind.ALL) {
             // 无仓库和有权仓库放在同一对括号中，避免与部门授权产生或关系。
             query.and(q -> q.isNull(SupplyRecord::getWarehouseId)
@@ -1256,28 +1320,45 @@ public class SupplyService {
         }
     }
 
-    /** 核实目标单据与来源字段可查 -> 批量复核仓库和来源 -> 返回最新的一百张可见关联记录。 */
-    private List<SupplyRecord> linkedRows(SupplyKind kind, LambdaQueryWrapper<SupplyRecord> query) {
+    /**
+     * 按关联条件、仓库和单据范围读取候选 -> 分段复核送货或检验来源 -> 按可见记录数截取。
+     * @param kind 直接关联的单据类型
+     * @param query 服务端限定的来源或目标条件
+     * @param warehouse 本次追溯共用的仓库查询范围
+     * @return 最新的一百张可见单据，未授权的单据不占用名额，无权查询时返回空列表
+     */
+    private List<SupplyRecord> linkedRows(SupplyKind kind, LambdaQueryWrapper<SupplyRecord> query, ResolvedDataScope warehouse) {
         // 禁止通过反查读取无权单据的编号或状态。
         if (!allowed(kind.permission + "query") || !see(kind.resource, "number", "status")) return List.of();
-        // 只用服务端给出的类型和仓库范围。
-        query.eq(SupplyRecord::getKind, kind.name());
-        limitWarehouses(query);
-        if (kind.delivery()) {
-            var visible = deliveryIds(kind, null);
-            if (visible.isEmpty()) return List.of();
-            query.in(SupplyRecord::getId, visible);
-        }
-        if (kind.inspection()) {
-            // 新入口的主单可见性还取决于上游来源范围。
-            var visible = inspectionIds(kind, null);
-            if (visible.isEmpty()) return List.of();
-            query.in(SupplyRecord::getId, visible);
-        }
-        // 本人关联只读规则只用于查阅，所有转单仍在写入口复核。
+        // 仅取摘要和可转量所需列，不拉取图片、备注等无关内容。
+        query.select(SupplyRecord::getId, SupplyRecord::getKind, SupplyRecord::getNumber, SupplyRecord::getStatus,
+                        SupplyRecord::getQuantity, SupplyRecord::getRejected, SupplyRecord::getMaterialId, SupplyRecord::getSourceType)
+                .eq(SupplyRecord::getKind, kind.name());
+        // 无仓库的前检和授权仓库的批次沿用相同范围。
+        limitWarehouses(query, warehouse);
+        // 在应用本人关联只读范围前，按原业务顺序和唯一键稳定分页。
         query.orderByDesc(SupplyRecord::getCreateTime, SupplyRecord::getId);
-        return dao.selectPage(new Page<>(1, 100, false),
-                scopes.read(query, kind.scope, SupplyRecord::getDepartmentId, SupplyRecord::getCreateBy)).getRecords();
+        // 本人关联只读规则只用于查阅，所有转单仍在写入口复核。
+        var scoped = scopes.read(query, kind.scope, SupplyRecord::getDepartmentId, SupplyRecord::getCreateBy);
+        // 记录已通过目标与上游两层范围的单据，按候选顺序输出。
+        var result = new ArrayList<SupplyRecord>();
+        // 当前段被部分裁剪时向后补足，不将数据库的前一百条当成可见的一百条。
+        for (long page = 1; result.size() < LINK_LIMIT; page++) {
+            // 没有直接关联时无需扫描整类单据的采购、仓库和物料范围。
+            var candidates = dao.selectPage(new Page<>(page, LINK_LIMIT, false), scoped).getRecords();
+            // 其余业务上游无需二次裁剪，第一段就是最终结果。
+            if (!kind.delivery() && !kind.inspection()) return candidates;
+            if (candidates.isEmpty()) break;
+            // 仅用本段的真实主键复核上游来源，禁止空集合回退成全库范围。
+            var ids = candidates.stream().map(SupplyRecord::getId).toList();
+            // 送货与检验分别使用原有来源授权。
+            var visible = new HashSet<>(kind.delivery() ? deliveryIds(kind, ids) : inspectionIds(kind, ids));
+            // 保留原查询顺序，授权匹配结果的返回顺序不能影响展示。
+            candidates.stream().filter(row -> visible.contains(row.id)).limit(LINK_LIMIT - result.size()).forEach(result::add);
+            // 末段不满时不再发起空查询。
+            if (candidates.size() < LINK_LIMIT) break;
+        }
+        return result;
     }
 
     /** 按物料或采购行主键反查 -> 收敛可见的检验记录 -> 输出授权摘要。 */
@@ -1300,7 +1381,7 @@ public class SupplyService {
                     .or().ne(SupplyRecord::getSourceType, InspectionSource.DELIVERY.name()));
         }
         // 再经业务范围和来源校验，主键不代表授权。
-        return linkSummaries(linkedRows(kind, criteria));
+        return linkSummaries(linkedRows(kind, criteria, resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY)));
     }
 
     /** 追溯原单 -> 按实际来源类型匹配直接上游 -> 仅追加各自有权的直接下游。 */
@@ -1314,6 +1395,8 @@ public class SupplyService {
         check(!rows.isEmpty(), "记录不存在或不可见");
         // 采购和物料前检主键不能等同于供给单据主键。
         var current = rows.getFirst();
+        // 本次反查的多个方向共用仓库查询范围，目标单据授权及来源范围仍分类型独立复核。
+        var warehouse = resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY);
         if (current.sourceId != null && view(kind, "sourceId")
                 && (InspectionSource.receipt(current.sourceType) || InspectionSource.INBOUND.equalsValue(current.sourceType)
                         || InspectionSource.DELIVERY.equalsValue(current.sourceType))) {
@@ -1325,7 +1408,7 @@ public class SupplyService {
             for (String parent : parents) {
                 // 避免未授权的某个入口影响其他类型的结果。
                 rows.addAll(linkedRows(valueOf(parent), Wrappers.lambdaQuery(SupplyRecord.class)
-                        .eq(SupplyRecord::getId, current.sourceId)));
+                        .eq(SupplyRecord::getId, current.sourceId), warehouse));
             }
         }
         // 只追溯直接子单，不透传无权下游的数量和单号。
@@ -1334,7 +1417,7 @@ public class SupplyService {
                 && view(Return, "sourceId") && rows.stream().anyMatch(row -> Inbound.name().equals(row.kind))) {
             // 采购退货的直接来源是入库批次，另以检验关联限定本次生成的单据，不展示同批手工退货。
             rows.addAll(linkedRows(Return, Wrappers.lambdaQuery(SupplyRecord.class)
-                    .eq(SupplyRecord::getSourceId, current.sourceId).eq(SupplyRecord::getAutoReturnOf, current.id)));
+                    .eq(SupplyRecord::getSourceId, current.sourceId).eq(SupplyRecord::getAutoReturnOf, current.id), warehouse));
         }
         List<SupplyKind> next = switch (kind) {
             case FabricDelivery -> List.of(Receipt, FabricQuality);
@@ -1353,20 +1436,36 @@ public class SupplyService {
             if (kind == Inbound && child.inspection()) filter.eq(SupplyRecord::getSourceType, InspectionSource.INBOUND.name());
             else if (kind.delivery() && child.inspection()) filter.eq(SupplyRecord::getSourceType, InspectionSource.DELIVERY.name());
             else filter.and(q -> q.isNull(SupplyRecord::getSourceType).or().eq(SupplyRecord::getSourceType, InspectionSource.RECEIPT.name()));
-            rows.addAll(linkedRows(child, filter));
+            rows.addAll(linkedRows(child, filter, warehouse));
         }
         return linkSummaries(rows);
     }
 
-    /** 查询真实物料类别 -> 仅返回当前用户可查且能识别的检验入口。 */
-    private String inspectionKind(SupplyRecord row, SupplyKind kind) {
-        if (kind != Receipt && kind != Inbound && !kind.delivery() || row.materialId == null || !view(kind, "materialId")) return null;
-        // 仅凭来源 ID 不能得知物料类别。
-        var source = items(row.materialId, null);
-        if (source.isEmpty()) return null;
-        // 从有权物料判断目标类型。
-        var target = Boolean.TRUE.equals(source.getFirst().getAccessoryFlag()) ? AccessoryQuality : FabricQuality;
-        return allowed(target.permission + "query") ? target.name() : null;
+    /**
+     * 按单据类型及物料字段收敛 -> 批量读取可见档案 -> 按实际类别核对检验入口。
+     * @param rows 本次有权追溯的单据
+     * @return 单据主键与目标检验类型，档案不可查、字段撤权或检验入口未授权时缺省
+     */
+    private Map<Long, String> inspectionKinds(List<SupplyRecord> rows) {
+        // 同一个物料在不同单据上的查看权独立，先排除无权使用的单据。
+        var eligible = rows.stream().filter(row -> row.materialId != null).filter(row -> {
+            // 只有收货、入库和送货可直接发起检验。
+            var kind = valueOf(row.kind);
+            return (kind == Receipt || kind == Inbound || kind.delivery()) && view(kind, "materialId");
+        }).toList();
+        // 档案 ID 只做批量查询条件，是否可见仍需逐类独立复核。
+        var visible = visibleMaterials(eligible.stream().map(SupplyRecord::getMaterialId).collect(Collectors.toSet()), null);
+        // 回填时按单据主键匹配，防止其他单据借相同物料显露入口。
+        var targets = new HashMap<Long, String>();
+        for (var row : eligible) {
+            // 没有查到的物料不回退到面料或辅料默认值。
+            var material = visible.get(row.materialId);
+            if (material == null) continue;
+            // 有权查看物料也必须有权打开相应检验单。
+            var target = Boolean.TRUE.equals(material.getAccessoryFlag()) ? AccessoryQuality : FabricQuality;
+            if (allowed(target.permission + "query")) targets.put(row.id, target.name());
+        }
+        return targets;
     }
 
     /** 批量计算当前可转量 -> 仅由有权数量生成摘要，未审核、前检和复检不返回可转数量。 */
@@ -1386,6 +1485,8 @@ public class SupplyService {
             // 每个来源按真实主键分开。
             children.forEach(child -> used.computeIfAbsent(child.sourceId, ignored -> new ArrayList<>()).add(child));
         }
+        // 同一批次的物料类别只读取一次，包含未命中情况。
+        var targets = inspectionKinds(rows);
         // 摘要按查询顺序返回，第一项为当前记录。
         var output = new ArrayList<InspectionLinkVO>();
         for (var row : rows) {
@@ -1415,7 +1516,7 @@ public class SupplyService {
             // 所有主键及精确小数均以字符串输出。
             output.add(new InspectionLinkVO(row.kind, txt(row.id), row.number, row.status,
                     quantity ? plain(row.quantity) : null, rejected ? plain(row.rejected) : null,
-                    available, returnable, inspectionKind(row, kind)));
+                    available, returnable, targets.get(row.id)));
         }
         return output;
     }
@@ -1535,6 +1636,8 @@ public class SupplyService {
         var scoped = k.scope==null ? query :
                 display ? scopes.read(query,k.scope,SupplyRecord::getDepartmentId,SupplyRecord::getCreateBy) :
                 scopes.query(query,k.scope,SupplyRecord::getDepartmentId,SupplyRecord::getCreateBy);
+        // 内部按唯一主键读取只使用记录，不查询总数；列表及表头筛选仍保留完整计数。
+        if (id != null && headers == null) return dao.selectPage(new Page<>(page, size, false), scoped);
         return selectPage(scoped, filter, headers, rows -> listRows(k, rows));
     }
     /** 复核生产订单字段和原单范围 -> 仅保留可以查看款号的配码行。 */
@@ -1691,7 +1794,7 @@ public class SupplyService {
         check(result.getTotal() > 0, "当前筛选没有排产记录");
         check(result.getTotal() <= 2000, "单次导出上限 2000 条，请缩小筛选范围");
         // 所有来源标签在业务字段权限与来源字段可见时才会出现。
-        var records = result.getRecords().stream().map(row -> project(Schedule, row, false, Map.of())).toList();
+        var records = projectRows(Schedule, result.getRecords(), false);
         bindScheduleLabels(result.getRecords(), records);
         bindExecutions(Schedule, result.getRecords(), records);
         return records;
@@ -2152,32 +2255,55 @@ public class SupplyService {
         return result;
     }
 
-    /** 按本页主键取交集 -> 仅查询有权档案类别 -> 生成收货或检验来源的物料标签。 */
+    /**
+     * 按本页主键取交集 -> 仅查询有权档案类别 -> 生成收货或检验来源的物料标签。
+     * @param target 选单入口
+     * @param rows 通过单据范围检查的候选
+     * @return 授权档案标签，档案失权时不提供关联键
+     */
     private Map<Long, String> inspectionLabels(SupplyKind target, List<SupplyRecord> rows) {
         // 收货转检验只涉及一种档案，检验转入退库允许两类供货批次。
         var ids = rows.stream().filter(row -> target.inspection() ? seeMaterial(target) : seeMaterial(valueOf(row.kind)))
-                .map(SupplyRecord::getMaterialId).filter(Objects::nonNull).distinct().toList();
+                .map(SupplyRecord::getMaterialId).filter(Objects::nonNull).collect(Collectors.toSet());
+        // 新检验单仅选取同类已审收货批次。
+        var archive = target.inspection() ? MaterialArchive.of(target == AccessoryQuality) : null;
+        // 收货转检验时附带物料编码，其他入口沿用原有名称。
+        var labels = new HashMap<Long, String>();
+        visibleMaterials(ids, archive).forEach((id, item) -> labels.put(id,
+                target.inspection() ? item.getCode() + " · " + item.getName() : item.getName()));
+        return labels;
+    }
+
+    /**
+     * 复核面辅料各自的档案操作权和字段 -> 按本次单据引用的主键及部门范围批量查启用档案。
+     * @param ids 已有业务记录上的物料主键，不接受外部传入的权限范围
+     * @param only 限定档案类别，空值表示分别核对两类
+     * @return 仅本次投影可见的物料，不可见或停用的档案不回显
+     */
+    private Map<Long, MaterialItemEntity> visibleMaterials(Set<Long> ids, MaterialArchive only) {
         // 空页不得触发无主键限制的查询。
         if (ids.isEmpty()) return Map.of();
         // 单个档案只可能归属一种类别。
-        var labels = new HashMap<Long, String>();
+        var visible = new HashMap<Long, MaterialItemEntity>();
         // 按面辅料两种档案的操作权和记录范围分别批量查询。
         for (var archive : MaterialArchive.values()) {
-            // 新检验单仅选取同类已审收货批次。
-            if (target.inspection() && archive.accessory() != (target == AccessoryQuality)) continue;
+            // 单类选单不能借用另一类档案授权。
+            if (only != null && archive != only) continue;
             // 档案授权不足时不显示该类别物料名称。
             if (!allowed(archive.permission + "query") || !see(archive.resource, "code", "name")) continue;
             // 限定本页有权物料集合。
             var query = Wrappers.lambdaQuery(MaterialItemEntity.class)
-                    .select(MaterialItemEntity::getId, MaterialItemEntity::getCode, MaterialItemEntity::getName)
+                    .select(MaterialItemEntity::getId, MaterialItemEntity::getCode, MaterialItemEntity::getName,
+                            MaterialItemEntity::getAccessoryFlag)
                     .in(MaterialItemEntity::getId, ids).eq(MaterialItemEntity::getAccessoryFlag, archive.accessory())
                     .eq(MaterialItemEntity::getDisabledFlag, false);
-            // 保留现有候选名称展示方式，收货转检验时附带物料编码。
+            // 不能用未收敛范围的物料类型或名称替代查询结果。
             items.selectList(scopes.query(query, archive.scope, MaterialItemEntity::getDepartmentId))
-                    .forEach(item -> labels.put(item.getId(), target.inspection()
-                            ? item.getCode() + " · " + item.getName() : item.getName()));
+                    .forEach(item -> visible.put(item.getId(), item));
+            // 当前批次已全部匹配时无需继续查另一类别。
+            if (visible.size() == ids.size()) break;
         }
-        return labels;
+        return visible;
     }
 
     /** 来源候选区分原订单行量和可新排数量，不能通过余量倒推出其他部门占用。 */
@@ -2415,8 +2541,8 @@ public class SupplyService {
 
     /** 先裁剪单据字段 -> 批量补齐有权的标签，关联筛选和返回值走同一授权链。 */
     private List<Map<String,Object>> listRows(SupplyKind k, List<SupplyRecord> rows) {
-        var materialOrders = visibleMaterialOrders(k, rows);
-        var records = rows.stream().map(r -> project(k, r, false, materialOrders)).toList();
+        // 来源行、档案和用料以当前可见页为界批量读取，表头筛选复用相同投影。
+        var records = projectRows(k, rows, false);
         if (k == Schedule) bindScheduleLabels(rows, records);
         bindStorage(k, rows, records);
         bindExecutions(k, rows, records);
@@ -2676,7 +2802,7 @@ public class SupplyService {
     /** 按业务字段组装静态值 -> 补全已授权仓库与库位标签。 */
     private Map<String,Object> detail(SupplyKind k, SupplyRecord row) {
         // 列表、详情和外发均通过同一字段裁剪入口。
-        var output=project(k,row,true,visibleMaterialOrders(k, List.of(row)));
+        var output = projectRows(k, List.of(row), true).getFirst();
         bindStorage(k,List.of(row),List.of(output));
         bindExecutions(k, List.of(row), List.of(output));
         // 详情和 Webhook 与列表使用相同的人员范围。
@@ -2784,8 +2910,192 @@ public class SupplyService {
         if (item != null && item.productionId().equals(row.orderId)) link(out, kind, "mpsId", row.mpsId, item.number());
     }
 
-    private Map<String,Object> project(SupplyKind k,SupplyRecord r,boolean detail,Map<Long,MpsService.Source> materialOrders) {
-        var out=new LinkedHashMap<String,Object>();
+    /**
+     * 汇总可信采购主键 -> 逐类别复核单头与明细字段权限 -> 按采购单范围和已审状态取展示所需列。
+     * @param rows 已通过本单范围的记录
+     * @return 当前投影允许引用的单头，未授权和查无的单头都不参与后续行匹配
+     */
+    private Map<Long, TradeOrderEntity> purchaseHeads(List<SupplyRecord> rows) {
+        // 不接受没有具体采购行的单头，避免以其他可见采购行替代缺失来源。
+        var ids = rows.stream().filter(row -> row.purchaseId != null && row.purchaseOrderId != null)
+                .map(SupplyRecord::getPurchaseOrderId).collect(Collectors.toSet());
+        // 单头按主键唯一，一个采购单只属于一种采购类别。
+        var heads = new HashMap<Long, TradeOrderEntity>();
+        if (ids.isEmpty()) return heads;
+        // 与选单的采购鉴权一致，申购和生产订单不能作为采购来源。
+        for (var type : List.of(OrderKind.FABRIC_PURCHASE, OrderKind.ACCESSORY_PURCHASE)) {
+            // 单头与明细基础字段任一撤权，跳过对应类别。
+            if (!canReadPurchase(type, fields)) continue;
+            // 保留原有已审和已财审两种可见状态，供应商与币种快照另做字段裁剪。
+            var query = Wrappers.lambdaQuery(TradeOrderEntity.class)
+                    .select(TradeOrderEntity::getId, TradeOrderEntity::getKind, TradeOrderEntity::getOrderNo,
+                            TradeOrderEntity::getPartyId, TradeOrderEntity::getPartyName, TradeOrderEntity::getCurrencyName)
+                    .eq(TradeOrderEntity::getKind, type.name()).in(TradeOrderEntity::getId, ids)
+                    .in(TradeOrderEntity::getStatus, APPROVED, "FINANCED");
+            // 采购来源使用实际操作范围，不能借用单据本人关联的只读范围。
+            orders.selectList(scopes.query(query, type.scope, TradeOrderEntity::getDepartmentId))
+                    .forEach(head -> heads.put(head.getId(), head));
+            // 已找到全部主键时不再访问另一类别。
+            if (heads.size() == ids.size()) break;
+        }
+        return heads;
+    }
+
+    /**
+     * 限定本页实际引用的行 -> 与已授权单头取交集 -> 只取采购标签和物料身份所需字段。
+     * @param rows 本次单据记录
+     * @param heads 已通过采购单头范围的记录
+     * @return 通过单头范围的明细，没有可查单头时不查询明细。回填仍逐行复核归属和物料范围
+     */
+    private Map<Long, OrderLineEntity> purchaseLines(List<SupplyRecord> rows, Map<Long, TradeOrderEntity> heads) {
+        // 未获授权的采购单不能单独按行键查询。
+        var ids = rows.stream().filter(row -> row.purchaseId != null && heads.containsKey(row.purchaseOrderId))
+                .map(SupplyRecord::getPurchaseId).collect(Collectors.toSet());
+        // 无来源的行也可能在同一页内，空键不得用于查询全量采购明细。
+        if (ids.isEmpty()) return Map.of();
+        // 采购行只受已核实的单头约束，不加载明细中的价格、金额和 JSON。
+        var query = Wrappers.lambdaQuery(OrderLineEntity.class)
+                .select(OrderLineEntity::getId, OrderLineEntity::getOrderId, OrderLineEntity::getPositionNo,
+                        OrderLineEntity::getItemId, OrderLineEntity::getItemName, OrderLineEntity::getQuantity)
+                .in(OrderLineEntity::getOrderId, heads.keySet()).in(OrderLineEntity::getId, ids);
+        // 以采购行主键索引，不能按同物料的其他行替代实际来源。
+        return lines.selectList(query).stream().collect(Collectors.toMap(OrderLineEntity::getId, Function.identity()));
+    }
+
+    /**
+     * 复核同单同料的采购行 -> 裁剪采购字段、供应商与币种 -> 仅在有采购行价格授权时展示结算金额。
+     * @param row 已通过本单范围的记录
+     * @param head 已授权且和明细匹配的采购单头
+     * @param line 已复核物料档案的采购行
+     * @param parties 本页可见的供应商主键
+     * @param out 当前行输出，缺少权限的字段保持缺省
+     */
+    private void bindPurchase(SupplyRecord row, TradeOrderEntity head, OrderLineEntity line,
+                              Set<Long> parties, Map<String, Object> out) {
+        // 按单据实际类型决定可输出的继承字段。
+        var kind = valueOf(row.kind);
+        // 采购字段由原单类别授权，不能用供货入口字段替代。
+        var resource = OrderKind.valueOf(head.getKind()).resource;
+        // 沿用明细字段的独立目录，单位、规格、颜色和价格分别复核。
+        var lineResource = resource + "Line";
+        if (kind.delivery() || kind.quality() || List.of(Receipt, Inbound, Return, Reject, Hold, Transit, Issue, Extra, Refund).contains(kind)) {
+            // 单据上的采购键和直接采购前检的来源键分别受控。
+            if (inherited(kind, row, "purchaseId")) putReference(out, "purchaseId", row.purchaseId, lineLabel(line, head));
+            if (kind.inspection() && InspectionSource.PURCHASE.equalsValue(row.sourceType) && line.getId().equals(row.sourceId)) {
+                // 采购行不能误连同号供给单。
+                link(out, kind, "sourceId", row.sourceId, lineLabel(line, head));
+            }
+            // 继承文本必须同时满足实际来源和目标字段授权。
+            if (see(lineResource, "unitName")) inheritedText(out, row, "unit", row.unit);
+            if (see(lineResource, "spec")) inheritedText(out, row, "spec", row.spec);
+            if (see(lineResource, "colorCode", "color")) inheritedText(out, row, "color", row.color);
+            inheritedText(out, row, "batch", row.batch);
+        }
+        // 收货行不能借用另一供应商的访问权展示单头快照。
+        if (row.partyId != null && row.partyId.equals(head.getPartyId()) && parties.contains(row.partyId)
+                && see(resource, "partyId")) inheritedText(out, row, "party", head.getPartyName());
+        // 币种需要采购字段、币种档案与本单三方授权。
+        if (see(resource, "currencyId") && allowed("basic:currency:query") && see("basicCurrency", "name", "code")) {
+            text(out, kind, "currency", head.getCurrencyName());
+        }
+        // 采购来源的价款与单号共享同一次已审行核验，写入仍由 canPrice 独立复核。
+        if ((kind == Outsource || kind == Accept || kind == Settlement || kind == Payment) && see(lineResource, "price")) {
+            text(out, kind, "price", row.price);
+            text(out, kind, "amount", row.amount);
+        }
+    }
+
+    /**
+     * 批量核实本次投影的采购、物料与制单 -> 逐行比对真实归属 -> 补齐独立授权的单据内容。
+     * @param kind 受控单据类型
+     * @param rows 范围内的原始记录，单条详情与列表共用
+     * @param detail 是否读取仅详情展示的履历与附件
+     * @return 与输入同序的字段结果。未命中和被裁剪的来源不回退到逐条查询，后续请求重新取数
+     */
+    private List<Map<String, Object>> projectRows(SupplyKind kind, List<SupplyRecord> rows, boolean detail) {
+        // 制单关联不向无权的生产单或款号暴露标识。
+        var materialOrders = visibleMaterialOrders(kind, rows);
+        // 先核实两类采购各自的字段和部门范围。
+        var heads = purchaseHeads(rows);
+        // 仅查询已通过范围的采购单所含行。
+        var purchases = purchaseLines(rows, heads);
+        // 单据与采购行分别收集物料，档案撤权时不能以其他可见物料替代。
+        var ids = rows.stream().filter(row -> row.materialId != null && (inherited(kind, row, "materialId")
+                        || kind.inspection() && InspectionSource.MATERIAL.equalsValue(row.sourceType) && view(kind, "sourceId")))
+                .map(SupplyRecord::getMaterialId).collect(Collectors.toSet());
+        // 单据隐藏物料时，采购标签仍须独立核对采购行的档案授权。
+        purchases.values().stream().map(OrderLineEntity::getItemId).filter(Objects::nonNull).forEach(ids::add);
+        // 按物料档案各自的范围核实同一批主键。
+        var visible = visibleMaterials(ids, null);
+        // 只有采购归属与档案共同可见的记录才可继续查供方和生产用料。
+        var linkedRows = rows.stream().filter(row -> {
+            // 明细和单头必须来自同一张原单，历史错配的物料不可取用采购信息。
+            var line = row.purchaseId == null ? null : purchases.get(row.purchaseId);
+            return line != null && Objects.equals(row.purchaseOrderId, line.getOrderId())
+                    && heads.containsKey(row.purchaseOrderId) && line.getItemId() != null && visible.containsKey(line.getItemId())
+                    && (row.materialId == null || row.materialId.equals(line.getItemId()));
+        }).map(SupplyRecord::getId).collect(Collectors.toSet());
+        // 只为已核实且有权展示供应商的单据访问档案。
+        var partyIds = rows.stream().filter(row -> row.partyId != null && linkedRows.contains(row.id)
+                        && row.partyId.equals(heads.get(row.purchaseOrderId).getPartyId()) && inherited(kind, row, "party"))
+                .map(SupplyRecord::getPartyId).collect(Collectors.toSet());
+        // 历史停用档案可回查，档案权限缺失时不展示快照。
+        var parties = partyIds.isEmpty() || !allowed("partner:supplier:query") || !see("partnerSupplier", "name")
+                ? Set.<Long>of() : suppliers.suppliers(false, false, partyIds).stream()
+                .map(option -> option.getValue()).collect(Collectors.toSet());
+        // 每个生产单本次只展开一次原有用料范围，没有匹配的生产单也保留空结果。
+        var demands = new HashMap<Long, List<MaterialPlanLineVO>>();
+        // 只在本次可见页复用供货来源，同一仓库、主键和操作范围不反复查询。
+        var sources = new HashMap<Long, Optional<SupplyRecord>>();
+        // 使用原始顺序，不能让批量查询的回传顺序改变表头筛选或翻页。
+        var result = new ArrayList<Map<String, Object>>(rows.size());
+        for (var row : rows) {
+            // 每行独立裁剪，不能共享其他单据的已投影字段。
+            var out = new LinkedHashMap<String, Object>();
+            // 档案标签和物料前检来源各自受字段权限约束。
+            var item = row.materialId == null ? null : visible.get(row.materialId);
+            if (item != null) {
+                // 保持既有编码和名称格式，不显示内部主键作为名称。
+                var label = item.getCode() + " · " + item.getName();
+                if (inherited(kind, row, "materialId")) putReference(out, "materialId", row.materialId, label);
+                if (kind.inspection() && InspectionSource.MATERIAL.equalsValue(row.sourceType) && row.materialId.equals(row.sourceId)) {
+                    link(out, kind, "sourceId", row.sourceId, label);
+                }
+            }
+            // 采购主键和明细键同时匹配才能回显，不能从同页其他采购借字段。
+            var head = heads.get(row.purchaseOrderId);
+            // 仅当本行已通过主键与物料身份复核时，读取其对应的授权采购明细。
+            boolean linked = linkedRows.contains(row.id);
+            if (linked) bindPurchase(row, head, purchases.get(row.purchaseId), parties, out);
+            // 收货和送货用料额外检查采购生产单号，领料与抵扣仍依赖原有生产单范围。
+            if (row.orderId != null && kind.inputs.contains("demand") && view(kind, "demand") && demandKey(row) != null
+                    && (kind != Receipt && !kind.delivery() || linked && see(OrderKind.valueOf(head.getKind()).resource + "Line", "productionNo"))
+                    && allowed("order:materialplan:query") && see("materialPlanLine", "itemName", "sourceOrderNo", "plannedQty", "remainingQty", "itemId")) {
+                // 用生产单、用料和配码的完整复合键匹配，同单多行不互借名称。
+                var key = demandKey(row);
+                demands.computeIfAbsent(row.orderId, id -> demand(id, null)).stream().filter(entry -> key.equals(demandKey(entry)))
+                        .findFirst().ifPresent(entry -> link(out, kind, "demand", key, entry.getSourceOrderNo() + " · " + entry.getItemName()));
+            }
+            // 单号、赠量与条码按各自字段授权共用严格来源，其他单据仍走原有来源分支。
+            if (BARCODE_DOCUMENTS.contains(kind)) bindTrace(kind, row, sources, out);
+            // 单据自身与其他来源按原有流程完成裁剪，随后保持逐行对应。
+            project(kind, row, detail, materialOrders, out);
+            result.add(out);
+        }
+        return result;
+    }
+
+    /**
+     * 补齐本单可见输入 -> 分辨供货来源与外部档案 -> 复核库存、履历和详情字段。
+     * @param k 单据类型
+     * @param r 当前授权记录
+     * @param detail 详情才读取图片与历史
+     * @param materialOrders 已核验范围的制单
+     * @param out 已按行裁剪采购、物料和用料的结果，其他不可见字段不回显
+     */
+    private void project(SupplyKind k, SupplyRecord r, boolean detail, Map<Long, MpsService.Source> materialOrders,
+                         Map<String, Object> out) {
+        // 本单主键和版本随记录返回。
         out.put("id",txt(r.id));
         out.put("version",r.version);
         text(out,k,"number",r.number);
@@ -2802,9 +3112,6 @@ public class SupplyService {
                         .filter(SupplyService::imageFile).map(SupplyService::preview).toList());
             }
         }
-        // 收货、入库赠量不得借下游字段重新显示上游已撤权信息。
-        if ((k == Receipt || k == Inbound) && r.giftQuantity != null && view(k, "giftQuantity")
-                && visibleDeliveryGift(k, r)) text(out, k, "giftQuantity", r.giftQuantity);
         if (k == Hold && r.reservationId != null && view(k, "status")) out.put("manualEditLocked", true);
         for (String key:k.inputs) {
             if (k.inspection() && ("rolls".equals(key) || "flaws".equals(key) || "tests".equals(key))) continue;
@@ -2818,16 +3125,9 @@ public class SupplyService {
                 case "materialBarcode" -> { /* 上游条码同时受供应商送货、收货和入库单权限保护。 */ }
                 case "warehouseId","binId","sourceId","reservationId","subjectId","styleId","purchaseId","originalId","materialId","inspectorId","qualityCustomerId" -> {}
                 case "mpsId" -> { /* 制单和制单号在原业务来源可见后成对返回。 */ }
-                case "amount" -> { if (canPrice(r)) text(out,k,key,v); }
+                case "amount", "demand" -> { /* 价款按采购或工价核验，用料按生产单批量复核。 */ }
                 case "productionId" -> orderLines(true,r.productionId,null,false).stream().findFirst()
                         .ifPresent(l->link(out,k,key,r.productionId,lineLabel(l)));
-                case "demand" -> {
-                    if ((k == Receipt || k.delivery()) && !canReadProcurementDemand(r)) break;
-                    if (allowed("order:materialplan:query") && see("materialPlanLine","itemName","sourceOrderNo","plannedQty","remainingQty","itemId")) {
-                        demand(r.orderId,null).stream().filter(l->demandKey(l).equals(v)).findFirst()
-                            .ifPresent(l->link(out,k,key,v,l.getSourceOrderNo()+" · "+l.getItemName()));
-                    }
-                }
                 case "processId","factoryId","lineId","accountId" -> {
                     try {
                         references(key,r.factoryId,(Long)v,null).stream().findFirst().ifPresent(o->link(out,k,key,v,o.label()));
@@ -2836,15 +3136,9 @@ public class SupplyService {
                 default -> text(out,k,key,v);
             }
         }
-        if (k.inspection() && InspectionSource.MATERIAL.equalsValue(r.sourceType)) {
-            // 物料前检使用档案主键，不能把同号供给单误认为来源。
-            items(r.materialId, null).stream().findFirst().ifPresent(item ->
-                    link(out, k, "sourceId", r.sourceId, item.getCode() + " · " + item.getName()));
-        } else if (k.inspection() && InspectionSource.PURCHASE.equalsValue(r.sourceType)) {
-            // 采购来源直接指向行，按采购范围复核后回显行名。
-            orderLines(false, r.purchaseId, null, false).stream().findFirst().ifPresent(line ->
-                    link(out, k, "sourceId", r.sourceId, lineLabel(line)));
-        } else if (r.sourceId!=null) {
+        // 物料和采购前检已按各自档案授权回填，不得误连同号供给单。
+        if (r.sourceId != null && !BARCODE_DOCUMENTS.contains(k) && !(k.inspection() && (InspectionSource.MATERIAL.equalsValue(r.sourceType)
+                || InspectionSource.PURCHASE.equalsValue(r.sourceType)))) {
             // 内部批次仅是内部库存标识，不作为可直接路由的供货单据类型。
             var source = dao.selectById(r.sourceId);
             if (source != null && SupplyRecord.internalLot(source.kind)) {
@@ -2874,8 +3168,6 @@ public class SupplyService {
             if (detail && view(k,"revision") && see("productItem","materials")) out.put("revision",revisionFields(r,null,false));
         }
         if (k==Substitute) items(r.originalId,null).stream().findFirst().ifPresent(i->link(out,k,"originalId",r.originalId,i.getName()));
-        if (r.materialId!=null && inherited(k,r,"materialId")) items(r.materialId,null).stream().findFirst()
-                .ifPresent(i->putReference(out,"materialId",r.materialId,i.getCode()+" · "+i.getName()));
         // 替代系数依附于目标物料，标签不可见时列表、筛选及详情都不得展示该值。
         if (k == Substitute && !out.containsKey("materialId")) out.remove("quantity");
         if (k.inspection()) {
@@ -2908,41 +3200,18 @@ public class SupplyService {
             text(out, k, "result", InspectionType.EXEMPT.equalsValue(r.inspectionType) ? "免检" :
                     r.rejected.signum() == 0 ? "合格" : "不合格");
         }
-        if (r.purchaseId!=null && (k.delivery() || k.quality() || List.of(Receipt,Inbound,Return,Reject,Hold,Transit,Issue,Extra,Refund).contains(k))) {
-            var line=orderLines(false,r.purchaseId,null,false);
-            if (!line.isEmpty()) {
-                if (inherited(k,r,"purchaseId")) putReference(out,"purchaseId",r.purchaseId,lineLabel(line.getFirst()));
-                var resource=OrderKind.valueOf(orders.selectById(r.purchaseOrderId).getKind()).resource+"Line";
-                if (see(resource,"unitName")) inheritedText(out,r,"unit",r.unit);
-                if (see(resource,"spec")) inheritedText(out,r,"spec",r.spec);
-                if (see(resource,"colorCode","color")) inheritedText(out,r,"color",r.color);
-                inheritedText(out,r,"batch",r.batch);
-            }
-        }
-        if (r.purchaseOrderId!=null && (inherited(k,r,"party") || view(k,"currency"))) {
-            var order=orders.selectById(r.purchaseOrderId);
-            if (order!=null && !orderLines(false,r.purchaseId,null,false).isEmpty()) {
-                String res=OrderKind.valueOf(order.getKind()).resource;
-                if (r.partyId!=null && see(res,"partyId") && allowed("partner:supplier:query") && see("partnerSupplier","name")
-                        && !suppliers.suppliers(false,false,Set.of(r.partyId)).isEmpty()) inheritedText(out,r,"party",order.getPartyName());
-                if (see(res,"currencyId") && allowed("basic:currency:query") && see("basicCurrency","name","code"))
-                    text(out,k,"currency",order.getCurrencyName());
-            }
-        } else if (r.factoryId!=null && view(k,"party") && allowed("partner:factory:query") && see("partnerFactory","name","code")
+        // 委外来源的工厂须单独授权，采购来源缺权时不能以工厂替代。
+        if (r.purchaseOrderId == null && r.factoryId!=null && view(k,"party") && allowed("partner:factory:query") && see("partnerFactory","name","code")
                 && view(Rate,"factoryId") && allowed(Rate.permission+"query")) {
             references("factoryId",null,r.factoryId,null).stream().findFirst().ifPresent(v->text(out,k,"party",v.label()));
         }
         if ((k == Inbound || k == Rate) && view(k, "financeChecked")) out.put("financeChecked", Boolean.TRUE.equals(r.financeChecked));
-        // 条码来源失权时连同表头筛选、明细和导出一起裁剪。
-        if ((k == Receipt || k == Inbound || k == Reject || k == Return) && r.materialBarcode != null
-                && view(k, "materialBarcode") && barcodeVisible(r)) {
-            text(out, k, "materialBarcode", r.materialBarcode);
-        }
         if (k==Inbound && view(k,"quantity")) {
             text(out,k,"balance",dao.balance(r.id));
             text(out,k,"available",available(r));
         }
-        if (k==Outsource || k==Accept || k==Settlement || k==Payment) {
+        // 未引用采购单的结算仍按工价链复核。
+        if (r.purchaseOrderId == null && (k==Outsource || k==Accept || k==Settlement || k==Payment)) {
             if (canPrice(r)) {
                 text(out,k,"price",r.price);
                 text(out,k,"amount",r.amount);
@@ -2961,7 +3230,6 @@ public class SupplyService {
                             && view(k, "allotDelta") && view(k, "quantity") ? r.quantity : null)).toList());
             if (k==Inbound && view(k,"balance") && view(k,"quantity")) out.put("movements",dao.history(r.id,true));
         }
-        return out;
     }
 
     /** 先复核检验客户数据范围，再读取已锁定的方案。查看历史不触发重新匹配。 */
@@ -4063,8 +4331,23 @@ public class SupplyService {
         return head != null && see(OrderKind.valueOf(head.getKind()).resource + "Line", "productionNo");
     }
 
-    /** 沿实际条码向源头追溯 -> 逐级检查同一来源记录和字段 -> 无来源或已撤权均不泄露上游条码。 */
+    /**
+     * 写入或选单时重新建立空的来源集合 -> 核实本次真实条码链。
+     * @param row 待验证的单据
+     * @return 来源不可见时返回假，绝不沿用列表或其他写入的查询结果
+     */
     private boolean barcodeVisible(SupplyRecord row) {
+        // 每次独立校验均重新读取原始来源与操作范围。
+        return barcodeVisible(row, new HashMap<>());
+    }
+
+    /**
+     * 沿实际条码向源头追溯 -> 逐级检查来源记录和字段 -> 按原送货条码或直接收货判断。
+     * @param row 当前单据
+     * @param sources 本次读取中已按真实供货类型及来源范围校验的结果
+     * @return 无来源、循环引用或已撤权时不泄露条码
+     */
+    private boolean barcodeVisible(SupplyRecord row, Map<Long, Optional<SupplyRecord>> sources) {
         // 红单可再次回引，用主键去重以防历史脏数据形成环。
         var seen = new HashSet<Long>();
         var current = row;
@@ -4076,11 +4359,11 @@ public class SupplyService {
             if (!view(kind, "sourceId")) return false;
             // 仅允许走真实供货来源，不把物料或采购行主键猜成供货单。
             if (kind.quality() && !InspectionSource.receipt(current.sourceType)) return false;
-            var source = dao.selectById(current.sourceId);
-            if (source == null || SupplyRecord.internalLot(source.kind)) return false;
-            var upstream = valueOf(source.kind);
-            if (!allowed(upstream.permission + "query") || find(upstream, source.id, null, null, 1, 1).getRecords().isEmpty()) return false;
-            if (kind == Receipt && upstream.delivery() && source.deliveryBarcode == null) return true;
+            // 每一层都通过严格来源范围，不允许在前检主键碰撞时跳转到供货表。
+            var source = visibleSource(current.sourceId, sources);
+            if (source == null) return false;
+            // 兼容没有送货条码的历史收货。
+            if (kind == Receipt && valueOf(source.kind).delivery() && source.deliveryBarcode == null) return true;
             current = source;
         }
         return false;
