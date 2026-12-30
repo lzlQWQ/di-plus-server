@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.finance.voucher.service;
 
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.RequestUser;
@@ -13,6 +14,8 @@ import com.diluxue.diplus.boot.module.business.finance.voucher.domain.entity.Vou
 import com.diluxue.diplus.boot.module.business.finance.voucher.domain.dto.VoucherUpdateDTO;
 import com.diluxue.diplus.boot.module.business.finance.voucher.domain.dto.VoucherQueryDTO;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.boot.module.business.finance.voucher.domain.vo.VoucherVO;
@@ -48,12 +51,163 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.time.LocalDate;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Set;
 import static org.junit.jupiter.api.Assertions.*;
 import static com.diluxue.diplus.boot.module.business.finance.voucher.service.VoucherKind.*;
 import static com.diluxue.diplus.boot.module.business.finance.voucher.service.VoucherKind.State.*;
 
 /** 纯业务测试，不访问服务和外部财务软件。 */
 class VoucherServiceTest {
+
+    /**
+     * 验证共表的三种授权来源。执行流程：拒绝无权和错源请求 -> 验证空集合不查表 ->
+     * 各类主键分别批查，凭证追加本人范围 -> 应用只有模板详情权时拒绝账套访问。
+     */
+    @Test
+    void referencesDistinguishCompanyConfigurationsAndScopedVouchers() {
+        // 注册正式字段映射，核对逻辑删除由 MP 处理。
+        ensureColumns();
+        assertTrue(TableInfoHelper.getTableInfo(VoucherEntity.class).isWithLogicDelete());
+        // 只有凭证使用本人范围，配置查询不能借用或改变该范围。
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(DataScopeTypeEnum.FINANCE_VOUCHER)).thenReturn(
+                new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 17L, List.of()));
+        // 不注入原单、分录和页面设计依赖，主档引用不应触发额外读取。
+        var dao = mock(VoucherDao.class);
+        var service = new VoucherService(dao, null, null, null, null, null, null, resolver,
+                new DataScopeOperations(resolver), null, null, null, null);
+        // 同一批 ID 分别属于三种资源，额外的第四个键模拟越界。
+        var ids = List.of(101L, 102L, 103L, 104L);
+        var stored = Map.of("book", 101L, "template", 102L, "voucher", 103L);
+        when(dao.selectList(any())).thenAnswer(call -> {
+            // 断言查询只投影主键，使用真实的类别和完整批次，凭证按创建人收窄。
+            LambdaQueryWrapper<VoucherEntity> query = call.getArgument(0);
+            var sql = query.getSqlSegment();
+            var args = query.getParamNameValuePairs().values();
+            assertEquals("id", query.getSqlSelect());
+            assertTrue(sql.contains("kind =") && sql.contains("id IN"), sql);
+            assertTrue(args.containsAll(ids));
+            // 模拟数据库按类别命中，不按主键第一项兜底。
+            var kinds = stored.keySet().stream().filter(args::contains).toList();
+            assertEquals(1, kinds.size());
+            var kind = kinds.getFirst();
+            assertEquals("voucher".equals(kind), sql.contains("create_by ="));
+            assertEquals("voucher".equals(kind), args.contains(17L));
+            var row = new VoucherEntity();
+            row.id = stored.get(kind);
+            return List.of(row);
+        });
+        // 账套权限不替代模板与凭证授权。
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of("finance:book:query"));
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> grants);
+        try {
+            // 错来源与无权的空集合也要拒绝。
+            assertEquals(Set.of(PageModule.financeBook, PageModule.financeTemplate, PageModule.financeVoucher), service.referenceModules());
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.financeTradeFee, ids));
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.financeVoucher, List.of()));
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.financeTemplate, ids));
+            assertTrue(service.referenceIds(PageModule.financeBook, List.of()).isEmpty());
+            verifyNoInteractions(dao, resolver);
+            // 同一批主键在三个入口只返回对应类别。
+            grants.setPermissionList(List.of("finance:book:query", "finance:template:query", "finance:voucher:query"));
+            assertEquals(List.of(101L), service.referenceIds(PageModule.financeBook, ids));
+            assertEquals(List.of(102L), service.referenceIds(PageModule.financeTemplate, ids));
+            verifyNoInteractions(resolver);
+            assertEquals(List.of(103L), service.referenceIds(PageModule.financeVoucher, ids));
+            verify(resolver).resolve(DataScopeTypeEnum.FINANCE_VOUCHER);
+            // 应用仅有模板详情权，空列表的模板字段可查，账套仍须独立授权。
+            RequestUtil.setOpenAccount(43L);
+            RequestUtil.setOpenRouteVerifier(key -> {
+                if (!"GET /openapi/accounting/template/{id}".equals(key)) throw new BusinessException(UserErrorCode.NO_PERMISSION);
+            });
+            assertTrue(service.referenceIds(PageModule.financeTemplate, List.of()).isEmpty());
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.financeBook, ids));
+            verify(dao, times(3)).selectList(any());
+        } finally {
+            // 清理授权上下文，不影响已有凭证回归用例。
+            RequestUtil.remove();
+        }
+    }
+
+    /**
+     * 合并原单长键和编号按同一顺序返回。执行流程：核对多个原单 -> 检查开放应用和旧单没有新增键 ->
+     * 撤销末张原单权限时详情拒绝，不返回部分编号或主键。
+     */
+    @Test
+    void mergedVoucherSourceKeysFollowNumbersOnlyAfterEverySourceIsVerified() {
+        // 只给原单和模板相关字段查看权，不展开科目、账户及分录。
+        ensureColumns();
+        var fields = mock(FieldAccess.class);
+        when(fields.canView("financeVoucher", "sourceId")).thenReturn(true);
+        when(fields.canView("financeVoucher", "sourceType")).thenReturn(true);
+        when(fields.canView("financeVoucher", "templateId")).thenReturn(true);
+        when(fields.canView("financeTemplate", "sourceType")).thenReturn(true);
+        when(fields.canView("financeTemplate", "name")).thenReturn(true);
+        // 使用真实凭证查询和来源验证逻辑，往来单通过其服务边界模拟。
+        var dao = mock(VoucherDao.class);
+        var links = mock(VoucherSourceDao.class);
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(DataScopeTypeEnum.FINANCE_VOUCHER)).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 8L, List.of()));
+        var service = new VoucherService(dao, null, links, null, null, null, fields, resolver,
+                new DataScopeOperations(resolver), null, mock(PageDesignService.class), null, null);
+        var finance = mock(FinanceService.class);
+        ReflectionTestUtils.setField(service, "finance", finance);
+        // 两张原单的号码排序与主键相反，按号重排会导致错配。
+        var voucherRow = new VoucherEntity();
+        voucherRow.id = 51L;
+        voucherRow.bookId = 12L;
+        voucherRow.templateId = 11L;
+        voucherRow.sourceId = 9007199254740993123L;
+        voucherRow.sourceType = FinanceKind.payablestatement.name();
+        voucherRow.status = DRAFT.name();
+        var config = new VoucherEntity();
+        config.id = voucherRow.templateId;
+        config.name = "应付";
+        when(dao.selectOne(any())).thenReturn(voucherRow, config, voucherRow, config, voucherRow, config, voucherRow);
+        var selected = List.of(voucherRow.sourceId, 9007199254740993124L).stream().map(id -> {
+            // 关联记录均属于当前凭证和账套，保留实际原单键。
+            var link = new VoucherSourceEntity();
+            link.documentId = voucherRow.id;
+            link.bookId = voucherRow.bookId;
+            link.sourceId = id;
+            link.sourceType = voucherRow.sourceType;
+            link.released = false;
+            return link;
+        }).toList();
+        when(links.selectList(any())).thenReturn(selected).thenReturn(selected).thenReturn(List.of()).thenReturn(selected);
+        var first = new FinanceDocument();
+        first.number = "Z01";
+        var second = new FinanceDocument();
+        second.number = "A01";
+        when(finance.voucherSource(FinanceKind.payablestatement, selected.getFirst().sourceId, false, false, false)).thenReturn(first);
+        when(finance.voucherSource(FinanceKind.payablestatement, selected.getLast().sourceId, false, false, false))
+                .thenReturn(second, second).thenThrow(new BusinessException(UserErrorCode.NO_PERMISSION));
+        // 管理端的原始单据查看权独立于应用路由。
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of("finance:voucher:query", "finance:template:query"));
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> grants);
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        try {
+            var detail = service.detail(voucher, voucherRow.id).fields();
+            assertEquals(List.of("Z01", "A01"), detail.get("sourceNumbers"));
+            assertEquals(List.of("9007199254740993123", "9007199254740993124"), detail.get("sourceDocumentIds"));
+            // 即使下游原单路由已获授权，已有应用输出仍不加新字段。
+            RequestUtil.setOpenAccount(43L);
+            RequestUtil.setOpenRouteVerifier(route -> {});
+            assertFalse(service.detail(voucher, voucherRow.id).fields().containsKey("sourceDocumentIds"));
+            RequestUtil.setOpenAccount(null);
+            // 旧单仅按表头回读，不能复用上次关联缓存。
+            var legacy = service.detail(voucher, voucherRow.id).fields();
+            assertEquals("9007199254740993123", legacy.get("sourceId"));
+            assertFalse(legacy.containsKey("sourceDocumentIds"));
+            assertThrows(BusinessException.class, () -> service.detail(voucher, voucherRow.id));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
 
     /** 当前和历史占用均给出相同处理方式，号码文本中的索引名不会造成误报。 */
     @Test void identifiesOnlyExternalNumberConflicts() {

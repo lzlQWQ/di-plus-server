@@ -5,6 +5,9 @@ import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.boot.module.business.finance.domain.dto.FinanceQueryDTO;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.test.util.ReflectionTestUtils;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
 import com.diluxue.diplus.boot.module.business.finance.dao.FinanceEntryDao;
@@ -87,6 +90,7 @@ class FinanceServiceTest {
     void receivableDetailReusesOnlyItsOwnVisibleOrigins() {
         var grants = new UserPermission();
         grants.setPermissionList(List.of(receivablestatement.permission + "query"));
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
         RequestUtil.setRequestUser(mock(RequestUser.class));
         RequestUtil.setPermissionSource(() -> grants);
         when(fields.canView(anyString(),anyString())).thenReturn(true);
@@ -119,11 +123,14 @@ class FinanceServiceTest {
         when(sources.names(eq(receivablestatement),eq("partnerId"),any(),any(),eq(false))).thenReturn(Map.of(9L,"客户"));
         when(sources.names(eq(receivablestatement),eq("currencyId"),any(),any(),eq(false))).thenReturn(Map.of(4L,"人民币"));
         when(stock.resolve("SALE","CUSTOMER",9L,4L,31L,false))
-                .thenReturn(new StatementSources.Origin(31L,"SA#1",first.amount,3));
+                .thenReturn(new StatementSources.Origin(31L,"SA#1",first.amount,3,9007199254740993123L));
         when(stock.resolve("SALE","CUSTOMER",9L,4L,32L,false))
-                .thenReturn(new StatementSources.Origin(32L,"SA#2",last.amount,3)).thenReturn(null);
+                .thenReturn(new StatementSources.Origin(32L,"SA#2",last.amount,3,9007199254740993123L)).thenReturn(null);
         var visible = finance.detail(receivablestatement,doc.id);
         var items = (List<?>) visible.get("lines");
+        assertEquals("31", ((Map<?,?>) items.getFirst()).get("sourceId"));
+        assertEquals("32", ((Map<?,?>) items.getLast()).get("sourceId"));
+        assertTrue(items.stream().allMatch(item -> "9007199254740993123".equals(((Map<?,?>) item).get("sourceDocumentId"))));
         assertEquals("SA#1",((Map<?,?>) items.get(0)).get("sourceLabel"));
         assertEquals("20.00",((Map<?,?>) items.get(1)).get("sourceRemaining"));
         verify(lines).selectList(any());
@@ -135,10 +142,59 @@ class FinanceServiceTest {
         assertFalse(hidden.containsKey("totalAmount"));
         assertFalse(hidden.containsKey("baseAmount"));
         for (var item : (List<?>) hidden.get("lines")) {
-            for (var key : List.of("amount","sourceId","sourceLabel","sourceRemaining")) {
+            for (var key : List.of("amount","sourceId","sourceDocumentId","sourceLabel","sourceRemaining")) {
                 assertFalse(((Map<?,?>) item).containsKey(key));
             }
         }
+    }
+
+    /**
+     * 验证候选只读键。执行流程：按退货行选单 -> 核对单头、占用及长键精度 ->
+     * 切换开放入口、代办和无权账号分别省略或拒绝 -> 提交只读键被原白名单拒绝。
+     */
+    @Test
+    void sourceDocumentIsAdminDisplayOnlyAndNeverReplacesSourceLine() {
+        // 按候选入口所需的查询、选单和静态字段组合构造管理端请求。
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of(receivablestatement.permission + "query", receivablestatement.permission + "source"));
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> grants);
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        // 使用真实候选校验和占用计算，原行键与源单键刻意不同。
+        var lines = mock(FinanceLineDao.class);
+        var sources = mock(FinanceSources.class);
+        var stock = mock(StatementSources.class);
+        var finance = new FinanceService(null, lines, null, sources, fields, null, null, null, null, null, null, null, null, stock);
+        when(sources.names(receivablestatement, "partnerId", "CUSTOMER", List.of(9L), false)).thenReturn(Map.of(9L, "客户"));
+        when(sources.names(receivablestatement, "currencyId", null, List.of(4L), false)).thenReturn(Map.of(4L, "人民币"));
+        // 退货冲减额、行版本和单头主键同时存在，不能互相推断。
+        var origin = new StatementSources.Origin(88L, "RET#2", new BigDecimal("-12.50"), 5, 9007199254740993135L);
+        when(stock.options("SALE_RETURN", "CUSTOMER", 9L, 4L, null)).thenReturn(List.of(origin));
+        var selected = finance.origins(receivablestatement, "SALE_RETURN", "CUSTOMER", 9L, 4L, null).getFirst();
+        assertEquals("88", selected.sourceId());
+        assertEquals(5, selected.sourceVersion());
+        assertEquals("-12.50", selected.sourceRemaining());
+        verify(lines).allocations("SALE_RETURN", List.of(88L), null);
+        // 使用实际序列化确认长键按字符串输出，普通单头来源不产生额外键。
+        var mapper = new ObjectMapper();
+        assertEquals("9007199254740993135", mapper.valueToTree(selected).path("sourceDocumentId").textValue());
+        var simple = new StatementSources.Origin(88L, "ST", BigDecimal.TEN, 1);
+        assertNull(FinanceService.quote("SUPPLY", simple, BigDecimal.ZERO, true).sourceDocumentId());
+        // 开放入口和管理端代办均沿用原有返回，不给应用增加未授权的可读字段。
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+        assertFalse(mapper.valueToTree(FinanceService.quote("SALE_RETURN", origin, BigDecimal.ZERO, true)).has("sourceDocumentId"));
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        RequestUtil.setOpenAccount(7L);
+        assertNull(FinanceService.quote("SALE_RETURN", origin, BigDecimal.ZERO, true).sourceDocumentId());
+        RequestUtil.setOpenAccount(null);
+        // 即便具有全部常规写字段授权，也不能通过动态输入伪造单头关系。
+        when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(finance, "patch",
+                receivablestatement, new FinanceLine(), Map.of("sourceDocumentId", "42"), true));
+        when(fields.canView(receivablestatement.resource, "sourceId")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> finance.origins(receivablestatement, "SALE_RETURN", "CUSTOMER", 9L, 4L, null));
+        verify(stock).options("SALE_RETURN", "CUSTOMER", 9L, 4L, null);
     }
 
     /** 退货只允许负数全额使用一次，已被占用或版本变化时拒绝重复记账。 */

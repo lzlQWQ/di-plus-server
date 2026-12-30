@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.*;
@@ -264,12 +265,24 @@ public class FinanceService {
                 "存在核销或收付款占用，请先撤销相应业务");
     }
 
+    /**
+     * 只读引用定位。执行流程：核实由来源服务返回的真实单头 -> 仅管理端会话显示字符串键 ->
+     * 开放应用、无法确定入口或无父档键时省略。
+     * @param origin 已经由原业务核验范围、行归属与上游字段的来源
+     * @return 仅供页面取扩展列的主键，和占用及保存用的来源行键相互独立
+     */
+    private static String sourceDocumentId(StatementSources.Origin origin) {
+        // 不能凭单号或行键推断单头。即使由管理入口代办，开放应用也不增加返回字段。
+        return origin.documentId() != null && RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN
+                && RequestUtil.getOpenAccount() == null ? origin.documentId().toString() : null;
+    }
+
     /** 来源额由原单提供。退货保留负号，整行已被占用时一律不可再对账。 */
     static FinanceVO.Origin quote(String type, StatementSources.Origin origin, BigDecimal used, boolean statement) {
         var amount = origin.amount().setScale(2, RoundingMode.HALF_UP);
         var left = statement && used.signum() > 0 ? BigDecimal.ZERO : amount.subtract(used);
         return new FinanceVO.Origin(type, origin.id().toString(), origin.number(), origin.version(),
-                amount.toPlainString(), left.toPlainString());
+                amount.toPlainString(), left.toPlainString(), null, sourceDocumentId(origin));
     }
 
     /** 不开放未经查询授权的目标单据，不按无权查看的结算条件提供候选。 */
@@ -532,7 +545,8 @@ public class FinanceService {
         }
         if (origin == null) return null;
         if (history) return new FinanceVO.Origin(type, row.sourceId.toString(), origin.number(), origin.version(),
-                (k.statement() ? Objects.requireNonNullElse(row.originalAmount, row.amount) : origin.amount()).toPlainString(), "0.00");
+                (k.statement() ? Objects.requireNonNullElse(row.originalAmount, row.amount) : origin.amount()).toPlainString(),
+                "0.00", null, sourceDocumentId(origin));
         // 校验当前单据及编辑草稿时加回本单，其余页面显示实际可用额。
         var used = reserved(k, type, List.of(row.sourceId), lock || DRAFT.name().equals(doc.status) ? doc.id : null);
         return quote(type, origin, used.getOrDefault(origin.id(), BigDecimal.ZERO), k.statement());
@@ -777,8 +791,8 @@ public class FinanceService {
     public Map<String, Object> detail(FinanceKind k, Long id) {
         // 展示允许已获授的关联人员查看。
         var doc = read(k, id, false, true);
-        // 只复用本次应收对账详情的明细，导出、通知、余额汇总和写操作仍走原有独立核验。
-        var rows = k == FinanceKind.receivablestatement && authorized(k, "lines") ? children(List.of(doc.id)) : null;
+        // 应收、应付对账详情复用本次核验结果，导出、通知、余额汇总和写操作仍走原有独立核验。
+        var rows = k.statement() && authorized(k, "lines") ? children(List.of(doc.id)) : null;
         return project(k, List.of(doc), true, false, rows).getFirst();
     }
 
@@ -909,7 +923,7 @@ public class FinanceService {
         return project(k, docs, detail, strict, null);
     }
 
-    /** 应收对账详情先按行核验全部原单 -> 仅整单通过时按本次明细主键回显已授权结果。 */
+    /** 对账详情先按行核验全部原单 -> 仅整单通过时按本次明细主键回显已授权结果。 */
     private List<Map<String, Object>> project(FinanceKind k, List<FinanceDocument> docs, boolean detail, boolean strict,
                                               List<FinanceLine> detailRows) {
         if (docs.isEmpty()) return List.of();
@@ -1015,6 +1029,10 @@ public class FinanceService {
                                 if (row.confirmTime != null && authorized(k, "confirmTime")) out.put("confirmTime", row.confirmTime.toString());
                             }
                             out.put("sourceId", origin.sourceId());
+                            // 仅本次对账详情可使用已核实的单头，不带入导出、通知或写入请求。
+                            if (detailRows != null && origin.sourceDocumentId() != null) {
+                                out.put("sourceDocumentId", origin.sourceDocumentId());
+                            }
                             out.put("sourceLabel", origin.sourceLabel());
                             out.put("sourceVersion", origin.sourceVersion());
                             if (authorized(k, "sourceAmount")) out.put("sourceAmount", origin.sourceAmount());

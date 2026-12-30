@@ -1,6 +1,9 @@
 package com.diluxue.diplus.boot.module.business.finance.domain.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonValue;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDateTime;
 import java.util.*;
 
@@ -10,11 +13,18 @@ import java.util.*;
  * @since 2026/12/28
  */
 public record FinanceVO(@JsonValue Map<String,Object> fields) {
-    /** 来源行展示标签包含行序，原额与可用额保留十进制文本。 */
+    /** 来源行展示标签包含行序，原额与可用额保留十进制文本。sourceDocumentId 仅供管理端按单头读取扩展列。 */
     public record Origin(String sourceType, String sourceId, String sourceLabel, Integer sourceVersion,
                          String sourceAmount, String sourceRemaining,
-                         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_EMPTY)
-                         String installmentDates) {
+                         @JsonInclude(JsonInclude.Include.NON_EMPTY) String installmentDates,
+                         @Schema(hidden = true) @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+                         @JsonInclude(JsonInclude.Include.NON_NULL) String sourceDocumentId) {
+        /** 单头来源使用原主键 -> 仅按授权回填采购分期，不额外公开关联键。 */
+        public Origin(String sourceType, String sourceId, String sourceLabel, Integer sourceVersion,
+                      String sourceAmount, String sourceRemaining, String installmentDates) {
+            this(sourceType, sourceId, sourceLabel, sourceVersion, sourceAmount, sourceRemaining, installmentDates, null);
+        }
+
         /** 非采购候选、不可见或未配置分期时不输出该列。 */
         public Origin(String sourceType, String sourceId, String sourceLabel, Integer sourceVersion,
                       String sourceAmount, String sourceRemaining) {

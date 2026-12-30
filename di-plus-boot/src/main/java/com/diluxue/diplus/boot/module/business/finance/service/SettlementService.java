@@ -2,6 +2,8 @@ package com.diluxue.diplus.boot.module.business.finance.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
@@ -191,25 +193,29 @@ public class SettlementService {
         for (var item : rows) {
             if (allocation.label(settle, "sourceLineId", item.sourceLineId) == null || item.amount == null) continue;
             var line = existing.get(item.id);
-            String label = null;
+            // 历史行也必须命中本次按工厂、加工单、仓库、领料和核销权限重读的结果。
+            SettlementVO.Consumption cost = null;
             if (line != null && line.consumptionId != null) {
-                var cost = costs.get(line.consumptionId);
+                cost = costs.get(line.consumptionId);
                 if (cost == null) continue;
-                label = cost.number();
             }
-            result.add(row(item.id, item.seq, item.amount, line, label));
+            result.add(row(item.id, item.seq, item.amount, line, cost));
         }
         return new SettlementVO(doc.id, doc.version, doc.number, result, options ? choices(order.id) : List.of());
     }
 
-    /** 内部支付额仅在有该字段查看权时展示。 */
-    private SettlementVO.Row row(Long id, Integer sequence, BigDecimal gross, SettlementLine line, String label) {
+    /** 由授权核销资料取得单号及管理端只读键 -> 按原有金额与内部支付字段权组装结算行。 */
+    private SettlementVO.Row row(Long id, Integer sequence, BigDecimal gross, SettlementLine line, SettlementVO.Consumption cost) {
+        // 无关联、无权或开放应用均不增加核销原档主键，禁止从未授权快照直接取值。
+        String consumptionId = cost != null && RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN
+                && RequestUtil.getOpenAccount() == null ? cost.id().toString() : null;
+        // 保留内部支付额的独立查看权和原行标识。
         return new SettlementVO.Row(id, sequence, money(gross).toPlainString(), line == null ? OPEN : line.status,
                 line == null ? null : line.number, money(effective(line, gross)).toPlainString(),
                 line == null || SALE.equals(line.sourceType) ? null : line.fee.toPlainString(),
                 line == null || SALE.equals(line.sourceType) ? null : line.delta.toPlainString(),
                 line == null || SALE.equals(line.sourceType) || !fields.canView(settle.resource, "settlementPayment")
-                        ? null : line.payment.toPlainString(), label);
+                        ? null : line.payment.toPlainString(), cost == null ? null : cost.number(), consumptionId);
     }
 
     /** 核销实耗只取面辅料领料原行价，不含核销损耗，不使用当前物料价。 */

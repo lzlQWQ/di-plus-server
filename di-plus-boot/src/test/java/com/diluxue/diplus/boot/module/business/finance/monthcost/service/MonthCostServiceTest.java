@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.finance.monthcost.service;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope.Kind;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -17,6 +18,7 @@ import com.diluxue.diplus.boot.module.business.finance.monthcost.domain.entity.M
 import com.diluxue.diplus.boot.module.business.finance.monthcost.domain.vo.MonthCostVO;
 import com.diluxue.diplus.boot.module.business.finance.monthcost.service.MonthCostService.Action;
 import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMaterialMonthVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMonthVO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockMonthService;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
@@ -89,6 +91,141 @@ class MonthCostServiceTest {
     void release() {
         RequestUtil.remove();
         TransactionSynchronizationManager.clearSynchronization();
+    }
+
+    /**
+     * 执行流程：复用同仓同月条件 -> 切换数量账簿 -> 按管理端入口查询。
+     * @param book 数量账簿
+     * @return 成本盘点首屏条件
+     */
+    private Query referenceQuery(String book) {
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        // 不向财务查询传入任何货品键。
+        var query = new Query();
+        query.setWarehouseId(body.getWarehouseId());
+        query.setMonth(body.getMonth());
+        query.setBook(book);
+        query.setPageNum(1L);
+        query.setPageSize(20L);
+        return query;
+    }
+
+    /** 同码批次核对实际款号和规格 -> 缺键不猜 -> 撤权时按来源与目标分别裁剪。 */
+    @Test
+    void finishedReferencesUseOnlyVerifiedKeysAndRespectBothFieldGrants() {
+        // 真实款号与规格均超过前端安全整数，批次键和内部计价分组都不能替代它们。
+        var query = referenceQuery("finished");
+        var lot = source.list.getFirst();
+        source.warehouseName = "成品仓";
+        lot.costGroup = "99:件";
+        lot.styleId = 9007199254740993123L;
+        lot.skuId = "9007199254740993124";
+        // 第二条同码批次缺少已核准款号，不应沿用第一行的关联。
+        var other = new StockMonthVO();
+        other.id = "12";
+        other.itemCode = lot.itemCode;
+        other.costGroup = lot.costGroup;
+        other.skuId = lot.skuId;
+        other.batch = "002";
+        other.opening = lot.opening;
+        other.inbound = lot.inbound;
+        other.outbound = lot.outbound;
+        other.closing = lot.closing;
+        source.list = List.of(lot, other);
+        // 整仓只调用一次数量账簿，原备注和计价继续用批次号。
+        var rows = service.page(query).list;
+        verify(stock).finishedForCost(1L, "2026-10");
+        assertEquals("11", rows.getFirst().id);
+        assertEquals("9007199254740993123", rows.getFirst().styleId);
+        assertEquals("9007199254740993124", rows.getFirst().skuId);
+        assertNull(rows.getFirst().materialId);
+        assertNull(rows.getFirst().accessoryFlag);
+        assertEquals("12", rows.getLast().id);
+        assertNull(rows.getLast().styleId);
+        assertNull(rows.getLast().skuId);
+        when(fields.canView("stockMonth", "skuId")).thenReturn(false);
+        var partial = service.page(query).list.getFirst();
+        assertEquals("9007199254740993123", partial.styleId);
+        assertNull(partial.skuId);
+        when(fields.canView("financeMonthCost", "itemCode")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.page(query));
+    }
+
+    /** 核验管理端入口 -> 排除开放应用与不可见仓库 -> 导出和反序列化均不接受关联键。 */
+    @Test
+    void referencesAreReadOnlyAndExcludedFromNonAdminQueriesAndExports() throws Exception {
+        // 让模拟库存始终返回键，单独验明财务端的限制。
+        var query = referenceQuery("finished");
+        var lot = source.list.getFirst();
+        source.warehouseName = "成品仓";
+        lot.styleId = 21L;
+        lot.skuId = "22";
+        RequestUtil.setOpenAccount(43L);
+        var delegated = service.page(query).list.getFirst();
+        assertNull(delegated.styleId);
+        assertNull(delegated.skuId);
+        RequestUtil.setOpenAccount(null);
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+        assertNull(service.page(query).list.getFirst().styleId);
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        assertEquals(13, service.export(query).columns().size());
+        source.warehouseName = " ";
+        assertNull(service.page(query).list.getFirst().styleId);
+        source.warehouseName = "成品仓";
+        lot.itemCode = "";
+        assertNull(service.page(query).list.getFirst().styleId);
+        // 输出模型被用于回读时同样禁止写入四个只读键。
+        var input = new ObjectMapper().readValue("""
+                {"styleId":"21","skuId":"22","materialId":"23","accessoryFlag":true}
+                """, MonthCostVO.class);
+        assertNull(input.styleId);
+        assertNull(input.skuId);
+        assertNull(input.materialId);
+        assertNull(input.accessoryFlag);
+    }
+
+    /** 面辅料类别和主键成对出现 -> 无分类、无类型或无授权均不得由批次补键。 */
+    @Test
+    void materialReferencesRequireVisibleCategoryAndExplicitTypeIncludingFabric() {
+        // 同一物料键可能属于两种独立档案，面料的 false 值必须保留。
+        var query = referenceQuery("material");
+        var data = new StockMaterialMonthVO.Page();
+        data.closed = true;
+        data.warehouseName = "面辅料仓";
+        var item = new StockMaterialMonthVO();
+        item.id = "11";
+        item.batch = "001";
+        item.itemCode = "A";
+        item.category = "面料";
+        item.accessoryFlag = false;
+        item.materialId = 9007199254740993123L;
+        item.opening = item.outbound = BigDecimal.ZERO;
+        item.inbound = item.closing = BigDecimal.ONE;
+        data.list = List.of(item);
+        when(stock.materialForCost(1L, "2026-10")).thenReturn(data);
+        // 验证实际 JSON 的长主键、布尔值与空字段裁剪。
+        var fabric = new ObjectMapper().valueToTree(service.page(query).list.getFirst());
+        assertEquals("9007199254740993123", fabric.path("materialId").textValue());
+        assertTrue(fabric.path("accessoryFlag").isBoolean());
+        assertFalse(fabric.get("accessoryFlag").booleanValue());
+        assertFalse(fabric.has("styleId"));
+        assertFalse(fabric.has("skuId"));
+        item.category = "辅料";
+        item.accessoryFlag = true;
+        assertEquals(Boolean.TRUE, service.page(query).list.getFirst().accessoryFlag);
+        item.accessoryFlag = null;
+        assertNull(service.page(query).list.getFirst().materialId);
+        item.accessoryFlag = true;
+        item.materialId = null;
+        assertNull(service.page(query).list.getFirst().accessoryFlag);
+        item.materialId = 23L;
+        item.category = "";
+        assertNull(service.page(query).list.getFirst().materialId);
+        item.category = "辅料";
+        when(fields.canView("stockMaterialMonth", "category")).thenReturn(false);
+        var hidden = service.page(query).list.getFirst();
+        assertNull(hidden.materialId);
+        assertNull(hidden.accessoryFlag);
     }
 
     @Test

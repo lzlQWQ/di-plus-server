@@ -7,6 +7,7 @@ import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -217,7 +218,7 @@ class SettlementServiceTest {
         void paymentReversalDoesNotFreeConsumptionOrReleaseSourceEarly() {
             // 构造完整链路中的同一外协原行，反向操作须逐次保留原扣费。
             var state = SettlementService.transition(false, "generateFee", new SettlementVO.Row(2L, 1, "30.00", "OPEN", null,
-                    "30.00", null, null, null, null), new SettlementUpdateDTO(1L, 3, List.of(2L), 9L, 4, null), BigDecimal.TEN);
+                    "30.00", null, null, null, null, null), new SettlementUpdateDTO(1L, 3, List.of(2L), 9L, 4, null), BigDecimal.TEN);
             state.id = 91L;
             current.add(state);
             // 除取消动作外，每个新快照都应继续占用同一核销单。
@@ -225,7 +226,7 @@ class SettlementServiceTest {
                 // 按上一版本的金额和状态生成转移，调用真实快照保存逻辑。
                 var prior = current.getFirst();
                 var visible = new SettlementVO.Row(2L, 1, "30.00", prior.status, "WX01", prior.amount.toPlainString(),
-                        prior.fee.toPlainString(), prior.delta.toPlainString(), prior.payment.toPlainString(), "核销");
+                        prior.fee.toPlainString(), prior.delta.toPlainString(), prior.payment.toPlainString(), "核销", "9");
                 var next = SettlementService.transition(false, action, visible, INPUT, null);
                 ReflectionTestUtils.invokeMethod(service, "save", prior, next);
                 // 冲销登记只清支付额，不能同时移除实耗扣费。
@@ -237,6 +238,90 @@ class SettlementServiceTest {
                 if (cancelled) service.guardConsumption(9L);
                 else assertThrows(BusinessException.class, () -> service.guardConsumption(9L));
             }
+        }
+
+        /**
+         * 结算历史单键不能直接取快照。执行流程：复核加工单、领料和核销行 -> 管理端回显真实键 ->
+         * 开放应用只保留旧标签，核销仓库撤权后整行隐藏。
+         */
+        @Test
+        void consumptionIdentityComesFromTheAuthorizedChargeOnly() {
+            // 只开领面料和核销权限，不给生成扣费权限，候选为空时也应显示已产生的核销行。
+            var grants = new UserPermission();
+            grants.setPermissionList(List.of("cooperation:settle:query", "cooperation:processin:query", "cooperation:process:query",
+                    "cooperation:consume:query", "cooperation:fabricpick:query"));
+            RequestUtil.setPermissionSource(() -> grants);
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+            when(cooperation.authorized(any(), anyString())).thenReturn(true);
+            when(refs.canSeeWarehouse(7L)).thenReturn(true);
+            when(refs.canSeeWarehouse(8L)).thenReturn(true);
+            when(refs.label(any(), eq("factoryId"), eq(5L))).thenReturn("工厂");
+            when(allocation.label(any(), anyString(), anyLong())).thenReturn("原行");
+            // 分离结算、入库和加工单的主键。
+            var doc = new CooperationDocument();
+            doc.id = 1L;
+            doc.status = "POSTED";
+            doc.sourceId = 2L;
+            var receipt = new CooperationDocument();
+            receipt.id = 2L;
+            receipt.status = "POSTED";
+            receipt.sourceId = 3L;
+            receipt.warehouseId = 7L;
+            var order = new CooperationDocument();
+            order.id = 3L;
+            order.factoryId = 5L;
+            when(docs.selectOne(any())).thenReturn(doc, receipt, order, doc, receipt, order, doc, receipt, order);
+            // 领料与核销使用另一仓库，第三次只撤销该仓权限。
+            var pick = new CooperationDocument();
+            pick.id = 90L;
+            pick.warehouseId = 8L;
+            var used = new CooperationDocument();
+            used.id = 9007199254740993123L;
+            used.number = "HX01";
+            used.sourceId = pick.id;
+            used.warehouseId = 8L;
+            when(docs.selectList(any())).thenReturn(List.of(used), List.of(pick), List.of(used), List.of(pick), List.of(used));
+            // 实际核销费只能由已授权领料原行的价格计算。
+            var item = new CooperationLine();
+            item.id = 11L;
+            item.documentId = doc.id;
+            item.sourceLineId = 12L;
+            item.amount = BigDecimal.TEN;
+            var material = new CooperationLine();
+            material.id = 19L;
+            material.documentId = pick.id;
+            material.price = BigDecimal.ONE;
+            var consumption = new CooperationLine();
+            consumption.documentId = used.id;
+            consumption.sourceLineId = material.id;
+            consumption.quantity = BigDecimal.ONE;
+            when(lines.selectList(any())).thenReturn(List.of(item), List.of(material), List.of(consumption),
+                    List.of(item), List.of(material), List.of(consumption), List.of(item));
+            // 历史快照的单号与核销单号不同，不能据此查找来源。
+            var state = new SettlementLine();
+            state.documentId = doc.id;
+            state.lineId = item.id;
+            state.sourceType = "COOP";
+            state.status = "REVIEWED";
+            state.number = "JS01";
+            state.consumptionId = used.id;
+            state.fee = BigDecimal.ONE;
+            state.delta = BigDecimal.ZERO;
+            state.amount = new BigDecimal("9.00");
+            current.add(state);
+            // 主键精确回显，核销候选仍为空。
+            var detail = service.detail(false, doc.id);
+            assertTrue(detail.consumptions().isEmpty());
+            assertEquals("HX01", detail.rows().getFirst().consumption());
+            assertEquals("9007199254740993123", detail.rows().getFirst().consumptionId());
+            // 应用不增加主键，撤销上游范围后历史快照也不再回显。
+            RequestUtil.setOpenAccount(7L);
+            var existing = service.detail(false, doc.id).rows().getFirst();
+            assertEquals("HX01", existing.consumption());
+            assertNull(existing.consumptionId());
+            RequestUtil.setOpenAccount(null);
+            when(refs.canSeeWarehouse(8L)).thenReturn(false);
+            assertTrue(service.detail(false, doc.id).rows().isEmpty());
         }
 
         /** 已财审两行 -> 零净额行阻止整批登记 -> 正额登记 -> 对账占用和支付列撤权均禁止冲销。 */
@@ -275,7 +360,7 @@ class SettlementServiceTest {
                 // 测试从原单已财审状态开始。
                 var reviewed = SettlementService.transition(false, "reviewSettlement",
                         new SettlementVO.Row(id, 1, item.amount.toPlainString(), "OPEN", null, item.amount.toPlainString(),
-                                null, null, null, null), both, null);
+                                null, null, null, null, null), both, null);
                 reviewed.id = id + 100;
                 current.add(reviewed);
             }
@@ -349,7 +434,7 @@ class SettlementServiceTest {
 
     /** 原始金额、上次扣费和上次差额保持独立。 */
     private SettlementVO.Row row(String status) {
-        return new SettlementVO.Row(2L, 1, "100.00", status, "CJ", "88.00", "10.00", "-2.00", "0", "核销");
+        return new SettlementVO.Row(2L, 1, "100.00", status, "CJ", "88.00", "10.00", "-2.00", "0", "核销", null);
     }
 
     @Test
@@ -412,7 +497,7 @@ class SettlementServiceTest {
         assertThrows(BusinessException.class, () -> SettlementService.validate(true, "paySettlement", INPUT));
         assertThrows(BusinessException.class, () -> SettlementService.validate(true, "transferSettlement", repeated));
         assertThrows(BusinessException.class, () -> SettlementService.transition(false, "generateFee", row("PENDING"), fee, BigDecimal.TEN));
-        var original = new SettlementVO.Row(2L, 1, "30.00", "OPEN", null, "30.00", null, null, null, null);
+        var original = new SettlementVO.Row(2L, 1, "30.00", "OPEN", null, "30.00", null, null, null, null, null);
         assertThrows(BusinessException.class, () -> SettlementService.transition(false, "generateFee", original, fee, new BigDecimal("30.01")));
         assertEquals("20.00", SettlementService.transition(false, "generateFee", original, fee, BigDecimal.TEN).amount.toPlainString());
     }

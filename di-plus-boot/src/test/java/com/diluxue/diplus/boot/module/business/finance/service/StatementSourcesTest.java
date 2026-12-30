@@ -15,11 +15,24 @@ import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEnt
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationLineDao;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
+import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationLine;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationAllocation;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationReferences;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
 import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
 import com.diluxue.diplus.boot.module.business.finance.dao.FinanceLineDao;
 import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceDocument;
 import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceLine;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao;
+import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
+import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockLine;
+import com.diluxue.diplus.boot.module.business.stock.service.StockReferences;
+import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import java.math.BigDecimal;
@@ -52,6 +65,142 @@ class StatementSourcesTest {
         var metadata = new MapperBuilderAssistant(new MybatisConfiguration(), "statement");
         TableInfoHelper.initTableInfo(metadata, FinanceLine.class);
         TableInfoHelper.initTableInfo(metadata, FinanceDocument.class);
+    }
+
+    /** 建立可见本位币和真实来源范围 -> 设置测试用户各业务入口的查询权。 */
+    private void prepareSources(BasicCurrencyDao currencies, DataScopeResolver resolver, FieldAccess fields) {
+        // 实体映射用于构造真实 SQL 条件，不连接业务库。
+        var metadata = new MapperBuilderAssistant(new MybatisConfiguration(), "statementSourceDocuments");
+        for (var type : List.of(BasicCurrencyEntity.class, StockDocument.class, StockLine.class, CooperationDocument.class, CooperationLine.class)) {
+            if (TableInfoHelper.getTableInfo(type) == null) TableInfoHelper.initTableInfo(metadata, type);
+        }
+        // 旧库存和结算只认可见的本位币。
+        var base = new BasicCurrencyEntity();
+        base.setId(4L);
+        base.setBaseFlag(true);
+        when(currencies.selectOne(any())).thenReturn(base);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 10L, List.of()));
+        // 每层必须有独立查询权限，原行和仓库另由来源服务核实。
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of("basic:currency:query", StockKind.sale.permission + "query",
+                StockKind.salereturn.permission + "query", CooperationKind.settle.permission + "query",
+                CooperationKind.processin.permission + "query", CooperationKind.process.permission + "query"));
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> grants);
+    }
+
+    /** 出库行与退货行均保留真实单头 -> 收回仓库查看权后历史追溯也不能返回。 */
+    @Test
+    void stockLinesOnlyExposeTheirVerifiedParent() {
+        // 替代数据库和库存授权服务，保留原业务来源筛选链。
+        var stock = mock(StockDocumentDao.class);
+        var details = mock(StockLineDao.class);
+        ObjectProvider<StockService> stockService = mock();
+        ObjectProvider<StockReferences> references = mock();
+        when(stockService.getObject()).thenReturn(mock(StockService.class));
+        when(references.getObject()).thenReturn(mock(StockReferences.class));
+        when(stockService.getObject().authorized(any(), anyString())).thenReturn(true);
+        when(references.getObject().canSeeWarehouse(2L)).thenReturn(true);
+        when(references.getObject().canSeeLot(3L)).thenReturn(true);
+        when(references.getObject().label(any(), eq("customerId"), eq(9L))).thenReturn("客户");
+        when(references.getObject().label(StockKind.salereturn, "sourceLineId", 6L)).thenReturn("原出库行");
+        // 单头、明细、退货引用和批次都使用不同主键。
+        var doc = new StockDocument();
+        doc.id = 901L;
+        doc.warehouseId = 2L;
+        doc.customerId = 9L;
+        doc.number = "SN";
+        doc.version = 5;
+        var item = new StockLine();
+        item.id = 801L;
+        item.documentId = doc.id;
+        item.lotId = 3L;
+        item.amount = BigDecimal.TEN;
+        item.sequence = 2;
+        when(stock.selectList(any())).thenReturn(List.of(doc));
+        when(details.selectOne(any())).thenReturn(item);
+        when(details.selectList(any())).thenReturn(List.of(item));
+        // 使用真实的范围包装和本位币校验。
+        var currencies = mock(BasicCurrencyDao.class);
+        var resolver = mock(DataScopeResolver.class);
+        var fields = mock(FieldAccess.class);
+        var reader = new StatementSources(documents, lines, stock, details, null, null, supply, null,
+                new DataScopeOperations(resolver), currencies, fields, stockService, references, null, null, null, null, settlement);
+        try {
+            // 两个方向只以当前受权的销售单头为准，不能改取退货所指向的原出库行。
+            prepareSources(currencies, resolver, fields);
+            var sale = reader.resolve("SALE", "CUSTOMER", 9L, 4L, item.id, false);
+            assertEquals(item.id, sale.id());
+            assertEquals(doc.id, sale.documentId());
+            item.sourceLineId = 6L;
+            var returned = reader.history("SALE_RETURN", "CUSTOMER", 9L, 4L, item.id);
+            assertEquals(doc.id, returned.documentId());
+            assertEquals(item.id, returned.id());
+            assertTrue(returned.amount().signum() < 0);
+            // 仓库不可见时整个历史来源失效。
+            when(references.getObject().canSeeWarehouse(2L)).thenReturn(false);
+            assertNull(reader.history("SALE_RETURN", "CUSTOMER", 9L, 4L, item.id));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 结算行沿入库和加工单验证工厂 -> 只返回结算单头 -> 原行撤权后历史引用消失。 */
+    @Test
+    void cooperationOriginKeepsSettlementDocumentInsteadOfReceipt() {
+        // 模拟三层独立档案及可见性，结算、入库、加工单和明细键都不同。
+        var docs = mock(CooperationDocumentDao.class);
+        var details = mock(CooperationLineDao.class);
+        var order = new CooperationDocument();
+        order.id = 300L;
+        order.factoryId = 9L;
+        var receipt = new CooperationDocument();
+        receipt.id = 200L;
+        receipt.sourceId = order.id;
+        receipt.warehouseId = 2L;
+        var doc = new CooperationDocument();
+        doc.id = 100L;
+        doc.number = "JS";
+        doc.sourceId = receipt.id;
+        doc.version = 3;
+        var item = new CooperationLine();
+        item.id = 401L;
+        item.documentId = doc.id;
+        item.sourceLineId = 402L;
+        item.seq = 1;
+        item.amount = BigDecimal.TEN;
+        when(docs.selectList(any())).thenReturn(List.of(doc), List.of(receipt), List.of(order),
+                List.of(doc), List.of(receipt), List.of(order));
+        when(details.selectOne(any())).thenReturn(item);
+        when(details.selectList(any())).thenReturn(List.of(item));
+        // 只有首次可以追溯到该入库行。
+        ObjectProvider<CooperationService> service = mock();
+        ObjectProvider<CooperationReferences> references = mock();
+        ObjectProvider<CooperationAllocation> allocation = mock();
+        when(service.getObject()).thenReturn(mock(CooperationService.class));
+        when(references.getObject()).thenReturn(mock(CooperationReferences.class));
+        when(allocation.getObject()).thenReturn(mock(CooperationAllocation.class));
+        when(service.getObject().authorized(any(), anyString())).thenReturn(true);
+        when(references.getObject().canSeeWarehouse(2L)).thenReturn(true);
+        when(references.getObject().label(CooperationKind.process, "factoryId", 9L)).thenReturn("工厂");
+        when(allocation.getObject().label(CooperationKind.settle, "sourceId", receipt.id)).thenReturn("入库单");
+        when(allocation.getObject().label(CooperationKind.settle, "sourceLineId", item.sourceLineId)).thenReturn("入库行").thenReturn(null);
+        // 保留原单、上游单据、本位币及工厂身份核验。
+        var currencies = mock(BasicCurrencyDao.class);
+        var resolver = mock(DataScopeResolver.class);
+        var fields = mock(FieldAccess.class);
+        var reader = new StatementSources(documents, lines, null, null, docs, details, supply, null,
+                new DataScopeOperations(resolver), currencies, fields, null, null, service, references, allocation, null, settlement);
+        try {
+            prepareSources(currencies, resolver, fields);
+            var visible = reader.resolve("COOP", "FACTORY", 9L, 4L, item.id, false);
+            assertEquals(item.id, visible.id());
+            assertEquals(doc.id, visible.documentId());
+            assertNull(reader.history("COOP", "FACTORY", 9L, 4L, item.id));
+        } finally {
+            RequestUtil.remove();
+        }
     }
 
     /** 锁定本人名下已结案采购来源。原预付行可保留，不得增额、跨对象、跨业务权限取数。 */

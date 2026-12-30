@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.finance.monthcost.service;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.DateFormatterEnum;
@@ -120,17 +121,32 @@ public class MonthCostService {
                 || grants != null && grants.getPermissionList() != null && grants.getPermissionList().contains(code)));
     }
 
-    /** 全部来源由数量账簿重查，不能用客户端数量、行号或金额建账。 */
-    private Period source(String book, Long warehouse, String month) {
+    /**
+     * 从对应数量账簿重查期间和批次，禁止用客户端数量、行号或金额建账。
+     * 执行流程：核对财务与仓库权限 -> 读取已授权库存批次 -> 仅为管理端查询附加可见档案键。
+     * @param book 数量账簿类别
+     * @param warehouse 盘点仓库
+     * @param month 盘点月份
+     * @param display 是否为页面查询，导出及写操作不使用档案键
+     * @return 当前资料范围内可用于计价的完整期间
+     * @throws BusinessException 账簿来源或必需字段不可见
+     */
+    private Period source(String book, Long warehouse, String month, boolean display) {
         permission(PREFIX + "query");
         permission("basic:warehouse:query");
         require(List.of("book", "warehouseName", "month", "stockClosed", "status", "itemCode", "batch")
                 .stream().allMatch(key -> fields.canView(RESOURCE, key)));
+        // 开放应用、无入口上下文及写操作沿用原响应，历史批次键只用于计价和备注。
+        boolean references = display && RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN
+                && RequestUtil.getOpenAccount() == null;
         var page = new Period();
         page.month = month;
         page.list = new ArrayList<>();
         if ("material".equals(book)) {
             var data = stock.materialForCost(warehouse, month);
+            // 面辅料可能使用相同主键，必须同时取得仓库、可见类别与真实档案类型。
+            boolean materialReferences = references && StringUtils.isNotBlank(data.warehouseName)
+                    && fields.canView("stockMaterialMonth", "category");
             page.book = "物料";
             page.canOperate = data.canOperate;
             page.stockClosed = data.closed;
@@ -142,6 +158,11 @@ public class MonthCostService {
                 // 分组只来自物料数量账簿，调用端不能指定。
                 row.costGroup = item.costGroup;
                 row.itemCode = item.itemCode;
+                if (materialReferences && item.materialId != null && item.materialId > 0 && item.accessoryFlag != null
+                        && StringUtils.isNotBlank(row.itemCode) && StringUtils.isNotBlank(item.category)) {
+                    row.materialId = item.materialId.toString();
+                    row.accessoryFlag = item.accessoryFlag;
+                }
                 row.batch = item.batch;
                 row.opening = item.opening;
                 row.inbound = item.inbound;
@@ -151,6 +172,9 @@ public class MonthCostService {
             }
         } else {
             var data = stock.finishedForCost(warehouse, month);
+            // 库存已按同仓同款核准规格，整仓只复核一次可见字段，不在批次循环中另查档案。
+            boolean styleReferences = references && StringUtils.isNotBlank(data.warehouseName);
+            boolean skuReferences = styleReferences && fields.canView("stockMonth", "skuId");
             page.book = "成品";
             page.canOperate = data.canOperate;
             page.stockClosed = data.closed;
@@ -162,6 +186,10 @@ public class MonthCostService {
                 // 成品按款号及批次单位分组，不使用展示编码聚合。
                 row.costGroup = item.costGroup;
                 row.itemCode = item.itemCode;
+                if (styleReferences && item.styleId != null && item.styleId > 0 && StringUtils.isNotBlank(row.itemCode)) {
+                    row.styleId = item.styleId.toString();
+                    if (skuReferences && StringUtils.isNotBlank(item.skuId)) row.skuId = item.skuId;
+                }
                 row.batch = item.batch;
                 row.opening = item.opening;
                 row.inbound = item.inbound;
@@ -291,7 +319,7 @@ public class MonthCostService {
         var warehouse = query.getWarehouseId();
         var month = query.getMonth();
         var start = YearMonth.parse(month).atDay(1);
-        var page = source(book, warehouse, month);
+        var page = source(book, warehouse, month, !export);
         var state = load(book, warehouse, start);
         if (state == null) page.canOperate &= canCreate(RequestUtil.getRequestUser().getDepartmentId());
         calculate(page, state, load(book, warehouse, start.minusMonths(1)));
@@ -415,7 +443,7 @@ public class MonthCostService {
         permission(PREFIX + "query");
         require(warehouses.lockByIds(List.of(warehouse)).size() == 1);
         RequestUtil.verifyCurrentSession();
-        var page = source(body.getBook(), warehouse, body.getMonth());
+        var page = source(body.getBook(), warehouse, body.getMonth(), false);
         require(page.canOperate);
         check(body.getStockVersion() == page.stockVersion, "数量月结版本已变化，请刷新");
         return page;

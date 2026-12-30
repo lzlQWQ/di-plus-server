@@ -81,8 +81,16 @@ public class StatementSources {
     private final ObjectProvider<SupplyService> supplyService;
     private final ObjectProvider<SettlementService> settlement;
 
-    /** 财务内部投影，明细使用实际行主键，应付结算为单头主键。 */
-    public record Origin(Long id, String number, BigDecimal amount, Integer version) {}
+    /**
+     * 财务内部来源。id 始终是选用、占用和保存用的原键。
+     * documentId 仅记录已按原业务范围核实的销售出退库行、外协结算行所属单头。
+     */
+    public record Origin(Long id, String number, BigDecimal amount, Integer version, Long documentId) {
+        /** 单头来源沿用既有业务键 -> 不把单头键、行键或标签推断成额外关联。 */
+        public Origin(Long id, String number, BigDecimal amount, Integer version) {
+            this(id, number, amount, version, null);
+        }
+    }
 
     /** 候选、单条复核和工作簿匹配复用同一组来源限制。 */
     private record Filter(Long partner, Long currency, Long id, boolean lock, String keyword, boolean exact, boolean history,
@@ -250,7 +258,10 @@ public class StatementSources {
                     // 仅发起出货结算的行受独立财审控制，未参与的旧对账仍走原口径。
                     if (states != null && states.containsKey(item.id) && !filter.history
                             && !SettlementService.available(states.get(item.id))) continue;
-                    if (filter.history || value.signum() != 0) result.add(new Origin(item.id, doc.number + "#" + item.sequence, value, doc.version));
+                    // 实际行已按单头分组且通过仓库、客户、批次和原行校验，历史回显同样只用当前授权的单头。
+                    if (filter.history || value.signum() != 0) {
+                        result.add(new Origin(item.id, doc.number + "#" + item.sequence, value, doc.version, doc.id));
+                    }
                 }
             }
             return result;
@@ -301,7 +312,10 @@ public class StatementSources {
                     // 扣费及调整只作用于财审后的应付净额，不回写入库价或原单价格。
                     if (state != null && !visible.contains(item.id)) continue;
                     var value = net(SettlementService.effective(state, item.amount), BigDecimal.ZERO, false);
-                    if (filter.history || value.signum() > 0) result.add(new Origin(item.id, doc.number + "#" + item.seq, value, doc.version));
+                    // 本行及结算、入库、加工单归属都已核对，展示只引用结算单头，不能改用入库单键。
+                    if (filter.history || value.signum() > 0) {
+                        result.add(new Origin(item.id, doc.number + "#" + item.seq, value, doc.version, doc.id));
+                    }
                 }
             }
             return result;

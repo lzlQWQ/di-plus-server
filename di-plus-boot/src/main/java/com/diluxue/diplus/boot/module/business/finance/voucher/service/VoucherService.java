@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.*;
 import com.diluxue.diplus.base.module.support.audit.async.AuditEventPublisher;
@@ -29,6 +30,8 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
@@ -52,7 +55,7 @@ import static com.diluxue.diplus.boot.module.business.finance.voucher.service.Vo
 @Service
 @RequiredArgsConstructor
 @Slf4j
-public class VoucherService {
+public class VoucherService implements PageRecords.ReferenceSource {
     private final VoucherDao documents;
     private final VoucherLineDao lines;
     private final VoucherSourceDao links;
@@ -83,6 +86,43 @@ public class VoucherService {
     private static final Map<String,SFunction<VoucherEntity,?>> HEADERS = Map.of(
             "number", VoucherEntity::getNumber, "name", VoucherEntity::getName, "status", VoucherEntity::getStatus,
             "createTime", VoucherEntity::getCreateTime, "updateTime", VoucherEntity::getUpdateTime);
+
+    /**
+     * 登记会计主表来源。执行流程：区分共表的三个独立资源 -> 返回固定授权入口。
+     * @return 账套、制证模板和记账凭证各自的页面资源
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 凭证明细不能以行号或会计科目键作为单头引用。
+        return Set.of(PageModule.financeBook, PageModule.financeTemplate, PageModule.financeVoucher);
+    }
+
+    /**
+     * 批量核对会计主表。执行流程：核验固定来源及其操作权 -> 空集合直接返回 ->
+     * 按真实类别和主键查询，凭证再应用部门和本人范围，账套与模板沿用公司配置范围 -> 返回可见键。
+     * @param module 已登记的会计页面资源
+     * @param ids 经统一入口校验的本地主键
+     * @return 同类别且有权读取的主档键，不返回制证来源、配置内容或分录
+     * @throws BusinessException 来源、业务权限或开放应用原单路由不符
+     */
+    @Override
+    public Collection<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 只记录查询规模，不输出凭证号、主键或扩展值。
+        log.info("会计资料 - 复核引用范围, size: {}", ids.size());
+        // 类别来自后端登记的页面枚举，不能只凭主键碰撞命中同表其他业务。
+        permit(referenceModules().contains(module));
+        var kind = VoucherKind.valueOf(module.kind);
+        // 原业务查询和应用详情权限必须与实际类别一致，空集合也检查。
+        require(kind, "query");
+        RequestUtil.requireOpenRoute("GET /openapi/accounting/" + kind.name() + "/{id}");
+        if (ids.isEmpty()) return List.of();
+        // 复用列表可见主档的查询条件，逻辑删除由实体映射处理。
+        var query = Wrappers.lambdaQuery(VoucherEntity.class).select(VoucherEntity::getId)
+                .eq(VoucherEntity::getKind, kind.name()).in(VoucherEntity::getId, ids);
+        // 账套与模板和列表一样按公司共享，凭证只走普通记录范围。
+        return documents.selectList(kind == voucher ? scopes.query(query, SCOPE, VoucherEntity::getDepartmentId) : query)
+                .stream().map(VoucherEntity::getId).toList();
+    }
 
     /** 校验业务前提 -> 失败时仅提示固定规则并回滚。 */
     private static void check(boolean valid, String message) {
@@ -260,6 +300,10 @@ public class VoucherService {
                 put(out,k,"sourceId",d.sourceId);
                 out.put("sourceNumber",source.getFirst());
                 out.put("sourceNumbers",source);
+                // 合并制证的原单号和真实主键共用已逐项核权的同一序列。旧单、单张和开放应用沿用原输出。
+                if (source.size() > 1 && RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null) {
+                    out.put("sourceDocumentIds", d.sources.stream().map(item -> item.sourceId.toString()).toList());
+                }
             }
             put(out,k,"date",d.date);
             if (view(k,"debit") && view(k,"credit")) put(out,k,"amount",d.amount);

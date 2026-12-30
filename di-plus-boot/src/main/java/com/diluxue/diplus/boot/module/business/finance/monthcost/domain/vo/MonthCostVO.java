@@ -9,7 +9,9 @@ import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockMonthVO.Hist
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockReportVO.PlainQuantity;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.util.List;
 import lombok.Getter;
@@ -36,6 +38,30 @@ public class MonthCostVO {
     /** 货品编码。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品编码", editable = false, order = 10)
     public String itemCode;
+    /** 管理端查看成品货品编码时，按库存账簿已核准的款号读取关联列。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "itemCode")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Schema(hidden = true)
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String styleId;
+    /** 同款且允许查看成品规格时附加的规格主键。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "itemCode")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Schema(hidden = true)
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String skuId;
+    /** 物料账簿核准的面辅料档案键，和档案类型同时呈现。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "itemCode")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Schema(hidden = true)
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String materialId;
+    /** 已授权物料类别对应的档案类型，缺失时禁止推断为面料。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "itemCode")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Schema(hidden = true)
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public Boolean accessoryFlag;
     /** 批号。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "批号", editable = false, order = 11)
     public String batch;
