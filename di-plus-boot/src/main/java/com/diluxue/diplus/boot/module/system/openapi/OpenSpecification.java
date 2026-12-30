@@ -203,7 +203,8 @@ public class OpenSpecification {
                         + "禁止提交账户资料、关联号或明细。撤销原因固定为「来源撤销」，恢复原因固定为「来源恢复」。"
                         : "referenceNo 和 referenceLineNo 用于对照。referenceNo 与 lines 省略则保留，分别用空字符串与空数组清空。"
                         + "lines 最多 100 行，quantity 为十进制字符串。"
-                        + ("PUT".equals(verb) ? "更正已有明细的单列时传 version 和 linePatches，每项包含原详情的零基 index 和要改的列，不可与 lines 同传。" : "")));
+                        + ("PUT".equals(verb) ? "更正已有明细的单列时传 version 和 linePatches，每项包含原详情的零基 index 和要改的列，不可与 lines 同传。"
+                        + "version 和 index 只接受整数或十进制整数文本，不接受小数或指数形式。" : "")));
             }
             if (path.equals("/openapi/partner/supplier/external")) {
                 op.put("description", op.get("description") + "承接外部准入结果。externalMode 为 DISPLAY（展示）、MATERIAL（物料）、"
@@ -962,6 +963,10 @@ public class OpenSpecification {
                     if (name.equals("FileVO") && (path.equals("/openapi/srm/bid/artworks") || path.equals("/openapi/srm/bid/proofs"))) {
                         properties.retain("id", "fileName", "fileType", "fileSize");
                         properties.putObject("id").put("type", "string");
+                    }
+                    // 下拉主键以字符串返回，示例值也要能按主键传回。
+                    if (name.equals("SelectOptionVO") && properties.get("value") instanceof ObjectNode optionId) {
+                        optionId.put("example", "10001");
                     }
                     // 来源版本按十进制文本收发，避免外部系统丢失大整数精度。
                     if (externalRecord != null && properties.has("sourceVersion")) {
@@ -2193,7 +2198,10 @@ public class OpenSpecification {
             if (path.startsWith("/openapi/pageFields/")) return "仅查询已发布的有权字段定义，填值随原业务提交。";
             // 路径已在目录中登记，按业务前缀选择当前操作需要的约束。
             return switch (path.split("/")[3]) {
-                case "directory" -> "按完整分类路径和规范编码判重。原物料节点与规范分类主键不可混用，修改传最新版本，预检不落库。";
+                case "directory" -> "按完整分类路径和规范编码判重。原物料节点与规范分类主键不可混用，修改传最新版本，预检不落库。"
+                        + "联查物料和工艺分别需 GET /openapi/material/category/page、GET /openapi/product/craft/page。"
+                        + "统计家数另需 GET /openapi/srm/relation/page 及相应的 GET /openapi/partner/supplier/page 或 GET /openapi/partner/factory/page。"
+                        + "查询可选家数另需 GET /openapi/srm/profile/page。";
                 case "profile" -> "archiveType 为 1 表示供应商，2 表示加工厂。已有档案申请须带档案和扩展版本，审批使用申请版本。"
                         + switch (path) {
                     case "/openapi/srm/profile/admissions" -> "准入指定唯一主要分类。校验通过直接归档生效，返回申请主键，不另送总监或财务。";
@@ -2203,10 +2211,14 @@ public class OpenSpecification {
                     case "/openapi/srm/profile/statuses", "/openapi/srm/profile/decision" ->
                             "启停清退按单家申请，由供应链总监岗位全员会签后交设计总监。无该岗位时使用指定的供应链总监。每次办理前重读申请版本。";
                     case "/openapi/srm/profile/finance" -> "仅办理历史申请已分派的财务节点。新准入和资料变更无需另行财务复核。";
-                    case "/openapi/srm/profile/{id}" -> "有权查看组合时，categoryVersions 按分类主键返回当前组合版本，含已解除项。";
+                    case "/openapi/srm/profile/{id}" -> "另授 GET /openapi/srm/relation/archive/{archiveId} 及关联查询后，"
+                            + "有权查看分类及主次时，categoryVersions 按分类主键返回当前组合版本，含已解除项。"
+                            + "没有读取组合的权限时仍可查询原档，未返回版本不能当成空组合。";
                     default -> "准入和资料变更新申请直接归档，历史在审申请按原分派办理。";
                 };
                 case "relation" -> "供货范围按档案和规范分类唯一。变更时使用组合版本，办理申请使用申请版本。"
+                        + "外部供方的组合维护、审批和交接仅由原应用按授权办理，代办不改变应用归属。"
+                        + "MATERIAL 和 PURCHASE 供方均可维护组合，采购引用另验采购资格。"
                         + switch (path) {
                     case "/openapi/srm/relation/changes/state" -> "由当前维护人发起。两中心指定评分审批人发起时由本人审批，其他申请由所在部门负责人审批。"
                             + "同时设为主要分类时，replacementId 传本次 relationId，另授 POST /openapi/srm/relation/changes/primary，targetState 可传原状态。";
@@ -2219,7 +2231,8 @@ public class OpenSpecification {
                         + "开发中心审批人还办理非最低价定标、换标和重报。adminTrial 为只读标志，开放平台不启用管理员演练。"
                         : "公司共享。新增完整十项和六档门槛，示例权重及覆盖率仅供试算。发布使用草稿最新版本，重算仅限生效版本。";
                 case "score" -> "按组合与中心授权。按部门范围匹配评分中心，管理员可在已配置的中心间选择。每个中心独立提交并交本中心指定审批人。"
-                        + "提交使用当前评分版本和规则主键。审批用申请版本，复核新试算后用 currentVersion 确认 confirmVersion。";
+                        + "提交使用当前评分版本和规则主键。审批用申请版本，复核新试算后用 currentVersion 确认 confirmVersion。"
+                        + "申请详情分别返回批准能力 canApprove 和退回或驳回能力 canReturnOrReject。后者不授予批准权。";
                 case "review" -> switch (path) {
                     case "/openapi/srm/review/incidents/page" -> "仅返回有权查看且补扫失败的供货组合，重试使用组合主键和版本。";
                     case "/openapi/srm/review/scan-retries" -> "传补扫失败的组合主键及最新版本。只重试该组合，核对 processed 和 failed。";
@@ -4668,12 +4681,13 @@ public class OpenSpecification {
         }
 
         private String text(String key) {
-            if (key.equals("id") || key.endsWith("Id") || key.equals("data")) return "10001";
+            if (key.endsWith("Id") || Set.of("id", "data", "createBy", "checkBy", "updateBy").contains(key)) return "10001";
             if (key.endsWith("Date") || key.equals("date")) return "2026-12-25";
             if (key.endsWith("Time")) return "2026-12-25 09:00:00";
             if (key.toLowerCase(Locale.ROOT).contains("code")) return "DEMO-01";
             return switch (key) {
-                case "amount","price","capacity","quantity","ratio","rate" -> "10";
+                case "amount","price","capacity","quantity","ratio","rate",
+                        "oldPrice","newPrice","oldQuantity","newQuantity" -> "10";
                 case "rejected" -> "0";
                 case "inspectionType" -> InspectionType.FULL.name();
                 case "status" -> "DRAFT";

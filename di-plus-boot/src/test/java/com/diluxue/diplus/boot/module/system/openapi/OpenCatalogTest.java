@@ -966,6 +966,8 @@ class OpenCatalogTest {
         assertEquals(Set.of("templateId", "templateVersion", "sources"), voucher.keySet());
         assertEquals(2, ((List<?>) voucher.get("sources")).size());
         var schemaMapper = io.swagger.v3.core.util.Json.mapper();
+        var optionExample = schemaMapper.valueToTree(operation(docs, "GET /openapi/basic/country/options").get("x-response-example"));
+        assertEquals("10001", optionExample.at("/data/0/value").asText());
         var updateVoucher = schemaMapper.valueToTree(docs.document("PUT /openapi/accounting/voucher"))
                 .at("/components/schemas/VoucherUpdateDTO/properties");
         assertTrue(updateVoucher.has("bookId") && !updateVoucher.has("externalNo"));

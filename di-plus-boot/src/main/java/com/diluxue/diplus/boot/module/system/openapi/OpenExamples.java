@@ -2341,7 +2341,8 @@ final class OpenExamples {
                         "PENDING")), "total", 1, "pages", 1, "pageNum", 1, "pageSize", 20, "emptyFlag", false));
             case "GET /openapi/srm/score/applications/{id}" ->
                     Map.of("data", Map.of("id", "10001", "version", 1, "relationId", "41", "ruleId", "51", "center",
-                        "DEV", "currentVersion", 2, "status", "PENDING", "needConfirm", true));
+                        "DEV", "currentVersion", 2, "status", "PENDING", "needConfirm", true,
+                        "canApprove", true, "canReturnOrReject", true));
             case "POST /openapi/srm/score/preview" ->
                     Map.of("body", Map.of("relationId", "41", "ruleId", "51", "version", 2, "center", "DEV", "items",
                         List.of(Map.of("code", "ypjq", "score", "8.0", "reason", "核对样品记录"), Map.of("code", "sjjg",
