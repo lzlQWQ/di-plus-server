@@ -10,6 +10,7 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import java.util.List;
 import java.util.Map;
 import jakarta.validation.constraints.*;
+import jakarta.validation.Valid;
 
 /**
  * 面料开发单新增。
@@ -36,6 +37,15 @@ public class DevelopmentAddDTO {
     @SerializeAsString
     @Positive
     private Long materialId;
+    /** 仅用于核对刚预览的面料版本，未选择带入时兼容历史调用。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @PositiveOrZero
+    private Integer materialVersion;
+    /** 显式勾选的待开发临时料，省略沿用手工单头。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty
+    @Size(min = 1, max = 100)
+    private List<@NotNull @Valid DevelopmentLineAddDTO> lines;
     /** 材质成分。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "composition")

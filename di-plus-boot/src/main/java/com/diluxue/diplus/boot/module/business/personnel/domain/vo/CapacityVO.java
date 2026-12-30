@@ -46,6 +46,11 @@ public class CapacityVO implements UserService.AuditRow, PageDesignService.Row {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "每人工时", editable = true, order = 4)
     private BigDecimal hours;
 
+    /** 工时来源仅跟随每人工时查看权，不接受单独提交。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "hours")
+    private Boolean inheritHours;
+
     /** 增员人数。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "增员人数", editable = true, order = 5)

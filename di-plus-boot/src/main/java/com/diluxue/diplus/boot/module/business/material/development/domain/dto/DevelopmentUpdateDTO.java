@@ -10,6 +10,7 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import java.util.List;
 import java.util.Map;
 import jakarta.validation.constraints.*;
+import jakarta.validation.Valid;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 
 /**
@@ -48,6 +49,15 @@ public class DevelopmentUpdateDTO {
     @SerializeAsString
     @Positive(groups = FieldAccess.Update.class)
     private Long materialId;
+    /** 预览时读取的面料版本，提交时再以受控档案锁复核。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @PositiveOrZero
+    private Integer materialVersion;
+    /** 仅支持草稿原行动态值，省略保留全部明细。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty
+    @Size(min = 1, max = 100)
+    private List<@NotNull @Valid DevelopmentLineUpdateDTO> lines;
     /** 材质成分。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "composition")

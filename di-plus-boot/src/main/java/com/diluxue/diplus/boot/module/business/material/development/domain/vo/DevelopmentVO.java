@@ -82,6 +82,11 @@ public class DevelopmentVO implements UserService.AuditRow, PageDesignService.Ro
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 13)
     private String status;
+    /** 可撤审提示，归档后不返回具体关联或拒绝原因。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(value = "status")
+    private Boolean revokeAllowed;
     /** 创建人。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @SerializeAsString
@@ -118,6 +123,11 @@ public class DevelopmentVO implements UserService.AuditRow, PageDesignService.Ro
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "updateBy")
     private String updateByName;
+    /** 已保存的开发行，按父组及各来源字段分别授权。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "开发面料明细", editable = true, order = 18)
+    private List<DevelopmentLineVO> lines;
     /** 授权扩展字段值。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
@@ -125,6 +135,53 @@ public class DevelopmentVO implements UserService.AuditRow, PageDesignService.Ro
 
     /** 不回显操作人主键或原单内容。 */
     public record History(LocalDateTime occurTime, String operation) {}
+
+    /**
+     * 预览只包含来源与开发单共同授权的资料，不返回正式面料的其他字段。
+     * @author Codex
+     * @since 2026/12/30
+     */
+    @Data
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldResource(value = "materialDevelopment", purpose = FieldResource.Purpose.OUTPUT)
+    public static class Source {
+        /** 有权选取的面料主键。 */
+        @SerializeAsString
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @FieldProperty(value = "materialId")
+        private Long materialId;
+        /** 选择后保存时由服务端复核。 */
+        @FieldProperty(value = "materialId")
+        private Integer materialVersion;
+        /** 已授权的来源编码。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @FieldProperty(value = "materialId")
+        private String materialCode;
+        /** 来源全名不因开发名称长度限制而截断。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @FieldProperty(value = "materialId")
+        private String materialName;
+        /** 可选择带入的名称，过长时仅展示来源全名。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @FieldProperty
+        private String name;
+        /** 原档案可见且开发单可维护的成分。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @FieldProperty
+        private String composition;
+        /** 来源授权克重，含单位。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @FieldProperty
+        private String weight;
+        /** 仅当默认标记可见时给出建议值。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @FieldProperty
+        private String spec;
+        /** 由选料人挑选，缺省不代入任何一项。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @FieldProperty(value = "spec")
+        private List<String> specifications;
+    }
 
     /** 新增时可填写的字段独立于日后编辑授权。 */
     @FieldResource(value = "materialDevelopmentCreate", name = "面料开发单·新增", purpose = FieldResource.Purpose.OUTPUT)
@@ -162,5 +219,8 @@ public class DevelopmentVO implements UserService.AuditRow, PageDesignService.Ro
         /** 备注。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "备注", editable = true, order = 11)
         private Boolean remark;
+        /** 是否可在新建时勾选临时面料。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "开发面料明细", editable = true, order = 12)
+        private Boolean lines;
     }
 }
