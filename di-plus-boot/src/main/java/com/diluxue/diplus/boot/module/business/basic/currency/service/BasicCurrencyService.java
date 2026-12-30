@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.basic.currency.service;
 
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.vo.BasicCurrencyExcelVO;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.List;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
 import com.baomidou.mybatisplus.extension.service.IService;
@@ -74,7 +75,13 @@ public interface BasicCurrencyService extends IService<BasicCurrencyEntity> {
 
     /** 选中的版本固定在预览时，过期后必须重新确认。 */
     record Source(String id, Integer version) {}
-    record MonthResult(String code, String beginDate, String endDate, boolean ready, String message) {}
+    /**
+     * 当月复制逐行结果。手工预览仅使用已按主键和版本复核的原汇率定位来源动态列。
+     *
+     * @param sourceId 页面预览中原币种档案的主键，非新建的当期记录，其他入口不返回
+     */
+    record MonthResult(String code, String beginDate, String endDate, boolean ready, String message,
+                       @JsonInclude(JsonInclude.Include.NON_NULL) String sourceId) {}
 
     List<MonthResult> copyMonth(List<Source> sources, boolean preview);
     List<MonthResult> carryForward(java.time.YearMonth month);

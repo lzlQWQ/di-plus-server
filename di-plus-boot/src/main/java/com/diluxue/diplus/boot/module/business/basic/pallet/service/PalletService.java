@@ -41,6 +41,8 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import java.util.ArrayList;
@@ -68,7 +70,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @Slf4j
 @RequiredArgsConstructor
-public class PalletService {
+public class PalletService implements PageRecords.ReferenceSource {
     /** 档案和行扩展使用同一页面。 */
     private static final String RESOURCE = "basicPallet";
     /** 托盘明细权限与动态列分组。 */
@@ -282,11 +284,23 @@ public class PalletService {
                     .allMatch(key -> fields.canView("stockPacking", key));
     }
 
-    /** 按原行读取 -> 复核装箱与仓库 -> 校验来源未更换后显示。 */
-    private void verifyBox(PalletEntity owner, PalletLineEntity line, boolean lock) {
+    /**
+     * 按原行读取 -> 复核装箱、库存、仓库及开放路由 -> 同一箱贴及数量仍一致时才交还来源键。
+     *
+     * @param owner 可见托盘
+     * @param line 托盘原有绑定行
+     * @param lock 写操作沿用原业务锁定，引用显示不加锁
+     * @return 已验证的装箱单主键，仅供明细展示时按字段授权投影
+     * @throws BusinessException 原始装箱关系无权或已变化
+     */
+    private Long verifyBox(PalletEntity owner, PalletLineEntity line, boolean lock) {
+        // 开放请求必须获准查询实际来源单据。
         RequestUtil.requireOpenRoute("GET /openapi/stock/packing/{id}");
+        // 仅复用既有装箱权限和状态校验的结果，不按箱码另查询主表。
         var box = packing.loadForPallet(line.getBoxCode(), owner.getWarehouseId(), lock);
+        // 校验绑定关系，禁止把复用箱码指到其他箱贴。
         require(Objects.equals(box.id, line.getBoxId()) && Objects.equals(box.quantity, line.getQuantity()));
+        return box.planId;
     }
 
     /** 授权主记录 -> 查询当前在盘箱 -> 按稳定行键加载动态列。 */
@@ -298,9 +312,17 @@ public class PalletService {
             var records = lines.selectList(Wrappers.lambdaQuery(PalletLineEntity.class)
                     .eq(PalletLineEntity::getPalletId, id)
                     .orderByDesc(PalletLineEntity::getCreateTime, PalletLineEntity::getId));
+            // 仅页面展示新关联，保留原开放接口边界。箱码与装箱单号两端均须可见。
+            boolean showPacking = RequestUtil.getOpenAccount() == null && fields.canView("basicPalletLine", "boxCode")
+                    && fields.canView("stockPacking", "number");
+            // 逐行校验沿用装箱业务原有检查，无论是否显示来源都不能省略。
             var values = records.stream().map(line -> {
-                verifyBox(owner, line, false);
-                return BeanUtil.copy(line, PalletVO.Line.class);
+                // 返回的主键来自已验证的装箱单，禁止使用托盘行 id 或箱贴 id。
+                var packingId = verifyBox(owner, line, false);
+                // 只将授权关联附在只读响应，不写回实体和托盘明细扩展。
+                var value = BeanUtil.copy(line, PalletVO.Line.class);
+                if (showPacking) value.setPackingId(packingId);
+                return value;
             }).toList();
             design.fillRows(RESOURCE, id, LINES, values, PalletVO.Line::getId);
             result.setLines(values);
@@ -344,6 +366,8 @@ public class PalletService {
         var projected = views(rows, false).iterator();
         // 仅按可见仓位分组。原始关联只判断是否未绑定，不能按不可见主键拆组。
         record Position(Long warehouse, Long location, String warehouseName, String locationName) {}
+        // 开放接口仍只输出原有汇总项，网页只交付已通过两端可见性复核的分组键。
+        boolean showPosition = RequestUtil.getOpenAccount() == null;
         var groups = new LinkedHashMap<Position, PalletVO.Report>();
         for (var source : rows) {
             var row = projected.next();
@@ -353,6 +377,11 @@ public class PalletService {
             var key = new Position(row.getWarehouseId(), hidden ? null : row.getLocationId(), warehouse, location);
             var group = groups.computeIfAbsent(key, ignored -> {
                 var item = new PalletVO.Report();
+                // 仅取已经过仓库、库位及归属裁剪的分组键，不从名称或原始实体反查。
+                if (showPosition) {
+                    item.setWarehouseId(key.warehouse());
+                    item.setLocationId(key.location());
+                }
                 item.setWarehouseName(warehouse);
                 item.setLocationName(location);
                 item.setPalletCount(0L);
@@ -606,5 +635,33 @@ public class PalletService {
     /** 核验箱件数量 -> 只有归零的托盘可按空盘保存。 */
     static void checkTotals(int count, int pieces) {
         check(count >= 0 && pieces >= count && (count != 0 || pieces == 0), "托盘数量不一致");
+    }
+
+    /** 仅公开托盘对应的主档服务 -> 由公共层校验来源与查询权。 */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 映射固定在业务端，不允许通过请求选择实际表名或服务。
+        return Set.of(PageModule.basicPallet);
+    }
+
+    /**
+     * 复核托盘的原档入口 -> 空集合仅检查权限，非空集合按本批条件过滤 -> 只输出可见主键。
+     *
+     * @param module 公共层已核验查询权的来源
+     * @param ids 已去重、限量的本地档案主键
+     * @return 原档范围与本批主键的交集
+     * @throws BusinessException 来源不匹配或缺少必要授权时拒绝
+     */
+    @Override
+    public List<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 日志只保留请求规模，禁止记录具体档案和来源值。
+        log.info("托盘 - 复核引用范围, size: {}", ids.size());
+        // 另有仓库可见性条件，其他基础档案不得混用此范围。
+        require(module == PageModule.basicPallet);
+        if (ids.isEmpty()) return List.of();
+        // 只读分支保留未绑仓托盘，对已绑仓行同时收窄可查询仓库和托盘范围。
+        var query = Wrappers.lambdaQuery(PalletEntity.class).select(PalletEntity::getId).in(PalletEntity::getId, ids);
+        // 复用托盘列表的真实访问范围，不联查箱单或托盘行。
+        return pallets.selectList(scoped(query, false)).stream().map(PalletEntity::getId).toList();
     }
 }

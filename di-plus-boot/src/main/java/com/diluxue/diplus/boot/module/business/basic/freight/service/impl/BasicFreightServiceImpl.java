@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.basic.freight.service.impl;
 
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
 import org.springframework.beans.factory.ObjectProvider;
@@ -87,7 +88,10 @@ public class BasicFreightServiceImpl extends ServiceImpl<BasicFreightDao, BasicF
         // 由统一工具构造分页，并对列表与总数应用同一范围。
         Page<BasicFreightEntity> page = super.page(PageUtil.convert2PageQuery(query), pageFields.restrict(query.toWrapper(), "basicFreight", query.getExtensionFilter()));
         // 转为受字段权限保护的视图。
-        return PageUtil.convert2PageResult(page, views(page.getRecords(), false));
+        // 原档业务列表按已获准的主键批量回填，不逐行查动态字段。
+        var result = views(page.getRecords(), false);
+        fillPageFields(result);
+        return PageUtil.convert2PageResult(page, result);
     }
 
     /**
@@ -109,7 +113,23 @@ public class BasicFreightServiceImpl extends ServiceImpl<BasicFreightDao, BasicF
             throw failure(UserErrorCode.DATA_NOT_EXIST, "档案不存在或不可访问", id);
         }
         // 同一映射确保详情和列表遵守相同的字段限制。
-        return views(List.of(row), true).get(0);
+        // 详情回填原主键下可见动态值，编辑未修改的字段时保留原值。
+        var detail = views(List.of(row), true);
+        fillPageFields(detail);
+        return detail.getFirst();
+    }
+
+    /**
+     * 仅原档页面调用 -> 排除开放请求及空结果 -> 复用启用状态、人员范围与可见性过滤。
+     *
+     * @param rows 已按原业务范围校验的本页记录
+     */
+    private void fillPageFields(List<BasicFreightVO> rows) {
+        // 开放应用继续使用既有契约，历史、导出及其他引用路线不从此方法获取当前值。
+        if (!rows.isEmpty() && RequestUtil.getOpenAccount() == null && RequestUtil.getInterfaceEntry() != ApiEntryEnum.OPEN_API) {
+            // 只按原档主键取值，不接受名称、关联键或客户端附带的扩展。
+            pageFields.fill("basicFreight", rows);
+        }
     }
 
     /**

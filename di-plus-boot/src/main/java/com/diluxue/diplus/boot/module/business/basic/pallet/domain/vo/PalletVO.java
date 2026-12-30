@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.system.design.DetailColumn;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import java.util.List;
 import java.util.Map;
 import lombok.Data;
@@ -173,6 +174,13 @@ public class PalletVO implements UserService.AuditRow, com.diluxue.diplus.boot.m
         @SerializeAsString
         private Long id;
 
+        /** 仅在箱码和装箱单号均可见且原装箱单已复核时提供，不能用箱号或箱贴主键代替。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @FieldProperty(kind = FieldProperty.Kind.MAP, value = "boxCode")
+        @SerializeAsString
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private Long packingId;
+
         /** 箱码。 */
         @AuditField(policy = AuditFieldPolicy.IGNORE)
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "箱码", editable = false, order = 1)
@@ -204,6 +212,20 @@ public class PalletVO implements UserService.AuditRow, com.diluxue.diplus.boot.m
     @Data
     @FieldResource(value = "basicPallet", name = "托盘档案", purpose = FieldResource.Purpose.OUTPUT)
     public static class Report {
+
+        /** 仅保留所属汇总组已授权的仓库主键，未绑定及不可见时均不输出。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @FieldProperty(kind = FieldProperty.Kind.MAP, value = "warehouseId")
+        @SerializeAsString
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private Long warehouseId;
+
+        /** 仅保留所属汇总组同时可见且属于该仓库的库位主键。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @FieldProperty(kind = FieldProperty.Kind.MAP, value = "locationId")
+        @SerializeAsString
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private Long locationId;
 
         /** 仓库名称。 */
         @AuditField(policy = AuditFieldPolicy.IGNORE)

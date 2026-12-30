@@ -31,6 +31,7 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BeanUtil;
 import com.diluxue.diplus.base.common.util.DateFormatterEnum;
 import com.diluxue.diplus.base.common.util.PageUtil;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.basic.currency.dao.BasicCurrencyDao;
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.dto.BasicCurrencyAddDTO;
@@ -514,8 +515,12 @@ public class BasicCurrencyServiceImpl extends ServiceImpl<BasicCurrencyDao, Basi
                 accepted.add(period);
                 if (!preview) self.getObject().insertPeriod(period);
             }
+            // 手工预览已经逐条复核用户所选来源及字段权。不得通过编码或预览顺序关联其他期间。
+            String sourceId = !automatic && preview && RequestUtil.getOpenAccount() == null
+                    && RequestUtil.getInterfaceEntry() != ApiEntryEnum.OPEN_API ? source.getId().toString() : null;
+            // 实际复制、自动结转及外部应用保留原有返回内容。
             results.add(new MonthResult(source.getCode(), start.toString(), end.toString(), ready,
-                    ready ? (preview ? "可复制" : "已复制") : duplicate ? "与本批其他行冲突，跳过" : "期间已有汇率，跳过"));
+                    ready ? (preview ? "可复制" : "已复制") : duplicate ? "与本批其他行冲突，跳过" : "期间已有汇率，跳过", sourceId));
         }
         return results;
     }

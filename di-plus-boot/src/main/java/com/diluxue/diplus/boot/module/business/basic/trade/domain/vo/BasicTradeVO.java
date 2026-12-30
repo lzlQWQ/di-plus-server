@@ -1,5 +1,10 @@
 package com.diluxue.diplus.boot.module.business.basic.trade.domain.vo;
 
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import java.util.List;
+import java.util.Map;
+import lombok.EqualsAndHashCode;
+import lombok.ToString;
 import java.math.BigDecimal;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
@@ -18,7 +23,15 @@ import lombok.Data;
  */
 @Data
 @FieldResource(value = "basicTrade", purpose = FieldResource.Purpose.OUTPUT, name = "港口与进出口费用")
-public class BasicTradeVO implements UserService.AuditRow {
+public class BasicTradeVO implements UserService.AuditRow, PageDesignService.Row {
+
+    /** 仅原档列表和详情返回当前可见扩展，禁止参与日志及对象比较。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    @EqualsAndHashCode.Exclude
+    @ToString.Exclude
+    private Map<String, List<String>> extensions;
 
     /** 主键。 */
     @SerializeAsString
