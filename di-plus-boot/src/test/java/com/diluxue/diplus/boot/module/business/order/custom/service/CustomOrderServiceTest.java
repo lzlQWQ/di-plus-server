@@ -16,6 +16,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 定制与通知的状态约束、换算精度及重复请求。 */
 class CustomOrderServiceTest {
+    /** 核对三类原单的新旧动作 -> 隐藏未授权类型 -> 保留无关历史文字。 */
+    @Test void historyUsesVisibleKindWithoutChangingUnrelatedEntries() {
+        // 三种单据共用审计入口，动作前只出现本单对应的类型。
+        assertEquals("定制单 · 带入款号技术资料", CustomOrderService.historyOperation("CUSTOM", Action.technical.title));
+        assertEquals("生产定制单 · 作废", CustomOrderService.historyOperation("PRODUCTION", Action.cancel.title));
+        assertEquals("生产通知 · 确认转生产", CustomOrderService.historyOperation("NOTICE", Action.produce.title));
+        // 兼容原先动作和模块名连写的记录，无权时新旧文案都不泄露具体种类。
+        assertEquals("定制单 · 带入款号技术资料", CustomOrderService.historyOperation("CUSTOM", "带入款号技术资料定制单与生产通知"));
+        assertEquals("带入款号技术资料", CustomOrderService.historyOperation(null, Action.technical.title));
+        assertEquals("作废", CustomOrderService.historyOperation(null, "作废定制单与生产通知"));
+        // 不能仅凭模块名后缀改写未知动作。
+        assertEquals("迁移定制单与生产通知", CustomOrderService.historyOperation("CUSTOM", "迁移定制单与生产通知"));
+    }
+
     /** 草稿允许显式带入 -> 已提交、旧版本均拒绝。 */
     @Test void technicalDataOnlyOnCurrentDraft() {
         // 无需增加审批状态，也不能越过现有状态机。

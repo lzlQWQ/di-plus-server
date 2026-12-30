@@ -1087,21 +1087,50 @@ public class CustomOrderService {
         return new CustomOrderExcelVO(rows.stream().map(r -> Map.<String,String>of()).toList(),columns);
     }
 
-    /** 核对原单范围 -> 最近百条状态操作摘要。 */
+    /**
+     * 核对原单范围 -> 按当前字段权取可见类型 -> 只返回最近百条操作及发生时间。
+     * @param id 原单主键
+     * @return 当前用户可见的变更摘要
+     */
     public List<CustomOrderVO.History> history(Long id) {
+        // 保持原单、审计和状态的查看要求，类型不可见时仍可核对动作。
         permit(granted("order:custom:query") && granted("support:dataChangeLog:query") && view("status"));
+        // 原单创建后类型不可变，先核对读取范围，再决定是否向当前查看者展示类型。
+        var doc = get(id,false);
+        var kind = view("kind") ? doc.kind : null;
+        // 同一主键在不同模块可能重复，始终按业务类型和原单键共同查询。
         var query = new DataChangeLogQueryDTO();
         query.setBusinessType(DataChangeLogBusinessTypeEnum.ORDER_CUSTOM_VALUE);
-        query.setTargetDataId(get(id,false).id);
+        query.setTargetDataId(doc.id);
+        // 摘要只做读取时的文案整理，不修改审计原文。
         return logs.queryByTarget(new Page<>(1,100,false),query).stream()
-                .map(row -> new CustomOrderVO.History(row.getOccurTime(),row.getOperation())).toList();
+                .map(row -> new CustomOrderVO.History(row.getOccurTime(),historyOperation(kind,row.getOperation()))).toList();
+    }
+
+    /**
+     * 精确识别新旧固定动作 -> 有类型查看权时标明单据种类 -> 其他历史文案原样保留。
+     * @param kind 原单类型，无查看权时传空
+     * @param operation 审计中保存的原始动作
+     * @return 仅供原单变更记录使用的动作文字
+     */
+    static String historyOperation(String kind, String operation) {
+        // 旧版在动作后直接拼接整个模块名。只处理已知组合，避免截断其他记录。
+        for (var action : Action.values()) {
+            if (action.title.equals(operation) || (action.title + DataChangeLogBusinessTypeEnum.ORDER_CUSTOM.getDesc()).equals(operation)) {
+                // 类型未授权或无法识别时仅保留固定动作，禁止以内部代码代替名称。
+                var label = kind == null ? null : KINDS.get(kind);
+                return label == null ? action.title : label + " · " + action.title;
+            }
+        }
+        return operation;
     }
 
     /** 冻结动作、版本及状态 -> 仅在事务成功提交后投递审计，失败整单不留成功记录。 */
     private void record(CustomOrder doc,Action action) {
         var type = action == Action.add ? DataChangeLogActionEnum.INSERT : DataChangeLogActionEnum.UPDATE;
         var source = RequestUtil.getOpenAccount() == null ? AuditChangeSourceTypeEnum.HUMAN : AuditChangeSourceTypeEnum.THIRD_PARTY;
-        var operation = action.title+"定制单与生产通知";
+        // 业务类型已由事件独立记录。动作及摘要不固化查看权限可能变化的单据类型。
+        var operation = action.title;
         var changes = new ArrayList<AuditFieldChange>();
         changes.add(AuditFieldChange.builder().field("version").label("版本")
                 .before(action == Action.add ? null : Integer.toString(doc.version-1)).after(doc.version.toString()).build());
