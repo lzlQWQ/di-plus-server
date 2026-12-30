@@ -8,6 +8,7 @@ import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialI
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemAddDTO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemUpdateDTO;
 import java.util.List;
+import com.diluxue.diplus.boot.module.business.material.item.domain.bo.MaterialItemParts;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.beans.factory.ObjectProvider;
@@ -77,12 +78,31 @@ class MaterialActionsTest {
         assertSame(snapshot, row.getSnapshot());
     }
 
+    private MaterialItemParts.Color color(String code, String name) {
+        var color = new MaterialItemParts.Color();
+        color.setCode(code);
+        color.setName(name);
+        return color;
+    }
+
+    @Test
+    void ambiguousColorsCannotIdentifyBarcodes() {
+        var row = new MaterialItemEntity();
+        row.setColors(List.of(color("01", "浅黄")));
+        var issued = MaterialItemServiceImpl.missingCodes(row, List.of());
+        row.setColors(List.of(color("01", "浅黄"), color("01", "金黄")));
+        assertThrows(BusinessException.class, () -> MaterialItemServiceImpl.missingCodes(row, List.of()));
+        assertThrows(BusinessException.class, () -> MaterialItemServiceImpl.verifyIssuedCodes(row, issued));
+        row.setColors(List.of(color("", "金黄")));
+        assertThrows(BusinessException.class, () -> MaterialItemServiceImpl.missingCodes(row, List.of()));
+    }
+
     /** 生成后可补齐新组合，已发码的旧组合不允许丢失。 */
     @Test
     void stableDimensions() {
         var row = new MaterialItemEntity();
         row.setId(12L);
-        row.setColors(List.of("A", "A|B"));
+        row.setColors(List.of(color("A", ""), color("A|B", "")));
         row.setSpecifications(List.of("B|C", "C"));
         var codes = MaterialItemServiceImpl.missingCodes(row, List.of());
         assertEquals(4, codes.size());
@@ -91,7 +111,7 @@ class MaterialActionsTest {
         row.setSpecifications(List.of("C", "B|C", "D"));
         assertEquals(2, MaterialItemServiceImpl.missingCodes(row, codes).size());
         MaterialItemServiceImpl.verifyIssuedCodes(row, codes);
-        row.setColors(List.of("A"));
+        row.setColors(List.of(color("A", "")));
         assertThrows(BusinessException.class, () -> MaterialItemServiceImpl.verifyIssuedCodes(row, codes));
     }
 
@@ -103,7 +123,7 @@ class MaterialActionsTest {
         assertEquals(1, codes.size());
         assertEquals("", codes.getFirst().getSpec());
         assertEquals("", codes.getFirst().getColorCode());
-        row.setColors(List.of("01"));
+        row.setColors(List.of(color("01", "")));
         assertThrows(BusinessException.class, () -> MaterialItemServiceImpl.verifyIssuedCodes(row, codes));
     }
 

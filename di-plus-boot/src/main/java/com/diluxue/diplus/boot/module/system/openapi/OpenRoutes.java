@@ -75,6 +75,11 @@ public class OpenRoutes implements SmartInitializingSingleton {
     }
 
     public record Route(String key, String group, String title, List<String> permissions, boolean any) {
+        /** 按已解析的规范路由判断是否只允许绑定的档案同步应用。 */
+        boolean isArchiveSync() {
+            return key.contains(" /openapi/archive-sync/");
+        }
+
         boolean allowed(List<String> granted) {
             return granted != null && !permissions.isEmpty() &&
                     (any ? permissions.stream().anyMatch(granted::contains) : granted.containsAll(permissions));
@@ -1087,7 +1092,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
             case "cutting", "dispatch" -> "生产执行";
             case "finance", "cost", "accounting" -> "财务结算";
             case "stock", "pieces", "piece" -> "仓储与库存";
-            case "basic", "workday" -> "基础档案";
+            case "basic", "workday", "archive-sync" -> "基础档案";
             // 单独的产线排期与供应链排产单同属生产执行。
             case "mps", "production" -> "生产执行";
             case "notice" -> "物料管理";

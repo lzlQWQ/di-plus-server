@@ -179,6 +179,11 @@ public interface CustomerArchiveDao extends BaseMapper<CustomerArchiveEntity> {
                      @Param("updateBy") Long updateBy,
                      @Param("updateTime") LocalDateTime updateTime);
 
+    /** 仅逻辑删除该来源键对应的客户，旧版本、其他来源及已删除记录不命中。 */
+    int deleteSourceCustomer(@Param("sourceKey") String sourceKey, @Param("id") Long id,
+                             @Param("version") Integer version, @Param("updateBy") Long updateBy,
+                             @Param("updateTime") LocalDateTime updateTime);
+
     /**
      * 按前置状态和版本号原子更新客户启停状态。
      *

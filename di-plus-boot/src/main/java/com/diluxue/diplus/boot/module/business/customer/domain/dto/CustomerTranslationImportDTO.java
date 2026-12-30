@@ -18,7 +18,7 @@ public class CustomerTranslationImportDTO {
 
     /** 第 1 列：客户编码（必填，定位既有客户）。 */
     @NotBlank(message = "编码不能为空")
-    @Size(max = 64, message = "编码最多 64 字符")
+    @Size(max = 255, message = "编码最多 255 字符")
     private String code;
 
     /** 第 2 列：客户名称（必填，仅核对与现有主名一致，不修改主名）。 */

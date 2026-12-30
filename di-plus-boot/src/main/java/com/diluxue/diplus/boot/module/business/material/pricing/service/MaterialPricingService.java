@@ -399,13 +399,24 @@ public class MaterialPricingService {
         require(fields.canView(RESOURCE, "materialId") && (row.getSupplierId() == null || supplierAccess())
                 && (row.getCurrencyId() == null || currencyAccess()));
         var source = MaterialArchive.of(materials.accessory(row.getMaterialId()));
-        require(readable(source) && rules.lockSources(row, resolver.resolve(source.scope), source.accessory()) != null);
+        require(readable(source));
+        var material = rules.lockSources(row, resolver.resolve(source.scope), source.accessory());
+        require(material != null);
+        checkColor(material, row.getColorCode());
         requireLossFields(row);
         if (row.getCategoryId() != null) {
             require(categoryAccess(source));
             var hierarchy = hierarchy(Set.of(row.getMaterialId()), true);
             check(hierarchy.path(row.getMaterialId()).contains(row.getCategoryId()), "请选择物料所属的有效分类或上级分类");
         }
+    }
+
+    /** 旧规则可能使用手填色号。只阻止在同一物料下能指向多个颜色的值，空值仍表示通用规则。 */
+    static void checkColor(MaterialItemEntity material, String colorCode) {
+        if (StringUtils.isBlank(colorCode) || material.getColors() == null) return;
+        String code = colorCode.strip();
+        check(material.getColors().stream().filter(row -> code.equals(row.getCode().strip())).limit(2).count() < 2,
+                "该物料的色号对应多个颜色，请先核对物料档案");
     }
 
     /**
@@ -851,7 +862,10 @@ public class MaterialPricingService {
         require(readable(source));
         var query = Wrappers.lambdaQuery(MaterialItemEntity.class).eq(MaterialItemEntity::getId, input.getMaterialId())
                 .eq(MaterialItemEntity::getAccessoryFlag, source.accessory());
-        require(materials.exists(scopes.query(query, source.scope, MaterialItemEntity::getDepartmentId)));
+        query.select(MaterialItemEntity::getId, MaterialItemEntity::getColors);
+        var material = materials.selectOne(scopes.query(query, source.scope, MaterialItemEntity::getDepartmentId));
+        require(material != null);
+        checkColor(material, input.getColorCode());
         if (input.getSupplierId() != null) {
             require(supplierAccess() && !suppliers.suppliers(false, false, Set.of(input.getSupplierId())).isEmpty());
         }

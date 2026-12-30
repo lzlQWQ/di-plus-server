@@ -894,6 +894,20 @@
           AND version = #{expectedVersion}
     </update>
 
+    <!-- 来源、版本与行身份必须同时命中；不解除历史单据或删除来源对照。 -->
+    <update id="deleteSourceCustomer">
+        UPDATE customer_archive
+        SET deleted = 1, version = version + 1, update_by = #{updateBy}, update_time = #{updateTime}
+        WHERE id = #{id} AND deleted = 0 AND version = #{version}
+          AND source_tenant_id IS NULL AND source_id IS NULL
+          AND EXISTS (
+              SELECT 1 FROM archive_sync_link
+              WHERE source_system = 'YIZHI' AND source_scope = '171' AND local_scope = 'di_plus'
+                AND kind = 'customer_archive' AND source_key = #{sourceKey}
+                AND local_key = CAST(#{id} AS CHAR)
+          )
+    </update>
+
     <!-- 启停、审核及排序由服务层持行锁逐笔校验开放应用来源，更新仍要求前置状态及版本一致。 -->
     <update id="updateStatus">
         UPDATE customer_archive

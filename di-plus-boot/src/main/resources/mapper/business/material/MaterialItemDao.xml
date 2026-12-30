@@ -109,12 +109,6 @@
     <select id="lockVersion" resultType="java.lang.Integer">
         SELECT t.version FROM material_item t WHERE t.id=#{id} AND t.deleted=0 <include refid="scope"/> FOR UPDATE
     </select>
-    <select id="lockColors" resultType="java.lang.String">
-        SELECT d.data_value FROM dict_data d JOIN dict k ON d.dict_id=k.id
-        WHERE k.dict_code='material_color' AND k.deleted=0 AND k.disabled_flag=0 AND d.deleted=0 AND d.disabled_flag=0
-        AND d.data_value IN <foreach collection="codes" item="v" open="(" close=")" separator=",">#{v}</foreach>
-        FOR SHARE
-    </select>
     <!-- 四列 JSON 均沿用 MaterialItemEntity 声明的 Jackson 映射，避免筛选时丢失明细。 -->
     <resultMap id="locationItem" type="com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity" autoMapping="true">
         <id column="id" property="id"/>

@@ -312,10 +312,8 @@ public class ProductMaterialService {
         var source = materials.querySource(id, archive);
         require(version.equals(source.getVersion()) && !Boolean.TRUE.equals(source.getDisabledFlag()), "请重新选择有效面辅料");
         Map<Long, String> names = new HashMap<>();
-        Map<String, String> colors = new HashMap<>();
         for (var option : dictionaries.getAll()) {
             names.put(option.getId(), option.getDataLabel());
-            if ("material_color".equals(option.getDictCode())) colors.put(option.getDataValue(), option.getDataLabel());
         }
         var result = new ProductMaterialVO.Snapshot();
         result.setAccessory(archive.accessory());
@@ -329,8 +327,13 @@ public class ProductMaterialService {
         result.setProcessUnit(names.get(source.getProcessUnitId()));
         result.setSpecs(BeanUtil.copyList(source.getSpecs(), MaterialItemParts.Spec.class));
         result.getSpecs().forEach(spec -> spec.setId(null));
-        if (source.getColors() != null) result.setColors(source.getColors().stream()
-                .map(v -> v.equals(colors.get(v)) ? v : colors.getOrDefault(v, "") + " (" + v + ")").toList());
+        // 记录本次选用的颜色原文。不同物料的同一色号不共用名称，旧快照不随物料变化。
+        if (source.getColors() != null) result.setColors(source.getColors().stream().map(color -> {
+            String name = color.getName();
+            String code = color.getCode();
+            if (name.isEmpty() || name.equals(code)) return code;
+            return code.isEmpty() ? name : name + " (" + code + ")";
+        }).toList());
         result.setUnits(source.getUnits().stream().map(u -> decimal(u.getPurchaseQty()) + result.getPurchaseUnit()
                 + " = " + decimal(u.getUnitQty()) + names.get(u.getUnitId())
                 + (u.getRemark() == null ? "" : " · " + u.getRemark())).toList());

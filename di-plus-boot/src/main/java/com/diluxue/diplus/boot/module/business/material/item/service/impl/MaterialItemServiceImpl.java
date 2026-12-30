@@ -55,7 +55,6 @@ import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemAddDTO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemUpdateDTO;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.query.MaterialItemQueryDTO;
-import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialColorTypeHandler;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
 import com.diluxue.diplus.boot.module.business.material.item.domain.vo.MaterialItemVO;
 import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemService;
@@ -179,7 +178,9 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         // 字段对直接作为键，防止拼接歧义。
         var existing = issued.stream().map(code -> List.of(code.getColorCode(), code.getSpec())).collect(Collectors.toSet());
         var missing = new java.util.ArrayList<MaterialBarcodeEntity>();
-        for (String color : dimension(row.getColors())) {
+        var colors = colorDimension(row);
+        check(colors.stream().distinct().count() == colors.size(), "同一色号对应多个颜色，不能生成条码，请核对");
+        for (String color : colors) {
             for (String spec : dimension(row.getSpecifications())) {
                 if (!existing.add(List.of(color, spec))) continue;
                 // 发码维度完全由服务端读取，不接受请求传入自定义组合。
@@ -193,12 +194,21 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         return missing;
     }
 
+    /** 只存色号的条码无法表示没有色号的颜色行。 */
+    private static List<String> colorDimension(MaterialItemEntity row) {
+        if (row.getColors() == null || row.getColors().isEmpty()) return List.of("");
+        var colors = row.getColors().stream().map(MaterialItemParts.Color::getCode).toList();
+        check(colors.stream().noneMatch(StringUtils::isBlank), "颜色缺少色号，无法确定条码对应的颜色");
+        return colors;
+    }
+
     /** 已发码的维度可能被库存引用。拒绝删除、改名和把无维度条码解释成有维度条码。 */
     static void verifyIssuedCodes(MaterialItemEntity row, List<MaterialBarcodeEntity> issued) {
-        var colors = dimension(row.getColors());
+        if (issued.isEmpty()) return;
+        var colors = colorDimension(row);
         var specs = dimension(row.getSpecifications());
-        check(issued.stream().allMatch(code -> colors.contains(code.getColorCode()) && specs.contains(code.getSpec())),
-                "已发码的色号和规格不可移除或改名");
+        check(issued.stream().allMatch(code -> java.util.Collections.frequency(colors, code.getColorCode()) == 1
+                        && specs.contains(code.getSpec())), "已发码的色号、规格不可移除或改名，色号须唯一对应颜色");
     }
 
     /** 合并来源只保留历史，待审时只能审核或撤销。 */
@@ -565,10 +575,24 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
 
     /** 执行流程：在授权范围锁定版本 -> 检查调用端版本 -> 按实体类型处理器读取最新资料。 */
     private MaterialItemEntity lock(Long id, Integer version) {
+        var row = lockedArchive(id);
+        if (!version.equals(row.getVersion())) throw failure(UserErrorCode.AUTHORIZATION_CONFLICT, "记录已变更，请刷新", id);
+        return row;
+    }
+
+    /** 接收事务先锁仓库根，再在当前面辅料范围内取原值和版本。 */
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public MaterialItemEntity lockSource(Long id) {
+        lockWarehouseRoot();
+        return lockedArchive(id);
+    }
+
+    /** 所有写入均先校验当前档案类型及记录范围。 */
+    private MaterialItemEntity lockedArchive(Long id) {
         // 锁定后事务中的首次一致性读取可见该行最新状态。
         Integer locked = super.baseMapper.lockVersion(id, resolver.resolve(MaterialArchive.current().scope));
         if (locked == null || !Boolean.valueOf(MaterialArchive.current().accessory()).equals(super.baseMapper.accessory(id))) throw failure(UserErrorCode.DATA_NOT_EXIST, "记录不存在或不可访问", id);
-        if (!version.equals(locked)) throw failure(UserErrorCode.AUTHORIZATION_CONFLICT, "记录已变更，请刷新", id);
         // 锁定记录后继续限定同一范围。
         return scopes.query(super.lambdaQuery().eq(MaterialItemEntity::getAccessoryFlag, MaterialArchive.current().accessory()).eq(MaterialItemEntity::getId, id), MaterialArchive.current().scope, MaterialItemEntity::getDepartmentId).one();
     }
@@ -727,7 +751,7 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
         // 颜色及色号按合并结果比较。
         if (!Objects.equals(old.getColors(), row.getColors())) {
             if (row.getColors() == null) update.set(MaterialItemEntity::getColors, null);
-            else patch.setColors(MaterialColorTypeHandler.retain(old.getColors(), row.getColors()));
+            else patch.setColors(row.getColors());
         }
         // 成分按合并结果比较。
         update.set(!Objects.equals(old.getComposition(), row.getComposition()), MaterialItemEntity::getComposition, row.getComposition());
@@ -861,8 +885,6 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
                 "分类不属于当前档案，不能跨面料和辅料操作");
         row.setAccessoryFlag(MaterialArchive.current().accessory());
         conversions.verifyPair(row.getPurchaseUnitId(), row.getProcessUnitId(), row.getGramWeight(), row.getFabricWidth());
-        // 空白颜色及规格不保留，避免重复项产生歧义。
-        row.setColors(labels(row.getColors()));
         row.setSpecifications(labels(row.getSpecifications()));
         // 空列表与未关联文件统一写为 NULL，支持按封面存在性查询。
         if (row.getImageIds() != null && row.getImageIds().isEmpty()) row.setImageIds(null);
@@ -881,9 +903,9 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
     /** 执行流程：去除首尾空白 -> 按原顺序排重，空集合写空。 */
     private List<String> labels(List<String> values) {
         if (values == null || values.isEmpty()) return null;
-        // 同名多选项不能产生两个规格或颜色。
+        // 同名多选项不能产生两个规格。
         var result = values.stream().map(StringUtils::stripToNull).distinct().toList();
-        check(result.stream().noneMatch(Objects::isNull) && result.size() == values.size(), "规格和颜色不能为空或重复");
+        check(result.stream().noneMatch(Objects::isNull) && result.size() == values.size(), "规格不能为空或重复");
         return result;
     }
 

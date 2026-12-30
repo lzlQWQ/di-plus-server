@@ -1729,6 +1729,46 @@ class CustomerArchiveTest {
         return rel;
     }
 
+    /** 业务审核保留来源人员和时间，变更日志与更新人仍使用专用账号。 */
+    @Test
+    void sourceApprovalUsesOriginalReviewerAndDedicatedOperator() {
+        var action = new CustomerActionDTO();
+        action.setTargets(List.of(target(101L, 0)));
+        action.setApproved(true);
+        LocalDateTime time = LocalDateTime.of(2026, 12, 29, 8, 30);
+        assertThrows(BusinessException.class, () -> service.applySourceApproval(action, false, 88L, time, null));
+        RequestUtil.setOpenAccount(OPERATOR_ID);
+        List<String> routes = new java.util.ArrayList<>();
+        RequestUtil.setOpenRouteVerifier(routes::add);
+        var reviewer = new UserEntity();
+        reviewer.setId(88L);
+        reviewer.setDisabledFlag(false);
+        when(userDao.selectOne(any())).thenReturn(reviewer);
+        when(customerArchiveDao.selectByIdsForUpdate(List.of(101L))).thenReturn(List.of(baseCustomer(101L, "001", "示例")));
+        when(customerArchiveDao.updateCheckState(any(), eq(0), eq(0), eq(0))).thenReturn(1);
+        service.applySourceApproval(action, false, 88L, time, null);
+        var patch = ArgumentCaptor.forClass(CustomerArchiveEntity.class);
+        verify(customerArchiveDao).updateCheckState(patch.capture(), eq(0), eq(0), eq(0));
+        assertEquals(88L, patch.getValue().getCheckBy());
+        assertEquals(time, patch.getValue().getCheckTime());
+        assertEquals(OPERATOR_ID, patch.getValue().getUpdateBy());
+        assertEquals(List.of("POST /openapi/archive-sync/apply", "PUT /openapi/customer/approval"), routes);
+    }
+
+    /** 来源删除只能通过同步入口，且必须持有客户编辑及停用操作授权。 */
+    @Test
+    void sourceDeletionChecksDedicatedSessionAndAffectedRow() {
+        assertThrows(BusinessException.class, () -> service.deleteSourceCustomer("38", 101L, 2));
+        RequestUtil.setOpenAccount(OPERATOR_ID);
+        List<String> routes = new java.util.ArrayList<>();
+        RequestUtil.setOpenRouteVerifier(routes::add);
+        when(customerArchiveDao.deleteSourceCustomer(eq("38"), eq(101L), eq(2), eq(OPERATOR_ID), any())).thenReturn(1, 0);
+        service.deleteSourceCustomer("38", 101L, 2);
+        assertEquals(List.of("POST /openapi/archive-sync/apply", "PUT /openapi/customer", "PUT /openapi/customer/status"), routes);
+        assertThrows(BusinessException.class, () -> service.deleteSourceCustomer("38", 101L, 2));
+        verify(auditEventPublisher).publish(any(DataChangeAuditEventCommand.class));
+    }
+
     /** 构造批量定位目标样本。 */
     private static CustomerActionDTO.Target target(Long id, int version) {
         CustomerActionDTO.Target target = new CustomerActionDTO.Target();

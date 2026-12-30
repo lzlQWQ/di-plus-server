@@ -94,7 +94,7 @@ public class CustomerArchiveQueryDTO extends com.diluxue.diplus.boot.module.syst
     /** 客户编码模糊筛选。 */
     @Schema(description = "客户编码")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
-    @Size(max = 64, message = "客户编码筛选最多 64 字符")
+    @Size(max = 255, message = "客户编码筛选最多 255 字符")
     private String code;
 
     /** 客户名称或简称模糊筛选。 */

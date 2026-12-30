@@ -52,7 +52,8 @@ public interface MaterialPricingDao extends BaseMapper<MaterialPricingEntity>, D
     List<MaterialPricingEntity> lockPurchasePrices(@Param("supplierId") Long supplierId, @Param("purchaseId") Long purchaseId);
 
     /** 写入前重读来源物料、供应商和币种，并持有共享锁直至提交。 */
-    Long lockSources(@Param("row") MaterialPricingEntity row, @Param("scope") ResolvedDataScope scope,
+    MaterialItemEntity lockSources(
+            @Param("row") MaterialPricingEntity row, @Param("scope") ResolvedDataScope scope,
             @Param("accessory") boolean accessory);
 
     /** 同一批候选物料按主键顺序锁定，试算只读。 */

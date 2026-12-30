@@ -13,8 +13,9 @@
         WHERE supplier_id=#{supplierId} AND purchase_id=#{purchaseId} AND status != 'DISABLED'
         ORDER BY id FOR UPDATE
     </select>
-    <select id="lockSources" resultType="java.lang.Long" flushCache="true" useCache="false">
-        SELECT t.id FROM material_item t
+    <select id="lockSources" resultMap="com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao.locationItem"
+            flushCache="true" useCache="false">
+        SELECT t.id, t.colors FROM material_item t
         <if test="row.supplierId != null">
             JOIN partner_archive a ON a.id=#{row.supplierId} AND a.archive_type=1 AND a.deleted=0 AND a.status=1
             JOIN partner_supplier s ON s.id=a.id AND s.deleted=0
@@ -41,6 +42,10 @@
         </foreach>
         AND (p.supplier_id IS NULL OR s.id IS NOT NULL)
         AND (p.currency_id IS NULL OR c.id IS NOT NULL)
+        <!-- 自动赋价和补色只持有色号：物料同号多行时不能套用某一种颜色的报价。 -->
+        AND (p.color_code = '' OR (SELECT COUNT(*) FROM JSON_TABLE(m.colors, '$[*]'
+            COLUMNS (code VARCHAR(100) PATH '$.code')) mc
+            WHERE CAST(TRIM(mc.code) AS BINARY) = CAST(p.color_code AS BINARY)) &lt;= 1)
         ORDER BY p.id FOR SHARE
     </select>
     <select id="pathItems" flushCache="true" useCache="false"

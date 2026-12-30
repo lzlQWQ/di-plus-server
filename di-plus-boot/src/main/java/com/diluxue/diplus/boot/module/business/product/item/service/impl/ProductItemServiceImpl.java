@@ -3542,6 +3542,79 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     }
 
     /**
+     * 执行流程：按款锁定规格 -> 验证定价权限和每项原值 -> 只合并变更列 -> 与接收回执一起提交。
+     * 已审核、金额超出精度或任一原值不符时拒绝整笔，禁止把报价单的其他内容带过来。
+     * @param itemId 本地款号
+     * @param id 本地规格
+     * @param before 来源原值
+     * @param after 来源新值
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0]", operation = "同步规格价格")
+    public void applySourcePrice(Long itemId, Long id, Map<String, String> before, Map<String, String> after) {
+        // 不接收通用属性路径，尤其不得通过调价写入审核标志、库存和来源。
+        log.info("价格管理 - 接收档案调价, id: {}", id);
+        check(!after.isEmpty() && after.keySet().equals(before.keySet()), "价格前后列不一致");
+        // 查询、款号归属和审核状态各自受原业务权限保护。
+        StpAdminUtil.checkPermission("product:price:query");
+        requireView(PRICE, "priceApprovedFlag");
+        // 先锁主档及品牌，再锁本款规格，保持与现有调价一致的锁序。
+        var item = skuOwner(itemId, PRICE);
+        var brands = skuBrands(item, PRICE);
+        var old = ownedSku(super.baseMapper.lockSkus(List.of(itemId), scope()), itemId, id);
+        requirePriceIdentity(old, brands);
+        check(!old.getPriceApprovedFlag(), "请先撤审规格价格");
+        // 首次定价沿用新增授权，不能用修改权限补填一条未定价规格。
+        boolean existing = priced(old);
+        StpAdminUtil.checkPermission(existing ? "product:price:update" : "product:price:add");
+        RequestUtil.requireOpenRoute(existing ? "PUT /openapi/product/price" : "POST /openapi/product/price");
+        // 复制原值以保留其他价格、生效期及本地独有资料。
+        var next = BeanUtil.copy(old, ProductSkuEntity.class);
+        for (String column : after.keySet()) {
+            // 仅允许已确认的价格列，先检查权限，再比对原值。
+            String field = switch (column) {
+                case "tag_price" -> "tagPrice";
+                case "out_price" -> "outPrice";
+                case "cost_price" -> "costPrice";
+                default -> throw failure(UserErrorCode.PARAM_ERROR, "不支持的规格调价列");
+            };
+            requireView(PRICE, field);
+            fields.requireEdit(existing ? PRICE : "productPriceCreate", field);
+            // 数值等价即可，零价与空值严格区分。
+            BigDecimal previous = sourceAmount(before.get(column));
+            BigDecimal amount = sourceAmount(after.get(column));
+            switch (column) {
+                case "tag_price" -> {
+                    matched(sameAmount(old.getTagPrice(), previous));
+                    next.setTagPrice(amount);
+                }
+                case "out_price" -> {
+                    matched(sameAmount(old.getOutPrice(), previous));
+                    next.setOutPrice(amount);
+                }
+                case "cost_price" -> {
+                    matched(sameAmount(old.getCostPrice(), previous));
+                    next.setCostPrice(amount);
+                }
+            }
+        }
+        // 复用已有历史记录、版本条件、金额非全空和款号刷新规则。
+        persistPrice(item, old, next);
+    }
+
+    /** 执行流程：保留空值 -> 按衣智 decimal(10,4) 与本地非负约束校验 -> 无舍入解析。 */
+    private static BigDecimal sourceAmount(String value) {
+        if (value == null) {
+            return null;
+        }
+        // 只接受原始十进制文本，禁止指数、负数和多余精度。
+        check(value.matches("[0-9]{1,6}([.][0-9]{1,4})?"), "规格价格超出可同步范围");
+        return new BigDecimal(value);
+    }
+
+    /**
      * 执行流程：按父档范围锁定规格 -> 复核来源款色码和规格版本 -> 仅更新用户确认的出货价。
      * 报价金额由来源服务从已审单读取，不覆盖既有的生效期、客户价或其他价格。
      *

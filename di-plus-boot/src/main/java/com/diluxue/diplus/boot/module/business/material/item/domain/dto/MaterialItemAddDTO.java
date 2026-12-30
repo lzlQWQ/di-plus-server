@@ -141,7 +141,7 @@ public class MaterialItemAddDTO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @Size(max = 100, message = "请检查颜色及色号")
-    private List<@NotBlank @Size(max = 100) String> colors;
+    private List<MaterialItemParts.Color> colors;
 
     /** 成分。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

@@ -30,7 +30,7 @@ public class MaterialItemLocationEntity extends BaseEntity {
     /** 当前物料规格名称，无此维度时为空串。 */
     private String specName;
 
-    /** 当前物料色号字典值，无此维度时为空串。 */
+    /** 当前物料唯一对应的色号，无此维度时为空串。 */
     private String colorCode;
 
     /** 已指定的实际库位。 */

@@ -280,7 +280,7 @@ public class MaterialItemVO implements UserService.AuditRow, PageDesignService.R
     /** 颜色及色号。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "颜色及色号", editable = true, order = 7)
-    private List<String> colors;
+    private List<MaterialItemParts.Color> colors;
 
     /** 成分。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

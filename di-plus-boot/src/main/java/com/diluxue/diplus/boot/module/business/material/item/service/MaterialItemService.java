@@ -75,6 +75,9 @@ public interface MaterialItemService extends IService<MaterialItemEntity> {
      */
     String create(MaterialItemAddDTO input);
 
+    /** 接收事务按当前档案类型和数据范围锁定记录，返回当前版本和原值。 */
+    MaterialItemEntity lockSource(Long id);
+
     /** 保存已完成整批校验的基础资料，任何失败回滚整批。 */
     void saveImported(java.util.List<MaterialItemAddDTO> rows);
 

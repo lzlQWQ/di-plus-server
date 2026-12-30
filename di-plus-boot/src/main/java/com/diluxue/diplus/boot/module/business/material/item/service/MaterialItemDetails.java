@@ -37,6 +37,7 @@ import com.diluxue.diplus.boot.module.business.material.item.domain.entity.Mater
 import com.diluxue.diplus.boot.module.business.basic.location.dao.BasicLocationDao;
 import com.diluxue.diplus.boot.module.business.basic.location.domain.entity.BasicLocationEntity;
 import jakarta.annotation.Resource;
+import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -71,6 +72,8 @@ public class MaterialItemDetails {
     private BasicLocationDao locations;
     @Resource
     private DataScopeResolver resolver;
+    @Resource
+    private SnowflakeIdGenerator colorIds;
 
     /**
      * 步骤一 -> 锁仓、库位和原行 -> 步骤二 -> 合并可写列并校验全部组合 -> 步骤三 -> 按行写差异。
@@ -119,7 +122,7 @@ public class MaterialItemDetails {
                 row.setId(line.getId());
                 if (old != null) row.setVersion(old.getVersion());
                 row.setSpecName(spec && line.getSpecName() != null ? line.getSpecName().strip() : old == null ? "" : old.getSpecName());
-                row.setColorCode(color && line.getColorCode() != null ? line.getColorCode().strip() : old == null ? "" : old.getColorCode());
+                row.setColorCode(color && line.getColorCode() != null ? line.getColorCode() : old == null ? "" : old.getColorCode());
                 if (old == null || (location && line.getLocationId() != null && !line.getLocationId().equals(old.getLocationId()))) {
                     var source = visible.get(line.getLocationId());
                     if (!location || source == null || !source.getEnabled() || !enabled.contains(source.getWarehouseId())) {
@@ -146,9 +149,10 @@ public class MaterialItemDetails {
         var combinations = new HashSet<List<String>>();
         for (var row : rows) {
             if (!(item.getSpecifications() == null ? row.getSpecName().isEmpty() : item.getSpecifications().contains(row.getSpecName()))
-                    || !(item.getColors() == null ? row.getColorCode().isEmpty() : item.getColors().contains(row.getColorCode()))
+                    || !(item.getColors() == null ? row.getColorCode().isEmpty() : !row.getColorCode().isBlank()
+                    && item.getColors().stream().filter(c -> row.getColorCode().equals(c.getCode())).count() == 1)
                     || !combinations.add(List.of(row.getSpecName(), row.getColorCode()))) {
-                throw invalid("货位组合重复或与当前规格、颜色不符，请调整后保存");
+                throw invalid("货位组合重复、规格不符或色号不能唯一确定颜色，请核对后保存");
             }
         }
         return writeLocations(previous, rows, removed);
@@ -202,7 +206,7 @@ public class MaterialItemDetails {
 
     /** 未命中锁定版本时整个物料事务回滚。 */
     private static void requireChanged(int count) {
-        if (count != 1) throw new BusinessException(UserErrorCode.AUTHORIZATION_CONFLICT, "货位已变化，请刷新后重试");
+        if (count != 1) throw new BusinessException(UserErrorCode.AUTHORIZATION_CONFLICT, "物料明细已变化，请刷新后重试");
     }
 
     /**
@@ -411,9 +415,7 @@ public class MaterialItemDetails {
         }
         data.setSpecs(specs);
         item.setSpecifications(specs.isEmpty() ? null : specs.stream().map(MaterialItemParts.Spec::getName).toList());
-        if (item.getColors() != null && items.lockColors(item.getColors()).size() != item.getColors().size()) {
-            throw invalid("请选择颜色色号字典中的有效色号");
-        }
+        prepareColors(item, old);
         var seen = new HashSet<Long>();
         int defaultUnits = 0;
         data.setUnits(rows(data.getUnits()));
@@ -485,6 +487,48 @@ public class MaterialItemDetails {
         return files.stream().map(indexed::get).filter(Objects::nonNull).toList();
     }
 
+    /** 校验行归属和完整色号、名称组合；仅本地重排时重编序号。 */
+    void prepareColors(MaterialItemEntity item, MaterialItemUpdateDTO old) {
+        var colors = rows(item.getColors());
+        if (colors.isEmpty()) {
+            item.setColors(null);
+            return;
+        }
+        var owned = new LinkedHashMap<String, Integer>();
+        if (old != null && old.getColors() != null) {
+            for (var prior : old.getColors()) owned.put(prior.getId(), prior.getSortOrder());
+        }
+        var seen = new HashSet<String>();
+        var pairs = new HashSet<List<String>>();
+        long previous = Long.MIN_VALUE;
+        boolean reorder = false;
+        for (var color : colors) {
+            String code = Objects.toString(color.getCode(), "");
+            String name = Objects.toString(color.getName(), "");
+            if (code.isBlank() && name.isBlank() || code.length() > 100 || name.length() > 100) {
+                throw invalid("色号和颜色名称至少填一项，每项最多 100 个字符");
+            }
+            if (!pairs.add(List.of(code, name))) throw invalid("同一物料不能重复填写相同色号和颜色名称");
+            color.setCode(code);
+            color.setName(name);
+            boolean added = color.getId() == null;
+            if (added) color.setId(colorIds.nextLongId().toString());
+            if (!seen.add(color.getId()) || !added && !color.isFromSource() && !owned.containsKey(color.getId())) {
+                throw invalid("颜色行重复或不属于当前物料，请刷新后核对");
+            }
+            if (!color.isFromSource()) {
+                Integer order = owned.get(color.getId());
+                if (added && previous < Integer.MAX_VALUE) order = (int) Math.max(0, previous + 1);
+                if (order == null || order < previous) reorder = true;
+                color.setSortOrder(order);
+            }
+            if (color.getSortOrder() != null) previous = color.getSortOrder();
+        }
+        if (reorder) {
+            for (int i = 0; i < colors.size(); i++) colors.get(i).setSortOrder(i);
+        }
+    }
+
     /** 校验行数与空行。 */
     private static <T> List<T> rows(List<T> values) {
         if (values == null) return List.of();
@@ -517,8 +561,8 @@ public class MaterialItemDetails {
     /** 独占明细以整个分组为保存单位。仅替换有变化的分组，失败随主档回滚。 */
     public boolean save(MaterialItemEntity item, MaterialItemUpdateDTO old, MaterialItemUpdateDTO next) {
         boolean changed = false;
-        changed |= replaceRows(item, "specs", old == null, specDao, MaterialItemSpecEntity.class,
-                old == null ? List.of() : old.getSpecs(), next == null ? List.of() : next.getSpecs());
+        changed |= saveSpecs(item, old == null, old == null ? List.of() : old.getSpecs(),
+                next == null ? List.of() : next.getSpecs());
         changed |= replaceRows(item, "units", old == null, unitDao, MaterialItemUnitEntity.class,
                 old == null ? List.of() : old.getUnits(), next == null ? List.of() : next.getUnits());
         changed |= replaceRows(item, "seasons", old == null, seasonDao, MaterialItemSeasonEntity.class,
@@ -534,6 +578,68 @@ public class MaterialItemDetails {
         changed |= replace(item, fileNoteDao, MaterialItemFileNoteEntity.class,
                 old == null ? List.of() : old.getAttachmentNotes(), next == null ? List.of() : next.getAttachmentNotes(), false);
         return changed;
+    }
+
+    /**
+     * 规格有独立来源对照，不能修改一条就整组重建主键。
+     * 执行流程：按原行身份检查归属 -> 新行发号、旧行原位改写 -> 删除取消的行 -> 原行键交给动态列。
+     * @param item 已锁定的物料
+     * @param create 是否首次建档
+     * @param before 原规格
+     * @param after 已通过字段权限和业务校验的目标规格
+     * @return 规格或其动态列是否变化
+     */
+    private boolean saveSpecs(MaterialItemEntity item, boolean create, List<MaterialItemParts.Spec> before,
+                              List<MaterialItemParts.Spec> after) {
+        var remaining = before.stream().collect(Collectors.toMap(MaterialItemParts.Spec::getId, row -> row));
+        var previous = after.stream().map(row -> create ? null : row.getId()).toList();
+        boolean changed = false;
+        for (int i = 0; i < after.size(); i++) {
+            var input = after.get(i);
+            Long id = previous.get(i);
+            var old = id == null ? null : remaining.remove(id);
+            if (id != null && old == null) throw invalid("规格重复或不属于本档案");
+            // 编辑页面不接收序号，普通编辑按界面顺序重排；同步行保留原始序号。
+            if (input.getSortOrder() == null) input.setSortOrder(i);
+            if (input.equals(old)) continue;
+            changed = true;
+            if (id == null) {
+                var row = BeanUtil.copy(input, MaterialItemSpecEntity.class);
+                row.setId(null);
+                row.setItemId(item.getId());
+                requireChanged(specDao.insert(row));
+                input.setId(row.getId());
+            } else {
+                // 可选字段允许显式清空，不能由 ORM 跳过 null。
+                var patch = Wrappers.lambdaUpdate(MaterialItemSpecEntity.class)
+                        .eq(MaterialItemSpecEntity::getId, id).eq(MaterialItemSpecEntity::getItemId, item.getId())
+                        .set(MaterialItemSpecEntity::getSortOrder, input.getSortOrder())
+                        .set(MaterialItemSpecEntity::getName, input.getName())
+                        .set(MaterialItemSpecEntity::getCode, input.getCode())
+                        .set(MaterialItemSpecEntity::getRemark, input.getRemark())
+                        .set(MaterialItemSpecEntity::getDefaultSpec, input.getDefaultSpec())
+                        .set(MaterialItemSpecEntity::getSpecPrice, input.getSpecPrice())
+                        .set(MaterialItemSpecEntity::getSpecWeight, input.getSpecWeight())
+                        .set(MaterialItemSpecEntity::getSpecLength, input.getSpecLength())
+                        .set(MaterialItemSpecEntity::getSpecWidth, input.getSpecWidth())
+                        .set(MaterialItemSpecEntity::getSpecHeight, input.getSpecHeight())
+                        .set(MaterialItemSpecEntity::getSpecDiameter, input.getSpecDiameter())
+                        .set(MaterialItemSpecEntity::getSpecThickness, input.getSpecThickness())
+                        .set(MaterialItemSpecEntity::getInnerDiameter, input.getInnerDiameter())
+                        .set(MaterialItemSpecEntity::getHoleDiameter, input.getHoleDiameter())
+                        .set(MaterialItemSpecEntity::getWebbingHole, input.getWebbingHole())
+                        .set(MaterialItemSpecEntity::getSpecNameJa, input.getSpecNameJa())
+                        .setIncrBy(MaterialItemSpecEntity::getVersion, 1);
+                requireChanged(specDao.update(new MaterialItemSpecEntity(), patch));
+            }
+        }
+        for (Long id : remaining.keySet()) {
+            requireChanged(specDao.deleteById(id));
+            changed = true;
+        }
+        boolean extras = pageFields.saveRows(MaterialArchive.of(item.getAccessoryFlag()).resource, item.getId(), "specs",
+                after, previous, after.stream().map(MaterialItemParts.Spec::getId).toList(), create);
+        return changed || extras;
     }
 
     /** 原明细按组重建，保留已授权原行与新分配主键的对应关系。 */
