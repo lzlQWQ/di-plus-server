@@ -1,8 +1,10 @@
 package com.diluxue.diplus.boot.module.business.stock.transport.domain.dto;
 
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
+import com.diluxue.diplus.boot.module.business.stock.transport.service.TransportService;
 import com.diluxue.diplus.boot.module.system.design.ExtensionQuery;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonIgnore;
@@ -77,14 +79,16 @@ public class TransportUpdateDTO {
     /** 分页先检查条件字段授权，再拼接数据库查询。 */
     @Getter
     @Setter
+    @PageParam.Headers(resource = "stockTransport", value = {"number", "kind", "status", "date", "destination",
+            "reference", "crew", "remark", "createTime", "updateTime"})
     public static class Query extends ExtensionQuery {
         /** 授权单号按包含查询。 */
         @Size(max = 24)
         private String number;
-        /** 单据类型。 */
+        /** 查询区按 {@link TransportService.Kind} 代码精确匹配，表头按中文名称筛选。 */
         @Size(max = 24)
         private String kind;
-        /** 流程状态。 */
+        /** 查询区按 {@link TransportService.State} 代码精确匹配，表头按中文名称筛选。 */
         @Size(max = 24)
         private String status;
     }

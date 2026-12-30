@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.stock.transport.domain.entity;
 
 import com.baomidou.mybatisplus.annotation.*;
 import com.diluxue.diplus.base.common.domain.BaseEntity;
+import com.diluxue.diplus.boot.module.business.stock.transport.service.TransportService;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import java.util.List;
 import java.util.Map;
@@ -25,9 +26,9 @@ public class Transport extends BaseEntity implements PageDesignService.Row {
     private String number;
     /** 建档部门。 */
     private Long departmentId;
-    /** 任务类型。 */
+    /** 任务类型，持久化 {@link TransportService.Kind} 代码。 */
     private String kind;
-    /** 流程状态。 */
+    /** 流程状态，持久化 {@link TransportService.State} 代码。 */
     private String status;
     /** 计划日期。 */
     private LocalDate date;

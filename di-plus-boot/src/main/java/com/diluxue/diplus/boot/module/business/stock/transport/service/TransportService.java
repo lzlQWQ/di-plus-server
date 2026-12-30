@@ -6,10 +6,12 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.enumeration.BaseEnum;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
+import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.audit.async.AuditEventPublisher;
 import com.diluxue.diplus.base.module.support.audit.context.AuditContextHolder;
@@ -49,6 +51,7 @@ import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.*;
 import java.util.stream.Collectors;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
@@ -130,16 +133,57 @@ public class TransportService {
 
     /** 任务共用单头，以各自允许的来源集合限制拼柜与转入库。 */
     @RequiredArgsConstructor
-    enum Kind {
-        BOOKING(Set.of("LOT")), INBOUND(Set.of("PROGRESS")), DISPATCH(Set.of()),
-        CABINET(Set.of("SALE", "PACKING", "FABRIC", "ACCESSORY")),
-        AIR(Set.of("PURCHASE")), PLAN(Set.of("ALLOCATE"));
+    public enum Kind implements BaseEnum {
+        BOOKING("预约申请", Set.of("LOT")), INBOUND("预约入库", Set.of("PROGRESS")), DISPATCH("派工申请", Set.of()),
+        CABINET("预装柜", Set.of("SALE", "PACKING", "FABRIC", "ACCESSORY")),
+        AIR("空运", Set.of("PURCHASE")), PLAN("发货计划", Set.of("ALLOCATE"));
+        /** 与任务类型表头一致的显示名称。 */
+        @Getter
+        private final String desc;
         /** 可选择的来源代码。 */
         final Set<String> sources;
+
+        /** 读取枚举名 -> 返回原有的任务类型代码。 */
+        @Override
+        public String getValue() {
+            // 数据库存储和查询区仍沿用原代码。
+            return name();
+        }
     }
 
     /** 状态仅由动作迁移，客户端不能写入。 */
-    enum State { DRAFT, SUBMITTED, APPROVED, ASSIGNED, CONVERTED, FINISHED, VOID }
+    @RequiredArgsConstructor
+    public enum State implements BaseEnum {
+        DRAFT("草稿"), SUBMITTED("已提交"), APPROVED("已审核"), ASSIGNED("已派工"),
+        CONVERTED("已转入库"), FINISHED("已完结"), VOID("已作废");
+
+        /** 与流程状态表头一致的显示名称。 */
+        @Getter
+        private final String desc;
+
+        /** 读取枚举名 -> 返回原有的流程状态代码。 */
+        @Override
+        public String getValue() {
+            // 展示文案不改变流程状态机的取值。
+            return name();
+        }
+    }
+
+    /** 仅用服务端枚举构造固定表达式，查询文本由 PageUtil 单独绑定。 */
+    private static final Map<String, String> HEADER_LABELS = Map.of(
+            "kind", "CASE kind " + labelBranches(Kind.values()) + " END",
+            "status", "CASE status " + labelBranches(State.values()) + " END");
+
+    /**
+     * 遍历任务类型或状态 -> 为每个存储代码生成对应中文名 -> 拼成表头查排使用的固定分支。
+     * @param values 仅在类初始化时传入的业务枚举
+     * @return 不含请求参数的 CASE 分支
+     */
+    private static String labelBranches(BaseEnum[] values) {
+        // 将中文标签中的单引号按 SQL 字符串字面值处理，代码固定为枚举名。
+        return Arrays.stream(values).map(value -> "WHEN '" + value.getValue() + "' THEN '"
+                + value.getDesc().replace("'", "''") + "'").collect(Collectors.joining(" "));
+    }
 
     /** 与页面设计、字段授权一致的业务资源。 */
     private static final String RESOURCE = "stockTransport";
@@ -190,17 +234,20 @@ public class TransportService {
         require(view(key) && fields.canEdit(RESOURCE + (add ? "Create" : ""), key));
     }
 
-    /** 读取部门与本人条件 -> 叠加仓库范围，非仓储任务保留空仓库。 */
-    private LambdaQueryWrapper<Transport> scoped(boolean write) {
-        // 明细只通过单头授权取得。
-        var q = scopes.query(Wrappers.lambdaQuery(Transport.class), SCOPE, Transport::getDepartmentId, Transport::getCreateBy);
+    /**
+     * 区分操作与查询仓库 -> 缺仓库授权时仅保留非仓储任务，有授权时追加可见仓库 -> 统一收紧部门和本人范围。
+     * @param q 已附加业务条件和排序的单头查询
+     * @param write 是否需要仓库操作范围
+     * @return 供查询及计数共用的受限条件
+     */
+    private LambdaQueryWrapper<Transport> scoped(LambdaQueryWrapper<Transport> q, boolean write) {
         // 附带仓库的任务始终复核当前可见范围。
         var scope = resolver.resolve(write ? DataScopeTypeEnum.WAREHOUSE_OPERATE : DataScopeTypeEnum.WAREHOUSE_QUERY);
         if (!StpAdminUtil.hasPermission("basic:warehouse:query") || !fields.canView("basicWarehouse", "name")
                 || !fields.canView("basicWarehouse", "code")) {
-            return q.isNull(Transport::getWarehouseId);
-        }
-        if (scope.kind() != ResolvedDataScope.Kind.ALL) {
+            // 失去仓库基础资料查看权后不能通过总数推断仓储任务。
+            q.isNull(Transport::getWarehouseId);
+        } else if (scope.kind() != ResolvedDataScope.Kind.ALL) {
             // 无任何仓库权限时只能读取非仓库任务。
             q.and(w -> {
                 w.isNull(Transport::getWarehouseId);
@@ -209,13 +256,15 @@ public class TransportService {
                 }
             });
         }
-        return q;
+        // Transport 继承 BaseEntity，使用公共创建人列，仓库条件中的 OR 不得绕过部门限制。
+        return scopes.query(q, SCOPE, Transport::getDepartmentId);
     }
 
     /** 精确读取原单 -> 操作时加锁 -> 复核仓库双重授权。 */
     private Transport read(Long id, boolean lock) {
         // 主键和操作范围在同一次读取中验证。
-        var doc = documents.selectOne(scoped(lock).eq(Transport::getId, id).last(lock, "FOR UPDATE"));
+        var doc = documents.selectOne(scoped(Wrappers.lambdaQuery(Transport.class).eq(Transport::getId, id), lock)
+                .last(lock, "FOR UPDATE"));
         require(doc != null && (doc.getWarehouseId() == null || references.canSeeWarehouse(doc.getWarehouseId())));
         return doc;
     }
@@ -227,7 +276,12 @@ public class TransportService {
                 .orderByDesc(TransportLine::getCreateTime).orderByAsc(TransportLine::getId));
     }
 
-    /** 复核可见筛选字段 -> 加入动态列限制 -> 数据库分页后批量填充扩展。 */
+    /**
+     * 校验查询区字段 -> 合并动态筛选与获授权的表头查排 -> 附加稳定次序及仓库、部门范围 -> 计数分页后批量填充扩展。
+     * @param input 查询区使用代码，表头使用页面显示值，未传表头时沿用原默认顺序
+     * @return 同一授权范围内的总数和当前页单头
+     * @throws BusinessException 表头字段无权、未登记或筛选条件重复时拒绝查询
+     */
     @Transactional(readOnly = true)
     public TransportVO.Listing page(TransportUpdateDTO.Query input) {
         // 列表仅读单头自有列，来源号和来源数量仅在授权详情中解析。
@@ -236,14 +290,27 @@ public class TransportService {
         require((input.getNumber() == null || view("number")) && (input.getKind() == null || view("kind"))
                 && (input.getStatus() == null || view("status")));
         // 授权条件不能在执行分页后再过滤。
-        var query = scoped(false).like(input.getNumber() != null, Transport::getNumber, input.getNumber())
+        var query = Wrappers.lambdaQuery(Transport.class)
+                .select(Transport::getId, Transport::getVersion, Transport::getNumber, Transport::getKind, Transport::getStatus,
+                        Transport::getDate, Transport::getDestination, Transport::getReference, Transport::getCrew,
+                        Transport::getRemark, Transport::getCreateTime, Transport::getUpdateTime)
+                .like(input.getNumber() != null, Transport::getNumber, input.getNumber())
                 .eq(input.getKind() != null, Transport::getKind, input.getKind())
-                .eq(input.getStatus() != null, Transport::getStatus, input.getStatus())
-                .orderByDesc(Transport::getCreateTime).orderByDesc(Transport::getId);
+                .eq(input.getStatus() != null, Transport::getStatus, input.getStatus());
         // 公司动态列按服务端已登记的筛选规则处理。
-        var page = documents.selectPage(new Page<>(input.getPageNum(), input.getPageSize()),
-                design.restrict(query, RESOURCE, input.getExtensionFilter()));
+        design.restrict(query, RESOURCE, input.getExtensionFilter());
+        // 表头白名单与实时查看权先行校验，普通单头列使用静态 getter，枚举列按中文显示值过滤和排序。
+        PageUtil.applyHeaders(input, query, Map.of("number", Transport::getNumber, "date", Transport::getDate,
+                "destination", Transport::getDestination, "reference", Transport::getReference, "crew", Transport::getCrew,
+                "remark", Transport::getRemark, "createTime", Transport::getCreateTime, "updateTime", Transport::getUpdateTime),
+                HEADER_LABELS);
+        // 表头同值及无表头请求均以原创建时间、主键降序稳定分页。
+        query.orderByDesc(Transport::getCreateTime, Transport::getId);
+        // 计数与明细复用同一查询，旧排序参数不能覆盖本模块的授权列。
+        var page = documents.selectPage(new Page<>(input.getPageNum(), input.getPageSize()), scoped(query, false));
+        // 仅为本页可见主键批量补充扩展值。
         design.fill(RESOURCE, page.getRecords());
+        // 按原单头字段查看权逐项投影，保持已有分页返回契约。
         return new TransportVO.Listing(page.getTotal(), page.getRecords().stream().map(this::header).toList());
     }
 

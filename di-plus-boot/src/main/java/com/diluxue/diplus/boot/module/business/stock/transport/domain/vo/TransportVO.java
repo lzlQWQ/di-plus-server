@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.stock.transport.domain.vo;
 
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
+import com.diluxue.diplus.boot.module.business.stock.transport.service.TransportService;
 import com.fasterxml.jackson.annotation.JsonValue;
 import java.util.List;
 import java.util.Map;
@@ -29,7 +30,7 @@ public class TransportVO extends TransportVOBase {
     /** 调运单号。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "调运单号", editable = false, order = 10)
     private Boolean number;
-    /** 流程状态。 */
+    /** 流程状态，控制 {@link TransportService.State} 的展示和表头查排。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "流程状态", editable = false, order = 30)
     private Boolean status;
     /** 已转入库单。 */
@@ -48,7 +49,7 @@ public class TransportVO extends TransportVOBase {
 
 /** 同字段独立登记新增和修改。 */
 abstract class TransportVOBase {
-    /** 任务类型。 */
+    /** 任务类型，控制 {@link TransportService.Kind} 的展示和表头查排。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "任务类型", editable = true, order = 20)
     private Boolean kind;
     /** 计划日期。 */
