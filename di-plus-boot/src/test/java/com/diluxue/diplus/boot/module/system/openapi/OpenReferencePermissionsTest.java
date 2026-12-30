@@ -10,6 +10,7 @@ import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.module.support.redis.RedisService;
 import com.diluxue.diplus.boot.config.MvcConfig;
 import com.diluxue.diplus.boot.module.business.dispatch.service.DispatchService;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
@@ -36,12 +37,17 @@ import com.diluxue.diplus.boot.module.business.srm.score.service.impl.SrmScoreSe
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.design.PageDesignDao;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.design.PageModule;
 import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.login.domain.AdminRequestUser;
+import com.diluxue.diplus.boot.module.system.login.manager.LoginManager;
 import com.diluxue.diplus.boot.module.system.openapi.OpenFields.Endpoint;
 import com.diluxue.diplus.boot.module.system.openapi.OpenFields.FieldRules;
 import com.diluxue.diplus.boot.module.system.openapi.OpenFields.Scope;
+import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -411,6 +417,74 @@ class OpenReferencePermissionsTest {
         verify(materials, times(early ? 0 : 2)).selectList(any());
         assertEquals(paths, checks);
         assertFalse(FIELDS.canView(resource, field));
+    }
+
+    /** 真实代办交集和入口白名单均须保留归属操作与字段。使用空列请求隔离业务数据与账号持久层。 */
+    @ParameterizedTest
+    @CsvSource({"partnerSupplierAddress,permitted", "partnerSupplierAddress,appAction", "partnerSupplierAddress,actorAction",
+            "partnerSupplierAddress,appName", "partnerSupplierAddress,actorOwner", "partnerSupplierAddress,routeName",
+            "partnerSupplierAddress,routeOwner", "basicLocation,permitted", "basicLocation,appAction", "basicLocation,actorAction"})
+    void relatedRecordAccessIntersectsAppActorAndRoute(PageModule module, String scenario) {
+        RequestUtil.remove();
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+        var users = mock(UserService.class);
+        var manager = mock(LoginManager.class);
+        var redis = mock(RedisService.class);
+        var scopes = new DataScopeResolver(users, null);
+        var identity = new OpenIdentity(users, manager, redis, scopes);
+        var linked = module == PageModule.basicLocation ? "basic:warehouse:query" : "partner:supplier:query";
+        var actions = List.of(module.queryPermission(), linked);
+        String key = "GET /openapi/pageFields/" + module.name() + "/references";
+        var route = new OpenRoutes.Route(key, module.group(), "读取引用", actions, false);
+        var actor = new AdminRequestUser();
+        actor.setId(12L);
+        actor.setAdministratorFlag(false);
+        when(manager.getRequestAdminUser(12L, "DEMO")).thenReturn(actor);
+        when(redis.getOrInitLoginGeneration(anyLong())).thenReturn("DEMO");
+        // 双方都有重合仓库，但仓库数据范围无法补足仓库查询动作。
+        for (long id : List.of(9L, 12L)) {
+            boolean app = id == 9L;
+            var user = UserEntity.builder().id(id).userUid(app ? "open:DEMO" : "DEMO")
+                    .administratorFlag(false).disabledFlag(false).deleted(0).build();
+            when(users.getById(id)).thenReturn(user);
+            var grants = new UserPermission();
+            grants.setMenuIdList(List.of());
+            grants.setRoleList(List.of());
+            grants.setPermissionList(scenario.equals(app ? "appAction" : "actorAction") ? List.of(module.queryPermission()) : actions);
+            grants.setDataScopeItemList(List.of(new UserPermission.ScopeRule(DataScopeTypeEnum.WAREHOUSE_QUERY.getValue(),
+                    4, List.of(), app ? List.of(31L, 32L) : List.of(32L, 33L))));
+            var fields = new ArrayList<FieldGrant>();
+            if (module == PageModule.partnerSupplierAddress) {
+                if (!app || !scenario.equals("appName")) fields.add(new FieldGrant("partnerSupplier", "name", true, false));
+                if (app || !scenario.equals("actorOwner")) fields.add(new FieldGrant("partnerSupplierAddress", "supplierId", true, false));
+            }
+            grants.setFieldPermissions(fields);
+            when(manager.getUserPermission(id, "DEMO")).thenReturn(grants);
+        }
+        if (scenario.endsWith("Action")) {
+            assertThrows(BusinessException.class, () -> identity.bind(9L, 12L, route, () -> {}));
+            return;
+        }
+        identity.bind(9L, 12L, route, () -> {});
+        var authorization = switch (scenario) {
+            case "routeName" -> endpoint(key, new Scope("partnerSupplier", List.of(), List.of()));
+            case "routeOwner" -> endpoint(key, new Scope("partnerSupplierAddress", List.of(), List.of()));
+            default -> endpoint(key);
+        };
+        OpenIdentity.restrict(key, List.of(authorization));
+        var layouts = mock(PageDesignDao.class);
+        var records = new PageRecords(new PageDesignService(layouts, FIELDS, null, null), layouts, null, FIELDS, scopes,
+                null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        if (!scenario.equals("permitted")) {
+            assertThrows(BusinessException.class, () -> records.references(module, null, PageRecords.ReferenceView.list));
+            verifyNoInteractions(layouts);
+            return;
+        }
+        // 合法最少授权无需仓库编码、仓库名称或供应商编码，也不要求新增、修改和导出。
+        when(layouts.pages()).thenReturn(List.of(new PageDesignDao.Page(module.source, 1, "{\"fields\":[],\"actions\":[]}")));
+        var result = records.references(module, null, PageRecords.ReferenceView.list);
+        assertTrue(result.columns().isEmpty() && result.rows().isEmpty());
+        verify(layouts).pages();
     }
 
     /** 执行流程：逐来源拒绝扩展定义路径代替引用路径 -> 按原档字段收窄 -> 确认应用不能补授账号缺失的字段。 */

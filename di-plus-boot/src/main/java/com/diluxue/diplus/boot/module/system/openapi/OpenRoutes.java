@@ -298,6 +298,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
                     case productPriceRatio -> required.add("product:category:query");
                     case productPattern, productItemRoute, supplyBom, supplySubstitute -> required.add("product:item:query");
                     case partnerSupplierAddress -> required.add("partner:supplier:query");
+                    case basicLocation -> required.add("basic:warehouse:query");
                     case attendanceRecord, workpaySheet -> required.add("personnel:employee:query");
                     case personnelCapacity -> required.add("personnel:team:query");
                     case stockIncoming -> required.add("customer:archive:query");
@@ -327,6 +328,11 @@ public class OpenRoutes implements SmartInitializingSingleton {
             var permissions=new ArrayList<String>();
             permissions.add(m.queryPermission());
             if (m.stock() != null) permissions.add("basic:warehouse:query");
+            // 只补齐实际读取业务记录的动作。定义、写入、导入和通知保持原授权约定。
+            if (path.endsWith("/page") || path.endsWith("/export")) {
+                if (m == PageModule.basicLocation) permissions.add("basic:warehouse:query");
+                if (m == PageModule.partnerSupplierAddress) permissions.add("partner:supplier:query");
+            }
             if (path.endsWith("/webhook-events")) {
                 if (m.original() || m.projection()) return null;
                 permissions.add(m.webhookPermission());

@@ -663,7 +663,7 @@ class OpenCatalogTest {
             }
             Set<String> required = new HashSet<>(Set.of(module.queryPermission()));
             if (module.projection()) required.add(PageModule.valueOf(module.source).queryPermission());
-            if (module.stock() != null) required.add("basic:warehouse:query");
+            if (module.stock() != null || module == PageModule.basicLocation) required.add("basic:warehouse:query");
             if (Set.of(PageModule.productItemRoute, PageModule.productLabel, PageModule.productPattern,
                     PageModule.supplyBom, PageModule.supplySubstitute).contains(module)) required.add("product:item:query");
             if (module == PageModule.productLabel) required.add("product:barcode:query");
@@ -680,6 +680,15 @@ class OpenCatalogTest {
             if (module == PageModule.cuttingPlan)
                 required.addAll(Set.of("mps:order:query", "order:productionorder:query", "product:item:query"));
             verifyGrants(routes, key, required);
+            if (module == PageModule.basicLocation || module == PageModule.partnerSupplierAddress) {
+                // 只读行和导出均要求同一关联操作，不扩大定义或写入路径的授权。
+                String base = "/openapi/pageFields/" + module.name();
+                String owner = module == PageModule.basicLocation ? "basic:warehouse:query" : "partner:supplier:query";
+                verifyGrants(routes, "GET " + base + "/page", Set.of(module.queryPermission(), owner));
+                verifyGrants(routes, "GET " + base + "/export", Set.of(module.queryPermission(), module.prefix + "export", owner));
+                verifyGrants(routes, "GET " + base + "/extensions", Set.of(module.queryPermission()));
+                verifyGrants(routes, "PUT " + base + "/values", Set.of(module.queryPermission(), module.updatePermission()));
+            }
             var definition = mapper.valueToTree(operation(docs, key));
             assertEquals("10001,10002", definition.at("/x-request-example/query/ids").asText(), key);
             assertEquals("list", definition.at("/x-request-example/query/view").asText(), key);
@@ -699,6 +708,9 @@ class OpenCatalogTest {
                 case attendanceRecord -> List.of("GET /openapi/business/personnel/employees/{id}", "personnelEmployee.name");
                 case workpaySheet -> List.of("GET /openapi/performance/account/page", "workpaySheet.employeeId");
                 case personnelCapacity -> List.of("personnelCapacity.teamId", "personnelTeam.name");
+                case basicLocation -> List.of("basic:warehouse:query", "所属仓库");
+                case partnerSupplierAddress -> List.of("partner:supplier:query", "partnerSupplier.name", "partnerSupplierAddress.supplierId");
+                case partnerFactory, partnerSupplier -> List.of("身份扩展", "冲突身份");
                 case pieceStock -> List.of("GET /openapi/basic/warehouse/tree", "GET /openapi/cutting/plan/tickets", "GET /openapi/partner/factory/page");
                 case dispatchJob -> List.of("GET /openapi/cutting/plan/tickets", "GET /openapi/process/operation/options", "GET /openapi/business/personnel/employees/options");
                 case costShare -> List.of("GET /openapi/cost/share/{id}");

@@ -906,6 +906,10 @@ public class OpenSpecification {
             if (module.stock() != null) return "须能查看 basicWarehouse.code、basicWarehouse.name，并受仓库范围约束。";
             return switch (module) {
                 case workday -> "须能查看 workday.day。";
+                case basicLocation -> "须有 basic:warehouse:query，且货位所属仓库在本次可查询范围内。";
+                case partnerSupplierAddress -> "须有 partner:supplier:query，并可查看 partnerSupplier.name、partnerSupplierAddress.supplierId。"
+                        + "历史地址按原供应商身份核验，停用供应商不作为新选候选。";
+                case partnerFactory, partnerSupplier -> "仅返回主档与所属身份扩展均有效且不含冲突身份的记录。";
                 case productBarcode, productPrice -> "须能查看 " + module.name() + ".itemId、productItem.code 和 productItem.skus。";
                 case productItemRoute, supplyBom, supplySubstitute -> "须能查看 productItem.code、productItem.name。";
                 case productPattern -> "须能查看 productItem.code、productPattern.itemId。";
