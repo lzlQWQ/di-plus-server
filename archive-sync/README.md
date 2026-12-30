@@ -1,6 +1,8 @@
 # 档案双向同步作业
 
-衣智测试租户 171 与用户指定的 DiPlus 开发库之间，每方向只运行一个增量作业。先在本目录运行 `mvn verify`，提交 `target/archive-sync-1.0.0.jar`，主类 `com.diluxue.diplus.sync.ArchiveSyncJob`，并行度 1。不要提交 `original-*.jar`。作业不依赖 DiPlus 服务端的类路径。
+衣智测试租户 171 与 DiPlus 测试库 `di_plus_coop_qa` 之间，每方向只运行一个增量作业。先在本目录运行 `mvn verify`，提交 `target/archive-sync-1.0.0.jar`，主类 `com.diluxue.diplus.sync.ArchiveSyncJob`，并行度 1。不要提交 `original-*.jar`。作业不依赖 DiPlus 服务端的类路径。
+
+命令行、清单目录和事件键使用系统标识 `cy` 和 `di_plus`。首次切到迪加测试库时，两端重新核对存量，使用新批次和日志世代，不复用开发库的清单、日志位置或检查点。
 
 Java 17、Flink 2.4.0，MySQL CDC 3.7.0-2.2（Debezium 1.9.8.Final），MySQL Connector/J 9.5.0。CDC 引用的 Guava 31 与集群提供的 Guava 33 包名不同，构建时仅补入前者。CDC 官方适配版本不含 2.4；本地能组装作业图、解码连接器事件，不能代替[指定集群的隔离联调](../../docs/requirements/261229-新旧系统档案互通/technical-design.md#联调环境与接入条件)。[订阅清单](src/main/resources/archive-tables.json)描述读取范围，实际能交付的种类还须核对两端映射、权限、关联和文件。先验证客户与地址，未经验证的其他档案不能据此视为已接通。
 
@@ -16,7 +18,7 @@ flink:
   certificate-sha256: "管理端证书的 SHA-256 指纹"
 ```
 
-该文件只用于访问管理入口。发布 DiPlus 到测试环境后，将执行节点能访问的内网 HTTPS 地址填入下方 `ARCHIVE_API_BASE`。不需要把开发电脑对外开放，也不要用管理账号代替作业的数据库账号或开放接口应用。
+检查脚本只读 `flink` 节。登录[服务器](../迪加系统测试环境.md#flink-lab-服务器)使用同一文件的 `ssh` 节。发布 DiPlus 到测试环境后，将执行节点能访问的内网 HTTPS 地址填入下方 `ARCHIVE_API_BASE`。管理账号不能代替作业的数据库账号或开放接口应用。
 
 ## 试运行订阅范围
 
@@ -25,7 +27,7 @@ flink:
 | 源库 | 实际可交付的业务变化 | 同时读取、用于防止漏传的表 |
 | --- | --- | --- |
 | 衣智 `cy`，租户 171 | `ba_customer`（含品牌列）、`ba_customer_address`、`ba_sku` 的价格更新、`ba_mate` 和 `ba_mate_models` 的新增及部分修改、`ba_mate_colors` 颜色增改删和排序 | `ba_warehouse`、物料换算、成分、条码、供应商历史等明细 |
-| DiPlus `di_plus` | `customer_archive`、`customer_address`、`customer_brand`、`product_sku` 的价格更新、`material_item`（含颜色行）和 `material_item_spec` 的新增及部分修改 | `basic_warehouse`、其他物料明细、`support_page_value` 的客户及物料值、`archive_sync_action` |
+| DiPlus `di_plus_coop_qa` | `customer_archive`、`customer_address`、`customer_brand`、`product_sku` 的价格更新、`material_item`（含颜色行）和 `material_item_spec` 的新增及部分修改 | `basic_warehouse`、其他物料明细、`support_page_value` 的客户及物料值、`archive_sync_action` |
 
 款号规格只接收已对应、符合审核条件的 `tag_price`、`out_price`、`cost_price` 更新，发起页面不限。单独改其他规格字段或维护仓库不交付。价格与未接入的业务字段混改、客户同笔建仓、未接入的客户动态值或操作标记会阻止该方向越过该笔提交，不能拆出一部分当作成功。
 
@@ -39,16 +41,31 @@ MySQL 按订阅表提供变更，租户和字段由作业按前后值判断。�
 
 管理节点和执行节点按实际读写需要注入环境变量。不要把凭据放进包、作业参数、提交记录或日志。管理入口的 HTTPS 证书指纹、登录与专用应用的认证分开核对。
 
-| 变量 | 值或用途 |
-| --- | --- |
-| `ARCHIVE_CY_JDBC_URL` | `jdbc:mysql://192.168.1.243:3308/cy`，不带附加参数 |
-| `ARCHIVE_DI_PLUS_JDBC_URL` | `jdbc:mysql://36.212.142.58:3307/di_plus`，强制 TLS |
-| `ARCHIVE_CY_USER`、`ARCHIVE_CY_PASSWORD` | 衣智测试库作业账号和密码 |
-| `ARCHIVE_DI_PLUS_USER`、`ARCHIVE_DI_PLUS_PASSWORD` | 配对开发库作业账号和密码 |
-| `ARCHIVE_CY_OPERATOR_ID` | 衣智租户 171 已启用、非移动端且具备操作权限的操作员编号 |
-| `ARCHIVE_API_BASE` | 执行节点可访问、证书可信的 DiPlus 内网地址，如 `https://内网地址/openapi/archive-sync`，末尾不加斜杠 |
-| `ARCHIVE_API_APP_ID`、`ARCHIVE_API_APP_KEY` | DiPlus 开放接口专用应用及凭据，须能接收并查询回执 |
-| `ARCHIVE_API_ATTEMPT` | 正常不配置。确认未提交后的人工补办见下文 |
+当前 [Flink Lab](../迪加系统测试环境.md#flink-lab-服务器) 由 systemd 管理 JobManager 和 TaskManager。作业通过 `System.getenv` 读取下列变量，单独写入 Flink 的 `config.yaml` 不会生效。部署时由服务管理员在两个服务的启动配置中引用受限的环境文件（`EnvironmentFile=`），更新服务定义后重新加载并重启相应服务。
+
+迪加后端按[开放平台接入指南](../docs/03-开放平台/开放平台接入指南.md#档案互通)绑定同一应用。首轮新增客户使用的应用需可写，至少授权 `POST /openapi/archive-sync/apply`、`GET /openapi/archive-sync/receipt`、`POST /openapi/customer` 和 `PUT /openapi/customer/status`，并核实专用账号的数据范围与字段权限。
+
+`archive-sync.env` 模板（部署时填好所有空值）：
+
+```dotenv
+# 衣智测试库作业账号。操作员须属于租户 171、已启用、非移动端且具备操作权限。
+ARCHIVE_CY_JDBC_URL=jdbc:mysql://192.168.1.243:3308/cy
+ARCHIVE_CY_USER=
+ARCHIVE_CY_PASSWORD=
+ARCHIVE_CY_OPERATOR_ID=
+
+# 迪加测试库作业账号。强制 TLS，两库地址均不带附加参数。
+ARCHIVE_DI_PLUS_JDBC_URL=jdbc:mysql://192.168.1.243:3306/di_plus_coop_qa
+ARCHIVE_DI_PLUS_USER=
+ARCHIVE_DI_PLUS_PASSWORD=
+
+# 迪加接收接口和专用应用。地址用节点信任的 https://内网地址/openapi/archive-sync，末尾不加斜杠。
+ARCHIVE_API_BASE=
+ARCHIVE_API_APP_ID=
+ARCHIVE_API_APP_KEY=
+```
+
+正常运行不设置 `ARCHIVE_API_ATTEMPT`，确认未提交后的人工补办见[中断恢复](#中断恢复)。
 
 核实两端 MySQL 8.4 的 `log_bin=ON`、`binlog_format=ROW`、`binlog_row_image=FULL`、`gtid_mode=OFF`，确认源库复制权限、两端业务表与同步表版本、日志保留期。为每方向分配未占用的复制编号（1～9 位正整数）。配置 Flink 持久化检查点目录，限制目录和快照清单访问权限，保留可恢复的外部检查点。不要与其他作业共用恢复路径或复制编号。
 
@@ -60,14 +77,14 @@ MySQL 按订阅表提供变更，租户和字段由作业按前后值判断。�
 
 ```text
 export cy <批次> <衣智日志世代> <受限输出目录绝对路径> --baseline-verified
-export di_plus <批次> <开发库日志世代> <受限输出目录绝对路径> --baseline-verified
+export di_plus <批次> <迪加测试库日志世代> <受限输出目录绝对路径> --baseline-verified
 ```
 
 先验证客户时使用上面两条命令。需要接续物料时，在两个方向的参数末尾都增加 `--include-materials`，使用新批次。此时按同一日志起点生成 `archives.jsonl`，先列客户，再按物料主键每批 500 份读取主档和已订阅的各类明细，排除本地已有接收对照的物料。颜色按物料、排序号和行号读取，完整保留有逗号的名称。导出成功仅表示生成了核对清单，导入前先处理[存量问题](../../docs/requirements/261229-新旧系统档案互通/technical-design.md#物料颜色存量核对)、已接收记录、单位和分类对照；有未接通的关联时不能绕过该行或当成整档已传。
 
 执行节点需能写入已有的专用目录，仅允许作业账号和核对人员访问。导出只读源库，要求账号有查询二进制日志位置和对应表的权限。先后两次读取日志位置夹住首次一致性读取；期间有提交则停止，重新核查停写窗口。只读取配置中的主档及明细列，衣智限定 171，本地接收登记及其客户下的明细不回传。母公司优先，再按客户编号顺序，每组主档在前、地址随后；衣智品牌保留在主档，DiPlus 品牌跟在地址后。衣智地址按主键，DiPlus 明细按排序号及主键。停用和删除标记原样保留，已删资料不得作为有效新档导入。未核实的归属、母公司、品牌、文件和其他引用必须先核对，不能用本地编号替代目标编号。
 
-仅使用状态为 FINISHED 的作业产物。输出目录 `<库名>-<批次>/` 下的 `customers.jsonl` 或 `archives.jsonl` 为原始档案清单，`checkpoint.json` 的 `manifest` 指明清单文件名，并保存数据库、批次、日志世代、文件、位置、分组数和清单 SHA-256。作业不会覆盖已有目录。若中断，先隔离不完整产物，核实无接收写入后再重新导出。核对双方分组、主键、明细和历史对应，封存两份清单及接续信息，改以只读方式挂载。后续 `snapshot` 使用同一批次和清单摘要，`binlog` 使用同一源库记录的 `generation`、`file`、`position`。不能改用导入后的日志位置。
+仅使用状态为 FINISHED 的作业产物。输出目录 `<系统标识>-<批次>/` 下的 `customers.jsonl` 或 `archives.jsonl` 为原始档案清单，`checkpoint.json` 的 `manifest` 指明清单文件名，并保存系统标识 `database`、实际库名 `schema`、批次、日志世代、文件、位置、分组数和清单 SHA-256。作业不会覆盖已有目录。若中断，先隔离不完整产物，核实无接收写入后再重新导出。核对双方分组、主键、明细和历史对应，封存两份清单及接续信息，改以只读方式挂载。后续 `snapshot` 使用同一批次和清单摘要，`binlog` 使用同一源库记录的 `generation`、`file`、`position`。不能改用导入后的日志位置。
 
 ### 导入与增量
 

@@ -75,7 +75,7 @@ class ArchiveSyncServiceTest {
         RequestUtil.setPermissionSource(() -> rights);
         RequestUtil.setOpenAccount(10L);
         RequestUtil.setOpenRouteVerifier(grants::add);
-        when(sync.currentDatabase()).thenReturn("di_plus");
+        when(sync.currentDatabase()).thenReturn("di_plus_coop_qa");
         when(sync.findReceipt("event")).thenReturn(TIME);
         when(tx.getTransaction(any())).thenReturn(transaction);
         var ids = mock(SnowflakeIdGenerator.class);
@@ -193,9 +193,13 @@ class ArchiveSyncServiceTest {
     }
 
     @Test
-    void checksAccountAndDatabaseBeforeReceiptAccess() {
-        when(sync.currentDatabase()).thenReturn("other");
+    void checksAccountAndDatabaseBeforeReceiptAccess() throws Exception {
+        var input = request(INSERT);
+        when(sync.currentDatabase()).thenReturn("di_plus");
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        verify(sync, never()).insertReceipt(any());
         assertThrows(BusinessException.class, () -> receiver.receipt("event"));
+        when(sync.currentDatabase()).thenReturn("di_plus_coop_qa");
         RequestUtil.setOpenAccount(11L);
         assertThrows(BusinessException.class, () -> receiver.receipt("event"));
         RequestUtil.remove();

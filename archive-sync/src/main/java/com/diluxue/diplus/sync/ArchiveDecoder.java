@@ -30,7 +30,7 @@ import java.util.Set;
  * @author lzl
  * @since 2026/12/29
  */
-record ArchiveDecoder(String database, Set<String> tables) implements DebeziumDeserializationSchema<String> {
+record ArchiveDecoder(String system, String schema, Set<String> tables) implements DebeziumDeserializationSchema<String> {
     static final ObjectMapper JSON = new ObjectMapper();
     private static final DateTimeFormatter DATE_TIME = new DateTimeFormatterBuilder()
             .appendPattern("yyyy-MM-dd HH:mm:ss").appendFraction(ChronoField.NANO_OF_SECOND, 0, 6, true)
@@ -59,7 +59,7 @@ record ArchiveDecoder(String database, Set<String> tables) implements DebeziumDe
             }
             Struct source = value.getStruct("source");
             String table = source.getString("table");
-            if (!database.equals(source.getString("db")) || !tables.contains(table)) {
+            if (!schema.equals(source.getString("db")) || !tables.contains(table)) {
                 throw new IllegalStateException("收到非订阅表数据");
             }
             String operation = switch (value.getString("op")) {
@@ -72,7 +72,7 @@ record ArchiveDecoder(String database, Set<String> tables) implements DebeziumDe
             ArchiveRow row = new ArchiveRow(table, operation, image(value.getStruct("before")),
                     image(value.getStruct("after")));
             event = new Event(tx.getString("id"), "ROW", tx.getInt64("total_order"),
-                    ArchiveSource.trialRow(database, row));
+                    ArchiveSource.trialRow(system, row));
         }
         out.collect(JSON.writeValueAsString(event));
     }

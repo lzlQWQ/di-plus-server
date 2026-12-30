@@ -200,8 +200,10 @@ class ArchiveSyncJobTest {
             var filter = new ArchiveSource(db, trial, "6101", FILE, 831)
                     .build(ArchiveSyncJob.approved(db), "reader", "test")
                     .getConfigFactory().createConfig(0).getTableFilter();
+            String schema = "cy".equals(db) ? "cy" : "di_plus_coop_qa";
             for (String table : candidates) {
-                assertEquals(trial.contains(table), filter.test(new TableId(db, null, table)), table);
+                assertEquals(trial.contains(table), filter.test(new TableId(schema, null, table)), table);
+                assertFalse(filter.test(new TableId("di_plus", null, table)), table);
             }
             assertEquals("di_plus".equals(db), trial.contains(ArchiveCatalog.ACTION));
             assertEquals("di_plus".equals(db), trial.contains("material_item"));
@@ -213,8 +215,26 @@ class ArchiveSyncJobTest {
             assertTrue(env.getStreamGraph().getStreamNodes().stream().allMatch(node -> node.getParallelism() == 1));
         }
         assertTrue(ArchiveSyncJob.approved("di_plus").requireTls());
+        assertEquals("jdbc:mysql://192.168.1.243:3306/di_plus_coop_qa", ArchiveSyncJob.approved("di_plus").url());
+        assertThrows(IllegalArgumentException.class, () -> ArchiveSyncJob.approved("di_plus_coop_qa"));
         assertEquals("jdbc:mysql://192.168.1.243:3308/cy", ArchiveSyncJob.approved("cy").url());
         assertThrows(IllegalArgumentException.class, () -> ArchiveSyncJob.approved("prod"));
+    }
+
+    @Test
+    void diPlusDecoderOnlyAcceptsRowsFromQaSchema() throws Exception {
+        var endpoint = ArchiveSyncJob.approved("di_plus");
+        var decoder = new ArchiveDecoder(endpoint.system(), endpoint.schema(), Set.of("customer_archive"));
+        var value = change("customer_archive", 171);
+        value.put("transaction", new Struct(TransactionMonitor.TRANSACTION_BLOCK_SCHEMA)
+                .put("id", TX).put("total_order", 1L).put("data_collection_order", 1L));
+        var record = new SourceRecord(Map.of(), Map.of(), "test", value.schema(), value);
+        value.getStruct("source").put("db", "di_plus");
+        assertThrows(IllegalStateException.class, () -> decoder.deserialize(record, collector));
+        value.getStruct("source").put("db", "di_plus_coop_qa");
+        decoder.deserialize(record, collector);
+        assertEquals(1, results.size());
+        assertEquals("customer_archive", JSON.readValue(results.get(0), Event.class).row().table());
     }
 
     @Test
@@ -285,7 +305,7 @@ class ArchiveSyncJobTest {
 
         // 在两张表之间切包，验证实际发射器仍然发出两端事务边界。
         MySqlRecordEmitter<String> emitter = new MySqlRecordEmitter<>(
-                new ArchiveDecoder("cy", subscriptions), null, true, false, true);
+                new ArchiveDecoder("cy", "cy", subscriptions), null, true, false, true);
         List<String> decoded = new ArrayList<>();
         SourceOutput<String> output = mock(SourceOutput.class);
         doAnswer(call -> decoded.add(call.getArgument(0))).when(output).collect(anyString());

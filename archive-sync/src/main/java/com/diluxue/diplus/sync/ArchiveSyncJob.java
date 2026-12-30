@@ -33,6 +33,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
@@ -49,14 +50,14 @@ import static com.diluxue.diplus.sync.ArchiveDecoder.JSON;
 public final class ArchiveSyncJob {
     private static final Logger LOG = LoggerFactory.getLogger(ArchiveSyncJob.class);
 
-    /** 两个获准联调的库；URL 不能携带凭据、其他地址或覆盖连接参数。 */
-    record Endpoint(String host, int port, String database, String prefix, boolean requireTls) {
+    /** system 用于作业参数与事件键，schema 是 MySQL 实际库名。 */
+    record Endpoint(String host, int port, String system, String schema, boolean requireTls) {
         String url() {
-            return "jdbc:mysql://" + host + ":" + port + "/" + database;
+            return "jdbc:mysql://" + host + ":" + port + "/" + schema;
         }
 
         String setting(String name) {
-            String key = "ARCHIVE_" + prefix + "_" + name;
+            String key = "ARCHIVE_" + system.toUpperCase(Locale.ROOT) + "_" + name;
             String value = System.getenv(key);
             if (value == null || value.isBlank()) {
                 throw new IllegalStateException("未配置 " + key);
@@ -74,8 +75,8 @@ public final class ArchiveSyncJob {
 
     static Endpoint approved(String database) {
         return switch (database) {
-            case "cy" -> new Endpoint("192.168.1.243", 3308, database, "CY", false);
-            case "di_plus" -> new Endpoint("36.212.142.58", 3307, database, "DI_PLUS", true);
+            case "cy" -> new Endpoint("192.168.1.243", 3308, database, "cy", false);
+            case "di_plus" -> new Endpoint("192.168.1.243", 3306, database, "di_plus_coop_qa", true);
             default -> throw new IllegalArgumentException("不在联调库清单内");
         };
     }
@@ -100,9 +101,9 @@ public final class ArchiveSyncJob {
     /** 流程：限定作业方向和批次 -> 禁用自动重试 -> 按指定模式提交。 */
     public static void main(String[] args) throws Exception {
         if (args.length < 3 || !args[2].matches("[A-Za-z0-9_-]{1,32}")) {
-            throw new IllegalArgumentException("须指定模式、库名和固定批次或日志世代");
+            throw new IllegalArgumentException("须指定模式、系统标识和固定批次或日志世代");
         }
-        String database = approved(args[1]).database();
+        String database = approved(args[1]).system();
         Configuration configuration = new Configuration();
         configuration.set(RestartStrategyOptions.RESTART_STRATEGY, "none");
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment(configuration);
@@ -215,7 +216,8 @@ public final class ArchiveSyncJob {
             source.rollback();
         }
         Files.writeString(output.resolve("checkpoint.json"), JSON.writeValueAsString(Map.of(
-                "database", database, "batch", batch, "generation", generation, "file", start.file(),
+                "database", database, "schema", approved(database).schema(),
+                "batch", batch, "generation", generation, "file", start.file(),
                 "position", start.position(), "groups", count, "manifest", manifest.getFileName().toString(),
                 "sha256", digest(manifest))));
         LOG.info("档案清单已生成，源库={}，分组数={}", database, count);

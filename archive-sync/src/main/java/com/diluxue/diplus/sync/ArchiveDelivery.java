@@ -66,7 +66,7 @@ final class ArchiveDelivery implements AutoCloseable {
 
     /** 流程：校验源端 -> 读取字段清单 -> 仅衣智读取方向需要 HTTPS 客户端。 */
     ArchiveDelivery(String sourceDatabase, Connection source) throws IOException {
-        database = ArchiveSyncJob.approved(sourceDatabase).database();
+        database = ArchiveSyncJob.approved(sourceDatabase).system();
         this.source = source;
         catalog = new ArchiveCatalog();
         client = "cy".equals(database) ? HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build() : null;

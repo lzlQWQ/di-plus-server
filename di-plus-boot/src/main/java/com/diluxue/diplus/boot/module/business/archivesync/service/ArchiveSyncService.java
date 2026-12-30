@@ -208,10 +208,10 @@ public class ArchiveSyncService {
         return prices;
     }
 
-    /** 排除后台访问、代办身份及错误目标库。 */
+    /** 只允许同步应用以自身身份访问配对的测试库，按实际库名校验。 */
     private void requireApplication() {
         Long account = RequestUtil.getOpenAccount();
-        if (account == null || !account.equals(RequestUtil.getRequestUserId()) || !"di_plus".equals(sync.currentDatabase())) {
+        if (account == null || !account.equals(RequestUtil.getRequestUserId()) || !"di_plus_coop_qa".equals(sync.currentDatabase())) {
             throw new BusinessException(UserErrorCode.NO_PERMISSION);
         }
         RequestUtil.verifyCurrentSession();

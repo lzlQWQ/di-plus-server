@@ -72,7 +72,7 @@ class MaterialSyncServiceTest {
         UserPermission rights = new UserPermission();
         rights.setPermissionList(List.of("material:item:query", "material:accessory:query"));
         RequestUtil.setPermissionSource(() -> rights);
-        when(sync.currentDatabase()).thenReturn("di_plus");
+        when(sync.currentDatabase()).thenReturn("di_plus_coop_qa");
         when(sync.findReceipt("e1")).thenReturn(LocalDateTime.of(2026, 12, 29, 10, 0));
         when(sync.findLocalKey("material_category", "2")).thenReturn("102");
         when(sync.findLocalKey("product_unit", "7")).thenReturn("107");

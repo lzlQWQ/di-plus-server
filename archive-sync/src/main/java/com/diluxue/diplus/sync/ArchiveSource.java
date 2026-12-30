@@ -115,14 +115,14 @@ record ArchiveSource(String database, Set<String> tables, String serverId, Strin
         options.setProperty("event.processing.failure.handling.mode", "fail");
         // CDC 使用正则匹配，库表名内的点和元字符不能匹配其他库表。
         String[] subscriptions = tables.stream().sorted()
-                .map(table -> Pattern.quote(database + "." + table)).toArray(String[]::new);
+                .map(table -> Pattern.quote(endpoint.schema() + "." + table)).toArray(String[]::new);
         return MySqlSource.<String>builder()
                 .hostname(endpoint.host()).port(endpoint.port()).username(user).password(password)
-                .databaseList(database).tableList(subscriptions).serverId(serverId)
+                .databaseList(endpoint.schema()).tableList(subscriptions).serverId(serverId)
                 .serverTimeZone("Asia/Shanghai").jdbcProperties(endpoint.properties()).debeziumProperties(options)
                 .includeTransactionMetadataEvents(true).includeSchemaChanges(true)
                 .startupOptions(StartupOptions.specificOffset(file, position))
-                .deserializer(new ArchiveDecoder(database, tables)).build();
+                .deserializer(new ArchiveDecoder(database, endpoint.schema(), tables)).build();
     }
 
     @Override
