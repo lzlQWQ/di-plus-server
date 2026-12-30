@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.label.domain.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
@@ -109,10 +110,24 @@ public class ProductLabelVO implements PageDesignService.Row {
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "颜色", editable = false, order = 6)
         @AuditField(policy = AuditFieldPolicy.IGNORE)
         private String colorName;
+
+        /** 标准颜色的只读来源键，未绑定、无权或失效不返回。 */
+        @FieldProperty(kind = FieldProperty.Kind.MAP, value = "colorName")
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @SerializeAsString
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private Long colorId;
         /** 尺码。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺码", editable = false, order = 7)
         @AuditField(policy = AuditFieldPolicy.IGNORE)
         private String sizeName;
+
+        /** 标准尺码的只读来源键，未绑定、无权或失效不返回。 */
+        @FieldProperty(kind = FieldProperty.Kind.MAP, value = "sizeName")
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @SerializeAsString
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        private Long sizeId;
         /** 打印数量。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "打印数量", editable = true, order = 8)
         @AuditField(policy = AuditFieldPolicy.IGNORE)

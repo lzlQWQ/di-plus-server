@@ -45,6 +45,8 @@ import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemS
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductMaterialService;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
@@ -61,7 +63,7 @@ import java.util.stream.Collectors;
 @Slf4j
 @RequiredArgsConstructor
 public class ProductApplicationServiceImpl extends ServiceImpl<ProductApplicationDao, ProductApplicationEntity>
-        implements ProductApplicationService {
+        implements ProductApplicationService, PageRecords.ReferenceSource {
     /** 公司字段与设计的唯一资源键。 */
     private static final String KEY = "productApplication";
     /** 本人和部门授权仅按申请单解析。 */
@@ -363,5 +365,38 @@ public class ProductApplicationServiceImpl extends ServiceImpl<ProductApplicatio
         RequestUtil.verifyCurrentSession();
         check(super.update(patch,scopes.update(condition,RANGE,ProductApplicationEntity::getDepartmentId)),
                 "申请或关联报价已变化，请刷新");
+    }
+
+    /** 仅公开款号申请对应的主档服务 -> 由公共层校验来源与查询权。 */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 映射固定在业务端，不允许通过请求选择实际表名或服务。
+        return Set.of(PageModule.productApplication);
+    }
+
+    /**
+     * 复核款号申请的原档入口 -> 空集合仅检查权限，非空集合按本批条件过滤 -> 只输出可见主键。
+     *
+     * @param module 公共层已核验查询权的来源
+     * @param ids 已去重、限量的本地档案主键
+     * @return 原档范围与本批主键的交集
+     * @throws BusinessException 来源不匹配或缺少必要授权时拒绝
+     */
+    @Override
+    public List<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 日志只保留请求规模，禁止记录具体档案和来源值。
+        log.info("款号申请 - 复核引用范围, size: {}", ids.size());
+        // 不得把申请关联的产品档案键当成申请单键。
+        if (module != PageModule.productApplication) {
+            log.error("款号申请 - 引用来源未登记, module: {}", module);
+            throw new BusinessException(UserErrorCode.NO_PERMISSION);
+        }
+        if (ids.isEmpty()) return List.of();
+        // 使用申请单本身的原档只读范围，保留该业务授权的本人关联查看。
+        var query = Wrappers.lambdaQuery(ProductApplicationEntity.class)
+                .select(ProductApplicationEntity::getId).in(ProductApplicationEntity::getId, ids);
+        // 条件和读范围合并在一条按申请单主键限定的查询内。
+        return super.list(scopes.read(query, RANGE, ProductApplicationEntity::getDepartmentId))
+                .stream().map(ProductApplicationEntity::getId).toList();
     }
 }

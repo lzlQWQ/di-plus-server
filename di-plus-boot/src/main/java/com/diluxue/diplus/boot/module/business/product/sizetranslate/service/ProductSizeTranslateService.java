@@ -23,8 +23,11 @@ import com.diluxue.diplus.boot.module.business.product.sizetranslate.domain.enti
 import com.diluxue.diplus.boot.module.business.product.sizetranslate.domain.vo.ProductSizeTranslateVO;
 import com.diluxue.diplus.boot.module.business.product.sizetranslate.domain.vo.ProductSizeTranslateExcelVO;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import java.util.List;
+import java.util.Set;
 import java.util.Objects;
 import java.util.Map;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
@@ -44,7 +47,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 @Slf4j
-public class ProductSizeTranslateService {
+public class ProductSizeTranslateService implements PageRecords.ReferenceSource {
 
     /** 当前公司的参数资源。 */
     private static final String RESOURCE = "productSizeTranslate";
@@ -239,5 +242,37 @@ public class ProductSizeTranslateService {
         check(!rule.getAddClothingNotes() || StringUtils.isNotBlank(notes), "该尺码需填写服饰备注");
         String prefix = rule.getAddNumber() ? rule.getSizeCode() : rule.getSizeCode().replaceAll("[0-9]", "");
         return (prefix + " " + (rule.getAddClothingNotes() ? notes.strip() : "") + rule.getTranslation()).strip();
+    }
+
+    /** 仅公开码制翻译对应的主档服务 -> 由公共层校验来源与查询权。 */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 映射固定在业务端，不允许通过请求选择实际表名或服务。
+        return Set.of(PageModule.productSizeTranslate);
+    }
+
+    /**
+     * 复核码制翻译的原档入口 -> 空集合仅检查权限，非空集合按本批条件过滤 -> 只输出可见主键。
+     *
+     * @param module 公共层已核验查询权的来源
+     * @param ids 已去重、限量的本地档案主键
+     * @return 原档范围与本批主键的交集
+     * @throws BusinessException 来源不匹配或缺少必要授权时拒绝
+     */
+    @Override
+    public List<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 日志只保留请求规模，禁止记录具体档案和来源值。
+        log.info("码制翻译 - 复核引用范围, size: {}", ids.size());
+        // 标准尺码、尺码组、款码均不等同于码制翻译记录。
+        if (module != PageModule.productSizeTranslate) {
+            log.error("码制翻译 - 引用来源未登记, module: {}", module);
+            throw new BusinessException(UserErrorCode.NO_PERMISSION);
+        }
+        if (ids.isEmpty()) return List.of();
+        // 复用原详情入口的固定条件，按真实翻译记录主键过滤，不按尺码文本查找。
+        var query = conditions(new ProductSizeTranslateQueryDTO(), Map.of(), Map.of())
+                .select(ProductSizeTranslateEntity::getId).in(ProductSizeTranslateEntity::getId, ids);
+        // 实体逻辑删除条件由映射器统一执行。
+        return dao.selectList(query).stream().map(ProductSizeTranslateEntity::getId).toList();
     }
 }

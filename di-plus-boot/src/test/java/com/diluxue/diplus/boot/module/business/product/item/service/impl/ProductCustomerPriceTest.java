@@ -20,6 +20,8 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCus
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.base.module.support.audit.async.AuditEventPublisher;
+import com.diluxue.diplus.base.module.support.audit.event.AuditChangeSourceTypeEnum;
+import com.diluxue.diplus.base.module.support.audit.event.DataChangeAuditEventCommand;
 import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
 import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesFields;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -29,6 +31,7 @@ import com.diluxue.diplus.base.common.domain.PageParam;
 import java.util.List;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -69,9 +72,24 @@ class ProductCustomerPriceTest {
     /** 旧价写入与正常改价共用事务。 */
     private final ProductPriceHistoryDao priceHistory = mock(ProductPriceHistoryDao.class);
 
+    /** 记录提交后发出的定价审计，核对来源和目标。 */
+    private final AuditEventPublisher publisher = mock(AuditEventPublisher.class);
+
     /** 被测真实服务。 */
     private final ProductCustomerPriceServiceImpl service = new ProductCustomerPriceServiceImpl(prices, items, scopes, fields,
-            mock(AuditEventPublisher.class), mock(DataChangeLogDao.class), priceHistory, mock(PageDesignService.class));
+            publisher, mock(DataChangeLogDao.class), priceHistory, mock(PageDesignService.class));
+
+    /** 验证提交前没有事件 -> 触发登记的回调 -> 只发出目标记录的一条人工操作审计。 */
+    private void verifyManualAudit(long id, String operation) {
+        verifyNoInteractions(publisher);
+        TransactionSynchronizationManager.getSynchronizations().getFirst().afterCommit();
+        var command = ArgumentCaptor.forClass(DataChangeAuditEventCommand.class);
+        verify(publisher).publish(command.capture());
+        var event = command.getValue();
+        assertEquals(AuditChangeSourceTypeEnum.HUMAN.getValue(), event.sourceType());
+        assertEquals(id, event.targetDataId());
+        assertEquals(operation, event.operation());
+    }
 
     /** 执行流程：加载实际登记类型 -> 验证首次定价、修改和审核分离。 */
     @Test
@@ -198,6 +216,7 @@ class ProductCustomerPriceTest {
             // 只给出原始写范围，不提供本人关联读范围。
             when(fields.canView(anyString(), anyString())).thenReturn(true);
             request.when(RequestUtil::getRequestUserId).thenReturn(9L);
+            request.when(RequestUtil::getOpenAccount).thenReturn(null);
             var scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 9L, List.of());
             when(scopes.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(scope);
             // 授权父款、规格和目标客户，模拟实际加锁顺序。
@@ -213,6 +232,7 @@ class ProductCustomerPriceTest {
             when(items.lockSkus(List.of(10L), scope)).thenReturn(List.of(sku));
             // 当前版本为 2，先传入失效版本。
             var row = new ProductCustomerPriceEntity();
+            row.setId(40L);
             row.setSkuId(20L);
             row.setCustomerId(30L);
             row.setApprovedFlag(false);
@@ -236,6 +256,7 @@ class ProductCustomerPriceTest {
             try {
                 service.reviewPrice(action, true);
                 assertEquals(1, TransactionSynchronizationManager.getSynchronizations().size());
+                verifyManualAudit(40L, "审核价格");
             } finally {
                 TransactionSynchronizationManager.clearSynchronization();
             }
@@ -250,6 +271,7 @@ class ProductCustomerPriceTest {
     void batchRequiresDistinctCurrentVisiblePrices() {
         try (var permissions = mockStatic(StpAdminUtil.class); var request = mockStatic(RequestUtil.class)) {
             // 通过父款授权锁定同一客户两条未审价。
+            request.when(RequestUtil::getOpenAccount).thenReturn(null);
             when(fields.canView(anyString(), anyString())).thenReturn(true);
             var batch = new ProductCustomerPriceUpdateDTO.Batch();
             var first = new ProductCustomerPriceUpdateDTO.Change();
@@ -300,6 +322,7 @@ class ProductCustomerPriceTest {
             try {
                 service.updateBatch(batch);
                 assertEquals(1, TransactionSynchronizationManager.getSynchronizations().size());
+                verifyManualAudit(91L, "批量调价");
             } finally {
                 TransactionSynchronizationManager.clearSynchronization();
             }

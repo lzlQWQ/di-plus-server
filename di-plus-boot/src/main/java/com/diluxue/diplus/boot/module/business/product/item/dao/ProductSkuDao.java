@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.item.dao;
 
+import com.diluxue.diplus.boot.module.system.design.PageModule;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
@@ -67,4 +68,19 @@ public interface ProductSkuDao extends BaseMapper<ProductSkuEntity> {
      * @return 存在引用时为真，禁止改配
      */
     boolean hasDocumentReferences(@Param("id") Long id);
+
+    /** 已授权的原始款内行键或规格键，以及其真实的标准档案键。 */
+    record ArchiveKey(Long rowId, Long sourceId) {}
+
+    /**
+     * 从已授权业务行取当前标准档案关联。按来源档案自身范围、有效状态及款内关系批量过滤。
+     *
+     * @param source 仅允许标准色、尺码、品牌
+     * @param bySku 客户价格或打印行以规格键定位，未发号候选以款内行键定位
+     * @param ids 本次查询已经按目标页筛选过的非空唯一主键
+     * @param scope 标准档案授权范围，缺失或未知时不返回任何记录
+     * @return 已授权的真实关联；无来源、无权限、类别或归属不符时不返回对应行
+     */
+    List<ArchiveKey> archiveKeys(@Param("source") PageModule source, @Param("bySku") boolean bySku,
+                                 @Param("ids") List<Long> ids, @Param("scope") ResolvedDataScope scope);
 }

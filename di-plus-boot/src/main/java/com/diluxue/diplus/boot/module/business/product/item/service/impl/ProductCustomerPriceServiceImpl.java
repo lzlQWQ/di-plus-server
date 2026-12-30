@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.item.service.impl;
 
+import jakarta.annotation.Resource;
+import com.diluxue.diplus.boot.module.business.product.item.service.SkuArchiveReferences;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
@@ -66,6 +68,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceService {
+    @Resource
+    private SkuArchiveReferences skuArchiveReferences;
+
 
     /** 读模型和修改共用的字段资源。 */
     private static final String PRICE = "productCustomerPrice";
@@ -403,6 +408,8 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
         var rows = candidates ? prices.querySkus(page, query, scope, visibility(ORIGINAL), true)
                 : prices.queryPrices(page, query, scope, visibility(ORIGINAL), null);
         protect(rows);
+        // 客户价格只按已授权的原规格定位来源，价格行键不能代替规格。
+        if (skuArchiveReferences != null) skuArchiveReferences.customerPrices(rows);
         // 价格记录与规格、款号各自主键不同，按授予的款号键合并取值，禁止按价格主键取来源。
         if (!candidates && !rows.isEmpty() && fields.canView(PRICE, "itemId") && fields.canView(PRICE, "skuId")
                 && fields.canView(ORIGINAL, "itemId") && fields.canView(ITEM, "code")) {
@@ -430,6 +437,8 @@ public class ProductCustomerPriceServiceImpl implements ProductCustomerPriceServ
         check(rows.size() == 1, "价格记录不存在或不可见");
         target(rows.get(0).getCustomerId() != null);
         protect(rows);
+        // 客户价格只按已授权的原规格定位来源，价格行键不能代替规格。
+        if (skuArchiveReferences != null) skuArchiveReferences.customerPrices(rows);
         // 审计只随有权详情返回，列表和导出不附带事件。
         var detail = rows.get(0);
         if (fields.canView(PRICE, "price") && fields.canView(PRICE, "approvedFlag") && fields.canView(PRICE, "updateTime")) {

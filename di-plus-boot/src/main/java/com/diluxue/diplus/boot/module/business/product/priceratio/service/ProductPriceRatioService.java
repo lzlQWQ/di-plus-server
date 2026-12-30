@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.product.priceratio.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -23,8 +24,11 @@ import com.diluxue.diplus.boot.module.business.product.priceratio.domain.entity.
 import com.diluxue.diplus.boot.module.business.product.priceratio.domain.vo.ProductPriceRatioVO;
 import com.diluxue.diplus.boot.module.business.product.priceratio.domain.vo.ProductPriceRatioExcelVO;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import java.util.List;
+import java.util.Set;
 import java.util.Objects;
 import java.util.Map;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
@@ -57,7 +61,7 @@ import java.util.HashMap;
 @Service
 @RequiredArgsConstructor
 @Slf4j
-public class ProductPriceRatioService {
+public class ProductPriceRatioService implements PageRecords.ReferenceSource {
 
     /** 当前公司的参数资源。 */
     private static final String RESOURCE = "productPriceRatio";
@@ -280,12 +284,24 @@ public class ProductPriceRatioService {
                 .set(ProductPriceRatioEntity::getDeleted, true).set(ProductPriceRatioEntity::getVersion, old.getVersion() + 1)) == 1, "删除失败，请刷新");
     }
 
-    /** 批量获取本次授权的仓库和分类名称，不以提交的名称作为数据来源。 */
-    private void references(Map<Long, String> stores, Map<Long, String> types) {
-        view("basicWarehouse", "name");
-        view("productCategory", "name");
+    /**
+     * 执行流程：对开放应用依次复核仓库和分类来源路由 -> 按最终白名单核验两项来源名称。
+     *
+     * @throws BusinessException 来源字段或相关业务接口缺少授权
+     */
+    private void requireReferenceAccess() {
+        // 即使只查显示列，也不能从应用单独开放的其他入口推导权限。
         RequestUtil.requireOpenRoute("GET /openapi/basic/warehouse/tree");
         RequestUtil.requireOpenRoute("GET /openapi/product/category/list");
+        // 任一路径都可限制另一资源。按最终交集判断，禁止沿用先前可见的仓库或分类名。
+        view("basicWarehouse", "name");
+        view("productCategory", "name");
+    }
+
+    /** 批量获取本次授权的仓库和分类名称，不以提交的名称作为数据来源。 */
+    private void references(Map<Long, String> stores, Map<Long, String> types) {
+        // 先校验原始双来源字段权和应用路由，随后按真实可见集合取交集。
+        requireReferenceAccess();
         // 仓库档案将只读权限逐仓应用，不沿父级继承。
         warehouses.queryTree(new BasicWarehouseQueryDTO()).forEach(x -> stores.put(x.getId(), x.getName()));
         categories.queryList(new ProductCategoryQueryDTO()).forEach(x -> types.put(x.getId(), x.getName()));
@@ -463,5 +479,42 @@ public class ProductPriceRatioService {
         check(row != null && row.getId().equals(input.id()), "计价记录已变更");
         RequestUtil.verifyCurrentSession();
         check(charges.deleteById(input.id()) == 1, "计价记录已变更");
+    }
+
+    /** 仅公开价格系数对应的主档服务 -> 由公共层校验来源与查询权。 */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 映射固定在业务端，不允许通过请求选择实际表名或服务。
+        return Set.of(PageModule.productPriceRatio);
+    }
+
+    /**
+     * 复核价格系数的原档入口 -> 空集合仅检查权限，非空集合按本批条件过滤 -> 只输出可见主键。
+     *
+     * @param module 公共层已核验查询权的来源
+     * @param ids 已去重、限量的本地档案主键
+     * @return 原档范围与本批主键的交集
+     * @throws BusinessException 来源不匹配或缺少必要授权时拒绝
+     */
+    @Override
+    public List<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 日志只保留请求规模，禁止记录具体档案和来源值。
+        log.info("价格系数 - 复核引用范围, size: {}", ids.size());
+        // 原档查询同时依赖仓库和款号分类。即使仅查看字段目录也须有这些入口。
+        if (module != PageModule.productPriceRatio || !StpAdminUtil.hasPermission("basic:warehouse:query")
+                || !StpAdminUtil.hasPermission("product:category:query")) {
+            log.error("价格系数 - 引用入口无权查看, module: {}", module);
+            throw new BusinessException(UserErrorCode.NO_PERMISSION);
+        }
+        if (ids.isEmpty()) {
+            // 空批次不加载仓库树或分类目录，仍复核关联字段及开放应用路由。
+            requireReferenceAccess();
+            return List.of();
+        }
+        // 与原详情共用仓库和款号分类两个范围，任一为空时原服务返回不可命中条件。
+        var query = conditions(new ProductPriceRatioQueryDTO(), new HashMap<>(), new HashMap<>())
+                .select(ProductPriceRatioEntity::getId).in(ProductPriceRatioEntity::getId, ids);
+        // 仅批量读取有效的价格系数主键，不查询或返回计价数据。
+        return dao.selectList(query).stream().map(ProductPriceRatioEntity::getId).toList();
     }
 }

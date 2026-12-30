@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.item.domain.vo;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
@@ -62,6 +63,13 @@ public class ProductPriceVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String colorName;
 
+    /** 标准颜色的只读来源键，未绑定、无权或失效不返回。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "itemColorId")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Long colorId;
+
     /** 尺码。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺码", editable = false, order = 9)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -73,6 +81,13 @@ public class ProductPriceVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String sizeName;
 
+    /** 标准尺码的只读来源键，未绑定、无权或失效不返回。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "itemSizeId")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Long sizeId;
+
     /** 品牌。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "品牌", editable = false, order = 11)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -83,6 +98,13 @@ public class ProductPriceVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "itemBrandId")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String brandName;
+
+    /** 品牌档案的只读来源键，未绑定、无权或失效不返回。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "itemBrandId")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Long brandId;
 
     /** 条码。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "条码", editable = false, order = 13)

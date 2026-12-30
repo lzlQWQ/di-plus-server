@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.label.service;
 
+import jakarta.annotation.Resource;
+import com.diluxue.diplus.boot.module.business.product.item.service.SkuArchiveReferences;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -34,10 +36,13 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -59,7 +64,10 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 @Service
 @RequiredArgsConstructor
 @Slf4j
-public class ProductLabelService extends ServiceImpl<ProductLabelDao, ProductLabelEntity> {
+public class ProductLabelService extends ServiceImpl<ProductLabelDao, ProductLabelEntity> implements PageRecords.ReferenceSource {
+    @Resource
+    private SkuArchiveReferences skuArchiveReferences;
+
     /** 单头字段及明细组。 */
     private static final String MAIN = "productLabel";
     /** 打印行独立字段。 */
@@ -265,6 +273,8 @@ public class ProductLabelService extends ServiceImpl<ProductLabelDao, ProductLab
         }
         // 追加列用持久主键映射，清量后不改变主键。
         design.fillRows(MAIN, id, "lines", visible, ProductLabelVO.Line::getId);
+        // 已按打印单范围、原条码和打印明细字段裁剪，再补可见标准色与尺码。
+        if (skuArchiveReferences != null) skuArchiveReferences.labelLines(visible);
         result.setLines(visible);
         return result;
     }
@@ -469,5 +479,36 @@ public class ProductLabelService extends ServiceImpl<ProductLabelDao, ProductLab
                 log.info("条码打印单 - {}, 单据: {}", verb, event.targetDataId());
             }
         });
+    }
+
+    /** 仅公开条码打印单对应的主档服务 -> 由公共层校验来源与查询权。 */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 映射固定在业务端，不允许通过请求选择实际表名或服务。
+        return Set.of(PageModule.productLabel);
+    }
+
+    /**
+     * 复核条码打印单的原档入口 -> 空集合仅检查权限，非空集合按本批条件过滤 -> 只输出可见主键。
+     *
+     * @param module 公共层已核验查询权的来源
+     * @param ids 已去重、限量的本地档案主键
+     * @return 原档范围与本批主键的交集
+     * @throws BusinessException 来源不匹配或缺少必要授权时拒绝
+     */
+    @Override
+    public List<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 日志只保留请求规模，禁止记录具体档案和来源值。
+        log.info("条码打印单 - 复核引用范围, size: {}", ids.size());
+        // 打印单详情同时要求款号、条码查询权，空键请求也不能绕过。
+        permit(module == PageModule.productLabel && StpAdminUtil.hasPermission("product:item:query")
+                && StpAdminUtil.hasPermission("product:barcode:query"));
+        if (ids.isEmpty()) return List.of();
+        // 单头的独立授权与原列表一致。不能沿条码键、规格键或打印明细键反查单头。
+        var query = Wrappers.lambdaQuery(ProductLabelEntity.class)
+                .select(ProductLabelEntity::getId).in(ProductLabelEntity::getId, ids);
+        // 只取单头主键，禁止触发逐行来源和变更日志加载。
+        return super.list(scopes.read(query, SCOPE, ProductLabelEntity::getDepartmentId))
+                .stream().map(ProductLabelEntity::getId).toList();
     }
 }

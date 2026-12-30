@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.item.service.impl;
 
+import com.diluxue.diplus.boot.module.business.product.item.service.SkuArchiveReferences;
 import com.diluxue.diplus.boot.module.business.product.common.domain.dto.ProductDispatchDTO;
 import com.diluxue.diplus.boot.module.business.product.application.dao.ProductApplicationDao;
 import com.diluxue.diplus.boot.module.business.product.application.service.ProductApplicationService;
@@ -162,6 +163,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductItemEntity> implements ProductItemService, ProductSkuService {
+    @Resource
+    private SkuArchiveReferences skuArchiveReferences;
+
     @Resource
     private PageDesignService pageDesign;
 
@@ -3209,6 +3213,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         var rows = skuDao.queryBarcodes(page, query, skuReadScope(candidates), candidates, brands);
         // 规格的动态字段只读取实际款号的主档数据。
         protectSkuRows(rows, BARCODE, !candidates);
+        // 原行范围和字段裁剪完成后，按款内主键补充可见的标准档案键。
+        if (skuArchiveReferences != null) skuArchiveReferences.barcodes(rows);
         return PageUtil.convert2PageResult(page, rows);
     }
 
@@ -3229,6 +3235,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         var rows = skuDao.queryBarcodes(null, query, skuReadScope(false), false, brands);
         check(rows.size() == 1, "规格条码不存在或超出授权范围");
         protectSkuRows(rows, BARCODE, true);
+        // 原行范围和字段裁剪完成后，按款内主键补充可见的标准档案键。
+        if (skuArchiveReferences != null) skuArchiveReferences.barcodes(rows);
         return rows.get(0);
     }
 
@@ -3277,6 +3285,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         var rows = skuDao.queryPrices(page, query, skuReadScope(candidates), candidates, brands);
         // 规格的动态字段只读取实际款号的主档数据。
         protectSkuRows(rows, PRICE, !candidates);
+        // 原行范围和字段裁剪完成后，按款内主键补充可见的标准档案键。
+        if (skuArchiveReferences != null) skuArchiveReferences.prices(rows);
         return PageUtil.convert2PageResult(page, rows);
     }
 
@@ -3297,6 +3307,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         var rows = skuDao.queryPrices(null, query, skuReadScope(false), false, brands);
         check(rows.size() == 1, "规格价格不存在或超出授权范围");
         protectSkuRows(rows, PRICE, true);
+        // 原行范围和字段裁剪完成后，按款内主键补充可见的标准档案键。
+        if (skuArchiveReferences != null) skuArchiveReferences.prices(rows);
         // 历史只跟随有权查看的同一规格，明细的每项金额和日期由字段映射再次过滤。
         if (fields.canView(PRICE, "updateTime") && (fields.canView(PRICE, "tagPrice")
                 || fields.canView(PRICE, "outPrice") || fields.canView(PRICE, "costPrice"))) {

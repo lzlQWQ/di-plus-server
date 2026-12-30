@@ -38,6 +38,8 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import java.math.BigDecimal;
@@ -66,7 +68,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 @Slf4j
-public class ProductPatternService {
+public class ProductPatternService implements PageRecords.ReferenceSource {
     /** 主资源不可由请求体覆盖。 */
     private static final String PATTERN = "productPattern";
     /** 工艺来源对应独立记录范围。 */
@@ -182,15 +184,30 @@ public class ProductPatternService {
         require(fields.canView(resource, key) && fields.canEdit(create ? resource + "Create" : resource, key));
     }
 
+    /**
+     * 校验当前入口 -> 版单额外复核款号查询及关联字段，工艺库仅校验自身入口。
+     *
+     * @param resource 版单或工艺库的固定资源名
+     * @throws BusinessException 原档或必需的款号来源无权查看
+     */
+    private void requireReadAccess(String resource) {
+        // 共表两类业务有独立操作权。
+        allow(resource, "query");
+        if (PATTERN.equals(resource)) {
+            // 用户看不到所关联的款号时，不能仅探测版单的来源字段目录。
+            require(granted("product:item:query") && fields.canView("productItem", "code") && fields.canView(resource, "itemId"));
+        }
+    }
+
     /** 复核款号和工艺来源 -> 在计数和分页之前排除范围外记录。 */
     private LambdaQueryWrapper<ProductPatternEntity> visible(String resource) {
-        allow(resource, "query");
+        // 有键与仅查列定义均执行同一组必需权限检查。
+        requireReadAccess(resource);
         var query = scopes.query(Wrappers.lambdaQuery(ProductPatternEntity.class)
                 .eq(ProductPatternEntity::getKind, kind(resource)), scope(resource),
                 ProductPatternEntity::getDepartmentId, ProductPatternEntity::getCreateBy);
         if (PATTERN.equals(resource)) {
             // 款号必须从允许查询的来源选择，工艺库可选。
-            require(granted("product:item:query") && fields.canView("productItem", "code") && fields.canView(resource, "itemId"));
             source(query, false);
             if (!granted("product:craftBank:query") || !fields.canView(BANK, "name") || !fields.canView(PATTERN, "bankId")) {
                 query.isNull(ProductPatternEntity::getBankId);
@@ -1019,5 +1036,35 @@ public class ProductPatternService {
     public Long unapproveCraftBankNode(ProductPatternDTO.NodeAction input) {
         // 操作所属资源和目标状态由服务端固定。
         return transitionNode(BANK, input, false);
+    }
+
+    /** 仅公开工艺库和版单对应的主档服务 -> 由公共层校验来源与查询权。 */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 映射固定在业务端，不允许通过请求选择实际表名或服务。
+        return Set.of(PageModule.productCraftBank, PageModule.productPattern);
+    }
+
+    /**
+     * 复核工艺库和版单的原档入口 -> 空集合仅检查权限，非空集合按本批条件过滤 -> 只输出可见主键。
+     *
+     * @param module 公共层已核验查询权的来源
+     * @param ids 已去重、限量的本地档案主键
+     * @return 原档范围与本批主键的交集
+     * @throws BusinessException 来源不匹配或缺少必要授权时拒绝
+     */
+    @Override
+    public List<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 日志只保留请求规模，禁止记录具体档案和来源值。
+        log.info("工艺库和版单 - 复核引用范围, size: {}", ids.size());
+        // 同表中 BANK 与 PATTERN 的查询范围不同。只认可已登记的资源，禁用按编号猜测。
+        require(module == PageModule.productCraftBank || module == PageModule.productPattern);
+        if (ids.isEmpty()) {
+            // 即使没有绑定值，版单字段目录仍受款号来源的查询和字段权限约束。
+            requireReadAccess(module.source);
+            return List.of();
+        }
+        // 复用工作簿的主键批量筛选，包含共表类别、部门和跨档案关联条件。
+        return extensionIds(module.source, ids);
     }
 }

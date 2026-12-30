@@ -209,4 +209,50 @@
         </if>
         <include refid="conditions"/>
     </select>
+    <!-- 仅允许服务端已核准的三种真实关联。客户价和打印明细按规格键，条码候选按尚未发号的款内行键。 -->
+    <select id="archiveKeys" resultType="com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao$ArchiveKey">
+        <choose>
+            <when test="ids != null and !ids.isEmpty() and source != null and
+                        (source.name() == 'productColor' or source.name() == 'productSize' or source.name() == 'productBrand')">
+                SELECT <choose><when test="bySku">s.id</when><otherwise>r.id</otherwise></choose> AS row_id, p.id AS source_id
+                <choose>
+                    <when test="source.name() == 'productColor'">
+                        FROM product_item_color r
+                        JOIN product_color p ON p.id = r.color_id AND p.approved_flag = 1
+                        JOIN product_item h ON h.id = r.item_id AND h.deleted = 0
+                        <if test="bySku">
+                            JOIN product_sku s ON s.item_id = h.id AND s.item_color_id = r.id AND s.deleted = 0
+                        </if>
+                    </when>
+                    <when test="source.name() == 'productSize'">
+                        FROM product_item_size r
+                        JOIN product_item h ON h.id = r.item_id AND h.deleted = 0
+                        JOIN product_size_group g ON g.id = h.size_group_id AND g.deleted = 0 AND g.disabled_flag = 0
+                        JOIN product_size p ON p.id = r.size_id AND p.group_id = g.id
+                        <if test="bySku">
+                            JOIN product_sku s ON s.item_id = h.id AND s.item_size_id = r.id AND s.deleted = 0
+                        </if>
+                    </when>
+                    <otherwise>
+                        FROM product_item_brand r
+                        JOIN product_item h ON h.id = r.item_id AND h.deleted = 0
+                        JOIN product_brand p ON p.id = r.brand_id
+                        <if test="bySku">
+                            JOIN product_sku s ON s.item_id = h.id AND s.item_brand_id = r.id AND s.deleted = 0
+                        </if>
+                    </otherwise>
+                </choose>
+                WHERE r.deleted = 0 AND p.deleted = 0 AND p.disabled_flag = 0
+                <if test="source.name() != 'productBrand'">AND r.disabled_flag = 0</if>
+                <if test="source.name() == 'productColor'">
+                    AND NOT EXISTS (SELECT 1 FROM product_color_category d
+                                    WHERE d.id = p.category_id AND d.deleted = 0 AND d.category_type = 2)
+                </if>
+                AND <choose><when test="bySku">s.id</when><otherwise>r.id</otherwise></choose> IN
+                <foreach collection="ids" item="key" open="(" separator="," close=")">#{key}</foreach>
+                <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.scope"/>
+            </when>
+            <otherwise>SELECT NULL AS row_id, NULL AS source_id WHERE 1 = 0</otherwise>
+        </choose>
+    </select>
 </mapper>
