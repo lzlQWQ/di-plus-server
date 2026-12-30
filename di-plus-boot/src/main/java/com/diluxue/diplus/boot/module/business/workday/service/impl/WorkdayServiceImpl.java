@@ -120,7 +120,11 @@ public class WorkdayServiceImpl implements WorkdayService {
         return row;
     }
 
-    /** 共用月视图 -> 转换日期性质 -> 按授权字段顺序加载扩展导出值。 */
+    /**
+     * 共用月视图 -> 转换日期性质 -> 按授权字段顺序加载只读扩展值。
+     * @param input 月份和日期性质筛选条件
+     * @return 当前查询范围内的工作日历与可见动态列
+     */
     @Override
     @Transactional(readOnly = true)
     public ExportData exportRows(WorkdayDTO input) {
@@ -136,7 +140,7 @@ public class WorkdayServiceImpl implements WorkdayService {
         // 固定列在 ExcelUtil 写流之前复核，动态列只读取当前授权可见的字段。
         var columns = design.schema(RESOURCE).fields().stream().filter(f -> !f.field().detail())
                 .map(f -> new ExcelUtil.DynamicColumn(f.field().name() + " [" + f.field().code() + "]",
-                        rows.stream().<Object>map(row -> PageWorkbook.display(f, row.getExtensions() == null
+                        rows.stream().<Object>map(row -> PageWorkbook.reportText(f, row.getExtensions() == null
                                 ? null : row.getExtensions().get(f.field().code()))).toList())).toList();
         return new ExportData(fixed, columns);
     }

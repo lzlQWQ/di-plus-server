@@ -30,6 +30,34 @@ class PageWorkbookTest {
         assertThrows(BusinessException.class,()->PageWorkbook.parse(f,"A\nA",2));
     }
 
+    /** 分别渲染只读报表与原工作簿 -> 核对失效选项、人员范围及回填指令转义。 */
+    @Test void reportsHideUnavailableOptionKeysAndPreserveWorkbookSyntax() {
+        // 同名的可见选项保留业务编码和选择顺序，夹在其间的失效键仅显示状态。
+        var dictionary = field(Kind.MULTI);
+        var selected = List.of("2", "9007199254740993", "1");
+        assertEquals("线下 [B]\n已停用\n线下 [A]", PageWorkbook.reportText(dictionary, selected));
+        assertEquals("线下 [B]\n已停用 [9007199254740993]\n线下 [A]", PageWorkbook.display(dictionary, selected));
+        // 只读报表不允许根据空白名称继续回显编码。
+        var blank = new Visible(dictionary.field(), false, false, List.of(new PageDesignDao.Choice("3", "  ", "旧编码")));
+        assertEquals("已停用", PageWorkbook.reportText(blank, List.of("3")));
+        assertEquals("不可见", PageWorkbook.reportText(field(Kind.USER), List.of("9007199254740993")));
+        // 井号只在允许回填的工作簿中转义，空值和零分别保留。
+        assertEquals("#清空", PageWorkbook.reportText(field(Kind.TEXT), List.of("#清空")));
+        assertEquals("##清空", PageWorkbook.display(field(Kind.TEXT), List.of("#清空")));
+        assertEquals("0", PageWorkbook.reportText(field(Kind.NUMBER), List.of("0")));
+        assertEquals("", PageWorkbook.reportText(dictionary, null));
+        assertEquals("", PageWorkbook.reportText(dictionary, List.of()));
+    }
+
+    /** 两条失效字典值按只读标签排序 -> 相同失效标识保持原序，不能借排序推测原键。 */
+    @Test void unavailableOptionIdsCannotAffectReportSortOrder() {
+        // 原键的字典序和输入顺序相反，且两条记录都没有可用标签。
+        var records = new java.util.ArrayList<>(List.of("9007199254740993", "3"));
+        var schema = new Schema(1, List.of(field(Kind.SINGLE)), List.of(), null);
+        PageWorkbook.sortRows(records, schema, "ext_1", true, id -> Map.of("ext_1", List.of(id)));
+        assertEquals(List.of("9007199254740993", "3"), records);
+    }
+
     @Test void personnelOnlyMatchUniqueVisibleNames() {
         var f=new Visible(new Field("ext_2","跟单员",Kind.USERS,null,"record",true,true,true,false,true),true,true,
                 List.of(new PageDesignDao.Choice("51","甲","51"),new PageDesignDao.Choice("52","乙","52")));

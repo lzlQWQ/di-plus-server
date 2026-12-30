@@ -551,7 +551,19 @@ public class PageDesignService implements DictService.ReferenceGuard {
         return null;
     }
 
+    /**
+     * 步骤一 -> 请求内复用已发布字段的登记目录 -> 步骤二 -> 未命中时按当前版本构建。
+     * 目录只有字段名称和动作能力，不存任何人员授权，查看和修改仍逐次由 FieldAccess 核验。
+     * @return 当前请求的只读定义集合
+     */
+    @SuppressWarnings("unchecked")
     private List<FieldAccess.Definition> definitions() {
+        // 动态列每次检查都需验证已登记，避免每列重复构建所有模块的定义。
+        var context = RequestContextHolder.getRequestAttributes();
+        String catalogKey = CACHE + ".definitions";
+        if (context != null && context.getAttribute(catalogKey, RequestAttributes.SCOPE_REQUEST) instanceof List<?> saved) {
+            return (List<FieldAccess.Definition>) saved;
+        }
         List<FieldAccess.Definition> defs = new ArrayList<>();
         WebhookService.register(defs);
         if (automationRegistry != null) defs.addAll(automationRegistry.getObject().definitions());
@@ -573,7 +585,10 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 }
             }
         });
-        return defs;
+        // 只保存与请求级 pages() 同寿命的不可变定义，不跨会话复用。
+        var published = List.copyOf(defs);
+        if (context != null) context.setAttribute(catalogKey, published, RequestAttributes.SCOPE_REQUEST);
+        return published;
     }
 
     public Designer design(String resource) {
@@ -782,6 +797,12 @@ public class PageDesignService implements DictService.ReferenceGuard {
         Long user = RequestUtil.getRequestUserId();
         check(dao.publish(resource,input.revision(),layout,user)==1,"页面已被其他人更新，请重新打开");
         if (!previous.isEmpty()) retireUnused(resource, previous, user);
+        // 同一请求内后续读取也必须重新解析刚发布的定义，不能沿用旧目录。
+        var context = RequestContextHolder.getRequestAttributes();
+        if (context != null) {
+            context.removeAttribute(CACHE, RequestAttributes.SCOPE_REQUEST);
+            context.removeAttribute(CACHE + ".definitions", RequestAttributes.SCOPE_REQUEST);
+        }
     }
 
     /** 业务写入先共享锁定设计行。发布取得独占锁之后再查值，有数据就回滚整个发布。 */
@@ -911,6 +932,93 @@ public class PageDesignService implements DictService.ReferenceGuard {
         if(label==null || !allowed(resource,"query") || !canSelectStaff()
                 || !access.canView(resource,detail?"employeeId":key) || detail && !access.canView(resource,"lines")) return null;
         return new Field("person_"+key,label,Kind.USER,null,"record",true,false,true,false,true);
+    }
+
+    /**
+     * 步骤一 -> 限定原档查询权 -> 步骤二 -> 复用可见性规则，排除明细，不计算填写权限及整套选项。
+     * @param resource 由工作簿枚举确定的真实来源
+     * @return 仅供服务内选择显示列的只读定义
+     */
+    Schema referenceSchema(String resource) {
+        // 新增入口不自动取得引用查看权。
+        require(allowed(resource, "query"));
+        var page = pages().get(resource);
+        // 迁移尚未发布此布局时拒绝读取，不从关联页面补猜定义。
+        require(page != null);
+        // 与正式表单共用启用状态、字段授权和人员姓名权限。
+        var fields = page.fields().stream().filter(field -> !field.detail() && visible(resource, field))
+                .map(field -> new Visible(field, false, false, List.of())).toList();
+        return new Schema(page.revision(), fields, List.of(), page.appearance());
+    }
+
+    /**
+     * 步骤一 -> 按已经核验的主键、授权列批读 -> 步骤二 -> 仅解析本批使用的员工及选项
+     * -> 步骤三 -> 对缺少任一授权名称的单元格整格隐藏，返回其余可展示文本。
+     * @param resource 原档资源
+     * @param ids 已经过业务范围校验的本地主键
+     * @param columns 来自本次 referenceSchema 的可见主表列
+     * @return 按来源主键定位的只读展示值，原始人员和字典键均留在服务内
+     */
+    Map<Long, Map<String, String>> referenceValues(String resource, List<Long> ids, List<Visible> columns) {
+        // 空输入禁止触发无条件读取。
+        if (ids.isEmpty() || columns.isEmpty()) return Map.of();
+        // 使用工作簿同一主档读取，不读取隐藏列、明细和版本快照。
+        var data = read(resource, ids, columns.stream().map(item -> item.field().code()).toList());
+        // 选项按实际使用的主键去重，员工与字典分开，不能互相补值。
+        var staff = referenceLabels(columns, data, true);
+        var options = referenceLabels(columns, data, false);
+        // 只遍历可见字段，文本保留前导井号，零和小数不经过浮点转换。
+        Map<Long, Map<String, String>> output = new HashMap<>();
+        for (var id : ids) {
+            var current = data.getOrDefault(id, Map.of());
+            Map<String, String> display = new LinkedHashMap<>();
+            for (var column : columns) {
+                var field = column.field();
+                var raw = current.get(field.code());
+                if (raw == null || raw.isEmpty()) continue;
+                if (!field.choice()) {
+                    display.put(field.code(), PageWorkbook.reportText(column, raw));
+                    continue;
+                }
+                // 只在每一项都可见、未停用且属于指定字典时输出，不以失效提示回显内部主键。
+                var choices = field.person() ? staff : options;
+                var labels = raw.stream().map(choices::get).filter(Objects::nonNull)
+                        .filter(choice -> field.person() || Objects.equals(field.dictionary(), choice.code()))
+                        .map(Choice::label).toList();
+                if (labels.size() == raw.size()) display.put(field.code(), String.join("、", labels));
+            }
+            // 整行没有可显示值时，不提供额外的档案存在性信号。
+            if (!display.isEmpty()) output.put(id, display);
+        }
+        return output;
+    }
+
+    /**
+     * 步骤一 -> 合并当前授权字段所用的同类选项 -> 步骤二 -> 分批解析并索引合法显示名。
+     * @param columns 本请求通过可见性检查的列
+     * @param data 主档当前可见列的原值
+     * @param people 是否解析员工姓名
+     * @return 仅在本次投影中使用的主键与选项对应关系
+     */
+    private Map<String, Choice> referenceLabels(List<Visible> columns, Map<Long, Map<String, List<String>>> data,
+                                                boolean people) {
+        // 本批共用同一员工姓名范围，不因来源不同而扩大。
+        var keys = columns.stream().map(Visible::field).filter(field -> field.choice() && people == field.person())
+                .flatMap(field -> data.values().stream().flatMap(row -> row.getOrDefault(field.code(), List.of()).stream()))
+                .distinct().toList();
+        if (keys.isEmpty()) return Map.of();
+        // 只读授权范围内的员工，岗职或档案权限不能代替员工范围。
+        var scope = people ? staffResolver.employeeNameScope() : null;
+        Map<String, Choice> labels = new HashMap<>();
+        // 多选字段总量可超过单次主键上限，按固定批量绑定参数，禁止逐行或逐字典查询。
+        for (int start = 0; start < keys.size(); start += 1000) {
+            var chunk = keys.subList(start, Math.min(start + 1000, keys.size()));
+            var choices = people ? dao.referenceStaff(scope, chunk) : dao.referenceChoices(chunk);
+            for (var choice : choices) {
+                if (choice.label() != null && !choice.label().isBlank()) labels.put(choice.id(), choice);
+            }
+        }
+        return labels;
     }
 
     /** 验证查询或新建入口 -> 过滤不可见列及选项 -> 返回授权后的页面与默认条件。 */

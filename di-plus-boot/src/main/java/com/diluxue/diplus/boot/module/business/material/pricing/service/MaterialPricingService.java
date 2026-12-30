@@ -348,7 +348,11 @@ public class MaterialPricingService {
     /** 导出文件由控制器写入响应。 */
     public record ExportData(List<MaterialPricingExcelVO> rows, List<ExcelUtil.DynamicColumn> columns) {}
 
-    /** 复用列表过滤，固定列受 ExcelUtil 字段权限二次控制。 */
+    /**
+     * 按采购价规则筛选 -> 固定列二次核权 -> 使用只读报表格式输出已授权的动态值。
+     * @param query 规则与来源筛选条件
+     * @return 已授权的价格固定列和动态列
+     */
     @Transactional(readOnly = true)
     public ExportData exportRows(MaterialPricingQueryDTO query) {
         require(allowed(PREFIX + "export"));
@@ -359,9 +363,10 @@ public class MaterialPricingService {
             value.setStatus(LABELS.get(row.getStatus()));
             return value;
         }).toList();
+        // 物料报价分项沿用独立维护工作簿，此处只展示主单值。
         var columns = design.schema(RESOURCE).fields().stream().filter(f -> !f.field().detail())
                 .map(f -> new ExcelUtil.DynamicColumn(f.field().name() + " [" + f.field().code() + "]",
-                        rows.stream().<Object>map(row -> PageWorkbook.display(f, row.getExtensions() == null
+                        rows.stream().<Object>map(row -> PageWorkbook.reportText(f, row.getExtensions() == null
                                 ? null : row.getExtensions().get(f.field().code()))).toList())).toList();
         return new ExportData(fixed, columns);
     }

@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.system.design;
 
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 
@@ -25,6 +26,19 @@ public interface PageDesignDao {
     List<Choice> staff(@Param("scope") com.diluxue.diplus.base.common.domain.ResolvedDataScope scope);
     List<Choice> dictionaries();
     List<Choice> choices(@Param("code") String code, @Param("lock") boolean lock);
+    /**
+     * 按当前行使用的人员主键和系统员工范围批量解析姓名。
+     * @param scope 员工姓名的读取范围
+     * @param ids 原档可见字段中的人员主键，非空
+     * @return 仅在范围内且启用的员工姓名，不包含账号
+     */
+    List<Choice> referenceStaff(@Param("scope") ResolvedDataScope scope, @Param("ids") List<String> ids);
+    /**
+     * 按实际使用的选项主键批量解析字典显示名称。
+     * @param ids 原档可见字段中的选项主键，非空
+     * @return 有效选项及其所属字典编码，供原字段再次核对字典归属
+     */
+    List<Choice> referenceChoices(@Param("ids") List<String> ids);
     List<Cell> cells(@Param("resource") String resource, @Param("ids") Collection<Long> ids,
                      @Param("codes") Collection<String> codes);
     /**

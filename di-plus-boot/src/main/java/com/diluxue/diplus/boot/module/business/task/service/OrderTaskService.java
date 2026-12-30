@@ -281,7 +281,11 @@ public class OrderTaskService {
     /** 文件固定列及扩展列按行对齐。 */
     public record ExportData(List<OrderTaskExcelVO> rows, List<ExcelUtil.DynamicColumn> columns) {}
 
-    /** 取授权数据 -> 翻译状态 -> 加载已授权的扩展列。 */
+    /**
+     * 取授权数据 -> 翻译状态 -> 按只读报表口径加载扩展列。
+     * @param input 当前任务列表的筛选条件
+     * @return 与检索结果逐行对应的任务及动态列
+     */
     @Transactional(readOnly = true)
     public ExportData exportRows(OrderTaskQueryDTO input) {
         access.require("export");
@@ -294,9 +298,10 @@ public class OrderTaskService {
             if (row.getOverdue() != null) value.setOverdue(row.getOverdue() ? "是" : "否");
             return value;
         }).toList();
+        // 任务工作簿另行处理回填指令，列表导出只保留展示文字。
         var columns = design.schema(RESOURCE).fields().stream().filter(f -> !f.field().detail())
                 .map(f -> new ExcelUtil.DynamicColumn(f.field().name() + " [" + f.field().code() + "]",
-                        rows.stream().<Object>map(row -> PageWorkbook.display(f, row.getExtensions() == null
+                        rows.stream().<Object>map(row -> PageWorkbook.reportText(f, row.getExtensions() == null
                                 ? null : row.getExtensions().get(f.field().code()))).toList())).toList();
         return new ExportData(fixed, columns);
     }

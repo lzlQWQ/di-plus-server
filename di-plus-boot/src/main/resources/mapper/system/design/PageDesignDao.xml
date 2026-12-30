@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.system.design.PageDesignDao">
-    <select id="staff" resultType="com.diluxue.diplus.boot.module.system.design.PageDesignDao$Choice">
+    <sql id="readableStaff">
         SELECT CAST(id AS CHAR) AS id, real_name AS label, real_name AS code FROM `user`
         WHERE deleted=0 AND disabled_flag=0 AND TRIM(real_name)!='' AND (user_uid IS NULL OR user_uid NOT LIKE 'open:%')
         <choose>
@@ -13,7 +13,23 @@
             </when>
             <otherwise>AND 1=0</otherwise>
         </choose>
+    </sql>
+    <select id="staff" resultType="com.diluxue.diplus.boot.module.system.design.PageDesignDao$Choice">
+        <include refid="readableStaff"/>
         ORDER BY real_name,id
+    </select>
+    <!-- 与动态人员目录共用同一员工范围，只取授权档案实际使用的姓名。 -->
+    <select id="referenceStaff" resultType="com.diluxue.diplus.boot.module.system.design.PageDesignDao$Choice">
+        <include refid="readableStaff"/>
+        AND id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        ORDER BY real_name,id
+    </select>
+    <!-- 返回所属字典编码以复查归属，不把选择项的内部编码作为展示文本。 -->
+    <select id="referenceChoices" resultType="com.diluxue.diplus.boot.module.system.design.PageDesignDao$Choice">
+        SELECT CAST(v.id AS CHAR) AS id,v.data_label AS label,d.dict_code AS code FROM dict_data v JOIN dict d ON d.id=v.dict_id
+        WHERE d.deleted=0 AND d.disabled_flag=0 AND v.deleted=0 AND v.disabled_flag=0
+        AND v.id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        ORDER BY v.id DESC
     </select>
     <select id="pages" resultType="com.diluxue.diplus.boot.module.system.design.PageDesignDao$Page">
         SELECT resource_code,revision,layout_text FROM support_page_design ORDER BY id

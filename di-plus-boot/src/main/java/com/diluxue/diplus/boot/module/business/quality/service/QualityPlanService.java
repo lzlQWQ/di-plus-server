@@ -532,7 +532,11 @@ public class QualityPlanService {
     /** 固定列和动态列按同一顺序投影。 */
     public record ExportData(List<QualityPlanExcelVO> rows, List<ExcelUtil.DynamicColumn> columns) {}
 
-    /** 复用列表筛选并转换为业务中文名。 */
+    /**
+     * 复用方案列表筛选 -> 转换业务中文名 -> 仅输出动态字段的可见显示值。
+     * @param input 品质参数与抽检方案筛选条件
+     * @return 固定列和动态列已对齐的报表
+     */
     @Transactional(readOnly = true)
     public ExportData exportRows(QualityPlanQueryDTO input) {
         require(granted("quality:plan:export"));
@@ -551,9 +555,10 @@ public class QualityPlanService {
             if (row.getPublished() != null) value.setPublished(row.getPublished() ? "已发布" : "草稿");
             return value;
         }).toList();
+        // 方案的动态值只依据当前授权的人员和字典选项显示。
         var columns = design.schema(RESOURCE).fields().stream().filter(f -> !f.field().detail())
                 .map(f -> new ExcelUtil.DynamicColumn(f.field().name() + " [" + f.field().code() + "]",
-                        rows.stream().<Object>map(row -> PageWorkbook.display(f, row.getExtensions() == null
+                        rows.stream().<Object>map(row -> PageWorkbook.reportText(f, row.getExtensions() == null
                                 ? null : row.getExtensions().get(f.field().code()))).toList())).toList();
         return new ExportData(fixed, columns);
     }

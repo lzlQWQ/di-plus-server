@@ -94,22 +94,47 @@ public class PageWorkbook {
 
     private static String title(Visible f) { return f.field().name()+" ["+f.field().code()+"]"; }
 
-    /** 整单及动态工作簿共用显示规则，人员只输出已授权姓名。 */
+    /**
+     * 整单及动态工作簿导出 -> 保留原有回填指令转义和字典历史标记 -> 人员只输出授权姓名。
+     * @param f 已裁剪的字段及选项
+     * @param values 原单选中值
+     * @return 兼容原工作簿解析规则的单元格
+     */
     public static String display(Visible f,List<String> values) {
         if (values==null || values.isEmpty()) return "";
         if (!f.field().choice()) {
             String v=values.getFirst();
             return v.startsWith("#") ? "#"+v : v;
         }
-        return values.stream().map(id -> f.options().stream().filter(o -> id.equals(o.id()))
-                .map(o -> f.field().person()?o.label():o.label()+" ["+o.code()+"]").findFirst().orElse(f.field().person()?"不可见":"已停用 ["+id+"]"))
+        return optionText(f, values, false);
+    }
+
+    /**
+     * 按原选择顺序解析授权选项 -> 区分只读报表和历史工作簿 -> 隐去失权人员和只读报表的失效字典主键。
+     * @param column 当前字段及已授权的同一字典或人员目录
+     * @param values 非空选中值
+     * @param report 是否为只读报表
+     * @return 多项换行的展示文字
+     */
+    private static String optionText(Visible column, List<String> values, boolean report) {
+        // 人员只能展示姓名，字典沿用标签和业务编码。
+        boolean person = column.field().person();
+        return values.stream().map(id -> column.options().stream().filter(option -> id.equals(option.id()))
+                .filter(option -> !report || option.label() != null && !option.label().isBlank())
+                .map(option -> person ? option.label() : option.label() + " [" + option.code() + "]")
+                .findFirst().orElseGet(() -> person ? "不可见" : report ? "已停用" : "已停用 [" + id + "]"))
                 .collect(Collectors.joining("\n"));
     }
 
-    /** 只读报表不接受工作簿回写指令，文本原样导出，保留开头的井号。 */
+    /**
+     * 空值留空 -> 只读文本保留前导井号 -> 字典和人员仅按授权选项展示，无效选项不显示内部键。
+     * @param column 已授权的报表来源列
+     * @param values 来源原值
+     * @return 用于报表显示、排序和导出的文字
+     */
     public static String reportText(Visible column, List<String> values) {
-        if (column.field().kind() == Kind.TEXT && values != null && !values.isEmpty()) return values.getFirst();
-        return display(column, values);
+        if (values == null || values.isEmpty()) return "";
+        return column.field().choice() ? optionText(column, values, true) : values.getFirst();
     }
 
     /** 用同一份实时授权布局裁剪报表导出列和可排序列，兼容旧版没有外观配置的布局。 */
