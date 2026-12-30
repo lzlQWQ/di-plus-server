@@ -43,6 +43,7 @@ public class ExternalRecordUpdateDTO {
     /** 打开详情时的本地版本，首次接收为零。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     @NotNull(message = "请重新打开已办记录")
+    @JsonDeserialize(using = ExternalRecordIntegerDeserializer.class)
     @PositiveOrZero(message = "已办记录版本无效")
     private Integer version;
 

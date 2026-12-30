@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.externalrecord.service;
 
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.config.JsonConfig;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordActionDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordAddDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordEditDTO;
@@ -27,8 +28,10 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.converter.json.Jackson2ObjectMapperBuilder;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.doThrow;
@@ -266,6 +269,76 @@ class ExternalRecordChangeTest {
             assertEquals("", service.patchLines(original, null, List.of(patch)).get(1).getReferenceLineNo());
             assertThrows(JsonProcessingException.class, () -> mapper.readValue("{\"amount\":2}", ExternalRecordLinePatchDTO.class));
             assertThrows(JsonProcessingException.class, () -> mapper.readValue("{\"unit\":null}", ExternalRecordLinePatchDTO.class));
+        }
+    }
+
+    /** 构建请求映射器 -> 用主站 JSON 配置验证绑定，避免默认类型强转掩盖错误。 */
+    private static ObjectMapper requestMapper() {
+        // 复用 Web 主站配置，包含字段权限模块及序列化约定。
+        var builder = new Jackson2ObjectMapperBuilder();
+        // 模拟 Spring 在构造主映射器前应用自定义配置。
+        new JsonConfig().customizer().customize(builder);
+        // 每次使用独立映射器，避免测试改变应用的全局转换规则。
+        return builder.build();
+    }
+
+    /** 以 JSON 请求提交非法定位参数 -> 四处绑定均要拒绝，不能截断或把非法版本当缺省。 */
+    @Test
+    void rejectsFractionalAndOverflowingVersionsAndIndexesBeforeValidation() throws JsonProcessingException {
+        // 按字段请求处理流程读树并重写，使明细数组与主版本都经历一次 JSON 转换。
+        var mapper = requestMapper();
+        // 正负小数可能落到有效的零号行，越界整数和非法字符串也不能降级为缺省。
+        for (var value : List.of("0.9", "-0.9", "1.0", "1e0", "2147483648", "-2147483649", "\"0.9\"",
+                "\"2147483648\"", "\"\"", "\"null\"", "true", "[]", "{}")) {
+            // 校验来自网页和来源系统的更正、撤回、恢复请求。
+            var header = mapper.writeValueAsString(mapper.readTree("{\"version\":" + value + "}"));
+            for (var type : List.of(ExternalRecordEditDTO.class, ExternalRecordUpdateDTO.class, ExternalRecordActionDTO.class)) {
+                // 可选版本同样必须在解析时拒绝非法输入。
+                assertThrows(JsonProcessingException.class, () -> mapper.readValue(header, type), type.getSimpleName() + value);
+            }
+            // 用完整更正请求验证嵌套定位参数，保证合法的其他列不会使错误行号通过。
+            var line = mapper.writeValueAsString(mapper.readTree(
+                    "{\"version\":0,\"linePatches\":[{\"index\":" + value + ",\"quantity\":\"1\"}]}"));
+            for (var type : List.of(ExternalRecordEditDTO.class, ExternalRecordUpdateDTO.class)) {
+                // 网页和来源应用共用相同的原始行下标。
+                assertThrows(JsonProcessingException.class, () -> mapper.readValue(line, type), type.getSimpleName() + value);
+            }
+        }
+    }
+
+    /** 绑定整数和十进制文本 -> 保留零值及可选版本，负数及超过 99 的下标仍由原校验拒绝。 */
+    @Test
+    void preservesIntegerTextAndOptionalVersionsWithoutChangingValidation() throws JsonProcessingException {
+        // 检查本地版本与来源版本各自使用原协议。
+        var mapper = requestMapper();
+        // 本地更正使用数字零，旧客户端明细下标带前导零。
+        var local = mapper.readValue("{\"id\":\"42\",\"version\":0,\"linePatches\":[{\"index\":\"0099\"}]}",
+                ExternalRecordUpdateDTO.class);
+        // 数字零和第 100 行都须精确保留。
+        assertEquals(0, local.getVersion());
+        assertEquals(99, local.getLinePatches().getFirst().getIndex());
+        // 外部系统允许回传版本文本及独立的长整型来源版本。
+        var source = mapper.readValue("{\"sourceVersion\":\"9007199254740993\",\"version\":\" 17 \",\"linePatches\":[{\"index\":0}]}",
+                ExternalRecordEditDTO.class);
+        // 大整数保持精度，原始行下标从零开始。
+        assertEquals(9007199254740993L, source.getSourceVersion());
+        assertEquals(17, source.getVersion());
+        assertEquals(0, source.getLinePatches().getFirst().getIndex());
+        // 兼容来源完整覆盖时省略版本，动作可使用有效整数上界及显式空值。
+        assertNull(mapper.readValue("{}", ExternalRecordEditDTO.class).getVersion());
+        assertNull(mapper.readValue("{\"version\":null}", ExternalRecordActionDTO.class).getVersion());
+        assertEquals(Integer.MAX_VALUE, mapper.readValue("{\"version\":\"2147483647\"}", ExternalRecordActionDTO.class).getVersion());
+        // 绑定后的业务上下界仍通过原注解校验。
+        try (var factory = Validation.buildDefaultValidatorFactory()) {
+            // 控制层的默认组验证合法下标及版本。
+            var validator = factory.getValidator();
+            assertTrue(validator.validate(local).isEmpty());
+            // 超出业务范围的整数不能进入逐行变更。
+            var invalid = mapper.readValue("{\"id\":\"42\",\"version\":-1,\"linePatches\":[{\"index\":-1},{\"index\":100}]}",
+                    ExternalRecordUpdateDTO.class);
+            // 定位到三个具体字段，排除无关的参数校验失败。
+            assertEquals(List.of("linePatches[0].index", "linePatches[1].index", "version"),
+                    validator.validate(invalid).stream().map(error -> error.getPropertyPath().toString()).sorted().toList());
         }
     }
 

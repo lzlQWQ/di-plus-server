@@ -5,6 +5,7 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
 import com.fasterxml.jackson.annotation.JsonSetter;
 import com.fasterxml.jackson.annotation.Nulls;
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.PositiveOrZero;
@@ -21,6 +22,7 @@ import lombok.Data;
 public class ExternalRecordLinePatchDTO {
 
     /** 原始详情明细数组下标，从零开始。 */
+    @JsonDeserialize(using = ExternalRecordIntegerDeserializer.class)
     @NotNull(message = "请指定原明细位置")
     @PositiveOrZero(message = "原明细位置不能为负数")
     @Max(value = 99, message = "原明细位置不能超过 99")

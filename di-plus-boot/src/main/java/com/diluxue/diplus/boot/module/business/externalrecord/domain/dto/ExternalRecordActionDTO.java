@@ -46,6 +46,7 @@ public class ExternalRecordActionDTO {
 
     /** 详情中的本地版本，有本地更正时须回读后传入，来源版本仍独立递增。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @JsonDeserialize(using = ExternalRecordIntegerDeserializer.class)
     @PositiveOrZero(message = "已办记录版本无效")
     private Integer version;
 
