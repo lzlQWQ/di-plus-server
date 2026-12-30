@@ -1089,6 +1089,15 @@ class OpenCatalogTest {
         // 试算必须携带数量、日期和单位，不能把纯物料档案误当采购历史。
         var match = (Map<?, ?>) operation(docs, "GET /openapi/material/pricing/matches").get("x-request-example");
         assertTrue(((Map<?, ?>) match.get("query")).keySet().containsAll(Set.of("materialId", "supplierId", "unitName", "quantity", "date")));
+        // 停用资格只在授权读模型返回，办理时不能作为输入。
+        for (String priceRead : List.of("/page", "/{id}", "/matches")) {
+            var priceRow = operation(docs, "GET /openapi/material/pricing" + priceRead);
+            assertTrue(priceRow.get("description").toString().contains("PUT /openapi/material/pricing/disables"));
+            var data = (Map<?, ?>) ((Map<?, ?>) priceRow.get("x-response-example")).get("data");
+            var row = priceRead.equals("/page") ? (Map<?, ?>) ((List<?>) data.get("list")).getFirst() : data;
+            assertEquals(Boolean.TRUE, row.get("disableAllowed"));
+        }
+        assertFalse(stockRequest(docs, "/openapi/material/pricing").containsKey("disableAllowed"));
         String imports = "/openapi/material/pricing/purchase-imports";
         verifyGrants(routes, "POST " + imports + "/preview", Set.of("material:pricing:query", "material:pricing:add", "material:pricing:importPrice"));
         for (String suffix : List.of("", "/preview")) {

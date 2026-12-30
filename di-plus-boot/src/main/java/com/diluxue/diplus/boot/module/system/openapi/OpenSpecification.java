@@ -377,6 +377,13 @@ public class OpenSpecification {
                 op.put("description", op.get("description") + "。不传供应商时匹配损耗，启用区间损耗后可按分类 categoryId 和上下限匹配，试算固定损耗可传单耗 singleQty。传供应商时按单位及币种匹配采购价。"
                         + "按规格、色号、数量门槛及生效日选择已审规则。历史价取实际已审采购，规则换版不回写旧单。修改未发生变化时返回空值。");
             }
+            if (pricing && (path.endsWith("/disables") || verb.equals("GET")
+                    && (path.endsWith("/page") || path.endsWith("/{id}") || path.endsWith("/matches")))) {
+                // 查询结果用于展示当前行的停用条件，不代表应用已获得写入授权。
+                op.put("description", op.get("description") + "。disableAllowed 为状态查看权下的只读提示，缺失或为 false 时禁用。"
+                        + "为 true 仍需读写应用单独授权 PUT /openapi/material/pricing/disables 和 material:pricing:disable。"
+                        + "传 id 与最新 version，办理时再核验来源、状态、范围与可见字段。");
+            }
             if (warningPreview || warningPurchase) {
                 op.put("description", op.get("description") + "。id 是库存预警行键。按可用量、在途及采购草稿占用核算建议量。"
                         + "转单须有对应采购及仓库权限，按测算的仓库、物料、颜色、规格、单位和建议量提交草稿，禁止混入其他来源。"
@@ -1483,7 +1490,7 @@ public class OpenSpecification {
                 row.putAll(Map.of("materialId", "10005", "supplierId", "10002", "unitName", "米",
                         "minQty", "10", "price", "22.8", "validFrom", "2026-01-01"));
                 // 采购衍生标识只读，手工报价不关联采购来源。
-                if (saved) row.putAll(Map.of("status", "APPROVED", "purchaseDraft", false));
+                if (saved) row.putAll(Map.of("status", "APPROVED", "purchaseDraft", false, "disableAllowed", true));
             } else {
                 // 通用辅料方案不绑定客户，不传 AQL 批量区间。
                 row.putAll(Map.of("name", "辅料外观检查", "kind", "ACCESSORY", "effectiveDate", "2026-01-01",

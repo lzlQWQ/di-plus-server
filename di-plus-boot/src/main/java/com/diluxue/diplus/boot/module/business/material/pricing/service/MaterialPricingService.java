@@ -66,6 +66,8 @@ public class MaterialPricingService {
     static final String RESOURCE = "materialPricing";
     /** 独立操作权限前缀。 */
     static final String PREFIX = "material:pricing:";
+    /** 停用走独立入口，不作为询报价审核动作提交。 */
+    private static final String DISABLE = "disable";
     /** 变更记录复用系统日志类型。 */
     private static final int TYPE = DataChangeLogBusinessTypeEnum.MATERIAL_PRICING_VALUE;
     /** 状态导出说明。 */
@@ -269,7 +271,7 @@ public class MaterialPricingService {
     /**
      * 批量装配真实来源名称和已授权扩展字段，不回显失效主键。
      * 执行流程：空集直接返回，否则批量解析来源 -> 按报价或损耗预检通用权限 ->
-     * 逐行复核实际使用的附加条件，缺权时不提供审核动作 -> 装配名称及动态字段。
+     * 逐行复核附加条件，按独立操作权生成审核及停用提示 -> 装配名称及动态字段。
      * @param rows 已按记录范围和来源筛选的规则
      * @param detail 是否按详情权限填充审计信息
      * @return 与输入顺序一致的规则视图
@@ -304,15 +306,24 @@ public class MaterialPricingService {
         // 同页可能混有损耗和报价。通用条件按类型各检查一次，避免逐行查询权限。
         boolean priceVisible = policy != null && canViewMatchFields(true);
         boolean lossVisible = policy != null && canViewMatchFields(false);
+        // 停用与审核分别授权。当前请求的权限已包含账号与代办人的业务授权交集。
+        boolean disableGranted = policy != null && allowed(PREFIX + DISABLE);
         // copyList 保持来源顺序。按原始值判断条件，隐藏字段不能因未输出而被当成未设置。
         var originals = rows.iterator();
         for (var value : result) {
             // 来源标记独立于审核权限，继续仅由状态字段控制。
             var original = originals.next();
-            if (policy != null) value.setPurchaseDraft(original.getPurchaseId() != null);
-            // 只有满足实办字段条件时，才从当前状态允许的动作中筛选已授权项。
+            // 采购引价与损耗分别按当前行的真实条件判断，不从裁剪后的输出字段推测类别。
             boolean price = original.getPrice() != null;
-            if ((price ? priceVisible : lossVisible) && canViewLossFields(original)) {
+            // 上限、固定损耗等附加字段只检查一次，审核与停用均复用此结果。
+            boolean visible = (price ? priceVisible : lossVisible) && canViewLossFields(original);
+            if (policy != null) {
+                // 只返回来源标记及停用结果，不披露隐藏列、来源单号或受限字段名称。
+                value.setPurchaseDraft(original.getPurchaseId() != null);
+                value.setDisableAllowed(disableGranted && visible && disableEligible(original));
+            }
+            if (visible) {
+                // 只有满足实办字段条件时，才从当前状态允许的动作中筛选已授权项。
                 value.setReviewActions(policy.transitions(value.getStatus(), price)
                         .keySet().stream().filter(this::reviewAllowed).toList());
             }
@@ -397,16 +408,26 @@ public class MaterialPricingService {
         }
     }
 
-    /** 请求权限、前置状态和版本都应在落库前成立。 */
+    /**
+     * 执行流程：先核对请求权限 -> 锁定原行并检查版本和范围 -> 审核交给策略判断，
+     * 停用核对状态及来源，其余修改仅允许草稿 -> 返回锁定行。
+     * @param id 原规则主键
+     * @param version 待复核的版本
+     * @param action 当前操作
+     * @return 经授权且已锁定的原行
+     * @throws BusinessException 权限、来源、版本或状态不符
+     */
     private MaterialPricingEntity lock(Long id, Integer version, String action) {
+        // 严格按本次请求复核操作权，不从前端回传动作提示获取授权。
         require(allowed(PREFIX + "query") && allowed(PREFIX + action) && fields.canView(RESOURCE, "status"));
+        // 查询快照可能已过期，锁内核验原始行版本。
         var row = rules.lock(id);
         check(row != null && (version == null || version.equals(row.getVersion())), "规则已变化，请刷新");
+        // 供应商、物料、币种及记录范围继续沿用查询约束。
         require(rules.exists(visible(null).eq(MaterialPricingEntity::getId, id)));
         if (!REVIEW_ACTIONS.contains(action)) {
-            // 已变更的采购衍生草稿可由有独立停用权的经办人确认停用，避免自动撤回覆盖其工作。
-            boolean draft = "DRAFT".equals(row.getStatus());
-            check("disable".equals(action) ? active(row.getStatus()) || draft && row.getPurchaseId() != null : draft,
+            // 停用按原行来源和状态判断，其他维护入口仅处理草稿。
+            check(DISABLE.equals(action) ? disableEligible(row) : "DRAFT".equals(row.getStatus()),
                     "当前规则状态不允许此操作");
         }
         return row;
@@ -511,6 +532,16 @@ public class MaterialPricingService {
         return "APPROVED".equals(status) || "FINANCED".equals(status);
     }
 
+    /**
+     * 执行流程：已生效规则允许停用 -> 其余记录仅允许采购审核自动生成的草稿。
+     * @param row 经来源范围校验的原始规则
+     * @return 状态和来源是否支持停用，操作和字段权限另行核验
+     */
+    private static boolean disableEligible(MaterialPricingEntity row) {
+        // 已人工维护的采购衍生草稿也可单独停用，原单自动撤回仍受初始版本限制。
+        return active(row.getStatus()) || "DRAFT".equals(row.getStatus()) && row.getPurchaseId() != null;
+    }
+
     /** 读当前公司的流程配置，禁止由客户端指定目标状态。 */
     PricingPolicies.Review reviewPolicy() {
         return new PricingPolicies.Review(automation.get(PricingPolicies.SUBMIT), automation.get(PricingPolicies.FINANCE),
@@ -595,14 +626,21 @@ public class MaterialPricingService {
         persist(row);
     }
 
-    /** 仅停止未来匹配，不写入受影响的单据或物料基础价。 */
+    /**
+     * 执行流程：锁定规则核对权限、状态和来源 -> 校验匹配字段 -> 停止后续匹配，不修改已保存单据。
+     * @param input 单条规则主键和最新版本
+     * @throws BusinessException 权限、版本、来源或状态不符
+     */
     @Transactional(rollbackFor = Exception.class)
     @DataChangeAudit(businessType = TYPE, action = DataChangeLogActionEnum.UPDATE,
             targetDataId = "#input.id", operation = "停用阶梯规则")
     public void disable(MaterialPricingActionDTO input) {
-        var row = lock(input.getId(), input.getVersion(), "disable");
+        // 独立动作重新锁定原行，与列表提示共用相同的来源及状态条件。
+        var row = lock(input.getId(), input.getVersion(), DISABLE);
+        // 当前请求的匹配条件须完整可见，不能沿用其他请求的提示。
         requireMatchFields(row.getPrice() != null);
         requireLossFields(row);
+        // 仅变更当前规则，保留版本冲突检查。
         row.setStatus("DISABLED");
         persist(row);
     }

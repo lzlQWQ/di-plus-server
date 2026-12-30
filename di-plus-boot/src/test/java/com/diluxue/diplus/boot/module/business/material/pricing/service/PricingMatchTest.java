@@ -738,10 +738,10 @@ class PricingMatchTest {
         when(materials.selectList(any())).thenReturn(List.of(item));
         when(suppliers.suppliers(false, false, Set.of(2L))).thenReturn(List.of(new SelectOptionVO(2L, "供方")));
         when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of()));
-        // 使用非管理员账号，初始具备全部必需字段的查看权和审核操作权。
+        // 使用非管理员账号，初始具备全部必需字段的查看权、审核权和独立停用权。
         when(fields.canView(anyString(), anyString())).thenReturn(true);
         when(rights.getPermissionList()).thenReturn(List.of("material:item:query", "partner:supplier:query",
-                "basic:currency:query", "material:pricing:query", "material:pricing:approve"));
+                "basic:currency:query", "material:pricing:query", "material:pricing:approve", "material:pricing:disable"));
         // 默认公司策略允许直接审核草稿。
         var automation = mock(AutomationService.class);
         when(automation.get(PricingPolicies.SUBMIT)).thenReturn(false);
@@ -763,6 +763,7 @@ class PricingMatchTest {
             var hidden = pricing.queryDetail(10L);
             assertNull(hidden.getReviewActions());
             assertNull(hidden.getPurchaseDraft());
+            assertNull(hidden.getDisableAllowed());
             when(fields.canView("materialPricing", "status")).thenReturn(true);
             // 缺任一公共匹配条件时，行不可审核，但来源标记仍按原状态查看权返回。
             for (String key : List.of("unitName", "spec", "colorCode", "minQty", "validFrom", "validTo")) {
@@ -771,6 +772,7 @@ class PricingMatchTest {
                 var detail = pricing.queryDetail(10L);
                 assertNull(detail.getReviewActions(), key);
                 assertTrue(detail.getPurchaseDraft());
+                assertFalse(detail.getDisableAllowed(), key);
                 when(fields.canView("materialPricing", key)).thenReturn(true);
             }
             // 非空扩展条件只限制使用这些条件的行，其他草稿仍可办理。
@@ -786,13 +788,64 @@ class PricingMatchTest {
             // 币种权限只约束报价。恢复后所有草稿重新可办。
             when(fields.canView("basicCurrency", "name")).thenReturn(false);
             assertNull(pricing.queryDetail(10L).getReviewActions());
+            assertFalse(pricing.queryDetail(10L).getDisableAllowed());
             assertEquals(List.of("approve"), pricing.queryPage(query).getList().get(2).getReviewActions());
             when(fields.canView("basicCurrency", "name")).thenReturn(true);
             pricing.queryPage(query).getList().forEach(row -> assertEquals(List.of("approve"), row.getReviewActions()));
-            // 单独撤销审核权，不影响查询、物料和币种等已有权限。
+            // 仅带采购审核来源的草稿可停用，普通损耗草稿不可停用。
+            assertEquals(List.of(true, false, false), pricing.queryPage(query).getList().stream()
+                    .map(MaterialPricingVO::getDisableAllowed).toList());
+            // 只有停用权时，开放平台账号仍可读到符合条件的行，不额外要求审核权。
+            request.when(RequestUtil::getOpenAccount).thenReturn(8L);
             when(rights.getPermissionList()).thenReturn(List.of("material:item:query", "partner:supplier:query",
-                    "basic:currency:query", "material:pricing:query"));
+                    "basic:currency:query", "material:pricing:query", "material:pricing:disable"));
             pricing.queryPage(query).getList().forEach(row -> assertTrue(row.getReviewActions().isEmpty()));
+            // 对当前请求不可见的数量上限只影响使用该条件的已生效规则。
+            rate.setStatus("APPROVED");
+            fixed.setStatus("APPROVED");
+            when(fields.canView("materialPricing", "maxQty")).thenReturn(false);
+            assertEquals(List.of(true, true, false), pricing.queryPage(query).getList().stream()
+                    .map(MaterialPricingVO::getDisableAllowed).toList());
+            // 取消数量限制后，若固定损耗量本身不可见，同一行仍不可停用。
+            when(fields.canView("materialPricing", "maxQty")).thenReturn(true);
+            when(fields.canView("materialPricing", "fixedLoss")).thenReturn(false);
+            assertFalse(pricing.queryPage(query).getList().get(2).getDisableAllowed());
+            // 有审核权却没有停用权时，所有来源和状态都不得给出停用许可。
+            when(rights.getPermissionList()).thenReturn(List.of("material:item:query", "partner:supplier:query",
+                    "basic:currency:query", "material:pricing:query", "material:pricing:approve"));
+            pricing.queryPage(query).getList().forEach(row -> assertFalse(row.getDisableAllowed()));
+        }
+    }
+
+    /**
+     * 执行流程：按状态只读权限序列化提示 -> 确认原始条件和价格未输出 -> 撤销状态查看权后提示也不输出。
+     */
+    @Test
+    void disableHintUsesStatusWithoutExposingHiddenValues() {
+        // 复用实际字段目录与序列化器，避免用手工移除键模拟响应裁剪。
+        var access = new FieldAccess(MaterialPricingVO.class);
+        // 仅检查实际 JSON 输出，忽略序列化前的内部值。
+        var mapper = JsonMapper.builder().addModule(access.jacksonModule()).build();
+        // 故意准备无权读取的业务值，确认提示没有放开其他字段。
+        var row = new MaterialPricingVO();
+        row.setStatus("APPROVED");
+        row.setPrice(BigDecimal.TEN);
+        row.setMaxQty(BigDecimal.ONE);
+        row.setFixedLoss(BigDecimal.ONE);
+        row.setDisableAllowed(false);
+        // 仅授予状态查看权，模拟接口字段白名单收窄后的有效授权。
+        var rights = new UserPermission();
+        rights.setFieldPermissions(List.of(new UserPermission.FieldGrant("materialPricing", "status", true, false)));
+        try (var request = mockStatic(RequestUtil.class)) {
+            request.when(RequestUtil::getUserPermission).thenReturn(rights);
+            // 显式 false 不能被丢弃，更不能从提示读取具体的不可见列。
+            var visible = mapper.valueToTree(row);
+            assertTrue(visible.get("disableAllowed").isBoolean());
+            assertFalse(visible.get("disableAllowed").asBoolean());
+            assertFalse(visible.has("price") || visible.has("maxQty") || visible.has("fixedLoss"));
+            // 撤回查看权时省略提示键，避免状态被反推出。
+            rights.setFieldPermissions(List.of());
+            assertFalse(mapper.valueToTree(row).has("disableAllowed"));
         }
     }
 
@@ -853,6 +906,73 @@ class PricingMatchTest {
             workflow.review("approve", batch);
             assertEquals("APPROVED", rate.getStatus());
             verify(rules).updateById(rate);
+        }
+    }
+
+    /**
+     * 直接调用停用接口仍以锁定行和本次权限为准。
+     * 执行流程：模拟已修改的采购来源草稿 -> 依次撤销操作、范围及匹配条件并改变状态 ->
+     * 拒绝旧选择且未写入 -> 恢复有效来源和权限后仅停用本行。
+     */
+    @Test
+    void disableRechecksSourceStateAndCurrentAccess() {
+        // 客户端只能传行键和版本。
+        var input = new MaterialPricingActionDTO();
+        input.setId(10L);
+        input.setVersion(1);
+        // 先以无采购来源的手工草稿验证不可停用。
+        var price = tier("0", "6");
+        price.setId(input.getId());
+        price.setVersion(input.getVersion());
+        price.setStatus("DRAFT");
+        // 使用锁内原始记录模拟来源和权限变化。
+        var rules = mock(MaterialPricingDao.class);
+        when(rules.lock(input.getId())).thenReturn(price);
+        when(rules.exists(any())).thenReturn(true);
+        when(rules.updateById(price)).thenReturn(1);
+        // 核对账号当前可见的物料范围。
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of()));
+        // 先授予办理所需的所有匹配字段。
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        // 停用只依赖当前记录、范围和权限，不复用审批策略。
+        var pricing = new MaterialPricingService(rules, null, null, null, null, null, null, null, resolver,
+                fields, null, null, null);
+        // 开放账号与代办人授权求交后，缺独立操作权时应直接拒绝。
+        var rights = mock(UserPermission.class);
+        try (var request = mockStatic(RequestUtil.class)) {
+            request.when(RequestUtil::getOpenAccount).thenReturn(8L);
+            request.when(RequestUtil::getUserPermission).thenReturn(rights);
+            when(rights.getPermissionList()).thenReturn(List.of("material:pricing:query", "material:pricing:approve"));
+            assertThrows(BusinessException.class, () -> pricing.disable(input));
+            verify(rules, never()).lock(anyLong());
+            // 恢复停用权、不授予审核权，仍不能停用普通草稿或处于审批流程中的采购衍生记录。
+            when(rights.getPermissionList()).thenReturn(List.of("material:item:query", "partner:supplier:query",
+                    "basic:currency:query", "material:pricing:query", "material:pricing:disable"));
+            assertThrows(BusinessException.class, () -> pricing.disable(input));
+            price.setPurchaseId(9L);
+            for (String status : List.of("SUBMITTED", "REVIEWED", "WAIT_SYNC", "FIN_WAIT", "DISABLED")) {
+                price.setStatus(status);
+                assertThrows(BusinessException.class, () -> pricing.disable(input), status);
+            }
+            // 来源越界、字段被撤销或版本落后时，不使用页面上原先的可停用提示。
+            price.setStatus("FINANCED");
+            when(rules.exists(any())).thenReturn(false);
+            assertThrows(BusinessException.class, () -> pricing.disable(input));
+            when(rules.exists(any())).thenReturn(true);
+            when(fields.canView("materialPricing", "spec")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> pricing.disable(input));
+            when(fields.canView("materialPricing", "spec")).thenReturn(true);
+            input.setVersion(0);
+            assertThrows(BusinessException.class, () -> pricing.disable(input));
+            verify(rules, never()).updateById(any(MaterialPricingEntity.class));
+            // 当前版本的采购引价草稿可由经办人主动停用。
+            price.setStatus("DRAFT");
+            input.setVersion(price.getVersion());
+            pricing.disable(input);
+            assertEquals("DISABLED", price.getStatus());
+            verify(rules).updateById(price);
         }
     }
 

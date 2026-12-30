@@ -118,6 +118,10 @@ public class MaterialPricingVO implements UserService.AuditRow, PageDesignServic
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "status")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private List<String> reviewActions;
+    /** 仅提示当前行是否符合停用条件，随状态查看权返回，办理时重新核验。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "status")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean disableAllowed;
     /** 仅标识是否由采购审核生成，随状态查看权返回，不披露原单编号及主键。 */
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "status")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
