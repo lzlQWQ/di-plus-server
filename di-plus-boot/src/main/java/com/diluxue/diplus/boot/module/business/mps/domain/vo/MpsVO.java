@@ -15,8 +15,9 @@ import java.util.Map;
  * @since 2026/12/28
  */
 public record MpsVO(@JsonValue Map<String, Object> fields) {
-    /** 已授权记录及总数。 */
-    public record Listing(long total, List<MpsVO> list) {}
+    /** 仅对有独立制单业务权限的调用方提示公司开关，不能作为写入凭证。 */
+    public record Listing(long total, List<MpsVO> list,
+                          @JsonInclude(JsonInclude.Include.NON_NULL) Boolean reverseOrderEnabled) {}
 
     /** 受控操作摘要，禁止附带操作者主键、价格、备注及变更前后原文。 */
     public record History(LocalDateTime occurTime, String operation) {}
@@ -25,7 +26,15 @@ public record MpsVO(@JsonValue Map<String, Object> fields) {
     @FieldResource(value = "mpsOrder", purpose = FieldResource.Purpose.OUTPUT, plain = {"partId", "occupied"})
     public record SuitOption(String partId, @FieldProperty("itemCode") String setItemCode,
                              @FieldProperty String itemCode, @FieldProperty String itemName,
-                             @FieldProperty String quantity, boolean occupied) {}
+                             @FieldProperty String quantity, boolean occupied,
+                             @JsonInclude(JsonInclude.Include.NON_NULL) @FieldProperty String itemId) {
+        /** 兼容原有的无引用选项 -> 没有授权子款时只保留原始业务行。 */
+        public SuitOption(String partId, String setItemCode, String itemCode, String itemName,
+                          String quantity, boolean occupied) {
+            // 组成关系主键不能替代子款档案的主键。
+            this(partId, setItemCode, itemCode, itemName, quantity, occupied, null);
+        }
+    }
 
     /** 供下游选单使用的最小投影，不向选择器提供工价、技术资料和动态字段。 */
     @FieldResource(value = "mpsOrder", purpose = FieldResource.Purpose.OUTPUT, plain = "id")

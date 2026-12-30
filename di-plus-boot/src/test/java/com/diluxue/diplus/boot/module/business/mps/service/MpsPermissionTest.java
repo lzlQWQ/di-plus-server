@@ -360,6 +360,75 @@ class MpsPermissionTest {
         assertThrows(BusinessException.class, () -> service.requireUnused(8L, true));
     }
 
+    @Test void reverseHintDistinguishesHiddenFromDisabledAndNeverCachesWriteAccess() {
+        var queryOnly = permissions("mps:order:query");
+        try (var request = mockStatic(RequestUtil.class)) {
+            request.when(RequestUtil::getUserPermission).thenReturn(queryOnly);
+            assertNull(service.reverseOrderEnabled());
+            verifyNoInteractions(automation);
+            var reverse = permissions("mps:order:query", "mps:order:reverseOrder",
+                    "mps:order:add", "mps:order:transfer", "mps:order:approve", "product:item:query",
+                    "customer:archive:query", "order:productionorder:query", "order:productionorder:add",
+                    "order:productionorder:transfer", "order:productionorder:approve");
+            request.when(RequestUtil::getUserPermission).thenReturn(reverse);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+            when(automation.get(MpsPolicies.REVERSE)).thenReturn(false, true, false);
+            assertEquals(Boolean.FALSE, service.reverseOrderEnabled());
+            assertEquals(Boolean.TRUE, service.reverseOrderEnabled());
+            assertThrows(BusinessException.class, () -> service.prepareReverse(81L, "PO-1"));
+            when(fields.canEdit("productionOrderCreate", "partyId")).thenReturn(false);
+            assertNull(service.reverseOrderEnabled());
+            verify(automation, times(3)).get(MpsPolicies.REVERSE);
+            verifyNoInteractions(production);
+        }
+    }
+
+    /** 任一必要查看或新建字段丢失，均不得通过列表或直提获知开关及外部单号。 */
+    @Test void reverseRequiresEveryMandatoryFieldBeforeReadingCompanySetting() {
+        var grants = permissions("mps:order:query", "mps:order:reverseOrder", "mps:order:add", "mps:order:transfer",
+                "mps:order:approve", "product:item:query", "customer:archive:query", "order:productionorder:query",
+                "order:productionorder:add", "order:productionorder:transfer", "order:productionorder:approve");
+        try (var request = mockStatic(RequestUtil.class)) {
+            request.when(RequestUtil::getUserPermission).thenReturn(grants);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+            // 单字段撤权，其他条件维持满足，避免多个缺口互相遮蔽。
+            var denied = Map.of(
+                    "mpsOrder", List.of("productionId", "status", "available", "used", "orderQuantity", "date",
+                            "dueDate", "lines", "productionLineId", "quantity"),
+                    "mpsOrderCreate", List.of("productionId", "date", "dueDate", "lines", "productionLineId", "quantity"),
+                    "productionOrder", List.of("partyId", "externalNo", "orderDate", "deliveryDate", "lines"),
+                    "productionOrderCreate", List.of("partyId", "externalNo", "orderDate", "deliveryDate", "lines"),
+                    "productionOrderLine", List.of("itemId", "quantity"),
+                    "productItem", List.of("code", "name"),
+                    "productionOrderLineCreate", List.of("itemId", "quantity"));
+            denied.forEach((resource, keys) -> keys.forEach(key -> {
+                boolean edit = resource.endsWith("Create");
+                if (edit) when(fields.canEdit(resource, key)).thenReturn(false);
+                else when(fields.canView(resource, key)).thenReturn(false);
+                assertNull(service.reverseOrderEnabled(), resource + "." + key);
+                assertThrows(BusinessException.class, () -> service.prepareReverse(81L, "PO-1"), resource + "." + key);
+                if (edit) when(fields.canEdit(resource, key)).thenReturn(true);
+                else when(fields.canView(resource, key)).thenReturn(true);
+            }));
+            // 建单选择器至少能显示一种已授权的款号标签。
+            when(fields.canView("productionOrderLine", "itemCode")).thenReturn(false);
+            when(fields.canView("productionOrderLine", "itemName")).thenReturn(false);
+            assertNull(service.reverseOrderEnabled());
+            assertThrows(BusinessException.class, () -> service.prepareReverse(81L, "PO-1"));
+            when(fields.canView("productionOrderLine", "itemName")).thenReturn(true);
+            // 入口检查允许，但最后的开放路由进一步撤回明细填写权。
+            request.when(() -> RequestUtil.requireOpenRoute("POST /openapi/mps/order/transitions/approve")).thenAnswer(call -> {
+                when(fields.canEdit("productionOrderLineCreate", "quantity")).thenReturn(false);
+                return null;
+            });
+            assertThrows(BusinessException.class, () -> service.prepareReverse(81L, "PO-2"));
+            request.verify(() -> RequestUtil.requireOpenRoute("POST /openapi/mps/order/transitions/approve"));
+            verifyNoInteractions(automation, production, orders);
+        }
+    }
+
     @Test void reverseChecksSeparateApprovalsSwitchAndDuplicateBeforeIssuing() {
         var grants = permissions("mps:order:query", "mps:order:reverseOrder", "mps:order:add", "mps:order:transfer",
                 "mps:order:approve", "product:item:query", "customer:archive:query", "order:productionorder:query",

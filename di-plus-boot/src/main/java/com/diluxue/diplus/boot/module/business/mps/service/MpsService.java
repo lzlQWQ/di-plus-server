@@ -10,6 +10,7 @@ import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.common.util.DateUtil;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
@@ -74,6 +75,8 @@ public class MpsService {
     public static final List<String> TRANSITIONS = List.of("approve","unapprove","close","reopen","void","delete");
     public static final String DRAFT = "DRAFT", APPROVED = "APPROVED", CLOSED = "CLOSED", VOID = "VOID";
     private static final String RESOURCE = "mpsOrder", ORDER = "productionOrder", LINE = "productionOrderLine";
+    /** 全单下达、反向制单及工作簿整单建档均需填写的字段。 */
+    private static final List<String> ISSUE_FIELDS = List.of("productionId", "date", "dueDate", "lines", "productionLineId", "quantity");
     private static final String BOM = "productionOrderBom", ITEM = "productItem", OP = "processOperation";
     private static final String EXPIRED = "单据已变化，请刷新后重试";
     /** 下游选择器最多同时提供的制单数，继续检索时可指定生产单或制单号。 */
@@ -554,7 +557,7 @@ public class MpsService {
         permit(authorized("status") && authorized("productionLineId") && authorized("available")
                 && authorized("quantity") && view(ORDER, "deliveryDate"));
         // 套装组成和普通下达均需复核创建该单及关联明细的字段权限。
-        for (var key : List.of("productionId", "date", "dueDate", "lines", "productionLineId", "quantity")) {
+        for (var key : ISSUE_FIELDS) {
             writable(key, true);
         }
         var query = Wrappers.lambdaQuery(OrderLineEntity.class).eq(OrderLineEntity::getOrderId, owner.getId())
@@ -581,11 +584,15 @@ public class MpsService {
         var owner = parent(productionId, true, false);
         var parts = suits.parts(fullSource(owner, false), owner.getSuitData(), false);
         var used = allocations(productionId, null);
+        // suitVisible 已复核子款字段、来源关系及款号范围。开放应用仍按原有选项读取。
+        boolean showKey = RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null;
+        // 组成行和子款身份分离，提交仍使用原关系主键。
         return parts.stream().map(part -> {
             // 同一套装的每个组成只能按全量下达一次。
             var occupied = part.rows().stream().anyMatch(row -> occupiedBy(used.get(row.getId()), part.child().getId()));
             return new MpsVO.SuitOption(part.relation().getId().toString(), part.rows().getFirst().getItemCode(),
-                    part.child().getCode(), part.child().getName(), part.quantity().stripTrailingZeros().toPlainString(), occupied);
+                    part.child().getCode(), part.child().getName(), part.quantity().stripTrailingZeros().toPlainString(),
+                    occupied, showKey ? part.child().getId().toString() : null);
         }).toList();
     }
 
@@ -712,25 +719,41 @@ public class MpsService {
         return result;
     }
 
+    /** 反向制单须同时能建单和审批两种单据。列表展示和提交共用同一组来源及必填字段权限。 */
+    private boolean reverseAllowed() {
+        return granted("mps:order:reverseOrder") && granted("mps:order:query") && granted("mps:order:add")
+                && granted("mps:order:approve") && granted("mps:order:transfer") && granted("order:productionorder:transfer")
+                && granted("order:productionorder:add") && granted("order:productionorder:approve")
+                && granted("customer:archive:query") && view("customer", "name", "status")
+                && view(ITEM, "name") && (view(LINE, "itemCode") || view(LINE, "itemName"))
+                && authorized("status") && authorized("available")
+                && ISSUE_FIELDS.stream().allMatch(key -> authorized(key) && fields.canEdit(RESOURCE + "Create", key))
+                && List.of("externalNo", "partyId", "orderDate", "deliveryDate", "lines").stream()
+                .allMatch(key -> view(ORDER, key) && fields.canEdit(ORDER + "Create", key))
+                && List.of("itemId", "quantity").stream()
+                .allMatch(key -> view(LINE, key) && fields.canEdit(LINE + "Create", key));
+    }
+
+    /** 列表只读取当前用户可用操作对应的开关，不执行下游鉴权或更改当前请求的数据范围。 */
+    Boolean reverseOrderEnabled() {
+        if (!reverseAllowed()) return null;
+        return automation.get(MpsPolicies.REVERSE);
+    }
+
     /**
-     * 独立制单前校验。公司开关 → 双向授权 → 复核客户原始凭据未转过生产订单。
+     * 独立制单前校验。双向授权 → 公司开关 → 复核客户原始凭据未转过生产订单。
      * @param customerId 客户主键
      * @param externalNo 客户外部单号
      */
     @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
     public void prepareReverse(Long customerId, String externalNo) {
-        transfer();
-        require("reverseOrder");
-        require("approve");
-        permit(granted("order:productionorder:add") && granted("order:productionorder:approve")
-                && granted("customer:archive:query") && view("customer", "name", "status")
-                && view(ORDER, "externalNo", "partyId", "orderDate", "deliveryDate")
-                && fields.canEdit("productionOrderCreate", "externalNo")
-                && fields.canEdit("productionOrderCreate", "partyId"));
+        permit(reverseAllowed());
         RequestUtil.requireOpenRoute("POST /openapi/order/production-order");
         RequestUtil.requireOpenRoute("PUT /openapi/order/production-order/approve");
         RequestUtil.requireOpenRoute("POST /openapi/mps/order");
         RequestUtil.requireOpenRoute("POST /openapi/mps/order/transitions/approve");
+        // 开放应用核准最后一条审批路由后可能进一步收窄代办字段，须在查询开关或外部单号前复核。
+        permit(reverseAllowed());
         check(automation.get(MpsPolicies.REVERSE), "公司未开启制单并生成生产订单");
         check(customerId != null && externalNo != null && !externalNo.isBlank(), "独立制单必须填写客户和外部单号");
         // 防重覆盖其他部门，但只返回冲突，不回显该单号、所属部门或关联明细。
@@ -1182,9 +1205,20 @@ public class MpsService {
                         OrderRules.plannedQuantity(setQuantity(row),material.singleQty(),material.lossRate()))).toList();
     }
 
-    /** 回显和通知均按面、辅料类别分别收敛到档案范围。 */
+    /** 复用面辅料授权查询 -> 仅交付原操作所需可见物料集合。 */
     private Set<Long> visibleMaterials(List<MpsData.Material> keys) {
-        Set<Long> visible = new HashSet<>();
+        // 原操作只使用真实物料键，不增加回调载荷。
+        return visibleMaterialTypes(keys).keySet();
+    }
+
+    /**
+     * 按快照类别分组 -> 分别核验原档查询、编码、名称和业务范围 -> 保留实际命中的档案类别。
+     * @param keys 当前制单的历史用料
+     * @return 已授权物料主键到原档类别的映射
+     */
+    private Map<Long,Boolean> visibleMaterialTypes(List<MpsData.Material> keys) {
+        // 保留实际类别，防止同键历史记录的类别不一致时补到错误来源。
+        Map<Long,Boolean> visible = new HashMap<>();
         for (var type : MaterialArchive.values()) {
             if (!granted(type.permission + "query") || !view(type.resource,"name","code")) continue;
             var group = keys.stream().filter(m -> Objects.equals(m.accessoryFlag(),type.accessory()))
@@ -1193,17 +1227,24 @@ public class MpsService {
             var q = Wrappers.lambdaQuery(MaterialItemEntity.class).select(MaterialItemEntity::getId)
                     .in(MaterialItemEntity::getId,group).eq(MaterialItemEntity::getAccessoryFlag,type.accessory());
             materials.selectList(scopes.query(q,type.scope,MaterialItemEntity::getDepartmentId))
-                    .forEach(m -> visible.add(m.getId()));
+                    .forEach(m -> visible.put(m.getId(), type.accessory()));
         }
         return visible;
     }
 
-    private Map<String,Object> material(MpsData.Material m,List<MpsLine> rows) {
+    /** 按快照投影原有材料列 -> 仅在管理端详情且匹配真实档案时补充定位键 -> 沿用原行计算用量。 */
+    private Map<String,Object> material(MpsData.Material m,List<MpsLine> rows, boolean reference) {
         Map<String,Object> out = new LinkedHashMap<>();
         put(out,"bomId",m.bomId());
         var type = MaterialArchive.of(m.accessoryFlag());
         show(out,"materialCode",m.materialCode());
         show(out,"materialName",m.materialName());
+        // 原档编码或名称至少有一项可见才附带真实主键。类别保留布尔类型，禁止使用文本猜测。
+        if (reference && (out.containsKey("materialCode") || out.containsKey("materialName"))) {
+            // 仍按原 BOM 行保存，不把只读物料键用作换料依据。
+            put(out, "materialId", m.materialId());
+            out.put("accessoryFlag", m.accessoryFlag());
+        }
         if (view(type.resource,"specifications")) show(out,"specName",m.specName());
         if (view(type.resource,"colors")) show(out,"colorNumber",m.colorNumber());
         if (view(type.resource,"processUnitId")) show(out,"unitName",m.unitName());
@@ -1217,12 +1258,16 @@ public class MpsService {
         return out;
     }
 
-    private void technical(Map<String,Object> result,MpsData data,List<MpsLine> lines) {
+    /** 检查技术资料访问权 -> 复核实际面辅料及其类别 -> 按授权投影制单技术快照。 */
+    private void technical(Map<String,Object> result,MpsData data,List<MpsLine> lines, boolean references) {
         if (data == null) return;
         if (authorized("materials")) {
-            var visible = visibleMaterials(rows(data.materials()));
-            result.put("materials",rows(data.materials()).stream().filter(m -> visible.contains(m.materialId()))
-                    .map(m -> material(m,lines)).toList());
+            // 原有材料字段与引用采用同一次范围核验，不按行重复查询原档。
+            var visible = visibleMaterialTypes(rows(data.materials()));
+            // 只有原档实际类别与快照一致时才允许在管理端取用该键。
+            result.put("materials",rows(data.materials()).stream().filter(m -> visible.containsKey(m.materialId()))
+                    .map(m -> material(m, lines, references && Objects.equals(m.accessoryFlag(), visible.get(m.materialId()))))
+                    .toList());
         }
         if (authorized("measurements")) result.put("measurements",rows(data.measurements()).stream().map(m -> {
             Map<String,Object> out = new LinkedHashMap<>();
@@ -1259,7 +1304,8 @@ public class MpsService {
         }).toList());
     }
 
-    private Map<String,Object> output(MpsOrder doc, TradeOrderEntity owner, boolean detail) {
+    /** 以核验后的生产单投影制单 -> 详情补配码、工序和技术资料 -> 按调用场景收窄只读关联键。 */
+    private Map<String,Object> output(MpsOrder doc, TradeOrderEntity owner, boolean detail, boolean references) {
         Map<String,Object> values = new LinkedHashMap<>();
         put(values,"id",doc.id);
         values.put("version",doc.version);
@@ -1289,7 +1335,8 @@ public class MpsService {
                 design.fillRows(RESOURCE,doc.id,"steps",work,MpsStep::getId);
                 values.put("steps",work.stream().map(this::step).toList());
             }
-            technical(values,doc.productionData,items);
+            // 导出与通知不携带详情新增的管理端物料定位键。
+            technical(values,doc.productionData,items,references);
         }
         return values;
     }
@@ -1338,7 +1385,8 @@ public class MpsService {
         return orders.selectPage(new Page<>(export?1:input.getPageNum(),export?1001:input.getPageSize()),scoped);
     }
 
-    private List<Map<String,Object>> render(List<MpsOrder> docs,boolean detail) {
+    /** 读取本批制单动态字段 -> 批查可见生产单 -> 仅为允许显示关联信息的管理端详情追加引用键。 */
+    private List<Map<String,Object>> render(List<MpsOrder> docs,boolean detail,boolean references) {
         if (docs.isEmpty()) return List.of();
         design.fill(RESOURCE,docs);
         var parents = production.selectList(productionScope(false).select(TradeOrderEntity::getId,
@@ -1346,18 +1394,26 @@ public class MpsService {
                 .in(TradeOrderEntity::getId,docs.stream().map(MpsOrder::getProductionId).distinct().toList()))
                 .stream().collect(Collectors.toMap(TradeOrderEntity::getId, Function.identity()));
         return docs.stream().filter(d -> parents.containsKey(d.productionId))
-                .map(d -> output(d,parents.get(d.productionId),detail)).toList();
+                .map(d -> output(d,parents.get(d.productionId),detail,references)).toList();
     }
 
     /** 已授权头行投影。 */
     public MpsVO.Listing page(MpsQueryDTO input) {
         var page = search(input,false);
-        return new MpsVO.Listing(page.getTotal(), render(page.getRecords(),false).stream().map(MpsVO::new).toList());
+        return new MpsVO.Listing(page.getTotal(), render(page.getRecords(),false,false).stream().map(MpsVO::new).toList(),
+                reverseOrderEnabled());
     }
 
     /** 详情及外部应用访问相同授权结果。 */
     public Map<String,Object> detail(Long id) {
-        var result = render(List.of(get(id,false)),true);
+        // 管理端详情才显示实际来源键。代理应用和旧开放契约沿用原来的可见列。
+        return detail(id, RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null);
+    }
+
+    /** 按制单主键复核范围 -> 查询单头及明细 -> 根据调用入口追加合法材料引用。 */
+    private Map<String,Object> detail(Long id, boolean references) {
+        // 明确传递入口，避免从管理端发起的外部通知携带新的档案键。
+        var result = render(List.of(get(id,false)),true,references);
         check(!result.isEmpty(),EXPIRED);
         return result.getFirst();
     }
@@ -1378,7 +1434,8 @@ public class MpsService {
             if (paths.contains("materials.po")) permit(view(BOM,"po"));
         }
         if (paths.contains("measurements.position")) permit(view("productionOrderMeasurement","position"));
-        return detail(id);
+        // Webhook 限定原有授权的快照字段，不能因操作者在管理端登录而扩大载荷。
+        return detail(id, false);
     }
 
     /** 动态字段批改入口与后端锁定前使用同一权限条件。 */
@@ -1392,7 +1449,7 @@ public class MpsService {
         require("export");
         var page = search(query,true);
         check(page.getTotal()<=1000,"单次最多导出 1000 张制单，请缩小筛选条件");
-        return render(page.getRecords(),true);
+        return render(page.getRecords(),true,false);
     }
 
     /** 共用 Excel 动态列组装。 */
@@ -1597,7 +1654,7 @@ public class MpsService {
         // 输入精确匹配来源的款号、PO、色、码，禁止利用错误探测不可见字段。
         permit(authorized("status") && authorized("available") && authorized("itemCode")
                 && authorized("color") && authorized("sizeName") && authorized("po"));
-        for (var key : List.of("productionId", "date", "dueDate", "lines", "productionLineId", "quantity")) {
+        for (var key : ISSUE_FIELDS) {
             // 创建权限独立于修改权限。
             writable(key, true);
         }
