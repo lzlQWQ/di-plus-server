@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.supply.service;
 
 import com.diluxue.diplus.boot.module.business.stock.transport.service.TransportService;
+import io.swagger.v3.oas.annotations.media.Schema;
 import org.springframework.beans.factory.ObjectProvider;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
@@ -319,6 +320,7 @@ public class SupplyService {
      */
     public record Option(String value, String label, String batch, String remaining,
                          @JsonInclude(JsonInclude.Include.NON_EMPTY) @AuditField(policy = AuditFieldPolicy.IGNORE)
+                         @Schema(hidden = true)
                          Map<String, Reference> referenceKeys) {
         /** 保留原有批次和余量选项构造方式。 */
         public Option(String value, String label, String batch, String remaining) { this(value, label, batch, remaining, null); }
@@ -6278,8 +6280,8 @@ public class SupplyService {
     private List<Map<String,Object>> inventoryRows(SupplyKind kind, List<SupplyRecord> rows,
                                                    Map<Long, MaterialItemEntity> materialMap, boolean detail) {
         var records = new ArrayList<Map<String,Object>>();
-        // 仅详情需要来源入口。按真实采购单主键批量复核，不能将仓库范围等同于采购单范围。
-        var inboundIds = detail && allowed(Inbound.permission + "query")
+        // 仅管理端详情提供来源入口。开放接口及代办请求沿用原台账投影，不增加来源提示。
+        var inboundIds = detail && includeReferences() && allowed(Inbound.permission + "query")
                 ? rows.stream().filter(row -> Inbound.name().equals(row.kind)).map(SupplyRecord::getId).toList()
                 : List.<Long>of();
         var readable = inboundIds.isEmpty() ? Set.<Long>of() : Set.copyOf(inventoryReferenceIds(inboundIds));

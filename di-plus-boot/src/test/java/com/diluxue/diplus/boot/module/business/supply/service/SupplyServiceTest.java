@@ -264,6 +264,7 @@ class SupplyServiceTest {
     void inventoryProjectsInboundExtensionsOnlyForAuthorizedPurchaseDetail() {
         RequestUtil.setRequestUser(mock(RequestUser.class));
         try {
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
             var permissions = new UserPermission();
             permissions.setPermissionList(List.of("supply:inbound:inventory", "supply:inbound:query"));
             RequestUtil.setPermissionSource(() -> permissions);
@@ -284,6 +285,17 @@ class SupplyServiceTest {
             List<Map<String,Object>> page = ReflectionTestUtils.invokeMethod(service, "inventoryRows",
                     SupplyKind.Inbound, rows, materials, false);
             assertEquals(List.of(Map.of("id", "1"), Map.of("id", "2"), Map.of("id", "3"), Map.of("id", "4")), page);
+            // 相同业务权限下，开放入口和带有应用身份的代办调用不附加管理端标识，也不查来源。
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+            List<Map<String,Object>> external = ReflectionTestUtils.invokeMethod(service, "inventoryRows",
+                    SupplyKind.Inbound, rows, materials, true);
+            assertEquals(page, external);
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+            RequestUtil.setOpenAccount(5L);
+            List<Map<String,Object>> delegated = ReflectionTestUtils.invokeMethod(service, "inventoryRows",
+                    SupplyKind.Inbound, rows, materials, true);
+            assertEquals(page, delegated);
+            RequestUtil.setOpenAccount(null);
             permissions.setPermissionList(List.of("supply:inbound:inventory"));
             List<Map<String,Object>> denied = ReflectionTestUtils.invokeMethod(service, "inventoryRows",
                     SupplyKind.Inbound, rows, materials, true);
