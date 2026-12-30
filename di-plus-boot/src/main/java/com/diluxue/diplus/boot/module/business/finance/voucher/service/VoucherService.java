@@ -56,6 +56,7 @@ public class VoucherService {
     private final VoucherDao documents;
     private final VoucherLineDao lines;
     private final VoucherSourceDao links;
+    private final VoucherExternalClaimDao externalClaims;
     private final AutomationService automation;
     private final SupplyDao supply;
     private final FieldAccess fields;
@@ -247,6 +248,12 @@ public class VoucherService {
             var account = read(book,d.bookId,false);
             put(out,k,"bookId",d.bookId);
             out.put("bookName",account.name);
+            // 仅供可编辑草稿控制选单。模板锁定与是否能查看来源编号无关。
+            if (k == voucher && DRAFT.name().equals(d.status) && view(k,"status")
+                    && granted("finance:voucher:update") && fields.canEdit(k.resource,"bookId")) {
+                // 仅返回账套绑定状态，不能借此回填未授权的来源编号。
+                out.put("bookLocked",bookLocked(d));
+            }
         }
         if (k == template && canSubject()) {
             var names = subjects(templateSubjects(d),false);
@@ -434,6 +441,15 @@ public class VoucherService {
         subjects(templateSubjects(d),active);
     }
 
+    /**
+     * 检查模板来源 -> 仅模板生成的凭证跟随模板账套，手工和外来草稿允许按权限选择账套。
+     * @param document 服务端读取或刚初始化的记录
+     * @return 是否受制证模板的账套约束
+     */
+    private static boolean bookLocked(VoucherEntity document) {
+        return document.templateId != null;
+    }
+
     /** 主记录写入前按类型拒绝不相关字段 -> 按提交的可写键合并补丁。 */
     private void patch(VoucherKind k, VoucherEntity d, VoucherUpdateDTO in, boolean add) {
         if (in.name() != null) {
@@ -446,8 +462,11 @@ public class VoucherService {
             d.remark = in.remark().strip();
         }
         if (in.bookId() != null) {
-            permit(k != book && d.templateId == null && (add || d.externalNo == null));
+            // 复核字段授权后才能读取新账套，未授权时不探测目标。
+            permit(k != book);
             write(k,"bookId",add);
+            // 模板生成的凭证只允许保留原账套，对接方可回传原值。
+            check(!bookLocked(d) || Objects.equals(d.bookId,in.bookId()),"模板生成的凭证不能更换账套");
             d.bookId = in.bookId();
         }
         if (in.date() != null) {
@@ -708,9 +727,10 @@ public class VoucherService {
             check(in.version().equals(d.version),"记录版本已变化");
             before = new VoucherEntity();
             BeanUtils.copyProperties(d,before);
-            verify(k,d,true);
         }
+        // 先核对补丁中的字段修改权，再按固定顺序锁原账套和换入账套。原单仍按改前内容复核。
         patch(k,d,in,add);
+        if (!add) verify(k,before,true,d.bookId);
         if (external) {
             write(k,"externalNo",true);
             d.externalNo = in.externalNo().strip();
@@ -720,7 +740,8 @@ public class VoucherService {
         if (k == template) verifyTemplate(d,true);
         if (k == voucher) {
             check(d.date != null && d.bookId != null,"请选择账套及记账日期");
-            verifyBook(k,d.bookId,true);
+            // 编辑时已经连同原账套核验，新建或生成时在账套确定后核验。
+            if (add) verifyBook(k,d.bookId,true);
             var rows = merge(input,previous,add,d.templateId != null);
             d.amount = balance(rows);
             subjects(rows.stream().map(VoucherLine::getSubjectId).toList(),true);
@@ -728,15 +749,24 @@ public class VoucherService {
         }
         design.validateRequired(k.resource,d,before);
         if (add) d.number = numbers.generateOrderNo(k.numbering);
-        persist(k,d,add ? null : before.status);
+        // 已有凭证在主单版本更新成功后才可追加新账套占用。
+        persist(k,d,add ? null : before.status,add ? null : before.bookId);
         design.save(k.resource,d.id,in.extensions(),add);
         if (k == voucher && input != null) persistLines(d,d.lines,previous,add);
         audit(k,d,add ? null : before.status,fromApproval ? "对账审核自动生成" : generated ? "生成" : external ? "导入外来" : add ? "新增" : "修改");
         return d.id.toString();
     }
 
-    /** 会话复核 -> 受控状态和乐观锁更新 -> 重号与重复来源按业务冲突回滚。 */
-    private void persist(VoucherKind k, VoucherEntity d, String previous) {
+    /**
+     * 会话复核 -> 新增主单或按范围、原状态和版本更新 -> 同事务维护原单和外来号占用。
+     * @param k 页面类型
+     * @param d 本次确定的主单
+     * @param previous 原状态，新建为空
+     * @param oldBook 原账套，新建为空
+     * @throws BusinessException 版本、归属或唯一键冲突时回滚
+     */
+    private void persist(VoucherKind k, VoucherEntity d, String previous, Long oldBook) {
+        // 写入前确认当前会话仍然有效。
         RequestUtil.verifyCurrentSession();
         try {
             if (previous == null) {
@@ -763,14 +793,77 @@ public class VoucherService {
                     }
                 }
             }
+            // 账套与外来号的历史占用不随普通修改、审核或撤审变化。
+            if (k == voucher && d.externalNo != null
+                    && (previous == null || !Objects.equals(oldBook,d.bookId) || VOID.name().equals(d.status))) {
+                // 同一父单已经锁定，不接受客户端提交的占用标识或原账套。
+                maintainExternalClaims(d,oldBook);
+            }
         } catch (DuplicateKeyException e) {
             log.error("记账凭证 - 编号或有效来源重复, 入口: {}",k);
             throw new BusinessException(UserErrorCode.PARAM_ERROR,"名称、单号或本账套有效来源重复");
         }
     }
 
-    /** 来源、科目和金额整单重验，释放时允许老档案。 */
-    private void verify(VoucherKind k, VoucherEntity d, boolean active) {
+    /**
+     * 新建时占用首次账套 -> 换账套时核对旧占用并复用或新建目标占用 -> 作废时逐笔释放全部历史占用。
+     * @param d 已在本事务完成受控写入的外来凭证
+     * @param oldBook 写入前的账套，首次创建为空
+     * @throws BusinessException 占用缺失、错误或释放冲突时回滚主单
+     * @throws DuplicateKeyException 其他凭证抢先占用时交由主单持久化入口统一处理
+     */
+    private void maintainExternalClaims(VoucherEntity d, Long oldBook) {
+        if (oldBook != null) {
+            // 换账套仅需原账套和目标账套，作废则要释放曾经用过的每一个账套。
+            boolean release = VOID.name().equals(d.status);
+            // 只使用已核权并锁定的父单主键查找占用。按账套排序使多笔释放的更新顺序稳定。
+            var owned = externalClaims.selectList(Wrappers.lambdaQuery(VoucherExternalClaimEntity.class)
+                    .select(VoucherExternalClaimEntity::getId,VoucherExternalClaimEntity::getBookId,
+                            VoucherExternalClaimEntity::getVersion,VoucherExternalClaimEntity::getExternalNo)
+                    .eq(VoucherExternalClaimEntity::getDocumentId,d.id)
+                    .eq(VoucherExternalClaimEntity::getReleased,false)
+                    .in(!release,VoucherExternalClaimEntity::getBookId,oldBook,d.bookId)
+                    .orderByAsc(VoucherExternalClaimEntity::getBookId));
+            // 旧账套占用缺失或关联了其他外来号时拒绝换账套和作废，避免静默释放错误记录。
+            check(owned.stream().anyMatch(row -> oldBook.equals(row.bookId))
+                    && owned.stream().allMatch(row -> d.externalNo.equals(row.externalNo)),"外来凭证占用不一致，请核对原单");
+            if (release) {
+                for (var row : owned) {
+                    // 保留号码和历史归属，释放动作只更新标记、版本及系统审计列。
+                    var change = new VoucherExternalClaimEntity();
+                    change.version = row.version;
+                    change.released = true;
+                    // 受父单、原占用状态和行版本共同约束，失败时回滚已完成的释放。
+                    check(externalClaims.update(change,Wrappers.lambdaUpdate(VoucherExternalClaimEntity.class)
+                            .eq(VoucherExternalClaimEntity::getDocumentId,d.id)
+                            .eq(VoucherExternalClaimEntity::getId,row.id)
+                            .eq(VoucherExternalClaimEntity::getReleased,false)) == 1,"外来凭证占用状态已变化");
+                }
+                return;
+            }
+            // 换回曾使用的账套时复用本单的占用，不与自己冲突。
+            if (owned.stream().anyMatch(row -> d.bookId.equals(row.bookId))) return;
+        }
+        // 只有首次使用此账套才插入，其他主单的并发写入由跨单唯一键拒绝。
+        var claim = new VoucherExternalClaimEntity();
+        claim.documentId = d.id;
+        claim.bookId = d.bookId;
+        claim.externalNo = d.externalNo;
+        claim.released = false;
+        claim.version = 0;
+        // 与主表同一事务提交，不允许占用失败后仍保留主单或释放原账套。
+        check(externalClaims.insert(claim) == 1,"外来凭证占用保存失败");
+    }
+
+    /**
+     * 核验模板及来源 -> 按主键顺序复核账套 -> 检查原单金额和科目。
+     * @param k 页面类型
+     * @param d 未修改的原单
+     * @param active 写入前需要活动引用，撤回类操作可以引用已停用配置
+     * @param targetBook 通过字段授权的新账套，非编辑场景为空
+     * @throws BusinessException 关联记录不可访问、状态失效或金额不平时拒绝
+     */
+    private void verify(VoucherKind k, VoucherEntity d, boolean active, Long targetBook) {
         if (k == book) return;
         if (k == template) {
             verifyTemplate(d,active);
@@ -785,7 +878,15 @@ public class VoucherService {
             check(!active || ENABLED.name().equals(config.status),"制证模板已停用");
             source(d,active);
         }
-        verifyBook(k,d.bookId,active);
+        // 两张草稿在不同账套间互换时也遵循相同的加锁顺序，避免循环等待。
+        if (targetBook != null && !targetBook.equals(d.bookId)) {
+            // 两个账套都要有查询权并且启用，不能通过换账套绕开旧账套限制。
+            verifyBook(k,Math.min(d.bookId,targetBook),active);
+            verifyBook(k,Math.max(d.bookId,targetBook),active);
+        } else {
+            // 未更换账套时沿用单账套复核路径。
+            verifyBook(k,d.bookId,active);
+        }
         var rows = children(d.id);
         check(balance(rows).compareTo(d.amount) == 0,"分录与凭证金额不符");
         subjects(rows.stream().map(VoucherLine::getSubjectId).toList(),active);
@@ -833,14 +934,15 @@ public class VoucherService {
         State target = next(k,previous,op,Boolean.TRUE.equals(input.simulateFailure()));
         boolean upload = "upload".equals(op) || "retry".equals(op);
         check(upload || input.simulateFailure() == null,"只有模拟上传或重试允许指定模拟结果");
-        verify(k,d,target == ENABLED || "approve".equals(op) || "batchApprove".equals(op) || upload);
+        verify(k,d,target == ENABLED || "approve".equals(op) || "batchApprove".equals(op) || upload,null);
         if (upload) {
             permit(view(k,"attempts") && view(k,"failure"));
             d.attempts++;
             d.failure = target == FAILED ? "模拟接收方拒绝，可重试" : null;
         } else if ("withdraw".equals(op)) d.failure = null;
         d.status = target.name();
-        persist(k,d,previous);
+        // 状态流转不改变账套，只有作废会同时释放外来凭证的全部占用。
+        persist(k,d,previous,d.bookId);
         String verb = switch (op) {
             case "batchApprove" -> "批量审核";
             case "batchUnapprove" -> "批量反审核";
@@ -864,7 +966,7 @@ public class VoucherService {
         var k = kind(resource);
         var d = read(k,id,true);
         editable(k,d);
-        verify(k,d,true);
+        verify(k,d,true,null);
     }
 
     /** 提版后的扩展写入 -> 沿用主单审计路径。 */
@@ -884,7 +986,7 @@ public class VoucherService {
             editable(voucher,d);
             write(voucher,"lines",false);
         }
-        verify(voucher,d,false);
+        verify(voucher,d,false,null);
         d.lines = children(id);
         design.fillRows(voucher.resource,id,"lines",d.lines,VoucherLine::getId);
         return d;

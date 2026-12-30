@@ -7,7 +7,10 @@ import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
 import com.diluxue.diplus.boot.module.business.finance.voucher.dao.VoucherDao;
+import com.diluxue.diplus.boot.module.business.finance.voucher.dao.VoucherExternalClaimDao;
+import com.diluxue.diplus.boot.module.business.finance.voucher.domain.entity.VoucherExternalClaimEntity;
 import com.diluxue.diplus.boot.module.business.finance.voucher.domain.dto.VoucherUpdateDTO;
+import com.diluxue.diplus.boot.module.business.finance.voucher.domain.vo.VoucherVO;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.session.Configuration;
@@ -33,6 +36,9 @@ import com.diluxue.diplus.boot.module.business.finance.service.FinanceService;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import org.springframework.dao.DuplicateKeyException;
+import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 import java.time.LocalDate;
 import java.math.BigDecimal;
@@ -63,7 +69,7 @@ class VoucherServiceTest {
     @Test void automationAndReviewCannotBorrowPermissions() {
         var config = mock(AutomationService.class);
         var dao = mock(VoucherDao.class);
-        var service = new VoucherService(dao,null,null,config,null,null,null,null,null,null,null,null);
+        var service = new VoucherService(dao,null,null,null,config,null,null,null,null,null,null,null,null);
         var grants = new UserPermission();
         grants.setPermissionList(List.of("finance:voucher:query","finance:voucher:batchApprove"));
         RequestUtil.setRequestUser(mock(RequestUser.class));
@@ -145,8 +151,224 @@ class VoucherServiceTest {
     /** 在不连接数据库时登记 MyBatis-Plus 查询所需的列信息 -> 避免覆盖应用已有映射。 */
     private void ensureColumns() {
         var builder = new MapperBuilderAssistant(new MybatisConfiguration(),"voucher");
-        for (var type : List.of(VoucherEntity.class,VoucherSourceEntity.class,SupplyRecord.class)) {
+        for (var type : List.of(VoucherEntity.class,VoucherSourceEntity.class,VoucherExternalClaimEntity.class,
+                VoucherLine.class,SupplyRecord.class)) {
             if (TableInfoHelper.getTableInfo(type) == null) TableInfoHelper.initTableInfo(builder,type);
+        }
+    }
+
+    /** 隐藏外来号 -> 核对账套可选 -> 修改摘要、日期和账套 -> 模板绑定或字段缺权时拒绝。 */
+    @Test void importedDraftKeepsItsKeyWithoutBlockingAuthorizedChanges() {
+        // 使用与真实详情一致的授权投影和共享账套读取。
+        ensureColumns();
+        // 模拟有权查询的共享账套。
+        var dao = mock(VoucherDao.class);
+        // 仅隐藏外来号和分录，保留本次编辑的单头字段。
+        var fields = mock(FieldAccess.class);
+        // 不触发真实账务写入。
+        var service = new VoucherService(dao,null,null,null,null,null,fields,null,null,null,null,null,null);
+        // 使用普通编辑用户，避免依赖管理员豁免。
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of("finance:book:query","finance:voucher:query","finance:voucher:update"));
+        // 凭证 A001 已占用 4 号账套，当前用户没有其编号查看权。
+        var draft = new VoucherEntity();
+        draft.id = 55L;
+        draft.bookId = 4L;
+        draft.status = DRAFT.name();
+        draft.externalNo = "A001";
+        // 读取授权和修改授权分别控制，隐藏列不出现在详情。
+        when(fields.canView(anyString(),anyString())).thenReturn(true);
+        when(fields.canView(voucher.resource,"externalNo")).thenReturn(false);
+        when(fields.canView(voucher.resource,"lines")).thenReturn(false);
+        when(fields.canEdit(anyString(),anyString())).thenReturn(true);
+        when(dao.selectOne(any())).thenReturn(new VoucherEntity());
+        // 当前请求仅具备上面列明的操作权。
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> grants);
+        try {
+            // 不暴露外来号也可按账套自身权限选择。
+            VoucherVO detail = ReflectionTestUtils.invokeMethod(service,"project",voucher,draft,true);
+            assertFalse(detail.fields().containsKey("externalNo"));
+            assertEquals(Boolean.FALSE, detail.fields().get("bookLocked"));
+            // 提交原账套与可改字段，核对日期和摘要生效且外来号不变。
+            var edit = new VoucherUpdateDTO(55L,0,null,4L,null,null,null,null,null,null,null,
+                    null,LocalDate.of(2026,12,30),"修订摘要",null,null,null,null);
+            ReflectionTestUtils.invokeMethod(service,"patch",voucher,draft,edit,false);
+            assertEquals(edit.date(),draft.date);
+            assertEquals(edit.remark(),draft.remark);
+            assertEquals("A001",draft.externalNo);
+            // 换账套只改变账套本身，不改变外来号。
+            var move = new VoucherUpdateDTO(55L,0,null,5L,null,null,null,null,null,null,null,
+                    null,null,null,null,null,null,null);
+            ReflectionTestUtils.invokeMethod(service,"patch",voucher,draft,move,false);
+            assertEquals(5L,draft.bookId);
+            assertEquals("A001",draft.externalNo);
+            // 模板生成的凭证和手工草稿分开判断。
+            draft.externalNo = null;
+            draft.templateId = 2L;
+            assertThrows(BusinessException.class,() -> ReflectionTestUtils.invokeMethod(service,"patch",voucher,draft,edit,false));
+            assertEquals(5L,draft.bookId);
+            // 手工草稿允许正常换账套，撤销字段权后仍然不能改。
+            draft.templateId = null;
+            detail = ReflectionTestUtils.invokeMethod(service,"project",voucher,draft,true);
+            assertEquals(Boolean.FALSE,detail.fields().get("bookLocked"));
+            ReflectionTestUtils.invokeMethod(service,"patch",voucher,draft,edit,false);
+            assertEquals(4L,draft.bookId);
+            draft.externalNo = "A001";
+            when(fields.canEdit(voucher.resource,"bookId")).thenReturn(false);
+            detail = ReflectionTestUtils.invokeMethod(service,"project",voucher,draft,true);
+            assertFalse(detail.fields().containsKey("bookLocked"));
+            assertThrows(BusinessException.class,() -> ReflectionTestUtils.invokeMethod(service,"patch",voucher,draft,move,false));
+            assertEquals(4L,draft.bookId);
+        } finally {
+            // 避免测试用户污染其他用例。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 外来凭证首次占用 -> 跨账套保存 -> 换回时复用旧占用 -> 作废时释放两笔。 */
+    @Test void externalClaimsFollowTheWholeDraftAcrossBooks() {
+        // 注册内置查询依赖的实体列名，不连接数据库。
+        ensureColumns();
+        // 父单和占用分别验证，避免只有子表通过而主表失败。
+        var dao = mock(VoucherDao.class);
+        var claims = mock(VoucherExternalClaimDao.class);
+        var service = new VoucherService(dao,null,null,claims,null,null,null,null,
+                mock(DataScopeOperations.class),null,null,null,null);
+        // 父单和占用均成功，下面分别核对真实写入次数和内容。
+        when(dao.insert(any(VoucherEntity.class))).thenReturn(1);
+        when(dao.update(any(VoucherEntity.class),any())).thenReturn(1);
+        when(claims.insert(any(VoucherExternalClaimEntity.class))).thenReturn(1);
+        when(claims.update(any(VoucherExternalClaimEntity.class),any())).thenReturn(1);
+        // 初次保存时由主单关联到 4 号账套。
+        var draft = new VoucherEntity();
+        draft.id = 55L;
+        draft.status = DRAFT.name();
+        draft.bookId = 4L;
+        draft.externalNo = "A001";
+        ReflectionTestUtils.invokeMethod(service,"persist",voucher,draft,null,null);
+        // 捕获原始占用并模拟持久化后的主键及版本。
+        var capture = ArgumentCaptor.forClass(VoucherExternalClaimEntity.class);
+        verify(claims).insert(capture.capture());
+        var original = capture.getValue();
+        assertEquals(55L,original.documentId);
+        assertEquals(4L,original.bookId);
+        assertEquals("A001",original.externalNo);
+        assertFalse(original.released);
+        assertEquals(0,original.version);
+        original.id = 12L;
+        // 原占用必须保留，新账套独立占用。
+        when(claims.selectList(any())).thenReturn(List.of(original));
+        draft.bookId = 5L;
+        ReflectionTestUtils.invokeMethod(service,"persist",voucher,draft,DRAFT.name(),4L);
+        verify(claims,times(2)).insert(capture.capture());
+        var second = capture.getValue();
+        assertEquals(5L,second.bookId);
+        assertEquals(55L,second.documentId);
+        assertEquals("A001",second.externalNo);
+        second.id = 13L;
+        // A 到 B 再回到 A，以及随后修改普通字段，都不能重复登记或提前释放。
+        when(claims.selectList(any())).thenReturn(List.of(original,second));
+        draft.bookId = 4L;
+        ReflectionTestUtils.invokeMethod(service,"persist",voucher,draft,DRAFT.name(),5L);
+        ReflectionTestUtils.invokeMethod(service,"persist",voucher,draft,DRAFT.name(),4L);
+        verify(claims,times(2)).insert(any(VoucherExternalClaimEntity.class));
+        verify(claims,times(2)).selectList(any());
+        verify(claims,never()).update(any(VoucherExternalClaimEntity.class),any());
+        // 作废按历史行各自的版本释放，单次修改不能命中其他凭证。
+        draft.status = VOID.name();
+        second.version = 2;
+        ReflectionTestUtils.invokeMethod(service,"persist",voucher,draft,DRAFT.name(),4L);
+        var released = ArgumentCaptor.forClass(VoucherExternalClaimEntity.class);
+        verify(claims,times(2)).update(released.capture(),any());
+        assertEquals(List.of(0,2),released.getAllValues().stream().map(row -> row.version).toList());
+        assertTrue(released.getAllValues().stream().allMatch(row -> row.released));
+    }
+
+    /** 主单版本失败 -> 不写占用；旧占用丢失、目标重复或部分释放失败 -> 拒绝整个保存。 */
+    @Test void externalClaimsRejectParentConflictsMissingOwnersAndReleaseFailures() {
+        // 模拟主单首次乐观锁冲突，后续主单通过后才访问占用表。
+        ensureColumns();
+        var dao = mock(VoucherDao.class);
+        var claims = mock(VoucherExternalClaimDao.class);
+        var service = new VoucherService(dao,null,null,claims,null,null,null,null,
+                mock(DataScopeOperations.class),null,null,null,null);
+        when(dao.update(any(VoucherEntity.class),any())).thenReturn(0,1);
+        // 旧账套为 4，新账套为 5，同一凭证只使用一个外来号。
+        var draft = new VoucherEntity();
+        draft.id = 55L;
+        draft.status = DRAFT.name();
+        draft.bookId = 5L;
+        draft.externalNo = "A001";
+        assertThrows(BusinessException.class,() ->
+                ReflectionTestUtils.invokeMethod(service,"persist",voucher,draft,DRAFT.name(),4L));
+        verifyNoInteractions(claims);
+        // 原账套没有占用时不能静默补到另一个账套。
+        assertThrows(BusinessException.class,() ->
+                ReflectionTestUtils.invokeMethod(service,"persist",voucher,draft,DRAFT.name(),4L));
+        verify(claims,never()).insert(any(VoucherExternalClaimEntity.class));
+        // 同号已被另一张有效凭证占用，数据冲突不能把数据库原文返回给用户。
+        var old = new VoucherExternalClaimEntity();
+        old.id = 12L;
+        old.bookId = 4L;
+        old.externalNo = "A001";
+        old.version = 0;
+        when(claims.selectList(any())).thenReturn(List.of(old));
+        when(claims.insert(any(VoucherExternalClaimEntity.class))).thenThrow(new DuplicateKeyException("A001"));
+        var conflict = assertThrows(BusinessException.class,() ->
+                ReflectionTestUtils.invokeMethod(service,"persist",voucher,draft,DRAFT.name(),4L));
+        assertFalse(conflict.getMessage().contains("A001"));
+        verify(claims).insert(any(VoucherExternalClaimEntity.class));
+        // 第二笔释放冲突须抛出异常交由事务回滚。
+        var latest = new VoucherExternalClaimEntity();
+        latest.id = 13L;
+        latest.bookId = 5L;
+        latest.externalNo = "A001";
+        latest.version = 0;
+        when(claims.selectList(any())).thenReturn(List.of(old,latest));
+        when(claims.update(any(VoucherExternalClaimEntity.class),any())).thenReturn(1,0);
+        draft.status = VOID.name();
+        assertThrows(BusinessException.class,() ->
+                ReflectionTestUtils.invokeMethod(service,"persist",voucher,draft,DRAFT.name(),5L));
+        verify(claims,times(2)).update(any(VoucherExternalClaimEntity.class),any());
+    }
+
+    /** 反向切换仍按账套主键升序锁定 -> 原账套或目标账套停用时均拒绝。 */
+    @Test void switchChecksBothBooksInConsistentOrder() {
+        // 限定为账套核验，停用配置必须在任何主单更新前拒绝。
+        ensureColumns();
+        var dao = mock(VoucherDao.class);
+        var fields = mock(FieldAccess.class);
+        var service = new VoucherService(dao,null,null,null,null,null,fields,null,null,null,null,null,null);
+        var draft = new VoucherEntity();
+        draft.bookId = 5L;
+        draft.externalNo = "A001";
+        // 4 号已启用，5 号已停用。先验证原账套停用，再交换目标验证目标停用。
+        var available = new VoucherEntity();
+        available.status = ENABLED.name();
+        var disabled = new VoucherEntity();
+        disabled.status = DISABLED.name();
+        when(dao.lock(eq(book.name()),anyLong(),isNull())).thenReturn(1L);
+        when(dao.selectOne(any())).thenReturn(available,disabled,available,disabled);
+        when(fields.canView(anyString(),anyString())).thenReturn(true);
+        var actor = mock(RequestUser.class);
+        when(actor.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(actor);
+        RequestUtil.setPermissionSource(UserPermission::new);
+        try {
+            // 互换的两个请求必须按同一顺序锁定两个账套。
+            assertThrows(BusinessException.class,() -> ReflectionTestUtils.invokeMethod(service,"verify",voucher,draft,true,4L));
+            draft.bookId = 4L;
+            assertThrows(BusinessException.class,() -> ReflectionTestUtils.invokeMethod(service,"verify",voucher,draft,true,5L));
+            var order = inOrder(dao);
+            for (int attempt = 0; attempt < 2; attempt++) {
+                order.verify(dao).lock(book.name(),4L,null);
+                order.verify(dao).lock(book.name(),5L,null);
+            }
+            verify(dao,never()).update(any(VoucherEntity.class),any());
+        } finally {
+            // 不将临时身份带入后续测试。
+            RequestUtil.remove();
         }
     }
 
@@ -160,7 +382,7 @@ class VoucherServiceTest {
         var fields = mock(FieldAccess.class);
         var scope = mock(DataScopeResolver.class);
         var numbers = mock(BizNoUtil.class);
-        var service = new VoucherService(dao,null,links,null,supply,fields,scope,null,numbers,null,null,null);
+        var service = new VoucherService(dao,null,links,null,null,supply,fields,scope,null,numbers,null,null,null);
         var finance = mock(FinanceService.class);
         ReflectionTestUtils.setField(service,"finance",finance);
         var actor = mock(RequestUser.class);
@@ -226,7 +448,7 @@ class VoucherServiceTest {
         ensureColumns();
         var dao = mock(VoucherDao.class);
         var links = mock(VoucherSourceDao.class);
-        var service = new VoucherService(dao,null,links,null,null,null,null,null,null,null,null,null);
+        var service = new VoucherService(dao,null,links,null,null,null,null,null,null,null,null,null,null);
         when(links.exists(any(Wrapper.class))).thenReturn(true,false);
         assertThrows(BusinessException.class,() -> service.requireReleased(77L));
         assertDoesNotThrow(() -> service.requireReleased(77L));
