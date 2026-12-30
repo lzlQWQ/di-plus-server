@@ -49,7 +49,7 @@ public class ArchiveSyncController {
     }
 
     /**
-     * 执行流程：按应用绑定的企业和事件键查询已提交的回执。
+     * 执行流程：按服务端固定的企业配对和事件键查询已提交的回执。
      * @param eventKey 来源事件键
      * @return 查询结果
      */

@@ -41,9 +41,9 @@ MySQL 按订阅表提供变更，租户和字段由作业按前后值判断。�
 
 管理节点和执行节点按实际读写需要注入环境变量。不要把凭据放进包、作业参数、提交记录或日志。管理入口的 HTTPS 证书指纹、登录与专用应用的认证分开核对。
 
-当前 [Flink Lab](../迪加系统测试环境.md#flink-lab-服务器) 由 systemd 管理 JobManager 和 TaskManager。作业通过 `System.getenv` 读取下列变量，单独写入 Flink 的 `config.yaml` 不会生效。部署时由服务管理员在两个服务的启动配置中引用受限的环境文件（`EnvironmentFile=`），更新服务定义后重新加载并重启相应服务。
+当前 [Flink Lab](../迪加系统测试环境.md#flink-lab-服务器) 由 systemd 管理 JobManager 和 TaskManager。两个服务的启动脚本都会加载 `/opt/flink/service/common.env`。在该文件中引用限制读取权限的作业环境文件，更新后重启两个服务。作业通过 `System.getenv` 读取下列变量，单独写入 Flink 的 `config.yaml` 不会生效。
 
-迪加后端按[开放平台接入指南](../docs/03-开放平台/开放平台接入指南.md#档案互通)绑定同一应用。首轮新增客户使用的应用需可写，至少授权 `POST /openapi/archive-sync/apply`、`GET /openapi/archive-sync/receipt`、`POST /openapi/customer` 和 `PUT /openapi/customer/status`，并核实专用账号的数据范围与字段权限。
+在迪加[开放平台](../docs/03-开放平台/开放平台接入指南.md#档案互通)给作业使用的应用授权，将其 ID 和密钥填入下方节点配置。首轮新增客户使用的应用需可写，至少授权 `POST /openapi/archive-sync/apply`、`GET /openapi/archive-sync/receipt`、`POST /openapi/customer` 和 `PUT /openapi/customer/status`，并核实专用账号的操作、数据范围与字段权限。
 
 `archive-sync.env` 模板（部署时填好所有空值）：
 
