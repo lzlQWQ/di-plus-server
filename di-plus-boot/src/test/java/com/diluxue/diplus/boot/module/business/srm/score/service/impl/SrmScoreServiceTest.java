@@ -16,6 +16,7 @@ import com.diluxue.diplus.base.common.domain.ResolvedDataScope.Kind;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BeanUtil;
 import com.diluxue.diplus.boot.module.business.srm.rules.domain.vo.SrmRuleVO;
+import com.diluxue.diplus.boot.module.business.srm.relation.constant.CooperationState;
 import org.junit.jupiter.api.Test;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
@@ -33,6 +34,57 @@ import static org.junit.jupiter.api.Assertions.*;
  * @since 2026/12/29
  */
 class SrmScoreServiceTest {
+
+    /** 使用有效审批节点 -> 暂停、淘汰和主档异常仅允许退回或驳回 -> 正常组合仍可批准。 */
+    @Test
+    void blockedRelationsAllowOnlyReturnOrReject() {
+        // 以同一受派人核对组合状态。正式合作时分别覆盖正常资料与档案异常两种路径。
+        for (var state : List.of(CooperationState.PAUSED, CooperationState.ELIMINATED, CooperationState.FORMAL)) {
+            // 真实路由仍指向原审批人，已获得审批权和意见字段修改权。
+            var link = new SrmScoreEntity();
+            link.setCooperationState(state.name());
+            var view = new SrmScoreApplicationVO();
+            view.setCanApprove(true);
+            // 只有正常合作且无主档异常时可批准，其他情况不影响退回或驳回。
+            SrmScoreServiceImpl.restrictDecision(view, link, 7L, 7L, true);
+            assertEquals(state == CooperationState.FORMAL, view.getCanApprove());
+            assertTrue(view.getCanReturnOrReject());
+            // 增加资料异常后即使原指派有效也不能批准。
+            link.setInvalidReason("档案已停用");
+            view.setCanApprove(true);
+            SrmScoreServiceImpl.restrictDecision(view, link, 7L, 7L, true);
+            assertFalse(view.getCanApprove());
+            assertTrue(view.getCanReturnOrReject());
+        }
+    }
+
+    /** 原节点撤权、失效及更换 -> 均不得退回或驳回 -> 独立验证办理意见权和申请人的撤回权。 */
+    @Test
+    void returnOrRejectRequiresTheAssignedReviewerAndWritableOpinion() {
+        // 与组合有效性无关，非本人的节点或路由失效不得获取任何审批动作。
+        var link = new SrmScoreEntity();
+        link.setCooperationState(CooperationState.FORMAL.name());
+        // 申请人有独立撤回权，但没有审批权限。
+        var view = new SrmScoreApplicationVO();
+        view.setCanWithdraw(true);
+        view.setCanApprove(false);
+        SrmScoreServiceImpl.restrictDecision(view, link, 7L, 7L, true);
+        assertFalse(view.getCanApprove());
+        assertFalse(view.getCanReturnOrReject());
+        assertTrue(view.getCanWithdraw());
+        // 原审批人不再有效或已转给他人，旧指派不能直接采取动作。
+        for (Long current : new Long[]{null, 8L}) {
+            view.setCanApprove(true);
+            SrmScoreServiceImpl.restrictDecision(view, link, 7L, current, true);
+            assertFalse(view.getCanApprove());
+            assertFalse(view.getCanReturnOrReject());
+        }
+        // 办理意见无修改权时不提示可退回或驳回。原批准标志保持原有路由口径，实际操作另核对字段。
+        view.setCanApprove(true);
+        SrmScoreServiceImpl.restrictDecision(view, link, 7L, 7L, false);
+        assertTrue(view.getCanApprove());
+        assertFalse(view.getCanReturnOrReject());
+    }
 
     /** 正常指派只允许本人 -> 演练不得接管他人的节点 -> 同人申请仅在演练时可审批。 */
     @Test

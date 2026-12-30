@@ -192,10 +192,15 @@ public class SrmScoreApplicationVO implements PageDesignService.Row {
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Boolean needConfirm;
 
-    /** 可审批。 */
+    /** 详情中表示当前节点可批准，仍需校验分值查看权和办理意见修改权。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Boolean canApprove;
+
+    /** 在审详情中当前节点可退回或驳回，不授予批准、改派或撤回权。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private Boolean canReturnOrReject;
 
     /** 可撤回。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

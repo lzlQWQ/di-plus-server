@@ -892,16 +892,47 @@ public class SrmScoreServiceImpl implements SrmScoreService, DataChangeLogSnapsh
                 .eq(SrmScoreItemEntity::getApplicationId, id).orderByAsc(SrmScoreItemEntity::getId)), SrmScoreItemVO.class);
     }
 
-    /** 已结案只看历史 -> 在审单叠加最新试算及确认依据。 */
+    /**
+     * 仅按当前路由缩小在审申请的可办范围。
+     * 核对受派资格与当前审批人 -> 退回、驳回要求意见可写 -> 批准另外核对组合资格。
+     * 路由失效时关闭这三项操作，撤回与改派仍由各自的条件控制。
+     *
+     * @param view 已按待审状态、实际指派及审批权限投影的申请
+     * @param link 当前供货组合
+     * @param assignedId 申请上保存的审批人
+     * @param currentId 依照当前配置得到的审批人，路由失效时为空
+     * @param opinionWritable 当前账号可填写办理意见
+     */
+    static void restrictDecision(SrmScoreApplicationVO view, SrmScoreEntity link, Long assignedId, Long currentId, boolean opinionWritable) {
+        // 原节点与当前路由均须有效，不能因有权查看申请或撤回就获得审批操作。
+        boolean routed = Boolean.TRUE.equals(view.getCanApprove()) && currentId != null && currentId.equals(assignedId);
+        // 退回及驳回仅终结本次申请，不更新分值和等级。
+        view.setCanReturnOrReject(routed && opinionWritable);
+        // 批准会改变评分，沿用原有组合停用、暂停、淘汰和档案异常限制。
+        view.setCanApprove(routed && !blocked(link));
+    }
+
+    /**
+     * 查询评分申请及当前节点的处理能力。
+     * 校验记录范围并读取明细 -> 已结案只返回历史 -> 在审单补充试算、复核审批路由和各项操作权后返回。
+     *
+     * @param id 评分申请主键
+     * @return 已按原审核、撤回和改派授权分别核对的申请详情
+     * @throws BusinessException 记录不可见或供货组合不存在时拒绝读取
+     */
     @Override
     public SrmScoreApplicationVO queryApplication(Long id) {
-        // 先应用记录范围，再回填所有子行。
+        // 仅记录申请主键，避免把分项和办理意见写入日志。
+        log.info("分类评分 - 查看评分申请, id: {}", id);
+        // 先应用记录范围，再按当前身份生成节点的基本操作权。
         var row = find(id, false, null);
         var view = applicationViews(List.of(row)).getFirst();
+        // 申请主表和明细分别使用原有动态字段权限。
         design.fill(RESOURCE, List.of(view));
         var lines = details(id);
         design.fillRows(RESOURCE, id, "items", lines, SrmScoreItemVO::getId);
         view.setItems(lines);
+        // 已结案的申请保留历史试算，不再参与审批。
         if (PENDING.name().equals(row.getStatus())) {
             // 另一中心变化需明确告知审批人，旧版本确认不得通过。
             var link = relation(row.getRelationId(), false);
@@ -915,10 +946,12 @@ public class SrmScoreServiceImpl implements SrmScoreService, DataChangeLogSnapsh
             view.setCurrentOtherVersion(version(result, !DEV.name().equals(row.getCenter())));
             view.setCurrentVersion(result.getVersion());
             view.setNeedConfirm(!row.getScoreVersion().equals(result.getVersion()));
-            // 中心指定人离职或路由失效立即隐藏批准入口，改派须另行授权。
+            // 使用与审批写入相同的当前路由，不沿用离职人员或已失效的自审指派。
             var next = rules.currentApprover(row.getCenter(), row.getCreateBy());
+            // 退回和驳回复用审批操作权及意见字段，只有批准要求组合仍可生效。
+            restrictDecision(view, link, row.getApproverId(), next, fields.canEdit(RESOURCE, "opinion"));
+            // 改派仍需独立权限和接管主管资格。
             var actor = RequestUtil.getRequestUserId();
-            if (blocked(link) || !row.getApproverId().equals(next)) view.setCanApprove(false);
             view.setCanReassign(granted("srm:score:reassign") && reroutable(row, actor, next) && rules.isSuccessor(actor));
         }
         return view;
