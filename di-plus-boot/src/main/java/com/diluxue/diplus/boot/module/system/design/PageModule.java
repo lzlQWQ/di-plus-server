@@ -341,6 +341,16 @@ public enum PageModule {
     public boolean extensionOnly() { return extensionOnly; }
 
     /**
+     * 判断本地业务键能否用于引用，真实记录范围由工作簿或原领域服务复核。
+     * 步骤一 -> 排除不提供真实备注键的报表 -> 步骤二 -> 仅接受已登记的原单和投影。
+     * @return 管理端和开放路由共用的可引用范围
+     */
+    public boolean references() {
+        // 不用报表的批次、日期或明细组合键推测备注主键。
+        return !"report_note".equals(table) && (!projection() || sku() || this == materialPlan || this == supplyInventory);
+    }
+
+    /**
      * 识别系统自动生成的供货组合和评估任务 -> 这两类仅在后续维护或保持原分时填说明。
      * @return 创建时没有人工录入步骤的资源
      */

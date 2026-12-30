@@ -25,6 +25,7 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -59,6 +60,32 @@ public class PageRecords {
     private final ObjectProvider<WorkdayService> workdays;
     private final PlatformTransactionManager transactions;
 
+    /** 仅在专用来源的真实请求中解析领域服务，避免构造设计服务时反向初始化原业务。 */
+    @Autowired
+    private ObjectProvider<ReferenceSource> referenceSources;
+
+    /**
+     * 独立业务的授权查询契约。仅为登记过的真实来源提供主键范围，不由客户端选择实现。
+     * @author Codex
+     * @since 2026/12/30
+     */
+    public interface ReferenceSource {
+        /**
+         * 声明当前业务服务独占负责的来源，不读取当前账号或数据库。
+         * @return 固定的独立来源枚举集合，同一来源缺少实现或重复登记将被拒绝
+         */
+        Set<PageModule> referenceModules();
+
+        /**
+         * 按来源自身的查询权、记录范围及真实类别批量复核。缺失、越界、错类别的键不得返回。
+         * @param module 当前服务声明的来源
+         * @param ids 已去重的正数主键，最多一百个，空集合只检查额外权限且禁止查询全表
+         * @return 输入中有权读取的本地主档键子集，不能为空引用；不得返回标题、动态值或其他主键
+         * @throws com.diluxue.diplus.base.common.exception.BusinessException 业务入口无权或该来源无法安全授权
+         */
+        Collection<Long> referenceIds(PageModule module, List<Long> ids);
+    }
+
     @Data
     public static class Entry implements Row {
         /** 旧单号段也使用字符串主键，便于与原单详情及动态字段映射严格匹配。 */
@@ -76,6 +103,18 @@ public class PageRecords {
         private Map<String,List<String>> extensions=Map.of();
     }
     public record Listing(long total,List<Entry> rows) {}
+
+    /** 与 HTTP 参数同名，列表按公司表头设置，卡片按公司详情设置。 */
+    public enum ReferenceView { list, detail }
+
+    /** 来源动态列只提供稳定键和可见标题，不提供写权限、选项或绑定规则。 */
+    public record ReferenceColumn(String code, String label) {}
+
+    /** 只包含当前来源主键和可显示的文本。避免在审计中记录来源资料。 */
+    public record ReferenceRow(String id, @AuditField(policy = AuditFieldPolicy.IGNORE) Map<String, String> values) {}
+
+    /** 引用与原单的 extensions、rowExtensions 分离，不允许回写。 */
+    public record References(List<ReferenceColumn> columns, List<ReferenceRow> rows) {}
     public record Patch(Long id,Integer version,Integer revision,
                         @AuditField(policy=AuditFieldPolicy.IGNORE) Map<String,List<String>> values) {}
     public record Query(String module,String source,String table,String kind,boolean route,boolean style,
@@ -113,9 +152,22 @@ public class PageRecords {
 
     /** 核对入口和实际来源 -> 校验仓库、规格或来源限制 -> 普通页面返回原配置，SKU 只提供已授权的只读主字段及列布局。 */
     public Schema schema(PageModule m) {
+        // 保持工作簿和业务扩展入口的原有投影布局。
+        return schema(m, false);
+    }
+
+    /**
+     * 步骤一 -> 复核入口及来源查询权 -> 步骤二 -> 取得当前字段目录 -> 步骤三 -> 只读引用使用原档显隐。
+     * @param m 请求的实际业务模块
+     * @param reference 为引用投影，库存台账另用本次主键集合在原服务核验，避免扫描库存
+     * @return 当前请求获授权的动态字段目录
+     */
+    private Schema schema(PageModule m, boolean reference) {
         require(granted(m.queryPermission()) && allowed(m.source,"query"));
         // 规格列表还受款号的规格组查看权约束。
         if (m.sku()) require(fields.canView(m.source, "skus"));
+        // 展示归属款号的扩展值还要具备目标的款号关联和原档款号查看权。
+        if (reference && m.sku()) require(fields.canView(m.name(), "itemId") && fields.canView(m.source, "code"));
         // 工作日历按日期定位，工作簿也必须具备日期查看权。
         if (m==workday) require(fields.canView(m.source,"day"));
 
@@ -123,8 +175,15 @@ public class PageRecords {
         if (m.stock()!=null) stock.getObject().requirePageQuery(m.stock());
         if (m==materialPlan) require(fields.canView("materialPlan","orderNo")
                 && fields.canView(m.source,"orderNo") && fields.canView(m.source,"status"));
-        if (m==supplyInventory) supply.inventory(SupplyKind.Inbound,null,null,null,1,1);
+        if (m==supplyInventory && !reference) supply.inventoryReferenceIds(List.of());
         if (m==partnerSupplierAddress) require(allowed("partnerSupplier","query"));
+        // 无主键时也要核验依赖款号的来源权，不能用空列查询绕过工作簿的关联检查。
+        if (reference && (m == productItemRoute || m == supplyBom || m == supplySubstitute)) {
+            require(allowed("productItem", "query") && fields.canView("productItem", "code")
+                    && fields.canView("productItem", "name"));
+        }
+        // 引用只读原档授权定义，不批量拉取无关的人员目录、候选和按钮。
+        if (reference) return design.referenceSchema(m.source);
         var result = design.schema(m.source);
         if (!m.projection()) return result;
         if (m.sku()) {
@@ -138,7 +197,8 @@ public class PageRecords {
             // 只读页面不得继承款号的新增和编辑能力。
             return new Schema(result.revision(), visible, List.of(), new Appearance(
                     layout.order().stream().filter(keys::contains).toList(),
-                    layout.hidden().stream().filter(keys::contains).toList(), List.of(), List.of(), List.of(), List.of()));
+                    layout.hidden().stream().filter(keys::contains).toList(),
+                    layout.formHidden().stream().filter(keys::contains).toList(), List.of(), List.of(), List.of()));
         }
         return new Schema(result.revision(),result.fields().stream().filter(v -> !v.field().detail()).toList(),
                 result.buttons(),result.appearance().withPreset(null));
@@ -155,7 +215,7 @@ public class PageRecords {
         // 包含原单查询、投影和仓库档案权限检查。
         var visible = schema(module);
         // 先收窄来源集合，再用同一组被选主键核对真实记录数，禁用本人关联额外读取。
-        var criteria = query(module, null, ids, null, null, 0, ids.size(), false);
+        var criteria = query(module, null, ids, null, null, 0, ids.size(), QueryUse.STRICT);
         require(criteria.ids() != null && ids.containsAll(criteria.ids()) && dao.count(criteria) == ids.size());
         return visible;
     }
@@ -164,7 +224,7 @@ public class PageRecords {
     List<Field> historyFields(PageModule module, Long id) {
         require(!module.projection() && !module.extensionOnly());
         var schema = schema(module);
-        var matches = dao.rows(query(module,null,List.of(id),null,null,0,1,false));
+        var matches = dao.rows(query(module,null,List.of(id),null,null,0,1,QueryUse.STRICT));
         require(matches.size()==1 && id.equals(matches.getFirst().getId()));
         var result = new ArrayList<Field>();
         for (var visible : schema.fields()) {
@@ -209,18 +269,26 @@ public class PageRecords {
     }
 
     @SuppressWarnings("unchecked")
-    private List<Long> inventory() {
+    private List<Long> inventory(List<Long> requested) {
+        // 选行键已知时直接交给来源服务批量核验，避免遍历其他仓库中的批次。
+        if (requested != null) return supply.inventoryReferenceIds(requested);
         var ids=new ArrayList<Long>();
         for (int page=1;;page++) {
             var data=supply.inventory(SupplyKind.Inbound,null,null,null,page,500);
             var rows=(List<Map<String,Object>>)data.get("list");
-            for (var r:rows) ids.add(Long.valueOf(r.get("id").toString()));
+            // 库存包含内部批次和停用物料，不能直接拿来读取或导出采购入库扩展。
+            if (!rows.isEmpty()) ids.addAll(supply.inventoryReferenceIds(rows.stream()
+                    .map(row -> Long.valueOf(row.get("id").toString())).toList()));
             if (rows.size()<500) return ids;
         }
     }
 
+    /** 原始范围用于写入及严格来源检查。规格的本人关联查看仅适用于按键引用。 */
+    private enum QueryUse { STRICT, LIST, REFERENCE }
+
     /** 解析单据及仓库范围 -> 交集筛选指定主键 -> 按是否允许本人关联选择查看范围或原始范围。 */
-    private Query query(PageModule m,Long id,List<Long> subset,String keyword,String filter,int offset,int limit,boolean linkedRead) {
+    private Query query(PageModule m,Long id,List<Long> subset,String keyword,String filter,int offset,int limit,QueryUse use) {
+        boolean linkedRead = use != QueryUse.STRICT;
         boolean route=m==productItemRoute;
         boolean style=m==supplyBom || m==supplySubstitute;
         if (style || route) require(allowed("productItem","query") && fields.canView("productItem","code")
@@ -262,11 +330,7 @@ public class PageRecords {
         if (id==null && m.notice()!=null)
             subset=Objects.requireNonNull(notices.getObject().extensionIds(m.notice(),subset));
         var scope=style ? PRODUCT_ITEM : m.scope();
-        if (m==supplyInventory) {
-            var permitted=inventory();
-            if (subset!=null) permitted.retainAll(subset);
-            subset=permitted;
-        }
+        if (m==supplyInventory) subset=inventory(id==null ? subset : List.of(id));
         var criteria = design.filters(m.source,filter);
         if (m==finishedInspection) {
             // 明细筛选命中的行也必须在技术来源可见范围内，不得通过总数推断受限项目。
@@ -292,9 +356,112 @@ public class PageRecords {
                         && (!m.sku() || fields.canView(m.name(),"itemId")),
                 route || !m.nameField.isEmpty() && fields.canView(m.source,m.nameField)
                         && (!m.sku() || fields.canView(m.name(),"itemName")),
-                writable(m),scope==null ? null : linkedRead && id==null && !style && !route && !m.projection()
+                writable(m),scope==null ? null : linkedRead && id==null && !style && !route
+                        && (!m.projection() || use == QueryUse.REFERENCE && m.sku())
                         ? scopes.read(scope) : scopes.resolve(scope),warehouses,subset,keyword,
                 criteria,offset,limit,id,id!=null,(m==cooperationProcess || m==stockSale) && granted(m.prefix+"transfer"),warehouseEdit);
+    }
+
+    /**
+     * 从当前来源独立批读显示值。步骤一 -> 限制模块与请求大小 -> 步骤二 -> 校验原档权限和列显隐，
+     * 无键或无列时只返回列 -> 步骤三 -> 按原档范围求交并批量加载可见主档字段 -> 步骤四 -> 转为只读显示值。
+     * @param module 档案来源，投影按其业务选行键读取，禁止历史键
+     * @param ids 本地来源主键，缺省时不允许查询业务记录
+     * @param view 来源页面可见列的使用位置
+     * @return 原档授权下可显示的列和记录，不含总数及不可见的记录
+     */
+    @Transactional(readOnly = true)
+    public References references(PageModule module, List<Long> ids, ReferenceView view) {
+        // 仅允许具有真实归属主键的模块，管理员也不能通过本入口读取业务组合备注。
+        require(module.references());
+        // 原始请求先限量，重复主键不能规避上限。
+        check(ids == null || ids.size() <= 100 && ids.stream().allMatch(id -> id != null && id > 0),
+                "来源主键须为正整数，且最多 100 项");
+        // 原档操作点、员工范围、动态字段权和来源额外约束全部沿用工作簿。
+        var original = RequestUtil.getUserPermission();
+        List<Visible> visible = referenceColumns(module, view);
+        // 空集合不读取业务记录，但独立业务仍须检查其额外入口授权。
+        List<Long> keys = ids == null || visible.isEmpty() ? List.of() : ids.stream().distinct().toList();
+        List<Entry> rows = referenceEntries(module, keys);
+        // 业务适配中可能要求额外开放路由。网关切换到更窄权限源后，空表列和非空值都要按交集复核。
+        if (original != RequestUtil.getUserPermission()) {
+            var initial = visible.stream().map(column -> column.field().code()).toList();
+            visible = referenceColumns(module, view).stream().filter(item -> initial.contains(item.field().code())).toList();
+        }
+        // 单独返回可见定义，空页无需查询值。
+        List<ReferenceColumn> columns = visible.stream()
+                .map(item -> new ReferenceColumn(item.field().code(), item.field().name())).toList();
+        if (rows.isEmpty() || visible.isEmpty()) return new References(columns, List.of());
+        // 规格只接收服务端查出的款号归属。其他来源按真实主键读取，不通过明细键或历史快照回退。
+        var owners = rows.stream().map(row -> module.sku() ? row.getItemId() : row.getId()).distinct().toList();
+        var values = design.referenceValues(module.source, owners, visible);
+        // 显示键保留原选择键。多条规格共用同一个款号值，不输出后台归属键。
+        List<ReferenceRow> result = new ArrayList<>();
+        for (Entry row : rows) {
+            var display = values.get(module.sku() ? row.getItemId() : row.getId());
+            if (display != null) result.add(new ReferenceRow(row.getId().toString(), display));
+        }
+        return new References(columns, result);
+    }
+
+    /**
+     * 步骤一 -> 只读当前源档已获权的头字段 -> 步骤二 -> 列表和卡片按各自的公司显隐选择。
+     * @param module 已登记来源
+     * @param view 需要展示的位置
+     * @return 允许显示的字段，不包含明细列或选项目录
+     */
+    private List<Visible> referenceColumns(PageModule module, ReferenceView view) {
+        // 详情布局和列表表头分别配置，不能用明细定义提升为主档列。
+        Schema layout = schema(module, true);
+        return view == ReferenceView.list ? PageWorkbook.reportColumns(layout)
+                : layout.fields().stream().filter(item -> !layout.appearance().formHidden().contains(item.field().code())).toList();
+    }
+
+    /**
+     * 步骤一 -> 专属资源及库存批次交给唯一的业务来源复核 -> 步骤二 -> 其他资源复用原单查询，
+     * 空键跳过读取 -> 步骤三 -> 严格按已通过授权的本次输入集合回填。
+     * @param module 经过查询权核验的实际来源
+     * @param keys 已去重限量的本地来源键
+     * @return 原单主键与真实归属键，不包含其他业务属性
+     */
+    private List<Entry> referenceEntries(PageModule module, List<Long> keys) {
+        // 只保留已授权的真实主键。规格投影的原款号键也随同一查询取回。
+        Map<Long, Entry> readable = new HashMap<>();
+        if (module.extensionOnly() || module == supplyInventory) {
+            // 独立来源必须使用原档的合法读取链路，缺失或重复登记均拒绝。
+            Collection<Long> allowed;
+            if (module == supplyInventory) {
+                allowed = supply.inventoryReferenceIds(keys);
+            } else {
+                // 延迟解析，避免业务服务与动态字段工作簿互相构造。禁止用声明顺序覆盖来源。
+                require(referenceSources != null);
+                List<ReferenceSource> sources = referenceSources.stream()
+                        .filter(source -> source.referenceModules().contains(module)).limit(2).toList();
+                require(sources.size() == 1);
+                allowed = sources.getFirst().referenceIds(module, keys);
+            }
+            // 登记的业务只允许收窄主键集合，不可替换为其他实体或备注主键。
+            require(allowed != null && keys.containsAll(allowed));
+            for (Long id : allowed) {
+                Entry row = new Entry();
+                row.setId(id);
+                readable.put(id, row);
+            }
+        } else {
+            if (keys.isEmpty()) return List.of();
+            // 沿用原档只读范围和共表类别，不经过工作簿分页、总数和编辑状态读取。
+            Query criteria = query(module, null, keys, null, null, 0, keys.size(), QueryUse.REFERENCE);
+            require(criteria.ids() != null && keys.containsAll(criteria.ids()));
+            require(module.scope() == null && !criteria.style() || criteria.scope() != null);
+            if (criteria.ids().isEmpty()) return List.of();
+            // 一次读取已收窄的来源，禁止缺失归属的规格行使用自身主键读取款号值。
+            for (Entry row : dao.referenceIds(criteria)) {
+                require(criteria.ids().contains(row.getId()) && (!module.sku() || row.getItemId() != null));
+                readable.put(row.getId(), row);
+            }
+        }
+        // 按输入首次出现顺序返回，权限外和已删除的键不对外区分。
+        return keys.stream().map(readable::get).filter(Objects::nonNull).toList();
     }
 
     /** 核对主表及来源权限 -> 按相同条件计数与分页 -> 规格按款号回填，普通单据按主键回填。 */
@@ -305,7 +472,7 @@ public class PageRecords {
         check(page>0 && page<=1000000 && size>0 && size<=1000 && (ids==null || ids.size()<=1000)
                 && (keyword==null || keyword.length()<=100),"分页或筛选范围无效");
         // 人员关联仅作为普通查看范围的补充。
-        return fetch(m,query(m,null,ids,keyword,filter,(page-1)*size,size,true));
+        return fetch(m,query(m,null,ids,keyword,filter,(page-1)*size,size,QueryUse.LIST));
     }
 
     /** 复核导出权 -> 财务、制单和通知使用原始范围，其他入口保留原策略 -> 按同一范围计数及回填。 */
@@ -317,7 +484,7 @@ public class PageRecords {
         check(keyword==null || keyword.length()<=100,"筛选范围无效");
         // 这些业务明确禁止将本人关联查看自动扩展为导出权。
         boolean linkedRead=m.finance()==null && m!=orderTask && m!=finishedInspection && m!=mpsOrder && m.notice()==null;
-        return fetch(m,query(m,null,null,keyword,filter,0,1000,linkedRead));
+        return fetch(m,query(m,null,null,keyword,filter,0,1000,linkedRead ? QueryUse.LIST : QueryUse.STRICT));
     }
 
     /** 在已复核范围内计数 -> 查询当页 -> 仅回填授权动态值。 */
@@ -412,7 +579,7 @@ public class PageRecords {
             // 默认规则共享查看，但修改同原档案一样要求所指仓库的操作范围。
             if (m==basicWarehouseRule) warehouseRules.getObject().verifyExtensionUpdate(p.id(),p.version());
             // 锁定和更新复用同一份服务端范围，不能由请求指定部门、仓库或单据类别。
-            var locked=query(m,p.id(),null,null,null,0,1,false);
+            var locked=query(m,p.id(),null,null,null,0,1,QueryUse.STRICT);
             // 只处理同一模块和可写范围内唯一命中的原单。
             var matches=dao.rows(locked);
             require(matches.size()==1);

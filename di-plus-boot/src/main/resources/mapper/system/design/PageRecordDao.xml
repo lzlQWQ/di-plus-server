@@ -323,6 +323,16 @@
         </foreach>
     </sql>
     <select id="count" resultType="long">SELECT COUNT(*) <include refid="from"/></select>
+    <!-- 复用工作簿全部记录条件，但不加载主档标题、写权限和版本。内建子款须由所属套装授权。 -->
+    <select id="referenceIds" resultType="com.diluxue.diplus.boot.module.system.design.PageRecords$Entry">
+        SELECT <include refid="selectionKey"/> id
+        <if test="module == 'productBarcode' or module == 'productPrice'">,t.id item_id</if>
+        <include refid="from"/>
+        <if test="ids == null or ids.size == 0 or ids.size > 100">AND 1=0</if>
+        <if test="source == 'productItem'">AND t.owner_set_id IS NULL</if>
+        <if test="route or style">AND pi.owner_set_id IS NULL</if>
+        ORDER BY <include refid="selectionKey"/> DESC
+    </select>
     <select id="rows" resultType="com.diluxue.diplus.boot.module.system.design.PageRecords$Entry">
         <bind name="recordQuery" value="_parameter"/>
         SELECT <include refid="selectionKey"/> id,t.version,<include refid="code"/> code,<include refid="label"/> label,

@@ -198,11 +198,13 @@ class StockPageRecordsTest {
         // 构造已获授权的款号原档与可独立调用的按钮。
         when(design.schema("productItem")).thenReturn(new PageDesignService.Schema(3,List.of(
                 new PageDesignService.Visible(field,true,true,List.of()),
-                new PageDesignService.Visible(detail,true,true,List.of())),List.of("通知"),PageDesignService.Appearance.safe(null)));
+                new PageDesignService.Visible(detail,true,true,List.of())),List.of("通知"),new PageDesignService.Appearance(
+                List.of(), List.of(), List.of("ext_1", "ext_2", "name"), List.of(), List.of(), List.of())));
         // 规格页仅保留一项只读列。
         var projection=records.schema(PageModule.productPrice);
         // 原按钮和写入能力均不传播。
         assertTrue(projection.buttons().isEmpty());
+        assertEquals(List.of("ext_1"), projection.appearance().formHidden());
         assertEquals(List.of(new PageDesignService.Visible(field,false,false,List.of())),projection.fields());
         // 计数参数也遵循两侧的编码权限，不允许通过检索返回受限列。
         records.list(PageModule.productPrice,null,null,1,20,null);
