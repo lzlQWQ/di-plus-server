@@ -344,7 +344,7 @@ public class ProductItemController {
     }
 
     /**
-     * 生成缺失规格。执行流程：接收请求 -> 委托服务核对范围和业务条件 -> 返回统一响应。
+     * 生成缺失规格。执行流程：核对范围并生成 -> 仅新增后通知页面 -> 返回实际新增数量。
      *
      * @param input 本次生成缺失规格请求
      * @return 生成缺失规格结果
@@ -359,7 +359,10 @@ public class ProductItemController {
     public ResponseDTO<Integer> generateSkus(@Valid @RequestBody ProductItemActionDTO input) {
         // 交由款号服务执行生成缺失规格，拒绝时由全局异常处理器响应
         var result = service.generateSkus(input);
-        pageDesign.notifySuccess("productItem","generateSkus",java.util.List.of(input.getId()));
+        // 旧版整款补发可幂等返回零，未新增时不触发页面通知和关联 Webhook。
+        if (result > 0) {
+            pageDesign.notifySuccess("productItem", "generateSkus", List.of(input.getId()));
+        }
         return ResponseDTO.ok(result);
     }
 
@@ -383,7 +386,7 @@ public class ProductItemController {
     }
 
     /**
-     * 按默认价刷新未审规格。执行流程：接收请求 -> 委托服务核对范围和业务条件 -> 返回统一响应。
+     * 按默认价刷新未审规格。执行流程：核对范围并更新 -> 仅改价后通知页面 -> 返回实际更新数量。
      *
      * @param input 本次按默认价刷新未审规格请求
      * @return 按默认价刷新未审规格结果
@@ -397,7 +400,10 @@ public class ProductItemController {
     public ResponseDTO<Integer> updatePrices(@Valid @RequestBody ProductItemActionDTO input) {
         // 交由款号服务执行按默认价刷新未审规格，拒绝时由全局异常处理器响应
         var result = service.updatePrices(input);
-        pageDesign.notifySuccess("productItem","updatePrices",java.util.List.of(input.getId()));
+        // 所有来源价缺失或与原价相同时不产生价格变更事件。
+        if (result > 0) {
+            pageDesign.notifySuccess("productItem", "updatePrices", List.of(input.getId()));
+        }
         return ResponseDTO.ok(result);
     }
 

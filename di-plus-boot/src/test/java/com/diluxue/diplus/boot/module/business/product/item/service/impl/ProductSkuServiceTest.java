@@ -71,6 +71,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -404,6 +405,76 @@ class ProductSkuServiceTest {
         assertEquals(0, entry.generateSkus(action));
         assertEquals(0, entry.updatePrices(action));
         verifyNoInteractions(skus);
+    }
+
+    /** 执行流程：绑定各类单行动作 -> 传入两个批量入口 -> 断言不会回退成无范围整款操作。 */
+    @Test
+    void incompatibleActionFieldsCannotTriggerWholeItemWrites() throws Exception {
+        // 使用正常可操作的款号，防止因停用或资料不可访问掩盖串用字段的错误。
+        var access = mock(FieldAccess.class);
+        when(access.canView(anyString(), anyString())).thenReturn(true);
+        var entry = new ProductItemServiceImpl(null, null, null, null, null,
+                skus, null, null, null, null, null, access, resolver, null, null);
+        ReflectionTestUtils.setField(entry, "baseMapper", items);
+        var scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
+        var parent = new ProductItemEntity();
+        parent.setId(10L);
+        parent.setVersion(6);
+        parent.setDisabledFlag(false);
+        parent.setSplitBrandFlag(false);
+        when(items.lockItems(Set.of(10L), scope)).thenReturn(List.of(parent));
+        // 真实 JSON 绑定保留显式 false 和空列表，它们都不能表示“没有提交”。
+        var mapper = new ObjectMapper();
+        var body = "{\"id\":\"10\",\"version\":6,%s}";
+        for (var field : List.of("\"skuId\":\"20\"", "\"disabledFlag\":false", "\"disabledFlag\":true",
+                "\"priceApprovedFlag\":false", "\"priceApprovedFlag\":true", "\"mappings\":[]",
+                "\"mappings\":[{\"partId\":\"1\",\"childSkuId\":\"20\"}]")) {
+            var request = mapper.readValue(body.formatted(field), ProductItemActionDTO.class);
+            assertTrue(assertThrows(BusinessException.class, () -> entry.generateSkus(request))
+                    .getMessage().contains("不能同时指定"), field);
+            assertTrue(assertThrows(BusinessException.class, () -> entry.updatePrices(request))
+                    .getMessage().contains("不能同时指定"), field);
+        }
+        // 即使本身带了合法范围，另一动作的有效载荷也不能被忽略。
+        var mixed = mapper.readValue(body.formatted("\"priceTargets\":[{\"id\":\"20\",\"version\":3}],"
+                + "\"skuCombinations\":[{\"itemColorId\":\"51\",\"itemSizeId\":\"52\"}]"), ProductItemActionDTO.class);
+        assertThrows(BusinessException.class, () -> entry.generateSkus(mixed));
+        assertThrows(BusinessException.class, () -> entry.updatePrices(mixed));
+        for (var field : List.of("\"rowExtensions\":{}", "\"rowExtensions\":{\"ext_note\":[\"A\"]}",
+                "\"itemBrandIds\":[\"12\"]", "\"barcodes\":[]",
+                "\"barcodes\":[{\"itemColorId\":\"51\",\"itemSizeId\":\"52\",\"barcode\":\"0005\"}]",
+                "\"skuCombinations\":[{\"itemColorId\":\"51\",\"itemSizeId\":\"52\"}]")) {
+            var request = mapper.readValue(body.formatted(field), ProductItemActionDTO.class);
+            assertTrue(assertThrows(BusinessException.class, () -> entry.updatePrices(request))
+                    .getMessage().contains("更新价格不能提交"), field);
+        }
+        verify(items, never()).readColors(10L, false, scope);
+        verify(items, never()).readSizes(10L, false, scope);
+        verify(items, never()).update(any(), any());
+        verifyNoInteractions(skus);
+    }
+
+    /** 执行流程：模拟无变化和实际有变化两次请求 -> 对照返回数量与两种页面通知。 */
+    @Test
+    void skuBatchCallbacksRequireActualChanges() {
+        // 保留老调用的零结果和成功响应，仅对真实变更各推一次页面动作。
+        var actions = mock(ProductItemService.class);
+        var design = mock(PageDesignService.class);
+        var controller = new ProductItemController(actions, null);
+        ReflectionTestUtils.setField(controller, "pageDesign", design);
+        var input = new ProductItemActionDTO();
+        input.setId(10L);
+        input.setVersion(6);
+        when(actions.generateSkus(input)).thenReturn(0, 2);
+        when(actions.updatePrices(input)).thenReturn(0, 3);
+        assertEquals(0, controller.generateSkus(input).getData());
+        assertEquals(0, controller.updatePrices(input).getData());
+        verifyNoInteractions(design);
+        assertEquals(2, controller.generateSkus(input).getData());
+        assertEquals(3, controller.updatePrices(input).getData());
+        verify(design).notifySuccess("productItem", "generateSkus", List.of(10L));
+        verify(design).notifySuccess("productItem", "updatePrices", List.of(10L));
+        verifyNoMoreInteractions(design);
     }
 
     /** 执行流程：核对管理端详情开关 -> 隐藏无规格权限、开放平台及后台跨入口应用的兼容标记。 */

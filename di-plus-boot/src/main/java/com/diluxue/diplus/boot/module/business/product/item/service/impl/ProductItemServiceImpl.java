@@ -2506,6 +2506,19 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     }
 
     /**
+     * 避免把单规格操作错误解释为旧版整款操作。
+     *
+     * 执行流程：检查单规格标识及对照 -> 拒绝混入启停或审价指令，显式 false 也属于操作。
+     *
+     * @param input 已核对所属款号的批量动作请求
+     */
+    private static void requireBatchSkuAction(ProductItemActionDTO input) {
+        check(input.getSkuId() == null && input.getMappings() == null
+                        && input.getDisabledFlag() == null && input.getPriceApprovedFlag() == null,
+                "批量生成规格或更新价格不能同时指定单个规格、套装对照、启停或审价状态");
+    }
+
+    /**
      * 仅为缺失的有效组合创建规格，外部条码不得覆盖旧规格。
      *
      * 执行流程：锁定款号 -> 校验勾选范围及外码与实际缺失组合一致 -> 批量发号并保存。
@@ -2539,6 +2552,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         ProductItemEntity item = current(input);
         // 规格以可用款号为来源，停用期间不得继续占用组合或分配条码。
         check(!item.getDisabledFlag(), "所属款号已停用");
+        // 先保留父档状态校验，再阻止单行操作进入旧版整款补发分支。
+        requireBatchSkuAction(input);
         // 仅启用款色参与补齐组合。
         var allColors = super.baseMapper.readColors(item.getId(), false, scope());
         List<ProductItemColorEntity> colors = allColors.stream()
@@ -2746,9 +2761,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "按款号刷新规格价格")
     public Integer updatePrices(ProductItemActionDTO input) {
         log.info("款号档案 - 刷新未审规格价格, itemId: {}", input.getId());
-        // 错传了生成范围时不得回退为整款调价。
-        check(input.getSkuCombinations() == null && input.getItemBrandIds() == null && input.getBarcodes() == null,
-                "更新价格请使用规格和版本列表指定范围");
+        // 生成组合、外码和新行动态列不能改变价格更新范围，错传时拒绝整批。
+        check(input.getSkuCombinations() == null && input.getItemBrandIds() == null
+                        && input.getBarcodes() == null && input.getRowExtensions() == null,
+                "更新价格不能提交生成组合、品牌、外码或新增规格动态列，请使用规格和版本列表指定范围");
         if (input.getPriceTargets() != null) {
             // 批次预览涉及原价及审核状态，不能仅凭主键绕过价格页和款内规格的查看权。
             StpAdminUtil.checkPermission("product:item:query");
@@ -2777,8 +2793,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         if (input.getSkuId() != null) {
             // 旧动作共用请求模型。先验证真实归属与原品牌权限，不能把单个未带版本的标识解释成整款。
             requirePriceIdentity(ownedSku(skus, item.getId(), input.getSkuId()), brands);
-            throw failure(UserErrorCode.PARAM_ERROR, "更新价格请同时指定规格及版本");
         }
+        // 已验证归属及原品牌后再拒绝与调价无关的操作内容，不能回退为整款更新。
+        requireBatchSkuAction(input);
         // 价格和组合以款内实际尺码为准。
         Map<Long, ProductItemSizeEntity> sizes = index(super.baseMapper.readSizes(item.getId(), false, scope()), ProductItemSizeEntity::getId);
         // 收到重复主键立即拒绝，省略时才沿用旧调用的整款未审范围。
