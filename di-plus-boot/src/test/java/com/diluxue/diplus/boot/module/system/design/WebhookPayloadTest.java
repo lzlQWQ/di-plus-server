@@ -487,7 +487,7 @@ class WebhookPayloadTest {
         }
     }
 
-    /** 选行、发送、批量更新与原单变更记录需绑定单据和面辅料权限变体。 */
+    /** 选行、发送、批量更新、引用与原单变更记录需绑定单据和面辅料权限变体。 */
     @Test void matchedWebhookPathBindsOnlyItsOwnResource() throws Exception {
         var request=new MockHttpServletRequest();
         var previous=RequestContextHolder.getRequestAttributes();
@@ -500,7 +500,7 @@ class WebhookPayloadTest {
                 if (mapping==null) continue;
                 boolean scoped=java.util.Arrays.stream(mapping.path()).anyMatch(path ->
                         path.contains("/webhook-") || path.equals("/values") || path.equals("/{id}/history")
-                                || path.equals("/print-preview"));
+                                || path.equals("/print-preview") || path.equals("/references"));
                 request.setAttribute(HandlerMapping.BEST_MATCHING_HANDLER_ATTRIBUTE,new HandlerMethod(controller,method));
                 for (var kind:OrderKind.values()) {
                     request.setAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE,Map.of("kind",kind.resource));

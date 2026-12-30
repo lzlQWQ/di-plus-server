@@ -32,6 +32,11 @@ final class OpenExamples {
      * @return 请求体、查询或成功数据中的指定字段，未定制的操作继续使用模型示例
      */
     static Map<String, Object> select(String key) {
+        // 示例使用虚构的本地键和安全显示文本，无字段值的记录省略整行。
+        if (key.startsWith("GET /openapi/pageFields/") && key.endsWith("/references")) {
+            return Map.of("data", Map.of("columns", List.of(Map.of("code", "ext_10001", "label", "展示备注")),
+                    "rows", List.of(Map.of("id", "10001", "values", Map.of("ext_10001", "已核对")))));
+        }
         // 不读取用户数据或实例化其他业务的样例。
         return switch (key.split("/", 4)[2]) {
             case "accounting" -> accounting(key);
@@ -478,19 +483,52 @@ final class OpenExamples {
     }
 
     /**
+     * 同一批日人力。先只应用第一天的班组标准，再按两天保存的实际工时刷新产能。
+     * @param schedule 排程读取应用后的数据，且不返回班组标准
+     * @param inherited 第一天跟随班组，第二天已手工指定
+     * @return 来源及其预览版本
+     */
+    private static Map<String, Object> capacityDay(boolean schedule, boolean inherited) {
+        var day = new java.util.LinkedHashMap<String, Object>();
+        day.put("id", inherited ? "12701" : "12704");
+        day.put("version", inherited ? (schedule ? 3 : 2) : 1);
+        day.put("teamVersion", 4);
+        day.put("workDate", inherited ? "2027-01-04" : "2027-01-05");
+        day.put("people", 8);
+        day.put("extraPeople", 2);
+        day.put("hours", inherited ? (schedule ? "7.50" : "8.00") : "7.00");
+        day.put("inheritHours", inherited);
+        day.put("extraHours", "0.75");
+        day.put("personHours", inherited ? (schedule ? "82.50" : "87.50") : "77.50");
+        if (!schedule) day.put("teamHours", "7.50");
+        return day;
+    }
+
+    /** 与新增、单日修改示例使用相同的工时、主键及版本。 */
+    private static Map<String, Object> capacityRecord() {
+        return Map.of("extraHours", "0.50", "extraPeople", 1, "id", "10001", "teamId", "12",
+                "version", 1, "workDate", "2026-12-29", "people", 8, "hours", "8.00",
+                "inheritHours", true, "personHours", "76.50");
+    }
+
+    /**
      * 仅对 /openapi/business/ 中有特定字段组合要求的操作提供示例。
      * @param key 请求方法和路径模板
      * @return 当前操作的示例，未指定时返回空映射
      */
     private static Map<String, Object> business(String key) {
         return switch (key) {
+            case "GET /openapi/business/personnel/capacities/standards" ->
+                    Map.of("query", Map.of("teamId", "9001", "startDate", "2027-01-04", "endDate", "2027-01-05"),
+                            "data", List.of(capacityDay(false, true), capacityDay(false, false)));
+            case "PUT /openapi/business/personnel/capacities/standards" ->
+                    Map.of("body", Map.of("teamId", "9001", "teamVersion", 4,
+                            "days", List.of(Map.of("id", "12701", "version", 2))), "data", 1);
             case "GET /openapi/business/personnel/capacities/page" ->
-                    Map.of("data", Map.of("emptyFlag", false, "list", List.of(Map.of("extraHours",
-                    "0.50", "extraPeople", 1, "id", "10001", "teamId", "12", "version", 0, "workDate", "2026-12-29")),
-                    "pageNum", 1, "pageSize", 20, "pages", 1, "total", 1), "query", Map.of("pageNum", 1, "pageSize", 20));
-            case "GET /openapi/business/personnel/capacities/{id}" ->
-                    Map.of("data", Map.of("extraHours", "0.50", "extraPeople", 1, "id", "10001", "teamId",
-                    "12", "version", 0, "workDate", "2026-12-29"));
+                    Map.of("data", Map.of("emptyFlag", false, "list", List.of(capacityRecord()),
+                            "pageNum", 1, "pageSize", 20, "pages", 1, "total", 1),
+                            "query", Map.of("pageNum", 1, "pageSize", 20));
+            case "GET /openapi/business/personnel/capacities/{id}" -> Map.of("data", capacityRecord());
             case "GET /openapi/business/personnel/employees/options" ->
                     Map.of("data", List.of(Map.of("label", "示例员工", "value", "10001")));
             case "GET /openapi/business/personnel/employees/page" ->
@@ -510,14 +548,14 @@ final class OpenExamples {
                     Map.of("data", Map.of("hours", "8.00", "id", "10001", "name", "示例班组", "people",
                     8, "version", 0));
             case "POST /openapi/business/personnel/capacities" ->
-                    Map.of("body", Map.of("extraHours", 0.5, "extraPeople", 1, "teamId", "12", "workDate",
+                    Map.of("body", Map.of("extraHours", "0.50", "extraPeople", 1, "teamId", "12", "workDate",
                     "2026-12-29", "endDate", "2026-12-31", "weekdays", List.of(1, 2, 3, 4, 5)), "data", "10001");
             case "POST /openapi/business/personnel/employees" ->
                     Map.of("body", Map.of("hireDate", "2026-12-01", "name", "示例员工"), "data", "10001");
             case "POST /openapi/business/personnel/teams" ->
                     Map.of("body", Map.of("hours", "8.00", "name", "示例班组", "people", 8), "data", "10001");
             case "PUT /openapi/business/personnel/capacities" ->
-                    Map.of("body", Map.of("extraPeople", 2, "id", "10001", "version", 0));
+                    Map.of("body", Map.of("hours", "8.00", "id", "10001", "version", 1));
             case "PUT /openapi/business/personnel/employees" ->
                     Map.of("body", Map.of("id", "10001", "name", "示例员工甲", "version", 0));
             case "PUT /openapi/business/personnel/teams" ->
@@ -937,16 +975,14 @@ final class OpenExamples {
      * @return 当前操作的示例，未指定时返回空映射
      */
     private static Map<String, Object> material(String key) {
+        // 开发单的临时主键、保存行键和正式面料主键分别举例，避免把三者混用。
+        if (key.contains(" /openapi/material/development")) return development(key);
         return switch (key) {
             case "DELETE /openapi/material/accessory/changes/approval",
                     "DELETE /openapi/material/item/changes/approval",
                     "POST /openapi/material/accessory/barcodes",
                     "POST /openapi/material/item/barcodes",
                     "PUT /openapi/material/accessory/changes/approval",
-                    "PUT /openapi/material/development/approvals",
-                    "PUT /openapi/material/development/closures",
-                    "PUT /openapi/material/development/reopenings",
-                    "PUT /openapi/material/development/revocations",
                     "PUT /openapi/material/item/changes/approval" ->
                     Map.of("body", Map.of("id", "10001", "version", 0));
             case "GET /openapi/material/accessory/{id}/barcodes",
@@ -957,28 +993,15 @@ final class OpenExamples {
                     "GET /openapi/material/conversion/issue-source" ->
                     Map.of("data", Map.of("materialId", "123", "materialType", "fabric", "unit", "公斤"),
                     "query", Map.of("sourceId", "102"));
-            case "GET /openapi/material/conversion/{id}/history",
-                    "GET /openapi/material/development/{id}/history" ->
+            case "GET /openapi/material/conversion/{id}/history" ->
                     Map.of("data", List.of(Map.of("occurTime", "2026-12-29 09:00:00", "operation",
                     "新增")));
-            case "GET /openapi/material/development/exports" ->
-                    Map.of("query", Map.of("pageNum", 1, "pageSize", 20));
-            case "GET /openapi/material/development/page" ->
-                    Map.of("data", Map.of("emptyFlag", false, "list", List.of(Map.of("fillDate", "2026-12-29",
-                    "id", "10001", "name", "样布 A", "technique", "预缩", "version", 0)), "pageNum", 1, "pageSize", 20, "pages",
-                    1, "total", 1), "query", Map.of("pageNum", 1, "pageSize", 20));
-            case "GET /openapi/material/development/{id}" ->
-                    Map.of("data", Map.of("fillDate", "2026-12-29", "id", "10001", "name", "样布 A",
-                    "technique", "预缩", "version", 0));
             case "GET /openapi/material/pricing/{id}/row-fields/export",
                     "POST /openapi/material/pricing/{id}/row-fields/import" ->
                     Map.of("query", Map.of("section", "parts"));
             case "POST /openapi/material/accessory/changes" ->
                     Map.of("body", Map.of("changeCategoryId", "1001", "changeName", "示例纽扣", "changeReason",
                     "修订分类", "id", "10001", "version", 0));
-            case "POST /openapi/material/development" ->
-                    Map.of("body", Map.of("fillDate", "2026-12-29", "name", "样布 A", "technique", "预缩"),
-                    "data", "10001");
             case "POST /openapi/material/item/changes" ->
                     Map.of("body", Map.of("changeCategoryId", "1001", "changeName", "示例斜纹布", "changeReason",
                     "修订分类", "id", "10001", "version", 0));
@@ -990,10 +1013,135 @@ final class OpenExamples {
                     Map.of("body", Map.of("direction", "UP", "id", "10001", "version", 0));
             case "PUT /openapi/material/conversion/position" ->
                     Map.of("body", Map.of("direction", "up", "id", "10001", "version", 0));
-            case "PUT /openapi/material/development" ->
-                    Map.of("body", Map.of("id", "10001", "remark", "核对克重", "version", 0));
             default -> Map.of();
         };
+    }
+
+    /**
+     * 面料开发单使用同一组合成资料串联预览、开单和办理。各动作示例均以重新查询的版本为准。
+     * @param key 当前方法和路径模板
+     * @return 仅属于本次操作的参数和成功数据，不含真实人员或供方信息
+     */
+    private static Map<String, Object> development(String key) {
+        // 审批行引用已保存的开发明细，转单引用临时资料。两个版本独立递增。
+        var first = Map.of("id", "12001", "version", 0);
+        var second = Map.of("id", "12002", "version", 0);
+        return switch (key) {
+            case "GET /openapi/material/development/sources/{id}" ->
+                    Map.of("path", Map.of("id", "13001"), "query", Map.of("editing", false),
+                            "data", Map.of("materialId", "13001", "materialVersion", 2, "materialCode", "WL261230000001",
+                                    "materialName", "斜纹布", "name", "斜纹布", "composition", "纯棉", "weight", "180 g/㎡",
+                                    "spec", "常规", "specifications", List.of("常规", "加厚")));
+            case "POST /openapi/material/development/temporaries" ->
+                    Map.of("body", developmentMaterial(false, false), "data", "11001");
+            case "PUT /openapi/material/development/temporaries" ->
+                    Map.of("body", Map.of("id", "11001", "version", 0, "costPrice", "12.50"));
+            case "GET /openapi/material/development/temporaries/{id}" ->
+                    Map.of("path", Map.of("id", "11001"), "data", developmentMaterial(true, false));
+            case "GET /openapi/material/development/temporaries/page" ->
+                    Map.of("query", Map.of("pageNum", 1, "pageSize", 20, "keyword", "试样", "includeTransferred", false),
+                            "data", Map.of("pageNum", 1, "pageSize", 20, "pages", 1, "total", 2, "emptyFlag", false,
+                                    "list", List.of(developmentMaterial(true, false), developmentMaterial(true, true))));
+            case "POST /openapi/material/development" ->
+                    Map.of("body", Map.of("fillDate", "2026-12-30", "name", "春季样布", "technique", "预缩",
+                            "lines", List.of(Map.of("temporaryId", "11001", "temporaryVersion", 1),
+                                    Map.of("temporaryId", "11002", "temporaryVersion", 0))), "data", "10001");
+            case "PUT /openapi/material/development" ->
+                    Map.of("body", Map.of("id", "10001", "version", 0, "remark", "核对克重",
+                            "lines", List.of(Map.of("id", "12001", "version", 0, "rowExtensions",
+                                    Map.of("ext_10003", List.of("A01"))), second)));
+            case "GET /openapi/material/development/page" ->
+                    Map.of("query", Map.of("pageNum", 1, "pageSize", 20, "status", "DRAFT"),
+                            "data", Map.of("pageNum", 1, "pageSize", 20, "pages", 1, "total", 1,
+                                    "emptyFlag", false, "list", List.of(developmentHeader(false))));
+            case "GET /openapi/material/development/{id}" ->
+                    Map.of("path", Map.of("id", "10001"), "data", developmentHeader(true));
+            case "GET /openapi/material/development/{id}/history" ->
+                    Map.of("path", Map.of("id", "10001"), "data", List.of(
+                            Map.of("occurTime", "2026-12-30 09:00:00", "operation", "新增面料开发单")));
+            case "GET /openapi/material/development/exports" -> Map.of("query", Map.of("status", "DRAFT"));
+            case "PUT /openapi/material/development/lines/approvals" ->
+                    Map.of("body", Map.of("id", "10001", "version", 0, "lines", List.of(first, second),
+                            "dimensions", List.of("QUALITY", "COLOR")));
+            case "PUT /openapi/material/development/lines/rejections" ->
+                    Map.of("body", Map.of("id", "10001", "version", 0, "lines", List.of(first),
+                            "dimensions", List.of("PRICE"), "reason", "请确认含税报价"));
+            case "PUT /openapi/material/development/lines/archives" ->
+                    Map.of("body", Map.of("id", "10001", "version", 0, "lines", List.of(first, second)));
+            case "GET /openapi/material/development/{id}/row-fields/export" ->
+                    Map.of("path", Map.of("id", "10001"), "query", Map.of("section", "lines"));
+            case "POST /openapi/material/development/{id}/row-fields/import" ->
+                    Map.of("path", Map.of("id", "10001"), "query", Map.of("section", "lines"),
+                            "body", Map.of("file", "@development.xlsx"), "data", Map.of("12001", Map.of("ext_10003", List.of("A01"))));
+            case "PUT /openapi/material/development/approvals" -> Map.of("body", Map.of("id", "10001", "version", 0));
+            case "PUT /openapi/material/development/closures",
+                    "PUT /openapi/material/development/revocations" -> Map.of("body", Map.of("id", "10001", "version", 1));
+            case "PUT /openapi/material/development/reopenings" -> Map.of("body", Map.of("id", "10001", "version", 2));
+            default -> Map.of();
+        };
+    }
+
+    /**
+     * 组合独立临时料与有序多色资料。新建不可写入系统主键、版本、编码及可修改提示。
+     * @param saved 是否返回已保存的临时档案
+     * @param second 是否为第二份试样
+     * @return 合成的临时面料资料
+     */
+    private static Map<String, Object> developmentMaterial(boolean saved, boolean second) {
+        var data = new java.util.LinkedHashMap<String, Object>();
+        data.put("name", second ? "试样二" : "试样一");
+        data.put("categoryId", "14001");
+        data.put("purchaseUnitId", "14002");
+        data.put("processUnitId", "14002");
+        data.put("gramWeight", second ? "210" : "180");
+        data.put("fabricWidth", "150");
+        data.put("composition", "纯棉");
+        data.put("spec", second ? "加厚" : "常规");
+        data.put("colors", List.of(Map.of("code", "01", "name", "湖蓝", "sortOrder", 0),
+                Map.of("code", "02", "name", "深蓝", "sortOrder", 1)));
+        if (saved) {
+            data.put("costPrice", second ? "13.00" : "12.50");
+            data.put("id", second ? "11002" : "11001");
+            data.put("version", second ? 0 : 1);
+            data.put("temporaryCode", second ? "LM261230000002" : "LM261230000001");
+            data.put("temporaryEditable", true);
+        }
+        return data;
+    }
+
+    /**
+     * 复用列表的单头数据，在详情中将临时主键和版本与开发行主键和版本分开。
+     * @param detail 列表不加载明细
+     * @return 待审核的面料开发单
+     */
+    private static Map<String, Object> developmentHeader(boolean detail) {
+        var header = new java.util.LinkedHashMap<String, Object>();
+        header.put("id", "10001");
+        header.put("version", 0);
+        header.put("number", "MD261230000001");
+        header.put("fillDate", "2026-12-30");
+        header.put("name", "春季样布");
+        header.put("technique", "预缩");
+        header.put("status", "DRAFT");
+        header.put("revokeAllowed", false);
+        if (detail) {
+            var lines = new java.util.ArrayList<Map<String, Object>>();
+            for (boolean second : List.of(false, true)) {
+                var item = developmentMaterial(true, second);
+                item.remove("temporaryEditable");
+                item.put("temporaryId", item.put("id", second ? "12002" : "12001"));
+                item.put("temporaryVersion", item.put("version", 0));
+                item.put("qualityState", "PENDING");
+                item.put("qualityAvailable", true);
+                item.put("colorState", "PENDING");
+                item.put("priceState", "PENDING");
+                item.put("archived", false);
+                item.put("archiveAvailable", true);
+                lines.add(item);
+            }
+            header.put("lines", lines);
+        }
+        return header;
     }
 
     /**
@@ -1566,6 +1714,22 @@ final class OpenExamples {
      */
     private static Map<String, Object> production(String key) {
         return switch (key) {
+            case "GET /openapi/production/schedule/workloads/personnel" ->
+                    Map.of("query", Map.of("teamId", "9001", "factoryId", "701", "lineId", "801",
+                                    "startDate", "2027-01-04", "endDate", "2027-01-05"),
+                            "data", List.of(Map.of("source", capacityDay(true, true), "linked", false,
+                                            "target", Map.of("bizDate", "2027-01-04", "working", true, "occupied", "0")),
+                                    Map.of("source", capacityDay(true, false), "linked", true,
+                                            "target", Map.of("id", "9050", "version", 0, "bizDate", "2027-01-05",
+                                                    "working", true, "workers", 8, "shiftHours", "8.00",
+                                                    "minutesPerPiece", "12", "capacity", "320",
+                                                    "occupied", "0", "available", "320"))));
+            case "PUT /openapi/production/schedule/workloads/personnel" ->
+                    Map.of("body", Map.of("teamId", "9001", "teamVersion", 4, "factoryId", "701", "lineId", "801",
+                            "minutesPerPiece", "12", "days", List.of(
+                                    Map.of("source", Map.of("id", "12701", "version", 3)),
+                                    Map.of("source", Map.of("id", "12704", "version", 1), "id", "9050", "version", 0))),
+                            "data", 2);
             case "GET /openapi/production/schedule/macro-plans" ->
                     Map.of("query", Map.of("factoryId", "10005", "lineId", "10006", "startDate", "2027-01-04",
                             "endDate", "2027-01-05", "period", "WEEK"),

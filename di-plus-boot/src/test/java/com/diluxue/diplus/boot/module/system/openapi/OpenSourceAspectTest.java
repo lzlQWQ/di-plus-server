@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.boot.module.business.basic.location.service.BasicLocationService;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.service.BasicWarehouseService;
+import com.diluxue.diplus.boot.module.business.material.development.service.DevelopmentService;
 import com.diluxue.diplus.boot.module.business.finance.controller.admin.FinanceController;
 import com.diluxue.diplus.boot.module.business.finance.voucher.controller.admin.VoucherController;
 import com.diluxue.diplus.boot.module.business.pieces.controller.admin.PieceController;
@@ -67,8 +68,9 @@ class OpenSourceAspectTest {
     private final ProductItemController target = new ProductItemController(service, null);
     private final BasicWarehouseService warehouse = mock(BasicWarehouseService.class);
     private final BasicLocationService location = mock(BasicLocationService.class);
+    private final DevelopmentService development = mock(DevelopmentService.class);
     private final OpenSourceAspect aspect = new OpenSourceAspect(dao, mock(SnowflakeIdGenerator.class), manager,
-            warehouse, location);
+            warehouse, location, development);
     private ProductItemController controller;
     private SimpleTransactionStatus status;
     private MockHttpServletResponse response;
@@ -265,6 +267,21 @@ class OpenSourceAspectTest {
         assertNull(aspect.lookup(first));
         assertEquals(81L, aspect.lookup(second).localId());
         assertNull(aspect.lookup(second));
+    }
+
+    /** 复用同一外部标识时，临时料与单头仍按各自路径、类型和最新可见范围回查。 */
+    @Test
+    void developmentSourceLookupRechecksTemporaryAndHeaderIndependently() {
+        var header = new Source(3, 7, 9, "/openapi/material/development", "demo", 0);
+        var temporary = new Source(3, 7, 9, "/openapi/material/development/temporaries", "demo", 0);
+        when(dao.find(header, false)).thenReturn(new Binding(81L, 2L, new byte[32]));
+        when(dao.find(temporary, false)).thenReturn(new Binding(82L, 1L, new byte[32]));
+        when(development.visibleSource(81L, false)).thenReturn(true, false);
+        when(development.visibleSource(82L, true)).thenReturn(false, true);
+        assertEquals(81L, aspect.lookup(header).localId());
+        assertNull(aspect.lookup(temporary));
+        assertNull(aspect.lookup(header));
+        assertEquals(82L, aspect.lookup(temporary).localId());
     }
 
     @Test

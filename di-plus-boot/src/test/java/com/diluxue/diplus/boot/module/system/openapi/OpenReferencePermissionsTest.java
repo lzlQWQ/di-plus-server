@@ -1,0 +1,445 @@
+package com.diluxue.diplus.boot.module.system.openapi;
+
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.domain.UserPermission.FieldGrant;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.config.MvcConfig;
+import com.diluxue.diplus.boot.module.business.dispatch.service.DispatchService;
+import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
+import com.diluxue.diplus.boot.module.business.partner.accountchange.domain.entity.PartnerAccountChangeEntity;
+import com.diluxue.diplus.boot.module.business.partner.accountchange.service.impl.PartnerAccountChangeServiceImpl;
+import com.diluxue.diplus.boot.module.business.partner.archive.service.impl.PartnerArchiveServiceImpl;
+import com.diluxue.diplus.boot.module.business.performance.dao.PerformanceAccountDao;
+import com.diluxue.diplus.boot.module.business.performance.domain.entity.PerformanceAccountEntity;
+import com.diluxue.diplus.boot.module.business.performance.service.PerformanceService;
+import com.diluxue.diplus.boot.module.business.pieces.service.PieceService;
+import com.diluxue.diplus.boot.module.business.product.priceratio.service.ProductPriceRatioService;
+import com.diluxue.diplus.boot.module.business.project.dao.ProjectDao;
+import com.diluxue.diplus.boot.module.business.project.dao.ProjectLineDao;
+import com.diluxue.diplus.boot.module.business.project.domain.entity.ProjectEntity;
+import com.diluxue.diplus.boot.module.business.project.domain.entity.ProjectLineEntity;
+import com.diluxue.diplus.boot.module.business.project.service.ProjectService;
+import com.diluxue.diplus.boot.module.business.quality.workshop.dao.WorkshopDao;
+import com.diluxue.diplus.boot.module.business.quality.workshop.domain.entity.Workshop;
+import com.diluxue.diplus.boot.module.business.quality.workshop.service.WorkshopService;
+import com.diluxue.diplus.boot.module.business.srm.relation.service.impl.RelationServiceImpl;
+import com.diluxue.diplus.boot.module.business.srm.score.service.impl.SrmScoreServiceImpl;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
+import com.diluxue.diplus.boot.module.system.login.domain.AdminRequestUser;
+import com.diluxue.diplus.boot.module.system.openapi.OpenFields.Endpoint;
+import com.diluxue.diplus.boot.module.system.openapi.OpenFields.FieldRules;
+import com.diluxue.diplus.boot.module.system.openapi.OpenFields.Scope;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.beans.factory.ObjectProvider;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+/**
+ * 使用原业务服务、正式字段目录及网关逐路径权限交集。空键只检查来源资格，指定键核对实际查询条件，不连接数据库。
+ *
+ * @author Codex
+ * @since 2026/12/30
+ */
+class OpenReferencePermissionsTest {
+    /** 复用生产注册表，字段不存在时测试必须失败。 */
+    private static final FieldAccess FIELDS = MvcConfig.fieldAccess();
+    /** 两类往来单位身份的真实字段和查询权判断。 */
+    private final PartnerArchiveServiceImpl partners = new PartnerArchiveServiceImpl(null, null, null, null, null, FIELDS, null);
+    /** 测试应用的逐接口授权，空白名单与未配置限制含义不同。 */
+    private final List<Endpoint> endpoints = new ArrayList<>();
+    /** 业务服务实际要求的关联路径及其生效次序。 */
+    private final List<String> checks = new ArrayList<>();
+    /** 身份原始操作及字段授权，不允许被单次请求扩大或改写。 */
+    private final UserPermission rights = new UserPermission();
+
+    /** 执行流程：检查本地实体映射 -> 补全独立运行本类需要的列定义，不创建数据源。 */
+    @BeforeAll
+    static void initColumns() {
+        // 既有映射不替换，各实体只取本地列定义。
+        for (var type : List.of(PartnerAccountChangeEntity.class, PerformanceAccountEntity.class, ProjectEntity.class,
+                ProjectLineEntity.class, MaterialItemEntity.class, Workshop.class)) {
+            if (TableInfoHelper.getTableInfo(type) != null) continue;
+            // 独立的 MyBatis 映射容器仅供构造并检查查询表达式。
+            var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "open-reference");
+            assistant.setCurrentNamespace(type.getName());
+            TableInfoHelper.initTableInfo(assistant, type);
+        }
+    }
+
+    /** 执行流程：绑定非管理员身份 -> 设置必要字段及操作 -> 启用真实的逐接口收窄逻辑。 */
+    @BeforeEach
+    void bind() {
+        // 执行人和专用账号分开，不能通过超级管理员直接放行。
+        var user = new AdminRequestUser();
+        user.setId(12L);
+        user.setAdministratorFlag(false);
+        RequestUtil.setRequestUser(user);
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+        RequestUtil.setOpenAccount(9L);
+        // 默认只有供应商身份，双身份情形在对应用例中补齐。
+        rights.setPermissionList(List.of("dispatch:job:query", "cutting:plan:query", "personnel:employee:query",
+                "process:operation:query", "pieces:stock:query", "basic:warehouse:query", "product:priceRatio:query",
+                "product:category:query", "partner:supplier:query", "partner:supplier:accountQuery",
+                "partner:accountChange:query", "srm:score:query", "srm:relation:query"));
+        // 只授业务服务所需字段，保留加工厂基础字段以区分操作缺失与字段缺失。
+        rights.setFieldPermissions(List.of(new FieldGrant("basicWarehouse", "code", true, false),
+                new FieldGrant("basicWarehouse", "name", true, false), new FieldGrant("basicWarehouse", "type", true, false),
+                new FieldGrant("personnelEmployee", "name", true, false), new FieldGrant("cuttingPlan", "ticketNo", true, false),
+                new FieldGrant("processOperation", "name", true, false), new FieldGrant("productCategory", "name", true, false),
+                new FieldGrant("partnerSupplier", "name", true, false), new FieldGrant("partnerFactory", "name", true, false),
+                new FieldGrant("partnerFactory", "code", true, false)));
+        // 身份权限与每条依赖路由依次求交。
+        RequestUtil.setPermissionSource(() -> rights);
+        RequestUtil.setOpenRouteVerifier(key -> {
+            // 收集业务服务实际访问的路由，禁止以未授权路径继续读取。
+            checks.add(key);
+            OpenIdentity.restrict(key, endpoints);
+        });
+    }
+
+    /** 执行流程：清除本请求的应用、代办和字段快照 -> 恢复其他测试的独立线程上下文。 */
+    @AfterEach
+    void clear() {
+        RequestUtil.remove();
+    }
+
+    /**
+     * 执行流程：定位固定测试路径 -> 有显式规则时写入逐资源上限，否则沿用账号字段。
+     * @param key 当前请求的完整路径模板
+     * @param restrictions 白名单，指定资源的空集合代表完全隐藏该资源
+     * @return 当前接口授权
+     */
+    private static Endpoint endpoint(String key, Scope... restrictions) {
+        // 仅构造测试用的授权载体，不访问应用表。
+        var row = new Endpoint();
+        row.setRoute(key);
+        if (restrictions.length > 0) {
+            // 显式白名单与不限制两种状态分开。
+            row.setConfigured(true);
+            row.setFieldRules(new FieldRules(List.of(restrictions)));
+        }
+        return row;
+    }
+
+    /**
+     * 执行流程：按模块选择真实来源实现 -> 只提供空键鉴权所需的协作对象。
+     * @param module 被测的来源资源
+     * @return 对应业务实现
+     * @throws IllegalArgumentException 传入未配置的测试资源
+     */
+    private PageRecords.ReferenceSource source(PageModule module) {
+        // 空键不得触发 DAO 查询，未提供持久层依赖。
+        return switch (module) {
+            case dispatchJob -> new DispatchService(FIELDS, null, null, null, null, null, null, null,
+                    null, null, null, null, null, null, null, null);
+            case pieceStock -> new PieceService(null, null, null, null, null, null, null, partners, null,
+                    null, FIELDS, null, null, null, null);
+            case productPriceRatio -> new ProductPriceRatioService(null, null, null, FIELDS, null,
+                    null, null, null, null, null, null);
+            case srmRelation, srmRelationChange -> new RelationServiceImpl(null, null, null, partners, null,
+                    null, null, FIELDS, null, null, null, null, null);
+            case srmScore -> new SrmScoreServiceImpl(null, null, null, null, null, null, null,
+                    null, null, partners, FIELDS, null, null);
+            case partnerAccountChange -> new PartnerAccountChangeServiceImpl(FIELDS, null, null, null, null,
+                    null, partners, null, null, null);
+            default -> throw new IllegalArgumentException(module.name());
+        };
+    }
+
+    /**
+     * 执行流程：登记依赖接口 -> 验证列查询可用 -> 仅在最后一条接口撤去一个必要字段 -> 引用必须拒绝。
+     * @param module 原业务来源
+     * @param resource 被最后一个关联路径限制的实际字段资源
+     * @param code 撤销查看的字段
+     */
+    @ParameterizedTest
+    @CsvSource({"dispatchJob, cuttingPlan, ticketNo", "dispatchJob, personnelEmployee, name",
+            "pieceStock, basicWarehouse, type", "productPriceRatio, basicWarehouse, name",
+            "srmRelation, partnerSupplier, name", "srmRelationChange, partnerSupplier, name",
+            "srmScore, partnerSupplier, name", "partnerAccountChange, partnerSupplier, name"})
+    void rejectsFieldHiddenByLastRoute(PageModule module, String resource, String code) {
+        // 路径顺序与业务读取顺序逐一对照，不能用工作簿或另一身份代替。
+        var expected = switch (module) {
+            case dispatchJob -> List.of("GET /openapi/cutting/plan/tickets", "GET /openapi/process/operation/options",
+                    "GET /openapi/business/personnel/employees/options");
+            case pieceStock -> List.of("GET /openapi/basic/warehouse/tree", "GET /openapi/cutting/plan/tickets");
+            case productPriceRatio -> List.of("GET /openapi/basic/warehouse/tree", "GET /openapi/product/category/list");
+            case partnerAccountChange -> List.of("GET /openapi/partner/supplier/page", "GET /openapi/partner/supplier/{id}/accounts");
+            default -> List.of("GET /openapi/partner/supplier/page");
+        };
+        // 首次只缺最后一条路径，校验确实命中该路径才失败。
+        var source = source(module);
+        expected.stream().limit(expected.size() - 1L).map(OpenReferencePermissionsTest::endpoint).forEach(endpoints::add);
+        assertThrows(BusinessException.class, () -> source.referenceIds(module, List.of()));
+        assertEquals(expected, checks);
+        // 授权路径后允许读取列，不得无条件拒绝。
+        checks.clear();
+        endpoints.add(endpoint(expected.getLast()));
+        assertTrue(source.referenceIds(module, List.of()).isEmpty());
+        assertEquals(expected, checks);
+        assertTrue(FIELDS.canView(resource, code));
+        // 其余字段不变，仅在最后一条路径收窄一项查看权。
+        var retained = rights.getFieldPermissions().stream().filter(item -> resource.equals(item.getResourceCode()))
+                .map(FieldGrant::getFieldCode).filter(field -> !code.equals(field)).toList();
+        checks.clear();
+        endpoints.set(endpoints.size() - 1, endpoint(expected.getLast(), new Scope(resource, retained, List.of())));
+        assertThrows(BusinessException.class, () -> source.referenceIds(module, List.of()));
+        assertEquals(expected, checks);
+        assertFalse(FIELDS.canView(resource, code));
+    }
+
+    /**
+     * 执行流程：授予两类往来单位读权 -> 加工厂接口同时收回前一身份和当前身份的必要字段 -> 两类均不可见。
+     * @param module 按往来单位身份收窄的来源
+     */
+    @ParameterizedTest
+    @EnumSource(value = PageModule.class, names = {"srmRelation", "srmRelationChange", "srmScore", "partnerAccountChange"})
+    void finalRouteCanNarrowBothIdentities(PageModule module) {
+        // 保留原有供应商授权，另授加工厂操作。
+        var permissions = new ArrayList<>(rights.getPermissionList());
+        permissions.addAll(List.of("partner:factory:query", "partner:factory:accountQuery"));
+        rights.setPermissionList(permissions);
+        // 账户变更还要求分别核验收款账户列表。
+        var paths = module == PageModule.partnerAccountChange
+                ? List.of("GET /openapi/partner/supplier/page", "GET /openapi/partner/supplier/{id}/accounts",
+                        "GET /openapi/partner/factory/page", "GET /openapi/partner/factory/{id}/accounts")
+                : List.of("GET /openapi/partner/supplier/page", "GET /openapi/partner/factory/page");
+        // 最后一项只隐藏两种身份各一个必要字段，其余操作和字段不变。
+        paths.stream().limit(paths.size() - 1L).map(OpenReferencePermissionsTest::endpoint).forEach(endpoints::add);
+        endpoints.add(endpoint(paths.getLast(), new Scope("partnerSupplier", List.of(), List.of()),
+                new Scope("partnerFactory", List.of("name"), List.of())));
+        assertThrows(BusinessException.class, () -> source(module).referenceIds(module, List.of()));
+        assertEquals(paths, checks);
+        assertFalse(FIELDS.canView("partnerSupplier", "name"));
+        assertFalse(FIELDS.canView("partnerFactory", "code"));
+        assertTrue(FIELDS.canView("partnerFactory", "name"));
+    }
+
+    /**
+     * 按正式字段目录赋予只读权限 -> 最后一条路由只撤去一项字段 -> 用相同的正常数据范围隔离字段测试。
+     * @param paths 按业务实际发生顺序排列的关联路由
+     * @param resources 本次测试涉及的原档资源
+     * @param resource 被撤回的资源
+     * @param field 仅在最后一个接口上被收回的字段
+     * @return 固定数据范围供原查询包装器使用，不替换实际业务条件
+     */
+    private DataScopeResolver restrictLast(List<String> paths, Set<String> resources, String resource, String field) {
+        // 只授本次测试涉及的资源，避免伪造没有注册的字段。
+        rights.setFieldPermissions(FIELDS.catalog().stream().filter(item -> resources.contains(item.resourceCode()))
+                .map(item -> new FieldGrant(item.resourceCode(), item.fieldCode(), true, false)).toList());
+        assertTrue(FIELDS.canView(resource, field), resource + "." + field);
+        // 从白名单中仅剔除一个字段，所有其他字段和路径保持原状。
+        var retained = rights.getFieldPermissions().stream().filter(item -> resource.equals(item.getResourceCode()))
+                .map(FieldGrant::getFieldCode).filter(key -> !field.equals(key)).toList();
+        paths.stream().limit(paths.size() - 1L).map(OpenReferencePermissionsTest::endpoint).forEach(endpoints::add);
+        endpoints.add(endpoint(paths.getLast(), new Scope(resource, retained, List.of())));
+        // 简化部门范围条件，保留授权后的实际 MyBatis 查询条件。
+        var resolver = mock(DataScopeResolver.class);
+        // 两类来源均采用同一条已授权的全范围规则。
+        var all = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 12L, List.of());
+        when(resolver.resolve(any(DataScopeTypeEnum.class))).thenReturn(all);
+        when(resolver.read(any(DataScopeTypeEnum.class))).thenReturn(all);
+        return resolver;
+    }
+
+    /**
+     * 核验任务、员工、工龄和款号 -> 末条接口撤回一项 -> 检查最终过滤条件，其他独立来源仍可读取。
+     * @param resource 被收窄的实际资源
+     * @param field 被收窄的真实字段
+     * @param denied 该字段对应的受限来源，late 表示工龄不启用、岗位规则最后核验
+     */
+    @ParameterizedTest
+    @CsvSource({"performanceAccount,taskId,task", "orderTask,productionId,task", "productionOrder,status,task",
+            "personnelEmployee,name,employee", "personnelEmployee,positionName,position", "personnelEmployee,hireDate,tenure",
+            "performanceRule,firstMoney,tenure", "performanceRule,baseAmount,hours", "performanceRule,enabled,both",
+            "productItem,productionMinutes,late", "productionOrderLine,itemId,late", "productionOrder,lines,late"})
+    void accountFiltersUseFinalRouteFields(String resource, String field, String denied) {
+        // 任务、生产单和员工始终独立核验。
+        rights.setPermissionList(List.of("performance:account:query", "order:task:query", "order:productionorder:query",
+                "personnel:employee:query", "performance:rule:query", "product:item:query"));
+        // 缺少入职日时先查工时，再按需查岗位规则。
+        boolean lateRule = "late".equals(denied);
+        // 两条可交换的路由分别覆盖最后一次收窄的情形。
+        String rule = "GET /openapi/performance/rule/{id}";
+        // 工时由款号详情授权。
+        String item = "GET /openapi/product/item/{id}";
+        // 先后次序必须与业务一致，禁止事后补查路由或对每个主键重复授权。
+        var paths = List.of("GET /openapi/order/task/{id}", "GET /openapi/order/production-order/{id}",
+                "GET /openapi/business/personnel/employees/{id}", lateRule ? item : rule, lateRule ? rule : item);
+        // 绑定真实字段目录与末条路由限制。
+        var resolver = restrictLast(paths, Set.of("performanceAccount", "orderTask", "productionOrder", "personnelEmployee",
+                "performanceRule", "productItem", "productionOrderLine"), resource, field);
+        if (lateRule) {
+            // 不授入职日，不能因工龄提前加载岗位规则。
+            rights.setFieldPermissions(rights.getFieldPermissions().stream()
+                    .filter(key -> !"personnelEmployee".equals(key.getResourceCode()) || !"hireDate".equals(key.getFieldCode())).toList());
+        }
+        // 取得业务实际交给 DAO 的批量条件，不需要数据库。
+        var accounts = mock(PerformanceAccountDao.class);
+        when(accounts.selectList(any())).thenAnswer(call -> {
+            // 核对每一个分支的关联资格，含无权时只能查询空关联的限制。
+            LambdaQueryWrapper<PerformanceAccountEntity> query = call.getArgument(0);
+            // 固定表达式中各授权来源分别出现，不依赖 SQL 中的参数名称。
+            String sql = query.getSqlSegment();
+            assertEquals(!"task".equals(denied), sql.contains("trade_order_task t"), sql);
+            assertEquals(!"employee".equals(denied), sql.contains("personnel_employee e"), sql);
+            assertEquals("position".equals(denied), sql.contains("position IS NULL"), sql);
+            assertEquals(Set.of("tenure", "both", "late").contains(denied), sql.contains("tenure_years IS NULL"), sql);
+            assertEquals(!Set.of("hours", "both", "late").contains(denied), sql.contains("product_item i"), sql);
+            assertTrue(sql.contains("task_id IS NULL") && sql.contains("employee_id IS NULL") && sql.contains("item_id IS NULL"), sql);
+            return List.of();
+        });
+        // 每次执行两个候选主键，确保来源授权及 DAO 均按批次完成。
+        var service = new PerformanceService(null, accounts, null, null, null, null, null, null,
+                new DataScopeOperations(resolver), resolver, FIELDS, null, null, null, null);
+        service.referenceAccountIds(List.of(41L, 42L));
+        verify(accounts).selectList(any());
+        assertEquals(paths, checks);
+        assertFalse(FIELDS.canView(resource, field));
+    }
+
+    /**
+     * 同批准备派工、投标面料及辅料 -> 只在末条应用接口收窄字段 -> 检查查询对各来源行的取舍。
+     * @param resource 被收窄的真实资源
+     * @param field 被收窄的字段
+     * @param denied 受限分支，bid 表示在中标单路由立即收窄，project 表示后续物料接口收窄
+     */
+    @ParameterizedTest
+    @CsvSource({"bidProject,number,bid", "bidProject,quantity,project", "bidProject,passed,project",
+            "materialItem,code,fabric", "materialAccessory,name,accessory", "dispatchJob,number,dispatch",
+            "personnelEmployee,name,dispatch", "processOperation,name,dispatch", "cuttingPlan,ticketNo,dispatch",
+            "mpsOrder,productionId,dispatch", "mpsOrder,lines,dispatch"})
+    void workshopIntersectsDispatchProjectAndMaterials(String resource, String field, String denied) {
+        // 质检两条业务链均具备独立操作权限。
+        rights.setPermissionList(List.of("quality:workshop:query", "project:bid:query", "material:item:query",
+                "material:accessory:query", "dispatch:job:query", "mps:order:query", "cutting:plan:query",
+                "personnel:employee:query", "process:operation:query"));
+        // 项目接口直接拒绝读字段时应停止该分支，禁止读取后续物料。
+        boolean early = "bid".equals(denied);
+        // 派工详情内部的路由收窄由独立用例验证，本例保留已获权的派工候选。
+        var paths = List.of("GET /openapi/mps/order/{id}", "GET /openapi/project/bid/{id}",
+                "GET /openapi/material/item/{id}", "GET /openapi/material/accessory/{id}").subList(0, early ? 2 : 4);
+        // 收回一项字段并保留所有其他来源授权。
+        var resolver = restrictLast(paths, Set.of("bidProject", "materialItem", "materialAccessory", "dispatchJob",
+                "mpsOrder", "cuttingPlan", "processOperation", "personnelEmployee"), resource, field);
+        // 原查询包装器用同一数据范围裁剪项目和质检单。
+        var scopes = new DataScopeOperations(resolver);
+        // 模拟中标项目已归档，两条物料各一行。
+        var projects = mock(ProjectDao.class);
+        // 原项目服务只读取可信父键。
+        var project = new ProjectEntity();
+        project.setId(51L);
+        when(projects.selectList(any())).thenReturn(List.of(project));
+        // 项目明细键必须和物料档案主键区分。
+        var lines = mock(ProjectLineDao.class);
+        // 第一行关联面料。
+        var fabric = new ProjectLineEntity();
+        fabric.setId(61L);
+        fabric.setMaterialId(71L);
+        // 第二行关联辅料。
+        var accessory = new ProjectLineEntity();
+        accessory.setId(62L);
+        accessory.setMaterialId(72L);
+        when(lines.selectList(any())).thenReturn(List.of(fabric, accessory));
+        // 两种类别的 DAO 按实际查询次序各返回一项。
+        var materials = mock(MaterialItemDao.class);
+        // 面料先通过，仍可能被辅料路径收回查看权。
+        var first = new MaterialItemEntity();
+        first.setId(71L);
+        // 辅料最后通过，仍须核对自身编码和名称。
+        var second = new MaterialItemEntity();
+        second.setId(72L);
+        when(materials.selectList(any())).thenReturn(List.of(first)).thenReturn(List.of(second));
+        // 项目来源使用真实权限判断及批量关联。
+        var service = new ProjectService(projects, lines, null, scopes, resolver, FIELDS, null, null,
+                null, null, null, materials, null, null, null, null, null, null);
+        // 延迟加载的项目来源只提供单一实现。
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ProjectService> provider = mock(ObjectProvider.class);
+        when(provider.getObject()).thenReturn(service);
+        // 已通过派工服务核验的派工单仍须服从后置中标路由的收窄。
+        var dispatch = mock(DispatchService.class);
+        when(dispatch.visibleQualityIds()).thenReturn(List.of(81L));
+        // 在最后一次授权后再次按实际当前字段权限核对制单来源。
+        var mps = mock(MpsService.class);
+        when(mps.authorized(anyString())).thenAnswer(call -> FIELDS.canView("mpsOrder", call.getArgument(0)));
+        when(mps.visibleOrderIds(true)).thenReturn(List.of(91L));
+        // 按实际生成的绑定参数核对分支间相互独立，禁止整批放行或整批拒绝。
+        var dao = mock(WorkshopDao.class);
+        when(dao.selectList(any())).thenAnswer(call -> {
+            // 生成 MyBatis 参数，依据实际来源主键识别剩余分支。
+            LambdaQueryWrapper<Workshop> query = call.getArgument(0);
+            query.getSqlSegment();
+            // 仅项目本身失权时同时去除两类材料行，失去单一类别时另一行保留。
+            var ids = query.getParamNameValuePairs().values();
+            assertEquals(!Set.of("bid", "project", "fabric").contains(denied), ids.contains(61L));
+            assertEquals(!Set.of("bid", "project", "accessory").contains(denied), ids.contains(62L));
+            assertEquals(!"dispatch".equals(denied), ids.contains(81L));
+            assertEquals(!"dispatch".equals(denied), ids.contains(91L));
+            return List.of();
+        });
+        // 共用一批来源检查，不随候选主键数量叠加读取。
+        var workshop = new WorkshopService(dao, dispatch, provider, null, null, mps, FIELDS, null, scopes, resolver,
+                null, null, null, null, null);
+        workshop.referenceIds(PageModule.qualityWorkshop, List.of(41L, 42L));
+        verify(dao).selectList(any());
+        verify(materials, times(early ? 0 : 2)).selectList(any());
+        assertEquals(paths, checks);
+        assertFalse(FIELDS.canView(resource, field));
+    }
+
+    /** 执行流程：逐来源拒绝扩展定义路径代替引用路径 -> 按原档字段收窄 -> 确认应用不能补授账号缺失的字段。 */
+    @Test
+    void onlyExplicitReferenceRouteAndOwnerFieldsAreApplied() {
+        // 投影入口的字段白名单也应指向实际原档。
+        for (var module : PageModule.values()) {
+            if (!module.references()) continue;
+            // 同一模块的定义路径不能用来读取值，旧应用不会自动得到新路径。
+            String path = "GET /openapi/pageFields/" + module.name();
+            String key = path + "/references";
+            assertThrows(BusinessException.class, () -> OpenIdentity.restrict(key, List.of(endpoint(path + "/extensions"))), key);
+            // 各模块独立建立原始授权，不继承上一个入口的收窄结果。
+            rights.setFieldPermissions(List.of(new FieldGrant(module.source, "ext_visible", true, true),
+                    new FieldGrant(module.source, "ext_other", true, false)));
+            RequestUtil.setPermissionSource(() -> rights);
+            // 指定只读字段，同时故意多配一个账号从未获得的字段。
+            var allowed = new Scope(module.source, List.of("ext_visible", "ext_ungranted"), List.of());
+            OpenIdentity.restrict(key, List.of(endpoint(key, allowed)));
+            // 仅保留已授予且接口允许的原档列，不能沿用账号原始的可编辑标记。
+            var result = RequestUtil.getUserPermission().getFieldPermissions();
+            assertEquals(1, result.size(), key);
+            assertEquals(module.source, result.getFirst().getResourceCode(), key);
+            assertEquals("ext_visible", result.getFirst().getFieldCode(), key);
+            assertFalse(result.getFirst().getCanEdit(), key);
+            // 空名单必须隐藏整个来源，不可解释为沿用账号的完整授权。
+            OpenIdentity.restrict(key, List.of(endpoint(key, new Scope(module.source, List.of(), List.of()))));
+            assertTrue(RequestUtil.getUserPermission().getFieldPermissions().isEmpty(), key);
+            assertEquals(2, rights.getFieldPermissions().size(), key);
+        }
+    }
+}

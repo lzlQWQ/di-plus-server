@@ -32,6 +32,7 @@ public class PageRecordController {
     /** 只有列出的服务端处理器可以用路由的 kind 选择共表业务身份。 */
     public static boolean bindsResource(java.lang.reflect.Method handler) {
         return switch (handler.getName()) {
+            case "queryReferences" -> true;
             case "queryWebhookSections", "queryWebhookRows", "sendWebhookEvents", "updateValues", "queryHistory", "queryPrintPreview" -> true;
             default -> false;
         };
@@ -86,6 +87,23 @@ public class PageRecordController {
     @Operation(summary="读取动态字段与布局")
     public ResponseDTO<PageDesignService.Schema> querySchema(@PathVariable PageModule kind) {
         return ResponseDTO.ok(records.schema(kind));
+    }
+
+    /**
+     * 读取当前来源主档可见动态列及显示值。
+     * 步骤一 -> 绑定真实来源与请求键 -> 步骤二 -> 由原档权限和记录范围裁剪后返回，空键只取列。
+     * @param kind 路由绑定的来源模块
+     * @param ids 本地来源主键，最多一百项
+     * @param view 来源列表或详情的显示口径
+     * @return 不包含可编辑定义、选项库和原始关联键的只读投影
+     */
+    @GetMapping("/references")
+    @Operation(summary = "查询来源档案动态字段显示值")
+    public ResponseDTO<PageRecords.References> queryReferences(@PathVariable PageModule kind,
+            @RequestParam(required = false) List<Long> ids,
+            @RequestParam(defaultValue = "list") PageRecords.ReferenceView view) {
+        // 根据来源本身而非调用页面判定授权，响应正文沿用控制器的禁止记录策略。
+        return ResponseDTO.ok(records.references(kind, ids, view));
     }
 
     @GetMapping("/page")

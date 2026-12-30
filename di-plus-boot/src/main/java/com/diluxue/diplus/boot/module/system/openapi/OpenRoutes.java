@@ -284,6 +284,30 @@ public class OpenRoutes implements SmartInitializingSingleton {
         if (type == PageRecordController.class) {
             var m=Stream.of(PageModule.values()).filter(v -> v.name().equals(kind)).findFirst().orElse(null);
             if (m==null || m.projection() && !"GET".equals(verb)) return null;
+            if (key.equals("GET /openapi/pageFields/{kind}/references")) {
+                // 只读引用有独立路径。工作簿、打印或查询字段定义的授权均不能代替本路径。
+                if (!m.references()) return null;
+                Set<String> required = new LinkedHashSet<>();
+                required.add(m.queryPermission());
+                if (m.projection()) required.add(PageModule.valueOf(m.source).queryPermission());
+                // 只声明连空列请求也必查的操作。关联对象二选一、逐行可见性及其他接口授权仍由业务服务判断。
+                if (m.stock() != null || m == PageModule.productPriceRatio || m == PageModule.supplyInventory
+                        || m == PageModule.stockIncoming || m == PageModule.pieceStock) required.add("basic:warehouse:query");
+                switch (m) {
+                    case productLabel -> required.addAll(List.of("product:item:query", "product:barcode:query"));
+                    case productPriceRatio -> required.add("product:category:query");
+                    case productPattern, productItemRoute, supplyBom, supplySubstitute -> required.add("product:item:query");
+                    case partnerSupplierAddress -> required.add("partner:supplier:query");
+                    case attendanceRecord, workpaySheet -> required.add("personnel:employee:query");
+                    case personnelCapacity -> required.add("personnel:team:query");
+                    case stockIncoming -> required.add("customer:archive:query");
+                    case pieceStock -> required.add("cutting:plan:query");
+                    case dispatchJob -> required.addAll(List.of("cutting:plan:query", "personnel:employee:query", "process:operation:query"));
+                    case cuttingPlan -> required.addAll(List.of("mps:order:query", "order:productionorder:query", "product:item:query"));
+                    default -> { /* 其余来源的行级权限在原业务服务中复核。 */ }
+                }
+                return new Route(key.replace("{kind}", kind), m.group(), m.title + "引用字段", List.copyOf(required), false);
+            }
             if (key.equals("GET /openapi/pageFields/{kind}/print-preview")) {
                 // 预览单独授权，只开放支持打印的业务模块。
                 if (!PrintPreviewService.MODULES.contains(m)) return null;
@@ -291,7 +315,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
                         m.stock() == null ? List.of(m.queryPermission(), m.prefix + "print")
                                 : List.of(m.queryPermission(), "basic:warehouse:query", m.prefix + "print"), false);
             }
-            // 除显式登记的只读打印外，业务域独立维护的扩展只提供字段定义。
+            // 业务域独立维护的扩展只提供定义和以上获准的只读操作。
             if (m.extensionOnly() && !key.equals("GET /openapi/pageFields/{kind}/extensions")) return null;
             // 仅映射既有页面接口，原生管理端的审计历史及按钮选行不得跟随模块自动展开。
             if (!Set.of("GET /openapi/pageFields/{kind}/extensions", "GET /openapi/pageFields/{kind}/page",

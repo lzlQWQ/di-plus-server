@@ -7,6 +7,7 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.boot.module.business.basic.location.service.BasicLocationService;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.service.BasicWarehouseService;
+import com.diluxue.diplus.boot.module.business.material.development.service.DevelopmentService;
 import com.diluxue.diplus.boot.module.business.pieces.constant.PieceKind;
 import com.diluxue.diplus.boot.module.system.openapi.dao.OpenSourceDao;
 import com.diluxue.diplus.boot.module.system.openapi.dao.OpenSourceDao.Binding;
@@ -64,6 +65,8 @@ public class OpenSourceAspect {
     static final int MAX_BYTES = 4 * 1024 * 1024;
     private static final String ATTRIBUTE = OpenSourceAspect.class.getName();
     private static final String SUPPLIER = "/openapi/partner/supplier/external";
+    private static final String DEVELOPMENT = "/openapi/material/development";
+    private static final String TEMPORARY = DEVELOPMENT + "/temporaries";
     private static final String PIECES = "/openapi/pieces/stock";
     // 多个独立新增入口共用同一个编辑入口时，回查仍须走原始新增路径。
     private static final Map<String, List<String>> CREATION_PATHS = Map.of(
@@ -80,7 +83,7 @@ public class OpenSourceAspect {
     // 外层事务必须沿用实际保存方法的隔离级别，避免锁前读取的旧版本在等锁后继续生效。
     private static final Set<String> READ_COMMITTED = Set.of(
             "BasicAgreementController", "BasicCapacityController", "BasicContractPartyController", "BasicContractTitleController",
-            "CooperationController", "CostShareController", "CuttingController", "DispatchController", "FinanceController",
+            "CooperationController", "CostShareController", "CuttingController", "DevelopmentController", "DispatchController", "FinanceController",
             "TradeFeeController", "FinishedInspectionController", "MpsController", "NoticeController", "AccessoryPurchaseController",
             "AccessoryRequisitionController", "FabricPurchaseController", "FabricRequisitionController", "ProductionOrderController",
             "CustomOrderController", "PerformanceAccountController", "PerformanceRuleController", "PieceController",
@@ -93,14 +96,17 @@ public class OpenSourceAspect {
             "BasicCurrencyController", "PartnerSupplierController", "PartnerFactoryController");
     private final BasicWarehouseService warehouse;
     private final BasicLocationService location;
+    private final DevelopmentService development;
 
     /** 独立配置事务模板，不改动普通请求或其他业务共用的事务设置。 */
     public OpenSourceAspect(OpenSourceDao dao, SnowflakeIdGenerator ids, PlatformTransactionManager manager,
-                            @Lazy BasicWarehouseService warehouse, @Lazy BasicLocationService location) {
+                            @Lazy BasicWarehouseService warehouse, @Lazy BasicLocationService location,
+                            @Lazy DevelopmentService development) {
         this.dao = dao;
         this.ids = ids;
         this.warehouse = warehouse;
         this.location = location;
+        this.development = development;
         this.manager = manager;
     }
 
@@ -134,6 +140,14 @@ public class OpenSourceAspect {
                 || !method.isAnnotationPresent(create ? PostMapping.class : PutMapping.class)) return false;
         if (routeKey.equals("PUT /openapi/srm/profile") || routeKey.equals("PUT /openapi/srm/relation")) return false;
         boolean entity = switch (method.getDeclaringClass().getSimpleName()) {
+            // 临时料和开发单分别绑定来源。审批、批量建档及工作簿不具备单一新增记录回执。
+            case "DevelopmentController" -> switch (routeKey) {
+                case "POST " + DEVELOPMENT -> "create".equals(method.getName());
+                case "PUT " + DEVELOPMENT -> "update".equals(method.getName());
+                case "POST " + TEMPORARY -> "createTemporary".equals(method.getName());
+                case "PUT " + TEMPORARY -> "updateTemporary".equals(method.getName());
+                default -> false;
+            };
             case "VoucherController" -> (create ? Set.of("addBook", "addTemplate", "addVoucher", "createExternalVoucher")
                     : Set.of("updateBook", "updateTemplate", "updateVoucher")).contains(method.getName());
             case "FinanceController" -> (create ? Set.of("createRecord", "createMatch")
@@ -221,12 +235,13 @@ public class OpenSourceAspect {
         return binding;
     }
 
-    /** 仓库和库位在原生新增回执中按查询范围收窄主键，重放和回查按最新权限重新判断。 */
+    /** 重放和回查按最新的仓储范围、开发单范围和临时资料权限重新判断。 */
     private boolean visible(Source source, Long id) {
         if (id == null) return false;
         return switch (source.resourceKey()) {
             case "/openapi/basic/warehouse" -> id.equals(warehouse.visibleId(id));
             case "/openapi/basic/location" -> id.equals(location.visibleId(id));
+            case DEVELOPMENT, TEMPORARY -> development.visibleSource(id, TEMPORARY.equals(source.resourceKey()));
             default -> true;
         };
     }
