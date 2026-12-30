@@ -18,7 +18,7 @@ import lombok.EqualsAndHashCode;
  * 往来单位收款账户持久化实体，映射 {@code partner_account} 表。
  *
  * <p>按 {@code archive_id} 归属于加工厂或供应商主档；银行名称、代码、行号以登记值独立保存，
- * 外部同步创建的账户（{@code external_sync = 1}）禁止直接编辑、删除或启停。</p>
+ * 外部同步创建的账户（{@code external_sync = 1}）在本地维护时保留原始来源，沿用同一财务复核流程。</p>
  *
  * @author lzl
  * @since 2026/12/23

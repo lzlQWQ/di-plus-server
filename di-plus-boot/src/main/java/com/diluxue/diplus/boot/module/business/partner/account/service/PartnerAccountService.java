@@ -5,7 +5,9 @@ import java.util.Objects;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.entity.PartnerArchiveEntity;
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import com.baomidou.mybatisplus.extension.service.IService;
+import com.diluxue.diplus.boot.module.business.partner.account.constant.PartnerAccountEnum;
 import com.diluxue.diplus.boot.module.business.partner.account.domain.dto.PartnerAccountAddDTO;
 import com.diluxue.diplus.boot.module.business.partner.account.domain.dto.PartnerAccountUpdateDTO;
 import com.diluxue.diplus.boot.module.business.partner.account.domain.entity.PartnerAccountEntity;
@@ -72,7 +74,7 @@ public interface PartnerAccountService extends IService<PartnerAccountEntity> {
     void update(PartnerArchiveEnum type, PartnerAccountUpdateDTO input);
 
     /**
-     * 批量逻辑删除指定往来单位档案的收款账户，校验归属、版本与外部同步锁定，任一行失败整批回滚。
+     * 批量逻辑删除所属档案下已停用且无有效变更记录的账户，校验版本和应用来源，任一行失败整批回滚。
      *
      * @param type  可信业务身份枚举
      * @param input 包含父档版本与待删除行定位列表的请求参数
@@ -92,6 +94,18 @@ public interface PartnerAccountService extends IService<PartnerAccountEntity> {
 
     /** 仅由变更单审核、撤审调用。恢复原目录关联时使用锁定的历史银行主键。 */
     void applyReview(PartnerArchiveEnum type, PartnerAccountUpdateDTO input, Long restoreBankId);
+
+    /**
+     * 执行流程：按锁定行判断同步标志 -> 未标记同步时再查旧来源键 -> 仅拦截开放应用经普通入口改写外部账户。
+     *
+     * @param account 从所属档案下锁定的收款账户，不能传入客户端提供的来源信息
+     * @return 开放应用不能经此路径写入时返回 true，本地人员仍须通过原操作、字段及财务审批校验
+     */
+    static boolean blocksOpenWrite(PartnerAccountEntity account) {
+        // 旧数据可能只有同步标志或只有来源键，普通接口和财务申请必须使用同一个判定。
+        return PartnerArchiveService.blocksOpenWrite(!Objects.equals(account.getExternalSync(), PartnerAccountEnum.EXTERNAL_SYNC_LOCAL))
+                || PartnerArchiveService.blocksOpenWrite(account.getSourceTenantId(), account.getSourceId());
+    }
 
     /** 统一遮罩账号 -> 不满五位时不展示原文，否则仅保留末四位。 */
     static String masked(String account) {

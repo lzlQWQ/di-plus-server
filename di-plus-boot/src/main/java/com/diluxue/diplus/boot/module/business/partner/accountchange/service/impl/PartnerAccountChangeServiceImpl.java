@@ -234,7 +234,7 @@ public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountC
         row.setDepartmentId(RequestUtil.getRequestUser().getDepartmentId());
         check(row.getDepartmentId() != null, "请先设置建档部门");
         row.setApproved(false);
-        var account = source(row);
+        var account = lockSource(row, false);
         // 原始申请版本不随账户生效版本的推进而改变。
         row.setSourceVersion(account.getVersion());
         row.setBeforeBankId(account.getBankId());
@@ -363,7 +363,7 @@ public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountC
         if (fields.submitted(input, "invoiceType")) check(fields.canView("partnerAccount", "invoiceType"), "无原账户票种查看权");
         if (fields.submitted(input, "invoiceTaxRate")) check(fields.canView("partnerAccount", "invoiceTaxRate"), "无原账户票面税率（%）查看权");
         if (fields.submitted(input, "actualTaxRate")) check(fields.canView("partnerAccount", "actualTaxRate"), "无原账户实收税点（%）查看权");
-        source(old);
+        lockSource(old, false);
         normalize(row);
         image(row.getImageId(), !Objects.equals(old.getImageId(), row.getImageId()));
         design.validateRequired(RESOURCE, row, old);
@@ -394,15 +394,29 @@ public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountC
         if (dynamic || StringUtils.isNotBlank(update.getSqlSet())) persist(old, update);
     }
 
-    /** 步骤一 -> 复核删除权限与版本 -> 步骤二 -> 同事务处理业务变更与动态字段，失败整单回滚。 */
+    /**
+     * 执行流程：复核申请范围、版本与待审状态 -> 开放应用额外复核原档与账户来源 -> 逻辑删除申请。
+     *
+     * @param input 申请主键和期望版本
+     * @throws BusinessException 已审批、越权、版本冲突或应用不可维护该来源时拒绝
+     */
     @Override
     @Transactional(rollbackFor = Exception.class)
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PARTNER_ACCOUNT_CHANGE_VALUE,
             action = DataChangeLogActionEnum.DELETE, targetDataId = "#input.id", operation = "删除收款账户变更")
     public void delete(PartnerAccountChangeUpdateDTO.Action input) {
+        // 只记录变更申请标识。
         log.info("收款账户变更 - 删除, id: {}", input.getId());
+        // 已核对范围和版本的申请负责提供可信档案与账户标识。
         var old = find(input.getId(), input.getVersion());
+        // 审批生效的申请须先由原流程撤审。
         check(!old.getApproved(), "已审核申请不可删除");
+        // 本地新增的外部账户申请不能由应用经普通入口删除，源版本变化不妨碍清理失效草稿。
+        if (PartnerArchiveService.isOpenRequest()) {
+            // 删除不写回账户，仅在锁内确认来源。
+            lockSource(old, true);
+        }
+        // 删除仍受原状态、申请版本及数据范围限制。
         persist(old, patch(old).set(PartnerAccountChangeEntity::getDeleted, true));
     }
 
@@ -480,16 +494,42 @@ public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountC
                 || grants != null && grants.getPermissionList() != null && grants.getPermissionList().contains(permission));
     }
 
-    /** 步骤一 -> 锁定有效往来方及身份扩展 -> 步骤二 -> 校验账户归属、外部来源及提交版本。 */
-    private PartnerAccountEntity source(PartnerAccountChangeEntity row) {
-        check(readable(row.getSupplier()) && fields.canView("partnerAccount", "bankAccount")
-                && fields.canView("partnerAccount", "payee"), "无原收款账户查看权限");
+    /**
+     * 执行流程：核对账户查看权 -> 按档案身份锁主档、扩展和账户 -> 复核应用来源。
+     * 删除仅保护来源归属，其余动作还要求有效档案及一致的账户版本。
+     *
+     * @param row 经输入权限过滤或从授权范围读取的申请
+     * @param deleting 是否仅清理申请，不读取或写回账户业务资料
+     * @return 归属、状态和版本满足当前动作要求的锁定账户
+     * @throws BusinessException 缺少来源权限、主档或账户失效、版本冲突时拒绝
+     */
+    private PartnerAccountEntity lockSource(PartnerAccountChangeEntity row, boolean deleting) {
+        // 删除已在申请范围内核对来源查询权，不要求读取原户名和账号。
+        if (!deleting) {
+            // 申请和财务复核必须具有本身份原档、账户和敏感字段查看权。
+            check(readable(row.getSupplier()) && fields.canView("partnerAccount", "bankAccount")
+                    && fields.canView("partnerAccount", "payee"), "无原收款账户查看权限");
+        }
+        // 账户维护沿用身份和启用要求，不按新建采购单的引用资格判断。
         var type = row.getSupplier() ? PartnerArchiveEnum.SUPPLIER : PartnerArchiveEnum.FACTORY;
-        archives.referenceName(type, row.getArchiveId());
+        // 使用服务端锁定的主档判定来源，不能由客户端声明。
+        var archive = archives.lock(type, row.getArchiveId(), null);
+        // 与账户保存保持一致的主档、扩展、账户行顺序。
+        archives.lockExtensionVersion(type, row.getArchiveId(), null);
+        // 普通开放入口不能修改外部来源档案的收款资料。
+        check(!PartnerArchiveService.blocksOpenWrite(archive), "开放应用不能通过此入口维护外部档案的收款账户");
+        // 停用档案不接受申请和审批，仍允许删除未生效的草稿。
+        check(deleting || Objects.equals(archive.getStatus(), PartnerArchiveEnum.STATUS_ENABLED), "往来单位已停用，请先启用");
+        // 双键锁定限制跨档案和逻辑删除的行。
         var current = accountDao.lockRows(row.getArchiveId(), List.of(row.getAccountId()));
-        check(current.size() == 1 && Objects.equals(current.get(0).getExternalSync(), 0), "账户不存在或为外部同步");
-        var account = current.get(0);
-        check(Objects.equals(row.getAccountVersion(), account.getVersion()), "收款账户已变更，不能覆盖");
+        // 主档来源和账户来源独立，子行另核其同步标志与来源键。
+        check(current.size() == 1, "账户不存在或不属于当前档案");
+        // 保留锁定的当前行作为后续申请变更前值的依据。
+        var account = current.getFirst();
+        // 同普通账户维护使用相同的跨应用限制。
+        check(!PartnerAccountService.blocksOpenWrite(account), "开放应用不能通过此入口维护外部收款账户");
+        // 应用只能清理自身有权处理的草稿，其他动作不得覆盖并发编辑。
+        check(deleting || Objects.equals(row.getAccountVersion(), account.getVersion()), "收款账户已变更，不能覆盖");
         return account;
     }
 
@@ -635,7 +675,7 @@ public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountC
         RequestUtil.requireOpenRoute("PUT /openapi/partner/" + partner + "/accounts");
         // 审核要求影像有效，撤审即使影像失效也允许按版本恢复。
         if (approve) image(old.getImageId(), false);
-        var current = source(old);
+        var current = lockSource(old, false);
         check(matchesSource(old, current, approve), "账户变更前后值与当前记录不符");
         var type = old.getSupplier() ? PartnerArchiveEnum.SUPPLIER : PartnerArchiveEnum.FACTORY;
         var change = new PartnerAccountUpdateDTO();

@@ -20,7 +20,7 @@
         FOR UPDATE
     </select>
 
-    <!-- 按归属档案、旧版本号与非外部同步条件显式执行逻辑删除，并递增版本号 -->
+    <!-- 来源在行锁内按调用身份核验，仅允许删除已停用且没有有效变更记录的本档账户 -->
     <update id="logicDelete">
         UPDATE partner_account
         SET deleted = 1,
@@ -30,7 +30,6 @@
         WHERE id = #{id}
           AND archive_id = #{archiveId}
           AND deleted = 0
-          AND external_sync = 0
           AND version = #{expectedVersion}
           AND status = 0
           AND NOT EXISTS (
@@ -39,7 +38,7 @@
           )
     </update>
 
-    <!-- 按前置状态、旧版本号与非外部同步条件执行严格状态流转（仅允许 0->1 或 1->0） -->
+    <!-- 按归属档案、前置状态及旧版本号执行状态流转（仅允许 0->1 或 1->0） -->
     <update id="updateStatus">
         UPDATE partner_account
         SET status = #{target.status},
@@ -49,7 +48,6 @@
         WHERE id = #{target.id}
           AND archive_id = #{target.archiveId}
           AND deleted = 0
-          AND external_sync = 0
           AND status = #{expectedStatus}
           AND version = #{expectedVersion}
     </update>

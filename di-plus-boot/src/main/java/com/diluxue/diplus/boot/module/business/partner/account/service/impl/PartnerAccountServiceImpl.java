@@ -199,7 +199,7 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
      * 批量新增指定往来单位档案的收款账户，任一行校验失败整批回滚。
      *
      * <p>执行流程：步骤一 -> 校验身份、未知属性与新增必填字段修改权 ->
-     * 步骤二 -> 锁定父档并核验供应商外来来源限制 ->
+     * 步骤二 -> 锁定父档并核验开放应用来源 ->
      * 步骤三 -> 按升序锁定本批引用的银行目录行，逐行归一化与权限校验并构造实体 ->
      * 步骤四 -> 复核当前会话后批量持久化并投递事务提交后审计事件。</p>
      *
@@ -219,7 +219,7 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
         // 一次性校验全部新增必填受控字段的修改权限
         requireCreateFieldPermissions();
 
-        // 锁定父档主表与本侧身份扩展行，核对两级乐观锁版本与供应商外来来源限制
+        // 锁定父档主表与本侧身份扩展行，核对两级乐观锁版本与开放应用来源
         PartnerArchiveEntity archive = lockAndValidateArchive(
                 type, input.getArchiveId(), input.getVersion(), input.getExtensionVersion());
         // 按去重升序锁定本次选用的银行目录行，使开户与目录删除串行化
@@ -258,7 +258,7 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
      *
      * <p>执行流程：步骤一 -> 校验身份、拒绝顶层 status、拦截未知属性与重复行 ID ->
      * 步骤二 -> 若存在混合新增行则复核新建操作权及必填字段修改权 ->
-     * 步骤三 -> 锁定父档、升序锁定全部已有账户行并核验归属、版本与外部同步锁 ->
+     * 步骤三 -> 锁定父档、升序锁定全部已有账户行并核验归属、版本与开放应用来源 ->
      * 步骤四 -> 按需升序锁定换选或新增引用的银行目录行，逐行合并权限字段并收集实际变更 ->
      * 步骤五 -> 存在真实变更时复核会话并统一写库，完成后投递事务提交后审计事件。</p>
      *
@@ -328,13 +328,13 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
             requireCreateFieldPermissions();
         }
 
-        // 锁定父档主表与本侧身份扩展行，核对归属身份、两级版本与供应商来源限制
+        // 锁定父档主表与本侧身份扩展行，核对归属身份、两级版本与开放应用来源
         PartnerArchiveEntity archive = lockAndValidateArchive(
                 type, input.getArchiveId(), input.getVersion(), input.getExtensionVersion());
-        // 按升序锁定已有账户行并核对归属、版本号与外部同步锁
+        // 按升序锁定已有账户行并核对归属、版本号与开放应用来源
         Map<Long, PartnerAccountEntity> lockedRowMap = existingRows.isEmpty()
                 ? Map.of()
-                : lockAndValidateExistingRows(type, archive.getId(), existingRows);
+                : lockAndValidateExistingRows(archive.getId(), existingRows);
 
         // 按去重升序锁定本批新增行及换选银行行引用的银行目录
         Map<Long, PartnerBankEntity> lockedBanks = lockBanksForUpdate(newRows, existingRows, lockedRowMap);
@@ -397,10 +397,10 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
     }
 
     /**
-     * 批量逻辑删除指定往来单位档案的收款账户，校验归属、版本与外部同步锁，任一行失败整批回滚。
+     * 批量逻辑删除指定往来单位档案的收款账户，校验归属、版本与开放应用来源，任一行失败整批回滚。
      *
      * <p>执行流程：步骤一 -> 校验身份、拒绝顶层 status 及行内非定位属性 ->
-     * 步骤二 -> 锁定父档并按升序锁定全部待删除账户行，核验归属、版本与外部同步锁 ->
+     * 步骤二 -> 锁定父档并按升序锁定全部待删除账户行，核验归属、版本与开放应用来源 ->
      * 步骤三 -> 复核会话后按旧版本号逐条执行条件逻辑删除 ->
      * 步骤四 -> 投递事务提交后审计事件。</p>
      *
@@ -422,11 +422,11 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
         // 严格校验删除目标行仅含定位参数且无重复 ID
         validateTargetOnlyRows(input.getRows(), "delete");
 
-        // 锁定父档主表与本侧身份扩展行，核对身份、两级版本与供应商外来来源限制
+        // 锁定父档主表与本侧身份扩展行，核对身份、两级版本与开放应用来源
         PartnerArchiveEntity archive = lockAndValidateArchive(
                 type, input.getArchiveId(), input.getVersion(), input.getExtensionVersion());
-        // 锁定全部待删除账户行并核对归属、版本与外部同步锁
-        Map<Long, PartnerAccountEntity> lockedRowMap = lockAndValidateExistingRows(type, archive.getId(), input.getRows());
+        // 锁定全部待删除账户行并核对归属、版本与开放应用来源
+        Map<Long, PartnerAccountEntity> lockedRowMap = lockAndValidateExistingRows(archive.getId(), input.getRows());
 
         // 写入前复核当前请求会话有效性
         RequestUtil.verifyCurrentSession();
@@ -435,7 +435,7 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
         LocalDateTime now = DateUtil.now();
         for (PartnerAccountUpdateDTO.Row row : input.getRows()) {
             PartnerAccountEntity locked = lockedRowMap.get(row.getId());
-            // 按归属档案、非外部同步与旧版本号条件逻辑删除，影响行数不为 1 则整批回滚
+            // 保留归属、版本、停用及未被变更单引用条件，任一目标不满足则整批回滚
             int affected = super.baseMapper.logicDelete(
                     locked.getId(),
                     archive.getId(),
@@ -464,8 +464,8 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
      * 批量切换指定往来单位档案的收款账户启停状态（严格 0→1 或 1→0），按目标状态复核操作权与字段修改权。
      *
      * <p>执行流程：步骤一 -> 校验身份与合法目标状态，复核对应身份启停操作权与 status 字段修改权 ->
-     * 步骤二 -> 校验目标行定位完整性与唯一性，锁定父档并核验供应商来源限制 ->
-     * 步骤三 -> 按升序锁定目标账户行，核验归属、版本、外部同步锁及全部目标处于严格对立前置状态 ->
+     * 步骤二 -> 校验目标行定位完整性与唯一性，锁定父档并核验开放应用来源 ->
+     * 步骤三 -> 按升序锁定目标账户行，核验归属、版本、开放应用来源及全部目标处于严格对立前置状态 ->
      * 步骤四 -> 提示原入口改走收款账户变更，不直接变更状态。</p>
      *
      * @param type  可信业务身份枚举
@@ -491,11 +491,11 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
         // 严格校验目标行仅含定位参数且无重复 ID
         validateTargetOnlyRows(input.getRows(), "changeStatus");
 
-        // 锁定父档主表与本侧身份扩展行，核验身份、两级版本与供应商来源限制
+        // 锁定父档主表与本侧身份扩展行，核验身份、两级版本与开放应用来源
         PartnerArchiveEntity archive = lockAndValidateArchive(
                 type, input.getArchiveId(), input.getVersion(), input.getExtensionVersion());
-        // 锁定全部待切换账户行并核验归属、版本与外部同步锁
-        Map<Long, PartnerAccountEntity> lockedRowMap = lockAndValidateExistingRows(type, archive.getId(), input.getRows());
+        // 锁定全部待切换账户行并核验归属、版本与开放应用来源
+        Map<Long, PartnerAccountEntity> lockedRowMap = lockAndValidateExistingRows(archive.getId(), input.getRows());
 
         // 计算允许流转的唯一合法前置状态（启用要求原停用，停用要求原启用）
         int expectedStatus = targetStatus == PartnerAccountEnum.STATUS_ENABLED
@@ -515,12 +515,12 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
     }
 
     /**
-     * 锁定父档主表与本侧身份扩展行，核对两级乐观锁版本号及外企业下发供应商的本地维护限制。
+     * 锁定父档主表与本侧身份扩展行，核对两级乐观锁版本号及开放应用写入范围。
      *
      * <p>执行流程：步骤一 -> 校验父档扩展版本号非空 ->
      * 步骤二 -> 调用共用档案服务按可信身份与旧主版本锁定主档 ->
      * 步骤三 -> 调用共用档案服务校验单一扩展、锁定本侧扩展行并核对扩展版本号 ->
-     * 步骤四 -> 若为供应商且主档携带外部来源标识则拒绝本地维护，否则返回已锁定主档。</p>
+     * 步骤四 -> 拒绝开放应用经普通账户接口改写外部档案，其他请求返回已锁定主档。</p>
      *
      * @param type             可信业务身份枚举
      * @param archiveId        父档主键 ID
@@ -540,28 +540,28 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
         PartnerArchiveEntity archive = partnerArchiveService.lock(type, archiveId, version);
         // 紧随主档行锁之后校验单一身份扩展并锁定本侧扩展行，防止缺失扩展、双重扩展或扩展版本过期
         partnerArchiveService.lockExtensionVersion(type, archiveId, extensionVersion);
-        // 外企业下发的供应商禁止本地维护收款账户，加工厂不受该供应商来源限制
-        if (type == PartnerArchiveEnum.SUPPLIER && hasExternalSource(archive.getSourceTenantId(), archive.getSourceId())) {
-            throw businessError(UserErrorCode.PARAM_ERROR, "外企业下发的供应商不允许本地维护收款账户",
+        // 本地人员按既有权限维护；应用不能经普通账户接口绕过主档所属来源。
+        if (PartnerArchiveService.blocksOpenWrite(archive)) {
+            // 仅记录档案标识，不回显来源系统或账户内容。
+            throw businessError(UserErrorCode.NO_PERMISSION, "开放应用不能通过此入口维护外部档案的收款账户",
                     "lockArchive", String.valueOf(archiveId));
         }
         return archive;
     }
 
     /**
-     * 按主键升序锁定本档已有收款账户行，核验归属、乐观锁版本号、外部同步标志及供应商外来来源限制。
+     * 按主键升序锁定本档已有收款账户行，核验归属、乐观锁版本号和开放应用写入范围。
      *
      * <p>执行流程：步骤一 -> 提取并升序排序去重后的目标行主键 ->
      * 步骤二 -> 通过 DAO 按所属档案与主键升序加行锁，缺失任一行即抛出 DATA_NOT_EXIST ->
-     * 步骤三 -> 逐行校验乐观锁版本号、externalSync 锁定及供应商行级外部来源限制后返回索引映射。</p>
+     * 步骤三 -> 逐行校验版本号和开放应用来源，全部通过后返回索引映射。</p>
      *
-     * @param type      可信业务身份枚举
      * @param archiveId 所属档案 ID
      * @param rows      含主键与版本号的目标行列表
      * @return 按主键索引的已锁定有效账户行映射
+     * @throws BusinessException 任一账户越界、版本冲突或不允许应用修改时整批拒绝
      */
-    private Map<Long, PartnerAccountEntity> lockAndValidateExistingRows(PartnerArchiveEnum type,
-                                                                        Long archiveId,
+    private Map<Long, PartnerAccountEntity> lockAndValidateExistingRows(Long archiveId,
                                                                         List<PartnerAccountUpdateDTO.Row> rows) {
         // 按升序排序主键列表，固定加锁顺序防止并发批量写入发生死锁
         List<Long> sortedIds = rows.stream()
@@ -574,7 +574,7 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
         for (PartnerAccountEntity item : lockedList) {
             lockedMap.put(item.getId(), item);
         }
-        // 逐行核对存在归属、乐观锁版本、外部同步锁及供应商外部来源锁
+        // 逐行核对归属、乐观锁版本和开放应用来源，不能只检查父档。
         for (PartnerAccountUpdateDTO.Row row : rows) {
             PartnerAccountEntity locked = lockedMap.get(row.getId());
             if (locked == null) {
@@ -585,13 +585,10 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
                 throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "收款账户已变更，请刷新后重试",
                         "lockRows", String.valueOf(row.getId()));
             }
-            if (Objects.equals(locked.getExternalSync(), PartnerAccountEnum.EXTERNAL_SYNC_REMOTE)) {
-                throw businessError(UserErrorCode.PARAM_ERROR, "外部集成创建的收款账户禁止直接修改、删除或启停",
-                        "lockRows", String.valueOf(row.getId()));
-            }
-            if (type == PartnerArchiveEnum.SUPPLIER
-                    && hasExternalSource(locked.getSourceTenantId(), locked.getSourceId())) {
-                throw businessError(UserErrorCode.PARAM_ERROR, "外企业下发的收款账户禁止本地维护",
+            // 同一父档可能同时存在本地和外部账户，应用不得夹带外部行。
+            if (PartnerAccountService.blocksOpenWrite(locked)) {
+                // 审计仅保留冲突的行主键，不包含账号和来源键。
+                throw businessError(UserErrorCode.NO_PERMISSION, "开放应用不能通过此入口维护外部收款账户",
                         "lockRows", String.valueOf(row.getId()));
             }
         }
@@ -953,24 +950,26 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
     /**
      * 按实际差异列与乐观锁旧版本号持久化单条收款账户更新（支持显式置空可空字段）。
      *
-     * <p>执行流程：步骤一 -> 构造携带旧版本号的 patch 实体与带归属及非外部同步条件的更新包装器 ->
+     * <p>执行流程：步骤一 -> 构造携带旧版本号的 patch 实体与限定本档、锁定来源标志的更新包装器 ->
      * 步骤二 -> 逐列比较原值与目标值，非空改动写入 patch，置空改动通过 wrapper.set(..., null) 显式写 NULL ->
      * 步骤三 -> 调用父类带实体更新触发 @Version 插件与自动填充，返回 false 时抛出版本冲突回滚整批。</p>
      *
      * @param archiveId 所属档案主键 ID
      * @param locked    数据库锁定原行
      * @param target    合并后的目标行
+     * @param reviewed 是否来自收款账户变更的财务复核或撤审
+     * @throws BusinessException 账户归属、来源标志或版本不一致时整批回滚
      */
     private void persistAccountDiff(Long archiveId, PartnerAccountEntity locked, PartnerAccountEntity target, boolean reviewed) {
         // 仅携带期望旧版本号的补丁实体（主键留空避免覆盖主键列），由 @Version 拦截器核对并递增版本
         PartnerAccountEntity patch = new PartnerAccountEntity();
         patch.setVersion(locked.getVersion());
 
-        // 构造限定主键、归属档案与本地维护标志的更新条件
+        // 比较锁定时的同步标志，不接受请求指定或将外部行改成本地来源。
         LambdaUpdateWrapper<PartnerAccountEntity> wrapper = Wrappers.lambdaUpdate(PartnerAccountEntity.class)
                 .eq(PartnerAccountEntity::getId, locked.getId())
                 .eq(PartnerAccountEntity::getArchiveId, archiveId)
-                .eq(PartnerAccountEntity::getExternalSync, PartnerAccountEnum.EXTERNAL_SYNC_LOCAL);
+                .eq(PartnerAccountEntity::getExternalSync, locked.getExternalSync());
 
         // 逐列收集变化项，可空列由非空变为空时显式写入 NULL
         if (!Objects.equals(locked.getPayee(), target.getPayee())) {
@@ -1275,19 +1274,6 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
                     "validateText", label);
         }
         return normalized;
-    }
-
-    /**
-     * 判断来源企业标识或来源记录标识是否存在任意非空值（用于识别外企业下发记录）。
-     *
-     * <p>执行流程：步骤一 -> 任一来源标识非空白时返回 true，否则返回 false。</p>
-     *
-     * @param sourceTenantId 来源企业标识
-     * @param sourceId       来源记录标识
-     * @return 属于外企业下发来源返回 {@code true}
-     */
-    private static boolean hasExternalSource(String sourceTenantId, String sourceId) {
-        return StringUtils.isNotBlank(sourceTenantId) || StringUtils.isNotBlank(sourceId);
     }
 
     /**

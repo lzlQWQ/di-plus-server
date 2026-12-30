@@ -4,6 +4,7 @@ import cn.dev33.satoken.annotation.SaCheckPermission;
 import cn.dev33.satoken.annotation.SaMode;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 import com.baomidou.mybatisplus.extension.conditions.query.LambdaQueryChainWrapper;
@@ -559,11 +560,11 @@ class PartnerAccountTest {
     }
 
     /**
-     * 验证批量更新、删除与启停在混入跨档 ID、外部同步账户、过期版本或重复同态时整批拒绝，不修改任何行。
+     * 验证批量更新、删除与启停的跨档、应用边界、版本和状态检查，任一行有误均不写入。
      *
      * <p>执行流程：步骤一 -> 批量更新包含一行正常与一行版本过期，验证整批拒绝且无任何写库 ->
-     * 步骤二 -> 跨档 ID、外部同步账户（externalSync=1）与外企业下发供应商均拒绝写入 ->
-     * 步骤三 -> 启停校验重复同态拒绝、精确启停权限分离与合法流转条件更新。</p>
+     * 步骤二 -> 禁止跨档及开放应用夹带外部账户或外部父档写入 ->
+     * 步骤三 -> 启停校验重复同态拒绝、精确权限分离和强制财务复核。</p>
      */
     @Test
     void batchRejectsStaleVersionCrossArchiveExternalSyncAndDuplicateStatusAtomically() {
@@ -611,7 +612,8 @@ class PartnerAccountTest {
         assertEquals(UserErrorCode.DATA_NOT_EXIST, crossErr.getErrorCode());
         verify(partnerAccountDao, never()).logicDelete(anyLong(), anyLong(), anyInt(), anyLong(), any());
 
-        // 3. 外部同步账户（externalSync=1）禁止修改、删除、启停
+        // 3. 模拟应用代办人有完整权限，仍不得夹带外部账户删除。
+        RequestUtil.setOpenAccount(401L);
         PartnerAccountEntity externalAccount = buildAccount(ACCOUNT_ID_2, FACTORY_ID, "外部户", null,
                 "中国银行", null, null, "62220009", PartnerAccountEnum.ACCOUNT_TYPE_PUBLIC,
                 PartnerAccountEnum.STATUS_DISABLED, PartnerAccountEnum.EXTERNAL_SYNC_REMOTE, 3);
@@ -620,18 +622,18 @@ class PartnerAccountTest {
 
         BusinessException externalErr = assertThrows(BusinessException.class,
                 () -> accountService.delete(PartnerArchiveEnum.FACTORY, deleteCross));
-        assertEquals(UserErrorCode.PARAM_ERROR, externalErr.getErrorCode());
+        assertEquals(UserErrorCode.NO_PERMISSION, externalErr.getErrorCode());
         verify(partnerAccountDao, never()).logicDelete(anyLong(), anyLong(), anyInt(), anyLong(), any());
 
-        // 4. 外企业下发供应商禁止本地维护收款账户
+        // 4. 主档带有外部来源时，应用不得绕过父档限制。
         PartnerArchiveEntity externalSupplier = buildArchive(SUPPLIER_ID, PartnerArchiveEnum.SUPPLIER, 1, "TENANT_A", "SRC_99");
         when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID, 1)).thenReturn(externalSupplier);
         PartnerAccountUpdateDTO supplierDelete = buildTargetOnlyDTO(SUPPLIER_ID, 1, null, ACCOUNT_ID_1, 1);
         BusinessException externalSupplierErr = assertThrows(BusinessException.class,
                 () -> accountService.delete(PartnerArchiveEnum.SUPPLIER, supplierDelete));
-        assertEquals(UserErrorCode.PARAM_ERROR, externalSupplierErr.getErrorCode());
+        assertEquals(UserErrorCode.NO_PERMISSION, externalSupplierErr.getErrorCode());
 
-        // 5. 启停：仅授停用权调用启用 -> 30005；重复同态（批内混入已启用行）-> 30001；合法整批 -> 条件更新成功
+        // 5. 切回普通本地用户，分别验证启停权限、前置状态与财务复核。
         setCurrentUser(OPERATOR_ID, false, List.of(PartnerAccountService.PERM_FACTORY_ACCOUNT_DISABLE), List.of(
                 grant("partnerAccount", "status", true, true)
         ));
@@ -660,6 +662,85 @@ class PartnerAccountTest {
                 .thenReturn(List.of(account1, account2));
         assertThrows(BusinessException.class, () -> accountService.changeStatus(PartnerArchiveEnum.FACTORY, dupEnable));
         verify(partnerAccountDao, never()).updateStatus(any(), anyInt(), anyInt());
+    }
+
+    /**
+     * 执行流程：外部父档及外部账户 -> 普通账号只读时无写入 -> 取得备注修改权后可保存且保留来源 -> 敏感项仍拒绝直改。
+     */
+    @Test
+    void importedAccountKeepsSourceAndRespectsLocalWriteGrants() {
+        // 外部父档和外部账户各自携带来源，不能只放开父档限制。
+        var supplier = buildArchive(SUPPLIER_ID, PartnerArchiveEnum.SUPPLIER, 2, "TENANT_A", "SUP-A");
+        // 使用停用测试行，测试时不发生账户启用或付款行为。
+        var account = buildAccount(ACCOUNT_ID_1, SUPPLIER_ID, "演练户", null, "示例银行", null, null, "0001",
+                PartnerAccountEnum.ACCOUNT_TYPE_PUBLIC, PartnerAccountEnum.STATUS_DISABLED, PartnerAccountEnum.EXTERNAL_SYNC_REMOTE, 5);
+        // 同步键只能由持久化行提供。
+        account.setSourceId("REMOTE-A");
+        // 仅允许访问演示供应商下本条记录。
+        when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID, 2)).thenReturn(supplier);
+        when(partnerAccountDao.lockRows(SUPPLIER_ID, List.of(ACCOUNT_ID_1))).thenReturn(List.of(account));
+        // 输入只修改备注。
+        var update = buildTargetOnlyDTO(SUPPLIER_ID, 2, null, ACCOUNT_ID_1, 5);
+        update.getRows().getFirst().setRemark("同权备注");
+        // 只读字段由服务层忽略，不更新时间或发布成功审计。
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:supplier:accountUpdate"),
+                List.of(grant("partnerAccount", "remark", true, false)));
+        accountService.update(PartnerArchiveEnum.SUPPLIER, update);
+        verify(partnerAccountDao, never()).update(any(), any());
+        verify(partnerArchiveService, never()).publishBatchAuditEvent(any(), any(), any(), any(), any());
+        // 授予同一账号备注修改权后，检查实际持久化条件仍包括待审限制和原始同步标志。
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:supplier:accountUpdate"),
+                List.of(grant("partnerAccount", "remark", true, true)));
+        when(partnerAccountDao.update(any(PartnerAccountEntity.class), any(Wrapper.class))).thenAnswer(call -> {
+            // 只允许备注与版本进入补丁，敏感或来源资料不得回写。
+            var patch = call.getArgument(0, PartnerAccountEntity.class);
+            assertEquals("同权备注", patch.getRemark());
+            assertEquals(5, patch.getVersion());
+            assertNull(patch.getExternalSync());
+            assertNull(patch.getSourceId());
+            assertNull(patch.getBankAccount());
+            // 先解析表达式再核对占位参数，避免只看方法返回值漏掉固定的本地行筛选。
+            var condition = call.getArgument(1, LambdaUpdateWrapper.class);
+            var where = condition.getCustomSqlSegment();
+            assertTrue(where.contains("external_sync") && where.contains("partner_account_change") && where.contains("approved = 0"), where);
+            assertTrue(condition.getParamNameValuePairs().containsValue(PartnerAccountEnum.EXTERNAL_SYNC_REMOTE));
+            return 1;
+        });
+        accountService.update(PartnerArchiveEnum.SUPPLIER, update);
+        // 混入敏感字段应整行拒绝，不能复制上次备注更新。
+        update.getRows().getFirst().setPayee("待复核户名");
+        assertThrows(BusinessException.class, () -> accountService.update(PartnerArchiveEnum.SUPPLIER, update));
+        verify(partnerAccountDao).update(any(PartnerAccountEntity.class), any(Wrapper.class));
+    }
+
+    /** 执行流程：开放应用仅凭来源键被拦截 -> 本地删除沿用条件写入 -> 冲突时不发布成功事件。 */
+    @Test
+    void deleteImportedAccountChecksOpenIdentityAndAffectedRows() {
+        // 旧行只有来源键，父档为本地加工厂。
+        var factory = buildArchive(FACTORY_ID, PartnerArchiveEnum.FACTORY, 2, null, null);
+        var account = buildAccount(ACCOUNT_ID_1, FACTORY_ID, "演练户", null, "示例银行", null, null, "0001",
+                PartnerAccountEnum.ACCOUNT_TYPE_PUBLIC, PartnerAccountEnum.STATUS_DISABLED, PartnerAccountEnum.EXTERNAL_SYNC_LOCAL, 5);
+        account.setSourceId("LEGACY-A");
+        // 预设同一档案与账户的行锁结果。
+        when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID, 2)).thenReturn(factory);
+        when(partnerAccountDao.lockRows(FACTORY_ID, List.of(ACCOUNT_ID_1))).thenReturn(List.of(account));
+        // 先按开放应用调用，拒绝普通删除。
+        var input = buildTargetOnlyDTO(FACTORY_ID, 2, null, ACCOUNT_ID_1, 5);
+        RequestUtil.setOpenAccount(401L);
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class,
+                () -> accountService.delete(PartnerArchiveEnum.FACTORY, input)).getErrorCode());
+        verify(partnerAccountDao, never()).logicDelete(anyLong(), anyLong(), anyInt(), anyLong(), any());
+        // 本地删除时由数据库检查状态和引用历史，未命中时整批回滚。
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:accountDelete"), List.of());
+        when(partnerAccountDao.logicDelete(eq(ACCOUNT_ID_1), eq(FACTORY_ID), eq(5), eq(OPERATOR_ID), any())).thenReturn(0, 1);
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, assertThrows(BusinessException.class,
+                () -> accountService.delete(PartnerArchiveEnum.FACTORY, input)).getErrorCode());
+        verify(partnerArchiveService, never()).publishBatchAuditEvent(any(), any(), any(), any(), any());
+        // 在条件命中时，即使同一行另带外部同步标志也允许授权用户删除。
+        account.setExternalSync(PartnerAccountEnum.EXTERNAL_SYNC_REMOTE);
+        accountService.delete(PartnerArchiveEnum.FACTORY, input);
+        verify(partnerArchiveService).publishBatchAuditEvent(eq(PartnerArchiveEnum.FACTORY), eq(FACTORY_ID),
+                eq(DataChangeLogActionEnum.DELETE), anyString(), anyList());
     }
 
     /**
@@ -777,7 +858,7 @@ class PartnerAccountTest {
     }
 
     /**
-     * 加载真实 MyBatis XML 映射文件，核对银行引用 SQL、账户行锁与条件更新 SQL 语义（且不查未建变更表）。
+     * 加载真实 MyBatis XML 映射文件，核对银行引用 SQL、账户行锁与条件更新 SQL 语义。
      *
      * <p>执行流程：步骤一 -> 解析 PartnerBankDao.xml 与 PartnerAccountDao.xml ->
      * 步骤二 -> 验证 hasReferences 覆盖 bank_id 关联与 bank_id IS NULL 遗留三项 COALESCE 组合 ->
@@ -812,6 +893,15 @@ class PartnerAccountTest {
         assertTrue(lockSqlText.contains("deleted = 0"));
         assertTrue(lockSqlText.contains("ORDER BY id ASC"));
         assertTrue(lockSqlText.contains("FOR UPDATE"));
+        assertTrue(lockSqlText.contains("external_sync"));
+
+        // 逻辑删除保留归属、停用、乐观锁及全部有效历史的限制，不按来源分类。
+        String deleteSqlText = normalizeSql(configuration.getMappedStatement(PartnerAccountDao.class.getName() + ".logicDelete")
+                .getBoundSql(Map.of("id", ACCOUNT_ID_1, "archiveId", FACTORY_ID, "expectedVersion", 1)).getSql());
+        assertTrue(deleteSqlText.contains("archive_id = ?") && deleteSqlText.contains("deleted = 0"));
+        assertTrue(deleteSqlText.contains("status = 0") && deleteSqlText.contains("version = ?"));
+        assertTrue(deleteSqlText.contains("NOT EXISTS") && deleteSqlText.contains("partner_account_change") && deleteSqlText.contains("c.deleted = 0"));
+        assertFalse(deleteSqlText.contains("external_sync"));
 
         PartnerAccountEntity statusTarget = buildAccount(ACCOUNT_ID_1, FACTORY_ID, "户名", null, "银行",
                 null, null, "6222", 2, 1, 0, 1);
@@ -820,7 +910,7 @@ class PartnerAccountTest {
                 .getBoundSql(Map.of("target", statusTarget, "expectedStatus", 0, "expectedVersion", 1));
         String statusSqlText = normalizeSql(updateStatusSql.getSql());
         assertTrue(statusSqlText.contains("deleted = 0"));
-        assertTrue(statusSqlText.contains("external_sync = 0"));
+        assertFalse(statusSqlText.contains("external_sync"));
         assertTrue(statusSqlText.contains("status = ?"));
         assertTrue(statusSqlText.contains("version = ?"));
         assertTrue(statusSqlText.contains("version = version + 1"));

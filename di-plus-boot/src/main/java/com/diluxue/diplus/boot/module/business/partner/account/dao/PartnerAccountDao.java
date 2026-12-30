@@ -27,7 +27,7 @@ public interface PartnerAccountDao extends BaseMapper<PartnerAccountEntity> {
     List<PartnerAccountEntity> lockRows(@Param("archiveId") Long archiveId, @Param("ids") List<Long> ids);
 
     /**
-     * 按归属档案、旧版本号及本地维护约束条件执行单条收款账户逻辑删除。
+     * 按归属档案、旧版本号、停用及无有效变更记录条件执行单条收款账户逻辑删除。
      *
      * @param id              收款账户主键 ID
      * @param archiveId       所属档案 ID
@@ -43,7 +43,7 @@ public interface PartnerAccountDao extends BaseMapper<PartnerAccountEntity> {
                     @Param("updateTime") LocalDateTime updateTime);
 
     /**
-     * 按归属档案、前置状态、旧版本号及本地维护约束条件执行单条收款账户启停切换。
+     * 按归属档案、前置状态与旧版本号执行单条收款账户启停切换。
      *
      * @param target          承载目标主键、档案 ID、新状态、操作人与操作时间的实体
      * @param expectedStatus  要求的前置状态编码（启用要求 0，停用要求 1）

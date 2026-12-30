@@ -13,22 +13,27 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.common.util.BizNoUtil;
 import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.boot.module.business.partner.account.dao.PartnerAccountDao;
+import com.diluxue.diplus.boot.module.business.partner.account.constant.PartnerAccountEnum;
 import com.diluxue.diplus.boot.module.business.partner.account.domain.dto.PartnerAccountUpdateDTO;
 import com.diluxue.diplus.boot.module.business.partner.account.service.PartnerAccountService;
+import com.diluxue.diplus.boot.module.business.partner.accountchange.domain.dto.PartnerAccountChangeAddDTO;
 import com.diluxue.diplus.boot.module.business.partner.accountchange.domain.dto.PartnerAccountChangeUpdateDTO;
 import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.entity.PartnerArchiveEntity;
+import com.diluxue.diplus.boot.module.business.partner.supplier.constant.ExternalSupplierMode;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import java.util.List;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import static org.mockito.Mockito.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -72,11 +77,112 @@ class PartnerAccountChangeTest {
         assertFalse(PartnerAccountChangeServiceImpl.matchesSource(row, current, false));
     }
 
-    /** 模拟真实账户服务边界，正向仅改新值，逆向恢复原值。 */
+    /**
+     * 执行流程：启用的外部主档 -> 普通应用经账户或主档均不可代写 -> 本地缺权、停用和旧版本拦截 -> 仅建待审申请。
+     */
+    @Test
+    void importedAccountRequiresValidScopeVersionAndReview() {
+        // 给演练用户完整操作权以隔离来源、字段和状态校验。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        when(user.getUserId()).thenReturn(42L);
+        when(user.getDepartmentId()).thenReturn(41L);
+        // 初始可读户名和账号，后面单独检查账号撤权。
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        // 档案获准维护物料，但没有采购资格。
+        var archive = new PartnerArchiveEntity();
+        archive.setExternalMode(ExternalSupplierMode.MATERIAL.getValue());
+        archive.setStatus(PartnerArchiveEnum.STATUS_ENABLED);
+        var archives = mock(PartnerArchiveService.class);
+        when(archives.canReference(PartnerArchiveEnum.SUPPLIER)).thenReturn(true);
+        when(archives.lock(PartnerArchiveEnum.SUPPLIER, 9L, null)).thenReturn(archive);
+        // 账户及版本始终来自持久化行，创建申请不可直接覆盖。
+        var account = new PartnerAccountEntity();
+        account.setExternalSync(PartnerAccountEnum.EXTERNAL_SYNC_REMOTE);
+        account.setPayee("变更前");
+        account.setBankAccount("0001");
+        account.setStatus(PartnerAccountEnum.STATUS_DISABLED);
+        account.setBankName("示例银行");
+        account.setAccountType(PartnerAccountEnum.ACCOUNT_TYPE_PUBLIC);
+        account.setVersion(3);
+        var dao = mock(PartnerAccountDao.class);
+        when(dao.lockRows(9L, List.of(7L))).thenReturn(List.of(account));
+        // 仅拟修改户名并附上传证明。
+        var input = new PartnerAccountChangeAddDTO();
+        input.setSupplier(true);
+        input.setArchiveId(9L);
+        input.setAccountId(7L);
+        input.setAccountVersion(3);
+        input.setPayee("变更后");
+        input.setImageId(5L);
+        input.setRemark("演练");
+        when(fields.submitted(input, "payee")).thenReturn(true);
+        // 凭据采用业务要求的私有文件类型。
+        var image = new FileVO();
+        image.setFolderType(FileFolderTypeEnum.PARTNER_ARCHIVE.getValue());
+        image.setFileType("png");
+        var files = mock(FileService.class);
+        when(files.getFileListByIds(List.of(5L))).thenReturn(List.of(image));
+        // 模拟持久化边界，核对批准前只创建申请，不直接写回原账号。
+        var accounts = mock(PartnerAccountService.class);
+        var service = spy(new PartnerAccountChangeServiceImpl(fields, mock(PageDesignService.class), null, mock(BizNoUtil.class),
+                null, null, archives, accounts, dao, files));
+        doAnswer(call -> {
+            // 记录变更前后的必要值，未提交的账号必须保持不变。
+            var row = call.getArgument(0, PartnerAccountChangeEntity.class);
+            assertEquals("变更前", row.getBeforePayee());
+            assertEquals("变更后", row.getPayee());
+            assertEquals("0001", row.getBankAccount());
+            assertEquals(3, row.getSourceVersion());
+            assertFalse(row.getApproved());
+            row.setId(17L);
+            return true;
+        }).when(service).save(any(PartnerAccountChangeEntity.class));
+        // 在同一权限集合验证普通应用及本地管理端的差异。
+        RequestUtil.setRequestUser(user);
+        try {
+            // 已通过路径授权的应用也不得对外部主档或外部账户创建申请。
+            RequestUtil.setOpenRouteVerifier(key -> assertTrue(key.startsWith("GET /openapi/partner/supplier/")));
+            RequestUtil.setOpenAccount(401L);
+            assertThrows(BusinessException.class, () -> service.create(input));
+            verifyNoInteractions(dao);
+            archive.setExternalMode(null);
+            assertThrows(BusinessException.class, () -> service.create(input));
+            verify(dao).lockRows(9L, List.of(7L));
+            // 切回本地，依次校验停用、敏感字段不可见和版本冲突。
+            RequestUtil.setOpenAccount(null);
+            archive.setExternalMode(ExternalSupplierMode.MATERIAL.getValue());
+            archive.setStatus(PartnerArchiveEnum.STATUS_DISABLED);
+            assertThrows(BusinessException.class, () -> service.create(input));
+            archive.setStatus(PartnerArchiveEnum.STATUS_ENABLED);
+            when(fields.canView("partnerAccount", "bankAccount")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.create(input));
+            when(fields.canView("partnerAccount", "bankAccount")).thenReturn(true);
+            input.setAccountVersion(2);
+            assertThrows(BusinessException.class, () -> service.create(input));
+            verify(service, never()).save(any(PartnerAccountChangeEntity.class));
+            // 合法本地变更只保存待财务复核单，不能走新建采购单的资格校验。
+            input.setAccountVersion(3);
+            assertEquals("17", service.create(input));
+            verify(archives, never()).referenceName(any(), anyLong());
+            verify(archives).verifyBinding(5L, null, PartnerArchiveService.FIELD_IMAGE_FILE_ID_1);
+            verifyNoInteractions(accounts);
+        } finally {
+            // 释放应用与操作人上下文。
+            RequestUtil.remove();
+        }
+    }
+
+    /**
+     * 执行流程：分别锁定本地、外部账户 -> 拦截反向操作和自审 -> 审核只改差异，撤审还原原值。
+     * @param approve 审核或撤审方向
+     * @param imported 是否为外部来源的父档和账户
+     */
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
+    @CsvSource({"true,false", "false,false", "true,true", "false,true"})
     @SuppressWarnings("unchecked")
-    void verifyPostingAndReversal(boolean approve) {
+    void verifyPostingAndReversal(boolean approve, boolean imported) {
         // 仅初始化 MP 列缓存，不创建数据库连接。
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "test"), PartnerAccountChangeEntity.class);
         var fields = mock(FieldAccess.class);
@@ -90,6 +196,9 @@ class PartnerAccountChangeTest {
         when(archives.canReference(PartnerArchiveEnum.SUPPLIER)).thenReturn(true);
         var archive = new PartnerArchiveEntity();
         archive.setVersion(5);
+        // 仅物料资格应允许本地维护已启用档案下的账户。
+        archive.setStatus(PartnerArchiveEnum.STATUS_ENABLED);
+        if (imported) archive.setExternalMode(ExternalSupplierMode.MATERIAL.getValue());
         when(archives.lock(PartnerArchiveEnum.SUPPLIER, 9L, null)).thenReturn(archive);
         when(archives.lockExtensionVersion(PartnerArchiveEnum.SUPPLIER, 9L, null)).thenReturn(11);
         var accounts = mock(PartnerAccountService.class);
@@ -116,7 +225,8 @@ class PartnerAccountChangeTest {
         var current = new PartnerAccountEntity();
         current.setId(7L);
         current.setVersion(3);
-        current.setExternalSync(0);
+        // 比较两类来源的审批和撤审条件。
+        current.setExternalSync(imported ? PartnerAccountEnum.EXTERNAL_SYNC_REMOTE : PartnerAccountEnum.EXTERNAL_SYNC_LOCAL);
         current.setPayee(approve ? "甲" : "乙");
         current.setBankAccount(approve ? "001" : "002");
         var result = new PartnerAccountEntity();
@@ -149,6 +259,21 @@ class PartnerAccountChangeTest {
                 assertThrows(BusinessException.class, () -> service.approve(action));
                 verifyNoInteractions(accounts);
                 row.setCreateBy(100L);
+            }
+            // 已有页面发起的外部账户申请，开放应用即使有下游路径授权也不能删除或代为复核。
+            if (imported) {
+                RequestUtil.setOpenRouteVerifier(key -> assertTrue(key.contains("/openapi/partner/")));
+                RequestUtil.setOpenAccount(401L);
+                if (approve) {
+                    assertTrue(assertThrows(BusinessException.class, () -> service.delete(action)).getMessage().contains("开放应用"));
+                    assertTrue(assertThrows(BusinessException.class, () -> service.approve(action)).getMessage().contains("开放应用"));
+                } else {
+                    assertTrue(assertThrows(BusinessException.class, () -> service.revoke(action)).getMessage().contains("开放应用"));
+                }
+                // 不得触碰账户更新或申请状态，切回本地后原版本仍可办理。
+                verifyNoInteractions(accounts);
+                verify(service, never()).update(any(PartnerAccountChangeEntity.class), any(Wrapper.class));
+                RequestUtil.setOpenAccount(null);
             }
             if (approve) service.approve(action);
             else service.revoke(action);

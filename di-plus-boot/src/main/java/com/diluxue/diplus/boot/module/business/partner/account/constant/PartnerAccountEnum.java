@@ -38,7 +38,7 @@ public enum PartnerAccountEnum implements BaseEnum {
     /** 外部同步标志持久化编码：本地维护。 */
     public static final int EXTERNAL_SYNC_LOCAL = 0;
 
-    /** 外部同步标志持久化编码：外部同步（禁止直接编辑、删除或启停）。 */
+    /** 外部同步账户，本地按账户权限维护，敏感资料和启停仍须财务复核。 */
     public static final int EXTERNAL_SYNC_REMOTE = 1;
 
     /** 账户性质持久化编码，1 表示私账，2 表示公账。 */
