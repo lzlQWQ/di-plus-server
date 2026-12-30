@@ -68,6 +68,9 @@ public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity>
     private static final int UNIT_SCALE = 8;
     /** 普通操作范围，仅浏览时可使用人员附加查看。 */
     private static final DataScopeTypeEnum SCOPE = DataScopeTypeEnum.COST_SHARE;
+    /** 与列表投影同步。含工资的总额只在详情实时复核，筛选和排序均把它当作空值。 */
+    private static final Map<String, String> VISIBLE_AMOUNTS = Map.of("amount",
+            "(CASE WHEN mps_cost_share.wage_id IS NULL THEN mps_cost_share.amount END)");
     private final CostShareProjectDao projects;
     private final DataScopeOperations scopes;
     private final DataScopeResolver resolver;
@@ -149,14 +152,26 @@ public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity>
                 && grants.getPermissionList().contains(key));
     }
 
-    /** 单号及状态授权 -> 动态条件 -> 范围内分页，工资仅详情实时投影。 */
+    /**
+     * 表头及快速条件授权后合并动态条件，再在数据范围内分页，工资仅详情实时投影。
+     * @param query 分摊列表及制证原单选择条件
+     * @return 同一组条件的总数与已裁剪金额的当前页
+     * @throws BusinessException 未授权或表头不合法
+     */
     public PageResult<CostShareVO> queryPage(CostShareQueryDTO query) {
+        // 来源选择和独立列表都需分摊查询权。
         require("query");
-        // 无法对未复核的工资快照按金额排序和筛选。
+        // 只使用授权字段与服务端固定表达式，避免旧排序协议绕过工资屏蔽。
         var q = Wrappers.lambdaQuery(CostShareEntity.class);
         query.setSortItemList(null);
         PageUtil.applyHeaders(query, q, Map.of("number", CostShareEntity::getNumber, "date", CostShareEntity::getDate,
-                "subject", CostShareEntity::getSubject, "remark", CostShareEntity::getRemark));
+                "subject", CostShareEntity::getSubject, "remark", CostShareEntity::getRemark), VISIBLE_AMOUNTS);
+        // 欠缺金额任一组成项的查看权，不能通过命中数或相对次序反推调整后的总额。
+        if (query.getHeaderSort() != null && VISIBLE_AMOUNTS.containsKey(query.getHeaderSort().getField())
+                || query.getHeaderFilters() != null && query.getHeaderFilters().stream().anyMatch(f -> VISIBLE_AMOUNTS.containsKey(f.getField()))) {
+            permit(view(MAIN, "amount", "expense", "adjustment"));
+        }
+        // 快速编号及固定状态条件继续分别授权，保留多条件交集。
         if (query.getNumber() != null && !query.getNumber().isBlank()) {
             permit(view(MAIN, "number"));
             q.like(CostShareEntity::getNumber, query.getNumber().strip().replace("\\","\\\\").replace("%","\\%").replace("_","\\_"));
@@ -165,10 +180,12 @@ public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity>
             permit(view(MAIN, "status"));
             q.eq(CostShareEntity::getStatus, query.getStatus().name());
         }
+        // 同值以创建时间和主键保持翻页稳定，扩展字段参与总数和明细。
         design.restrict(q, MAIN, query.getExtensionFilter());
         q.orderByDesc(CostShareEntity::getCreateTime, CostShareEntity::getId);
         // 原始分页条件应用在受控查询中。
         var page = super.page(PageUtil.<CostShareEntity>convert2PageQuery(query), scopes.read(q, SCOPE, CostShareEntity::getDepartmentId));
+        // 仅为当前页补充已授权字段，并按与表头一致的规则裁剪金额。
         var rows = page.getRecords().stream().map(this::header).toList();
         design.fill(MAIN, rows);
         return PageUtil.convert2PageResult(page, rows);

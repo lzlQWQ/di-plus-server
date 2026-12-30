@@ -10,6 +10,13 @@ import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.business.workpay.service.WorkpayService;
 import com.diluxue.diplus.boot.module.business.cost.share.domain.dto.CostShareQueryDTO;
@@ -309,13 +316,79 @@ class CostShareServiceTest {
         }
     }
 
+    /** 选单金额先屏蔽工资快照，再进入全量筛选和排序。撤销组成项权限时必须在数据库前拒绝。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void amountHeadersUseOnlyVisibleTotalsBeforePaging() {
+        // 注册真实映射以验证分页边界处的 SQL，保持已有元信息不变。
+        if (TableInfoHelper.getTableInfo(CostShareEntity.class) == null) {
+            TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "costShare"), CostShareEntity.class);
+        }
+        // 使用真实字段定义和普通角色，金额可见并不自动授予工资资料。
+        var access = new FieldAccess(CostShareVO.class, CostShareVO.Create.class,
+                CostShareVO.Project.class, CostShareVO.ProjectCreate.class);
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of("cost:share:query"));
+        grants.setFieldPermissions(List.of("amount", "expense", "adjustment", "status").stream()
+                .map(k -> new UserPermission.FieldGrant("costShare", k, true, false)).toList());
+        // 保留实际查询对象，仅替代数据范围外部依赖和分页执行。
+        var scopes = mock(DataScopeOperations.class);
+        when(scopes.read(any(LambdaQueryWrapper.class), eq(DataScopeTypeEnum.COST_SHARE), any())).thenAnswer(call -> call.getArgument(0));
+        var dao = mock(CostShareDao.class);
+        when(dao.selectPage(any(Page.class), any())).thenAnswer(call -> {
+            // 筛选与排序都使用脱敏表达式，绝不能按已隐藏的工资原值排序。
+            var wrapper = call.getArgument(1, LambdaQueryWrapper.class);
+            var sql = wrapper.getSqlSegment();
+            var visible = "(CASE WHEN mps_cost_share.wage_id IS NULL THEN mps_cost_share.amount END)";
+            assertTrue(sql.contains(visible + " LIKE") && sql.contains("ORDER BY " + visible + " DESC"), sql);
+            assertTrue(sql.contains("status =") && sql.contains("create_time DESC") && sql.contains("id DESC"), sql);
+            assertTrue(wrapper.getParamNameValuePairs().containsValue("%75.50%"));
+            return new Page<CostShareEntity>();
+        });
+        // 只校验只读分页，不访问实际工资和业务库。
+        var service = new CostShareService(null, scopes, null, access, mock(PageDesignService.class), null,
+                null, null, null, null, null, null);
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> grants);
+        try (var ignored = access.activate()) {
+            // 以已结转分摊单为固定来源条件。
+            var input = new CostShareQueryDTO();
+            input.setPageNum(1L);
+            input.setPageSize(10L);
+            input.setStatus(Status.POSTED);
+            // 授权金额采用绑定值进行包含查询。
+            var filter = new PageParam.HeaderFilter();
+            filter.setField("amount");
+            filter.setValue("75.50");
+            input.setHeaderFilters(List.of(filter));
+            // 单据排序不能暴露被遮挡的金额。
+            var sort = new PageParam.HeaderSort();
+            sort.setField("amount");
+            sort.setAsc(false);
+            input.setHeaderSort(sort);
+            service.queryPage(input);
+            // 撤销调账额查看，筛选、排序任一都不允许。
+            grants.setFieldPermissions(grants.getFieldPermissions().stream().filter(g -> !"adjustment".equals(g.getFieldCode())).toList());
+            input.setHeaderFilters(null);
+            assertThrows(BusinessException.class, () -> service.queryPage(input));
+            input.setHeaderSort(null);
+            input.setHeaderFilters(List.of(filter));
+            assertThrows(BusinessException.class, () -> service.queryPage(input));
+            verify(dao, times(1)).selectPage(any(Page.class), any());
+        } finally {
+            // 恢复线程上下文。
+            RequestUtil.remove();
+        }
+    }
+
     /** 逐一提交无查看权的表头排序 -> 统一白名单拒绝。 */
     @Test
     void controlledHeadersBlockUnseenColumns() {
         var access = new FieldAccess(CostShareVO.class, CostShareVO.Create.class,
                 CostShareVO.Project.class, CostShareVO.ProjectCreate.class);
         try (var ignored = access.activate()) {
-            for (var key : List.of("number", "date", "subject", "remark", "wageAmount")) {
+            for (var key : List.of("number", "date", "subject", "remark", "amount", "wageAmount")) {
                 var query = new CostShareQueryDTO();
                 var order = new PageParam.HeaderSort();
                 order.setField(key);

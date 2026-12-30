@@ -7,10 +7,10 @@ import jakarta.validation.constraints.Size;
 import lombok.Getter;
 import lombok.Setter;
 
-/** 金额依赖实时来源权限，禁止用表头推测来源信息。 */
+/** 列表只查排可展示总额，含工资来源的金额始终屏蔽。 */
 @Getter
 @Setter
-@PageParam.Headers(resource = "costShare", value = {"number", "date", "subject", "remark"})
+@PageParam.Headers(resource = "costShare", value = {"number", "date", "subject", "remark", "amount"})
 public class CostShareQueryDTO extends ExtensionQuery {
     /** 编号模糊匹配。 */
     @Size(max = 64)

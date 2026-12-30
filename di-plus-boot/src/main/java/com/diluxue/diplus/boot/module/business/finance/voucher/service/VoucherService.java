@@ -81,7 +81,7 @@ public class VoucherService {
     private static final List<String> COLUMNS = List.of("subjectId", "debit", "credit", "memo");
     /** 不允许按来源单字段直接查询，防止侧信道获取来源数据。 */
     private static final Map<String,SFunction<VoucherEntity,?>> HEADERS = Map.of(
-            "number", VoucherEntity::getNumber, "status", VoucherEntity::getStatus,
+            "number", VoucherEntity::getNumber, "name", VoucherEntity::getName, "status", VoucherEntity::getStatus,
             "createTime", VoucherEntity::getCreateTime, "updateTime", VoucherEntity::getUpdateTime);
 
     /** 校验业务前提 -> 失败时仅提示固定规则并回滚。 */
@@ -169,13 +169,22 @@ public class VoucherService {
         return row;
     }
 
-    /** 固定表头及授权 -> 扩展列筛选 -> 部门和本人范围内分页 -> 逐列投影。 */
+    /**
+     * 先限定资源和已授权表头，再合入扩展字段与凭证范围，分页后按权限投影。
+     * @param k 公司账套、模板或记账凭证
+     * @param input 选择器与列表共用的分页条件
+     * @return 当前页和同条件总数
+     * @throws BusinessException 无查询权、字段不可用或条件不合法
+     */
     public VoucherVO.Listing page(VoucherKind k, VoucherQueryDTO input) {
+        // 公司账套和制证模板虽共表，仍查各自的查询权和记录类型。
         require(k, "query");
         var q = Wrappers.lambdaQuery(VoucherEntity.class).eq(VoucherEntity::getKind,k.name());
+        // 名称是配置自身的字段，凭证绝不能借此检索其关联配置。
         PageUtil.validateHeaders(input);
-        if (input.getHeaderSort() != null) permit(view(k,input.getHeaderSort().getField()));
-        if (input.getHeaderFilters() != null) input.getHeaderFilters().forEach(f -> permit(view(k,f.getField())));
+        if (input.getHeaderSort() != null) permitHeader(k, input.getHeaderSort().getField());
+        if (input.getHeaderFilters() != null) input.getHeaderFilters().forEach(f -> permitHeader(k, f.getField()));
+        // 快速编号与各列表头取交集，保留旧接口的字面包含匹配。
         PageUtil.applyHeaders(input,q,HEADERS);
         if (input.getKeyword() != null && !input.getKeyword().isBlank()) {
             permit(view(k,"number"));
@@ -185,12 +194,26 @@ public class VoucherService {
             permit(view(k,"status"));
             q.eq(VoucherEntity::getStatus,input.getStatus());
         }
+        // 同值使用创建时间和主键稳定排序，避免翻页漏项。
         design.restrict(q,k.resource,input.getExtensionFilter());
         q.orderByDesc(VoucherEntity::getCreateTime,VoucherEntity::getId);
+        // 账套、模板沿用公司配置范围，凭证继续按普通部门和本人范围取数。
         var page = documents.selectPage(new Page<>(input.getPageNum(),input.getPageSize()),
                 k == voucher ? scopes.query(q,SCOPE,VoucherEntity::getDepartmentId) : q);
+        // 只为当前页加载扩展值并逐列投影。
         design.fill(k.resource,page.getRecords());
         return new VoucherVO.Listing(page.getTotal(),page.getRecords().stream().map(d -> project(k,d,false)).toList());
+    }
+
+    /**
+     * 先排除当前业务不存在的列，再按对应资源复核字段查看权。
+     * @param kind 本次查询的业务入口
+     * @param field 已通过公共表头白名单的字段
+     * @throws BusinessException 业务入口或字段授权不允许查排
+     */
+    private void permitHeader(VoucherKind kind, String field) {
+        // 即使拥有所有字段权限，凭证也没有账套或模板的名称列。
+        permit((kind != voucher || !"name".equals(field)) && view(kind, field));
     }
 
     /** 主单权限 -> 扩展列 -> 来源和分录显示权限。 */

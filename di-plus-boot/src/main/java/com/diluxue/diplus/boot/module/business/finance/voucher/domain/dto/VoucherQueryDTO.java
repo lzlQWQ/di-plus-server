@@ -6,10 +6,10 @@ import jakarta.validation.constraints.Size;
 import lombok.Getter;
 import lombok.Setter;
 
-/** 数据库分页，按授权的编号、状态、公司字段过滤。 */
+/** 数据库分页，名称仅供已授权的账套和模板查排。 */
 @Getter
 @Setter
-@PageParam.Headers({"number","status","createTime","updateTime"})
+@PageParam.Headers({"number","name","status","createTime","updateTime"})
 public class VoucherQueryDTO extends ExtensionQuery {
     /** 支持编号字面包含。 */
     @Size(max = 80)

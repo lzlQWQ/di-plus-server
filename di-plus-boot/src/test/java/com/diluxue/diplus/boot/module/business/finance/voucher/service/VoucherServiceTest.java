@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.finance.voucher.service;
 
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -10,6 +11,10 @@ import com.diluxue.diplus.boot.module.business.finance.voucher.dao.VoucherDao;
 import com.diluxue.diplus.boot.module.business.finance.voucher.dao.VoucherExternalClaimDao;
 import com.diluxue.diplus.boot.module.business.finance.voucher.domain.entity.VoucherExternalClaimEntity;
 import com.diluxue.diplus.boot.module.business.finance.voucher.domain.dto.VoucherUpdateDTO;
+import com.diluxue.diplus.boot.module.business.finance.voucher.domain.dto.VoucherQueryDTO;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.boot.module.business.finance.voucher.domain.vo.VoucherVO;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.io.Resources;
@@ -166,6 +171,69 @@ class VoucherServiceTest {
         for (var type : List.of(VoucherEntity.class,VoucherSourceEntity.class,VoucherExternalClaimEntity.class,
                 VoucherLine.class,SupplyRecord.class)) {
             if (TableInfoHelper.getTableInfo(type) == null) TableInfoHelper.initTableInfo(builder,type);
+        }
+    }
+
+    /** 账套和模板的名称只在各自有权时进入分页 SQL，凭证不能借共享 DTO 探测名称。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void nameHeadersAreLimitedToAuthorizedConfigurationPages() {
+        // 只模拟分页边界，保留真实字段映射、筛选转义与排序构造。
+        ensureColumns();
+        var dao = mock(VoucherDao.class);
+        // 测试对名称单独撤权，不得通过排序绕过。
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        // 空记录只检查 SQL，不读取实际业务数据。
+        var service = new VoucherService(dao, null, null, null, null, null, fields, null, null, null,
+                mock(PageDesignService.class), null, null);
+        when(dao.selectPage(any(Page.class), any())).thenAnswer(call -> {
+            // 查询区编号、启用条件和列头条件必须一起进入数据库分页。
+            var wrapper = call.getArgument(1, LambdaQueryWrapper.class);
+            var sql = wrapper.getSqlSegment();
+            assertTrue(sql.contains("number LIKE") && sql.contains("status =") && sql.contains("name LIKE"), sql);
+            assertTrue(sql.contains("ORDER BY name ASC") && sql.contains("create_time DESC") && sql.contains("id DESC"), sql);
+            assertTrue(wrapper.getParamNameValuePairs().containsValue("%A\\_\\%%"));
+            return new Page<VoucherEntity>();
+        });
+        // 同时给三个入口查询权，验证凭证入口仍会拒绝。
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of("finance:book:query", "finance:template:query", "finance:voucher:query"));
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> grants);
+        try {
+            // 复用旧版快速搜索字段并叠加名称的查排条件。
+            var input = new VoucherQueryDTO();
+            input.setPageNum(1L);
+            input.setPageSize(10L);
+            input.setStatus("ENABLED");
+            input.setKeyword("BK");
+            // 下划线和百分号必须按字面量查询。
+            var filter = new PageParam.HeaderFilter();
+            filter.setField("name");
+            filter.setValue("A_%");
+            input.setHeaderFilters(List.of(filter));
+            // 同值的名称必须保留稳定的次级顺序。
+            var sort = new PageParam.HeaderSort();
+            sort.setField("name");
+            sort.setAsc(true);
+            input.setHeaderSort(sort);
+            service.page(book, input);
+            service.page(template, input);
+            assertThrows(BusinessException.class, () -> service.page(voucher, input));
+            // 账套按排序和筛选分别复核，模板的同名权限不借给账套。
+            when(fields.canView("financeBook", "name")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.page(book, input));
+            input.setHeaderSort(null);
+            assertThrows(BusinessException.class, () -> service.page(book, input));
+            assertThrows(BusinessException.class, () -> service.page(voucher, input));
+            // 控件列不能伪造为业务字段。
+            filter.setField("choose");
+            assertThrows(BusinessException.class, () -> service.page(template, input));
+            verify(dao, times(2)).selectPage(any(Page.class), any());
+        } finally {
+            // 清理模拟登录态，避免影响后续授权断言。
+            RequestUtil.remove();
         }
     }
 
