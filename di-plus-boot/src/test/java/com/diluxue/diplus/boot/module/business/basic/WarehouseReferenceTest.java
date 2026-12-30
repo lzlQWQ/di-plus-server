@@ -234,6 +234,7 @@ class WarehouseReferenceTest {
         // 开发单无删除标记，不按经办人和状态裁剪其他部门占用，也不向调用方返回单号。
         var statement = sql(MaterialItemDao.class, "usedByOrder", Map.of("id", 4L));
         assertTrue(statement.contains("EXISTS(SELECT 1 FROM material_development WHERE material_id=? FOR SHARE)"));
+        assertTrue(statement.contains("EXISTS(SELECT 1 FROM material_development_line WHERE material_id=? FOR SHARE)"));
     }
 
     /** 执行流程：绑定移仓和删除的同批库位 -> 验证调出及调入两端的未删除明细。 */

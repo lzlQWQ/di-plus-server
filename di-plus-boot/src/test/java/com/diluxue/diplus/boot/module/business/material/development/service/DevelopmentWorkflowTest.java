@@ -52,6 +52,12 @@ import java.io.IOException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -238,6 +244,26 @@ class DevelopmentWorkflowTest {
         return action;
     }
 
+    /** 使用方法本身的事务注解与真实 Spring 拦截器，只替换事务管理器和底层持久层。 */
+    private DevelopmentService transactional(PlatformTransactionManager manager) {
+        when(manager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
+        var interceptor = new TransactionInterceptor();
+        interceptor.setTransactionManager(manager);
+        interceptor.setTransactionAttributeSource(new AnnotationTransactionAttributeSource());
+        interceptor.afterPropertiesSet();
+        var proxy = new ProxyFactory(service);
+        proxy.setProxyTargetClass(true);
+        proxy.addAdvice(interceptor);
+        return (DevelopmentService) proxy.getProxy();
+    }
+
+    /** 断言边界收到一次回滚通知，持久化是否回滚仍需真实事务另验。 */
+    private void rolledBack(PlatformTransactionManager manager, int isolation) {
+        verify(manager).getTransaction(argThat(tx -> tx != null && !tx.isReadOnly() && tx.getIsolationLevel() == isolation));
+        verify(manager).rollback(any());
+        verify(manager, never()).commit(any());
+    }
+
     /** 注册所有新模型 -> 使用真实字段序列化器 -> 递归验证临时料及行审批权限。 */
     @Test
     void registryFiltersNestedRowsAndSensitiveColumns() {
@@ -363,9 +389,68 @@ class DevelopmentWorkflowTest {
     void collisionOnLastLineFailsWithoutPublishingRowFields() {
         var input = fromTemporaries();
         doReturn(1).doThrow(new DuplicateKeyException("duplicate")).when(lines).insert(any(DevelopmentLineEntity.class));
-        var failure = assertThrows(BusinessException.class, () -> service.create(input));
+        var manager = mock(PlatformTransactionManager.class);
+        var proxy = transactional(manager);
+        var failure = assertThrows(BusinessException.class, () -> proxy.create(input));
         assertFalse(failure.getMessage().contains("duplicate"));
+        verify(dao).insert(any(DevelopmentEntity.class));
+        verify(lines, times(2)).insert(any(DevelopmentLineEntity.class));
         verify(design, never()).saveRows(any(), any(), any(), any(), any(), any(), anyBoolean());
+        rolledBack(manager, TransactionDefinition.ISOLATION_READ_COMMITTED);
+    }
+
+    /** 全部主从记录已写入后，明细扩展保存失败必须通知同一事务回滚。 */
+    @Test
+    void extensionFailureRollsBackAlreadyInsertedRows() {
+        var input = fromTemporaries();
+        var failure = new IllegalArgumentException("合成的明细扩展保存失败");
+        when(design.saveRows("materialDevelopment", 51L, "lines", input.getLines(),
+                java.util.Collections.nCopies(2, null), List.of(22L, 21L), true)).thenThrow(failure);
+        var manager = mock(PlatformTransactionManager.class);
+        var proxy = transactional(manager);
+
+        assertSame(failure, assertThrows(IllegalArgumentException.class, () -> proxy.create(input)));
+        verify(dao).insert(any(DevelopmentEntity.class));
+        verify(lines, times(2)).insert(any(DevelopmentLineEntity.class));
+        verifyNoInteractions(archive);
+        rolledBack(manager, TransactionDefinition.ISOLATION_READ_COMMITTED);
+    }
+
+    /** 第二次建档成功但回填正式键失败，首行及两份新档都必须在回滚边界内。 */
+    @Test
+    void lastArchiveLinkConflictRollsBackBothCreations() {
+        var input = selection("DRAFT");
+        when(archive.create(any())).thenReturn("401", "402");
+        when(lines.update(any(DevelopmentLineEntity.class), any())).thenReturn(1, 0);
+        var manager = mock(PlatformTransactionManager.class);
+        var proxy = transactional(manager);
+
+        assertThrows(BusinessException.class, () -> proxy.archiveLines(input));
+        var order = inOrder(archive, lines, manager);
+        order.verify(archive).create(any());
+        order.verify(lines).update(argThat((DevelopmentLineEntity row) -> Long.valueOf(401L).equals(row.getMaterialId())), any());
+        order.verify(archive).create(any());
+        order.verify(lines).update(argThat((DevelopmentLineEntity row) -> Long.valueOf(402L).equals(row.getMaterialId())), any());
+        order.verify(manager).rollback(any());
+        verify(dao, never()).update(any(DevelopmentEntity.class), any());
+        rolledBack(manager, TransactionDefinition.ISOLATION_READ_COMMITTED);
+    }
+
+    /** 两行审批更新成功后，单头条件更新失败必须请求整批回滚。 */
+    @Test
+    void headerConflictRollsBackBothLineApprovals() {
+        var input = selection("DRAFT");
+        input.setDimensions(List.of(DevelopmentDimension.QUALITY));
+        when(dao.update(any(DevelopmentEntity.class), any())).thenReturn(0);
+        var manager = mock(PlatformTransactionManager.class);
+        var proxy = transactional(manager);
+
+        assertThrows(BusinessException.class, () -> proxy.approveLines(input));
+        var order = inOrder(lines, dao, manager);
+        order.verify(lines, times(2)).update(any(DevelopmentLineEntity.class), any());
+        order.verify(dao).update(any(DevelopmentEntity.class), any());
+        order.verify(manager).rollback(any());
+        rolledBack(manager, TransactionDefinition.ISOLATION_DEFAULT);
     }
 
     /** 跨单、旧行、重复行或末行失权 -> 无一行可被部分通过。 */
@@ -538,6 +623,33 @@ class DevelopmentWorkflowTest {
         verify(dao, never()).update(any(DevelopmentEntity.class), any());
     }
 
+    /** 停用的正式原料仍可历史回查 -> 不得再审核 -> 恢复启用时同单可正常审核。 */
+    @Test
+    void archivedDisabledFabricRemainsReadableButPreventsApproval() {
+        rights.setPermissionList(List.of("material:development:query", "material:development:approve", "material:item:query"));
+        var action = selection("DRAFT");
+        var old = line(22);
+        old.setMaterialId(30L);
+        material.setDisabledFlag(true);
+        when(dao.lines(eq(51L), any(), anyBoolean())).thenReturn(List.of(line(21), old));
+        when(materials.developmentSources(any(), any(), anyBoolean())).thenReturn(List.of(material));
+
+        var historic = service.queryDetail(51L).getLines().getLast();
+        assertEquals(30L, historic.getMaterialId());
+        assertEquals("WL-01", historic.getMaterialCode());
+        assertTrue(historic.getArchived());
+        assertFalse(historic.getArchiveAvailable());
+        assertThrows(BusinessException.class, () -> service.approve(action));
+        verify(dao, never()).update(any(DevelopmentEntity.class), any());
+
+        // 切换的只是本测试内存里的原料状态。审核单头不应改写原料、行或重发档案。
+        material.setDisabledFlag(false);
+        service.approve(action);
+        verify(dao).update(argThat((DevelopmentEntity row) -> "APPROVED".equals(row.getStatus())), any());
+        verify(lines, never()).update(any(DevelopmentLineEntity.class), any());
+        verifyNoInteractions(archive);
+    }
+
     /** 详情投影和待审提示均依赖来源查看权 -> 撤销后不提供具体隐藏原因。 */
     @Test
     void detailsUseOriginalIdentityAndDoNotInferHiddenQuality() {
@@ -621,7 +733,8 @@ class DevelopmentWorkflowTest {
         var filtered = statement.getBoundSql(Map.of("ids", List.of(11L, 12L), "scope", own, "lock", true));
         assertTrue(filtered.getSql().contains("create_by=? OR"));
         assertTrue(filtered.getSql().contains("department_id IN"));
-        assertTrue(filtered.getSql().contains("FOR UPDATE"));
+        String sql = filtered.getSql().replaceAll("\\s+", " ").strip();
+        assertTrue(sql.endsWith("ORDER BY id FOR UPDATE"));
         assertEquals(5, filtered.getParameterMappings().size());
         var denied = new ResolvedDataScope(ResolvedDataScope.Kind.NONE, 8L, List.of());
         var hidden = statement.getBoundSql(Map.of("ids", List.of(11L), "scope", denied, "lock", false));
