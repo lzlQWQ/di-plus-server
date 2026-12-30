@@ -25,9 +25,9 @@ public interface ${name.upperCamel}Service extends IService<${name.upperCamel}En
      * 新增业务数据。
      *
      * @param addDTO 新增入参
-     * @return true 表示至少写入一条记录，false 表示未写入；执行异常向上抛出
+     * @return 新增记录主键字符串，写入或主键回填失败时抛出异常
      */
-    boolean add(${name.upperCamel}AddDTO addDTO);
+    String add(${name.upperCamel}AddDTO addDTO);
 
     /**
      * 更新业务数据。

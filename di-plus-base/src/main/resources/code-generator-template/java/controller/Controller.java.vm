@@ -49,18 +49,18 @@ public class Admin${name.upperCamel}Controller {
 
 #if($insertAndUpdate.isSupportInsertAndUpdate)
     /**
-     * 添加${basic.description}并返回是否实际写入数据。
+     * 添加${basic.description}并返回新增主键。
      *
-     * 执行流程：接收参数 -> 调用业务服务 -> 将布尔结果放入统一响应的 data 字段。
+     * 执行流程：接收参数 -> 调用业务服务 -> 将主键字符串放入统一响应的 data 字段。
      *
      * @param addDTO 新增入参
-     * @return data 为 true 表示有数据写入，false 表示未写入；执行异常交由统一异常处理
+     * @return data 为新增记录主键字符串，执行异常交由统一异常处理
      */
     @RepeatSubmit
     @Operation(summary = "添加")
     @PostMapping
     @SaCheckPermission(value = "${name.moduleName}:${name.lowerCamel}:add", type = "admin")
-    public ResponseDTO<Boolean> add(@RequestBody @Valid ${name.upperCamel}AddDTO addDTO) {
+    public ResponseDTO<String> add(@RequestBody @Valid ${name.upperCamel}AddDTO addDTO) {
         // 将实际写入结果交给调用方，统一响应仍由 Controller 组装。
         return ResponseDTO.ok(${name.lowerCamel}Service.add(addDTO));
     }

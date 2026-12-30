@@ -25,6 +25,11 @@ $importClass
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers({#foreach($header in $headers)"${header}"#if($foreach.hasNext), #end#end})
 public class ${name.upperCamel}QueryDTO extends PageParam {
+#if($insertAndUpdate.isSupportInsertAndUpdate)
+
+    /** 保存后按主键回读，继续使用列表查询权限和数据范围。 */
+    private ${primaryKeyJavaType} ${savedRecordKey};
+#end
 #foreach ($field in $fields)
 
 #if($field.isEnum)
@@ -56,6 +61,9 @@ public class ${name.upperCamel}QueryDTO extends PageParam {
     public Wrapper<${name.upperCamel}Entity> toWrapper() {
         // 先叠加普通查询条件，再按列表中明确展示的列映射表头参数，禁止直接使用请求字段拼装 SQL。
         return PageUtil.applyHeaders(this, Wrappers.lambdaQuery(${name.upperCamel}Entity.class)
+#if($insertAndUpdate.isSupportInsertAndUpdate)
+                .eq(${savedRecordKey} != null, ${name.upperCamel}Entity::${savedRecordGetter}, ${savedRecordKey})
+#end
 #foreach ($field in $fields)
 #if($field.queryTypeEnum == "Like")
     #if($field.entityFields.size() == 1)

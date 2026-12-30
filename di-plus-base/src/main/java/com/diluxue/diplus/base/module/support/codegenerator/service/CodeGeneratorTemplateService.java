@@ -472,6 +472,18 @@ public class CodeGeneratorTemplateService {
         variablesMap.put("insertAndUpdate", insertAndUpdate);
         variablesMap.put("deleteInfo", deleteInfo);
         variablesMap.put("queryFields", queryFields);
+        // 保存后经原分页接口精确回读，不覆盖已有的同名业务筛选项。
+        Set<String> queryNames = new LinkedHashSet<>();
+        if (queryFields != null) {
+            for (CodeQueryField queryField : queryFields) {
+                queryNames.add(queryField.getFieldName());
+            }
+        }
+        String savedRecordKey = "savedRecordId";
+        while (queryNames.contains(savedRecordKey)) {
+            savedRecordKey += "Key";
+        }
+        variablesMap.put("savedRecordKey", savedRecordKey);
         variablesMap.put("tableFields", tableFields);
         variablesMap.put("tableName", tableName);
 
@@ -491,6 +503,7 @@ public class CodeGeneratorTemplateService {
         if (primaryKeycodeField != null) {
             variablesMap.put("primaryKeyJavaType", primaryKeycodeField.getJavaType());
             variablesMap.put("primaryKeyFieldName", primaryKeycodeField.getFieldName());
+            variablesMap.put("savedRecordGetter", "get" + new CodeGeneratorTool().lowerCamel2UpperCamel(primaryKeycodeField.getFieldName()));
             variablesMap.put("primaryKeyColumnName", primaryKeycodeField.getColumnName());
         }
 

@@ -37,18 +37,25 @@ public class ${name.upperCamel}ServiceImpl extends ServiceImpl<${name.upperCamel
     /**
      * 新增业务数据。
      *
-     * 执行流程：复制新增 DTO 为实体 -> 调用父类保存方法 -> 返回是否实际写入数据。
+     * 执行流程：复制新增 DTO 为实体 -> 调用父类保存方法 -> 校验并返回主键字符串。
      *
      * @param addDTO 新增入参
-     * @return true 表示至少写入一条记录，false 表示未写入；执行异常向上抛出
+     * @return 新增记录主键字符串，写入或主键回填失败时抛出异常
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public boolean add(${name.upperCamel}AddDTO addDTO) {
+    public String add(${name.upperCamel}AddDTO addDTO) {
         // 将新增 DTO 转换为持久化实体，隔离外部输入对象与数据库对象。
         ${name.upperCamel}Entity ${name.lowerCamel}Entity = BeanUtil.copy(addDTO, ${name.upperCamel}Entity.class);
-        // 复用 ServiceImpl 的保存能力，统一处理主键和审计字段填充，并返回是否写入成功。
-        return super.save(${name.lowerCamel}Entity);
+        // 未写入或主键未回填时回滚，避免用户因无法定位新增记录而重复提交。
+        if (!super.save(${name.lowerCamel}Entity)) {
+            throw new IllegalStateException("新增记录未写入");
+        }
+        String savedKey = java.util.Objects.toString(${name.lowerCamel}Entity.${savedRecordGetter}(), "");
+        if (savedKey.isBlank()) {
+            throw new IllegalStateException("新增记录未生成主键");
+        }
+        return savedKey;
     }
 
     /**

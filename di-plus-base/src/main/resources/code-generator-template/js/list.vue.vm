@@ -244,8 +244,8 @@
     const leaving = ref(false);
     const locked = computed(() => !active() || tableLoading.value || busy.value || leaving.value || !!formRef.value?.saving);
     let pendingRefresh;
-    function reloadList() {
-        pendingRefresh = queryData();
+    function reloadList(id) {
+        pendingRefresh = list.refreshAfterSave(() => queryData(), id);
     }
 #else
     const locked = computed(() => !active() || tableLoading.value || busy.value);

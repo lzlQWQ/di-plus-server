@@ -59,6 +59,10 @@ export interface ${name.upperCamel}UpdateDTO {
  * ${basic.description} 查询入参模型。
  */
 export interface ${name.upperCamel}QueryDTO extends HeaderQuery {
+#if($insertAndUpdate.isSupportInsertAndUpdate)
+  /** 保存后回读的精确主键。 */
+  ${savedRecordKey}?: string;
+#end
 ## 查询别名以配置为准，多列模糊检索不能使用第一列的实体属性名代替。
 #set($index = 0)
 #foreach ($query in $queryFields)

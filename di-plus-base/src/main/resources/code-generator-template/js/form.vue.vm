@@ -6,7 +6,7 @@
 -->
 <template>
   <RecordPanel ref="panel"
-      :title="form.$!{primaryKeyFieldName} ? '${basic.description}详情' : '新建${basic.description}'"
+      :title="concealed ? '${basic.description}详情' : form.$!{primaryKeyFieldName} ? '${basic.description}详情' : '新建${basic.description}'"
       :navigation="form.$!{primaryKeyFieldName} ? navigation : undefined"
       :draft="form"
       :change-labels="changeLabels"
@@ -17,7 +17,7 @@
       @close="onClose"
   >
     <a-alert v-if="blocked" :message="blocked" type="warning" show-icon />
-    <a-form v-if="!readOnly" ref="formRef" :model="form" :rules="rules" :disabled="saving || !!blocked" layout="vertical">
+    <a-form v-if="!readOnly" v-show="!concealed" ref="formRef" :model="form" :rules="rules" :disabled="saving || !!blocked" layout="vertical">
 #if($insertAndUpdate.countPerLine == 1)
   #foreach ($field in $formFields)
       #if($field.frontComponent == "Input")
@@ -188,6 +188,9 @@
   const visibleFlag = ref(false);
   const saving = ref(false);
   const blocked = ref('');
+  const concealed = ref(false);
+  let sequence = 0;
+  let filling = false;
   const panel = ref();
   const session = captureSession();
   let mounted = true;
@@ -201,18 +204,31 @@
   function show(rowData) {
     if (!active() || saving.value || visibleFlag.value) return;
     if (rowData ? !rowData.$!{primaryKeyFieldName} : !userStore.hasPermission('${permissions.add}')) return;
-    row.value = rowData ? { ...rowData } : undefined;
-    Object.assign(form, formDefault);
-    if (rowData && !_.isEmpty(rowData)) {
-      // 只回填表单字段，并复制图片等数据，编辑时与列表记录分开保存。
-      Object.assign(form, _.cloneDeep(_.pick(rowData, Object.keys(formDefault))));
-    }
-    initial.value = _.cloneDeep(form);
+    sequence++;
+    fill(rowData);
     visibleFlag.value = true;
     nextTick(() => formRef.value?.clearValidate());
   }
 
+  // 新增成功后会切换为修改或只读权限。完整回填前不让同步监听器恢复旧值。
+  function fill(rowData) {
+    filling = true;
+    try {
+      row.value = rowData ? { ...rowData } : undefined;
+      Object.assign(form, formDefault);
+      if (rowData && !_.isEmpty(rowData)) {
+        // 只回填表单字段，并复制图片等数据，编辑时与列表记录分开保存。
+        Object.assign(form, _.cloneDeep(_.pick(rowData, Object.keys(formDefault))));
+      }
+      initial.value = _.cloneDeep(form);
+    } finally {
+      filling = false;
+    }
+  }
+
   function onClose() {
+    sequence++;
+    concealed.value = false;
     visibleFlag.value = false;
     row.value = undefined;
     blocked.value = '';
@@ -239,7 +255,7 @@
 
   const initial = ref(_.cloneDeep(form));
   const readOnly = computed(() => !active() || !userStore.hasPermission(form.$!{primaryKeyFieldName} ? '${permissions.update}' : '${permissions.add}'));
-  const dirty = computed(() => visibleFlag.value && !readOnly.value && !_.isEqual(initial.value, form));
+  const dirty = computed(() => visibleFlag.value && !concealed.value && !readOnly.value && !_.isEqual(initial.value, form));
   const changeLabels = {
 #foreach ($field in $formFields)
     $!{field.fieldName}: '$!{field.label}',
@@ -251,7 +267,7 @@
     (readOnly.value || column.dataIndex === '$!{primaryKeyFieldName}' || !Object.hasOwn(formDefault, column.dataIndex))
   ));
   watch([active, readOnly], () => {
-    if (!visibleFlag.value) return;
+    if (filling || !visibleFlag.value) return;
     if (!active() || (!row.value && readOnly.value)) return onClose();
     if (readOnly.value) Object.assign(form, _.cloneDeep(initial.value));
   }, { flush: 'sync' });
@@ -267,30 +283,72 @@
   async function onSubmit() {
     if (saving.value || blocked.value || readOnly.value || !visibleFlag.value || !active()) return;
     if (row.value && !dirty.value) return message.info('没有需要保存的修改');
+    const ticket = sequence;
+    const current = () => ticket === sequence && visibleFlag.value && active();
+    const restore = panel.value?.captureScroll?.();
+    const previous = form.$!{primaryKeyFieldName};
+    let committed = false;
     saving.value = true;
     try {
       await formRef.value.validateFields();
-      if (!visibleFlag.value || !active()) return;
+      if (!current()) return false;
       if (!userStore.hasPermission(form.$!{primaryKeyFieldName} ? '${permissions.update}' : '${permissions.add}')) return;
       const response = form.$!{primaryKeyFieldName}
         ? await $!{name.lowerCamel}Api.update(form)
         : await $!{name.lowerCamel}Api.add(form);
-      if (!active()) return;
+      if (!current()) return false;
       if (!response.data) {
-        message.warning('记录未保存，请刷新核对');
+        blocked.value = response.data === false ? '记录未保存，请刷新核对' : '未收到保存结果，请关闭窗口并刷新核对后再操作';
+        message.warning(blocked.value);
         return;
       }
+      committed = true;
+      const id = previous == null ? response.data : String(previous);
+      if (typeof id !== 'string' || !id.trim() || (previous != null && response.data !== true)) {
+        throw new Error('未收到有效的保存回执');
+      }
+      // 主键只用于缩小原分页接口的查询范围，不推测列表首行，也不绕开数据权限。
+      const { data } = await $!{name.lowerCamel}Api.queryPage({ pageNum: 1, pageSize: 2, ${savedRecordKey}: id });
+      if (!current()) return false;
+      const latest = data?.list?.length === 1 ? data.list[0] : undefined;
+      const key = latest?.$!{primaryKeyFieldName};
+      if (!latest || (typeof key !== 'string' && !Number.isSafeInteger(key)) || String(key) !== id) {
+        throw new Error('无法定位已保存的记录');
+      }
+      fill(latest);
+      await nextTick();
+      if (!current()) return false;
+      formRef.value?.clearValidate();
+      panel.value?.resetChanges?.();
       message.success('保存成功');
-      onClose();
-      emits('reloadList');
+      emits('reloadList', key);
+      return true;
     } catch (error) {
-      if (!active() || isStaleSessionError(error) || (error && typeof error === 'object' && 'errorFields' in error)) return;
+      if (!current() || isStaleSessionError(error)) return false;
+      if (committed) {
+        concealed.value = true;
+        fill();
+        blocked.value = '已保存，但无法回读最新记录，请关闭窗口并刷新核对，勿重复提交';
+        message.warning(blocked.value);
+        emits('reloadList');
+        return false;
+      }
+      if (error && typeof error === 'object' && 'errorFields' in error) return false;
       errorReporter.captureError(error);
       const { code } = readSaveFailure(error);
-      if (!code || code === 30004) blocked.value = '请求结果未知，请关闭窗口并刷新核对后再操作';
-      else if (code === 30038) blocked.value = '数据或权限已发生变化，请关闭窗口后重新查询';
+      if (!code) blocked.value = '请求结果未知，请关闭窗口并刷新核对后再操作';
+      else if (code === 30004) blocked.value = '检测到重复提交，请关闭窗口并刷新核对后再操作';
+      else if (code === 30005 || code === 30038 || code === 30002) {
+        blocked.value = '数据或权限已发生变化，请关闭窗口后重新查询';
+        concealed.value = true;
+        fill();
+        emits('reloadList');
+      }
+      return false;
     } finally {
       saving.value = false;
+      await nextTick();
+      if (current()) await restore?.();
     }
   }
 

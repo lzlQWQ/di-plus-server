@@ -537,15 +537,21 @@ class CodeGeneratorConfigurationContractTest {
         assertTrue(controller.replace("\r\n", "\n").contains("@DeleteMapping\n"));
         assertTrue(controller.contains("@DeleteMapping(\"/{id}\")"));
         assertTrue(controller.contains("public ResponseDTO<Boolean> delete(@PathVariable Long id)"));
-        // 增改与两种删除入口统一生成布尔响应，Service 使用布尔值承载执行结果。
-        for (String method : List.of("add", "update", "batchDelete", "delete")) {
+        // 只有新增返回主键字符串，保留修改和删除的行数判定。
+        assertTrue(controller.contains("public ResponseDTO<String> add("));
+        assertTrue(service.contains("String add("));
+        assertTrue(serviceImpl.contains("public String add("));
+        assertTrue(serviceImpl.contains("businessOrderEntity.getId()"));
+        assertTrue(serviceImpl.contains("if (savedKey.isBlank())"));
+        assertTrue(serviceImpl.contains("return savedKey;"));
+        for (String method : List.of("update", "batchDelete", "delete")) {
             // 三层声明必须一致，确保生成后可以编译并传递真实布尔结果。
             assertTrue(controller.contains("public ResponseDTO<Boolean> " + method + "("));
             assertTrue(service.contains("boolean " + method + "("));
             assertTrue(serviceImpl.contains("public boolean " + method + "("));
         }
-        // 生成的实现直接返回框架结果，覆盖有写入与零行写入两种结果。
-        assertTrue(serviceImpl.contains("return super.save(businessOrderEntity);"));
+        // 新增未写入时抛出异常，不能返回一个尚未落库的主键。
+        assertTrue(serviceImpl.contains("if (!super.save(businessOrderEntity))"));
         assertTrue(serviceImpl.contains("return super.updateById(businessOrderEntity);"));
         assertTrue(serviceImpl.contains("return super.removeByIds(idList);"));
         assertTrue(serviceImpl.contains("return super.removeById(id);"));
@@ -571,6 +577,9 @@ class CodeGeneratorConfigurationContractTest {
         assertTrue(vo.replace("\r\n", "\n").contains("@SerializeAsString\n    private Long id;"));
         assertTrue(tsModel.contains("id: string;"));
         assertTrue(tsModel.contains("BusinessOrderQueryDTO extends HeaderQuery"));
+        assertTrue(tsModel.contains("savedRecordId?: string;"));
+        assertTrue(queryDTO.contains("private Long savedRecordId;"));
+        assertTrue(queryDTO.contains(".eq(savedRecordId != null, BusinessOrderEntity::getId, savedRecordId)"));
         // 多列检索采用查询别名，日期范围清空时允许空值。
         assertTrue(tsModel.contains("keyword?: string;"));
         assertTrue(tsModel.contains("createDate?: string[] | null;"));
@@ -661,6 +670,15 @@ class CodeGeneratorConfigurationContractTest {
             assertTrue(generatedForm.contains("id: undefined,"));
             assertEquals(1, generatedForm.split("id: undefined,", -1).length - 1);
             assertTrue(generatedForm.contains("_.cloneDeep(_.pick(rowData, Object.keys(formDefault)))"));
+            // 两种前端都通过原分页查询按主键回读，不允许用保存回执或列表首行替代最新记录。
+            assertTrue(generatedForm.contains("businessOrderApi.queryPage({ pageNum: 1, pageSize: 2, savedRecordId: id })"));
+            assertTrue(generatedForm.contains("data?.list?.length === 1"));
+            assertTrue(generatedForm.contains("String(key) !== id"));
+            assertTrue(generatedForm.contains("fill(latest);"));
+            assertTrue(generatedForm.contains("panel.value?.resetChanges?.()"));
+            assertTrue(generatedForm.contains("concealed.value = true;"));
+            assertFalse(generatedForm.substring(generatedForm.indexOf("async function onSubmit()")).contains("onClose()"));
+            assertTrue(generatedList.contains("list.refreshAfterSave(() => queryData(), id)"));
         }
         // 后续归档继续检验本场景原有的 TypeScript 发布配置。
         basic.setFrontLanguage("ts");
