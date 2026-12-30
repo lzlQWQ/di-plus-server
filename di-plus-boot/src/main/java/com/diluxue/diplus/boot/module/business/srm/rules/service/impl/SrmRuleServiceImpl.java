@@ -47,6 +47,8 @@ import com.diluxue.diplus.boot.module.business.srm.rules.service.SrmRuleService;
 import com.diluxue.diplus.boot.module.system.department.domain.entity.DepartmentEntity;
 import com.diluxue.diplus.boot.module.system.department.service.DepartmentService;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import lombok.RequiredArgsConstructor;
@@ -76,7 +78,7 @@ import java.util.function.Function;
 @Service
 @Slf4j
 @RequiredArgsConstructor
-public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> implements SrmRuleService {
+public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> implements SrmRuleService, PageRecords.ReferenceSource {
     /** 评分及公司设置的共享资源。 */
     private static final String RESOURCE = "srmRules";
     /** 评分表与审批中心使用固定英文编码。 */
@@ -134,6 +136,35 @@ public class SrmRuleServiceImpl extends ServiceImpl<SrmRuleDao, SrmRuleEntity> i
         return permission != null && permission.getRoleList() != null && permission.getRoleList().contains("ADMIN");
     }
 
+
+    /** 声明评分规则版本主档来源，不读取审批设置和评分明细。 */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 仅登记本服务原有的动态字段资源。
+        return Set.of(PageModule.srmRules);
+    }
+
+    /**
+     * 复核查询权 -> 使用公司共享主表按请求主键批量取交集，不读取审批设置和评分明细。
+     *
+     * @param module 评分规则版本来源
+     * @param ids 引用入口已校验并去重的本地主键
+     * @return 仍存在且可见的评分规则版本主键
+     * @throws BusinessException 来源不匹配或缺少查询权限
+     */
+    @Override
+    public List<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 与原详情共用查询权，空列表仅核验访问资格。
+        if (module != PageModule.srmRules || !permitted(module.queryPermission())) {
+            log.error("评分规则 - 无权读取引用, userId: {}", RequestUtil.getRequestUserId());
+            throw new BusinessException(UserErrorCode.NO_PERMISSION);
+        }
+        if (ids.isEmpty()) return List.of();
+        // 一次只查询主键，不读取审批设置和评分明细。
+        return super.list(Wrappers.lambdaQuery(SrmRuleEntity.class)
+                        .select(SrmRuleEntity::getId).in(SrmRuleEntity::getId, ids))
+                .stream().map(SrmRuleEntity::getId).toList();
+    }
 
     /** 组装固定筛选 -> 校验表头与动态字段 -> 分页后批量回填。 */
     @Override

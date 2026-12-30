@@ -34,6 +34,8 @@ import com.diluxue.diplus.boot.module.business.srm.rules.constant.SrmSwitchEnum;
 import com.diluxue.diplus.boot.module.business.srm.rules.service.SrmRuleService;
 import com.diluxue.diplus.boot.module.business.srm.score.domain.bo.ScoreApproved;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeAudit;
 import com.diluxue.diplus.base.module.support.datachangelog.aop.DataChangeLogSnapshotProvider;
@@ -51,6 +53,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -75,7 +78,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 @Slf4j
 @RequiredArgsConstructor
-public class SrmReviewService implements DataChangeLogSnapshotProvider {
+public class SrmReviewService implements DataChangeLogSnapshotProvider, PageRecords.ReferenceSource {
 
     /** 评估任务字段与公司页面设计资源。 */
     private static final String RESOURCE = "srmReview";
@@ -117,6 +120,43 @@ public class SrmReviewService implements DataChangeLogSnapshotProvider {
         // 统一按授权中心核实，开发管理员本人演练由规则服务识别。
         return Arrays.stream(SrmScoreCenter.values()).map(SrmScoreCenter::name)
                 .filter(center -> rules.canScore(center, RequestUtil.getRequestUserId())).toList();
+    }
+
+    /**
+     * 步骤一 -> 固定本地供应商评估任务来源 -> 步骤二 -> 交给动态字段入口登记。
+     * @return 当前服务独占的来源集合
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 仅登记保存扩展值时使用的资源。
+        return Set.of(PageModule.srmReview);
+    }
+
+    /**
+     * 步骤一 -> 验证来源、身份与查询权限 -> 步骤二 -> 空键直接结束，有键按原待办范围批查
+     * -> 步骤三 -> 只返回主任务键，扩展字段由统一入口裁剪。
+     *
+     * @param module 已注册的评估待办来源
+     * @param ids 已校验的本地评估任务主键
+     * @return 本人、授权中心或异常办理范围内可见的任务键子集
+     * @throws BusinessException 来源错误、身份缺失或无待办查看权时拒绝
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public List<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 仅查询任务本身，不关联输出供应商、分类名称或保持凭据。
+        check(module == PageModule.srmReview && RequestUtil.getRequestUserId() != null
+                && granted("srm:review:query"), "无权引用供应商评估任务");
+        // 空列表只核对入口权限，不加载中心配置或任务表。
+        log.info("供应商评估 - 核对引用范围, count: {}", ids.size());
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        // 中心资格按本次请求计算，原范围同时保留接收人、维护人和未结异常限制。
+        var query = scope(centers()).select(SrmReviewEntity::getId).in(SrmReviewEntity::getId, ids)
+                .orderByDesc(SrmReviewEntity::getCreateTime, SrmReviewEntity::getId);
+        // 只返回按任务主键命中的行，不以组合或供方键推断评估任务。
+        return tasks.selectList(query).stream().map(SrmReviewEntity::getId).toList();
     }
 
     /** 复核查看操作 -> 取维护、提醒、中心办理及异常任务的并集。 */

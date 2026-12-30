@@ -35,6 +35,8 @@ import com.diluxue.diplus.boot.module.business.srm.directory.domain.entity.SrmDi
 import com.diluxue.diplus.boot.module.business.srm.directory.domain.entity.SrmDirectoryNodeEntity;
 import com.diluxue.diplus.boot.module.business.srm.directory.service.SrmDirectoryService;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import jakarta.validation.Validator;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -60,7 +62,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Slf4j
 @RequiredArgsConstructor
 public class SrmDirectoryServiceImpl extends ServiceImpl<SrmDirectoryDao, SrmDirectoryEntity>
-        implements SrmDirectoryService {
+        implements SrmDirectoryService, PageRecords.ReferenceSource {
     /** 公司共享的目录字段与布局资源。 */
     private static final String RESOURCE = "srmDirectory";
     /** 冲突消息不泄露已有档案及映射的原值。 */
@@ -75,6 +77,32 @@ public class SrmDirectoryServiceImpl extends ServiceImpl<SrmDirectoryDao, SrmDir
     private final ProductCraftService crafts;
     private final BizNoUtil numbers;
     private final Validator validator;
+
+    /** 声明供货分类主档来源，不查询材料或工艺映射子行。 */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 仅登记本服务原有的动态字段资源。
+        return Set.of(PageModule.srmDirectory);
+    }
+
+    /**
+     * 复核查询权 -> 使用公司共享主表按请求主键批量取交集，不查询材料或工艺映射子行。
+     *
+     * @param module 供货分类来源
+     * @param ids 引用入口已校验并去重的本地主键
+     * @return 仍存在且可见的供货分类主键
+     * @throws BusinessException 来源不匹配或缺少查询权限
+     */
+    @Override
+    public List<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 与原详情共用查询权，空列表仅核验访问资格。
+        require(module == PageModule.srmDirectory && allowed(module.queryPermission()));
+        if (ids.isEmpty()) return List.of();
+        // 一次只查询主键，不查询材料或工艺映射子行。
+        return super.list(Wrappers.lambdaQuery(SrmDirectoryEntity.class)
+                        .select(SrmDirectoryEntity::getId).in(SrmDirectoryEntity::getId, ids))
+                .stream().map(SrmDirectoryEntity::getId).toList();
+    }
 
     /** 复用表头与动态筛选 -> 分页计数 -> 附加当前页映射与授权家数。 */
     @Override

@@ -53,12 +53,15 @@ import com.diluxue.diplus.boot.module.business.srm.relation.service.RelationServ
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -79,7 +82,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class RelationServiceImpl implements RelationService, DataChangeLogSnapshotProvider {
+public class RelationServiceImpl implements RelationService, DataChangeLogSnapshotProvider, PageRecords.ReferenceSource {
 
     /** 组合在主档公司内共享。 */
     private static final String RESOURCE = "srmRelation";
@@ -121,19 +124,33 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
         }
     }
 
-    /** 校验授权来源 -> 限制档案身份，避免隐藏档案参与计数和下钻。 */
+    /**
+     * 执行流程：检查组合及档案权限 -> 按可用身份校验开放来源 -> 依最终白名单过滤身份，禁止无权计数及下钻。
+     * @param code 编码筛选时还须查看对应档案的编码
+     * @return 具备完整读权的档案身份编码
+     * @throws BusinessException 没有可见身份或缺少依赖接口授权
+     */
     private List<Integer> identities(boolean code) {
         // 操作权限独立于主档名称、编码授权。
         check(granted(QUERY), "无供货组合查看权");
-        List<Integer> types = new ArrayList<>();
+        // 先记录实际核验过的档案身份，不能在权限收窄后加入新的身份。
+        List<PartnerArchiveEnum> candidates = new ArrayList<>();
+        // 各授权路径使用业务登记的固定身份。
         for (var type : PartnerArchiveEnum.values()) {
             // 不因一家有权限而暴露另一类。
             if (archives.canReference(type) && (!code || fields.canView(type.getFieldResourceCode(), "code"))) {
+                // 外部应用须逐项取得来源路径授权。
                 RequestUtil.requireOpenRoute(type == PartnerArchiveEnum.SUPPLIER
                         ? "GET /openapi/partner/supplier/page" : "GET /openapi/partner/factory/page");
-                types.add(type.getValue());
+                // 最终有效的身份还取决于后续路径的字段白名单。
+                candidates.add(type);
             }
         }
+        // 往来档案为组合、变更及筛选共同来源。最后一项授权也能收窄前面身份的名称或编码。
+        List<Integer> types = candidates.stream().filter(type -> RequestUtil.getOpenAccount() == null
+                        || archives.canReference(type) && (!code || fields.canView(type.getFieldResourceCode(), "code")))
+                .map(PartnerArchiveEnum::getValue).toList();
+        // 防止空集合变为不带条件的查询。
         check(!types.isEmpty(), "请检查往来单位查询及名称、编码权限");
         return types;
     }
@@ -171,6 +188,41 @@ public class RelationServiceImpl implements RelationService, DataChangeLogSnapsh
     /** 专项筛选先验证目标字段 -> 不可见项拒绝参与分页计数。 */
     private void filter(String resource, String field, Object value) {
         if (value != null) check(fields.canView(resource, field), "无筛选字段查看权");
+    }
+
+    /** 独立登记组合和变更申请，同号记录须分别复核。 */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 主档与申请分别使用自身的动态字段资源。
+        return Set.of(PageModule.srmRelation, PageModule.srmRelationChange);
+    }
+
+    /**
+     * 校验来源与供方身份 -> 按原档范围批查组合或申请 -> 仅返回可见记录的真实主键。
+     *
+     * @param module 供货组合或供货组合申请
+     * @param ids 引用入口已校验并去重的本地主键
+     * @return 主档中可见的键，申请另受单据范围与本人待办限制
+     * @throws BusinessException 来源不匹配或无可读的供方身份
+     */
+    @Override
+    public List<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 空列表也要核验组合查询权、往来单位查询权及名称权，禁止退化为全表读取。
+        check(module == PageModule.srmRelation || module == PageModule.srmRelationChange, "供货组合引用来源错误");
+        if (ids.isEmpty()) {
+            identities(false);
+            return List.of();
+        }
+        if (module == PageModule.srmRelation) {
+            // 与组合详情一致，过滤已删除往来单位及不可见的档案身份。
+            var query = visible(Wrappers.lambdaQuery(RelationEntity.class), null)
+                    .select(RelationEntity::getId).in(RelationEntity::getId, ids);
+            return relations.selectList(query).stream().map(RelationEntity::getId).toList();
+        }
+        // 复用原申请详情的范围，未结节点只对当前受派人额外可见。
+        var query = scope(Wrappers.lambdaQuery(RelationChangeEntity.class), false)
+                .select(RelationChangeEntity::getId).in(RelationChangeEntity::getId, ids);
+        return changes.selectList(query).stream().map(RelationChangeEntity::getId).toList();
     }
 
     /** 表头与授权条件 -> 业务范围和动态字段过滤 -> 分页填充关联值。 */

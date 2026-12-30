@@ -2,6 +2,9 @@ package com.diluxue.diplus.boot.module.business.srm.migration.service.impl;
 
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
@@ -45,6 +48,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -55,6 +60,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
@@ -64,6 +70,69 @@ import static org.mockito.Mockito.when;
  * @since 2026/12/29
  */
 class SrmMigrationServiceTest {
+    /** 仅有对账权时拒绝 -> 验证空集与跨模块访问 -> 复核本人批次与独立对账授权的交集。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void referencesRequireMigrationScopeAndIndependentReconciliationPermission() {
+        // 通过实际实体映射核验批次范围，不访问真实数据库。
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "migration-references");
+        TableInfoHelper.initTableInfo(assistant, SrmMigrationEntity.class);
+        // 限定当前模拟经办人只能读取本人创建的批次。
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(DataScopeTypeEnum.SRM_MIGRATION))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 7L, List.of()));
+        // 只注入批次 DAO，引用不得访问明细和原始迁移内容。
+        var mapper = mock(SrmMigrationDao.class);
+        var service = new SrmMigrationServiceImpl(null, null, new DataScopeOperations(resolver), resolver, null, null,
+                null, null, null, null, null, null, null, null, null, null, null, null);
+        ReflectionTestUtils.setField(service, "baseMapper", mapper);
+        ReflectionTestUtils.setField(service, "entityClass", SrmMigrationEntity.class);
+        // 仅注册迁移批次资源。
+        assertEquals(Set.of(PageModule.srmMigration), service.referenceModules());
+        // 模拟普通用户及本次请求的有效授权。
+        var actor = mock(RequestUser.class);
+        when(actor.getUserId()).thenReturn(7L);
+        RequestUtil.setRequestUser(actor);
+        try {
+            // 缺少查询权时，即使有对账权限也拒绝读取列定义。
+            var rights = new UserPermission();
+            rights.setPermissionList(List.of("srm:migration:reconcile"));
+            RequestUtil.setPermissionSource(() -> rights);
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.srmMigration, List.of()));
+            // 授权后，仅检查空集合与错误来源不应发起全表查询。
+            rights.setPermissionList(List.of("srm:migration:query"));
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.srmBid, List.of(31L)));
+            assertTrue(service.referenceIds(PageModule.srmMigration, List.of()).isEmpty());
+            verifyNoInteractions(mapper, resolver);
+            // 两种授权都只返回真实批次主键，不回填缺失的候选。
+            var batch = new SrmMigrationEntity();
+            batch.setId(31L);
+            when(mapper.selectList(any())).thenReturn(List.of(batch));
+            assertEquals(List.of(31L), service.referenceIds(PageModule.srmMigration, List.of(31L, 32L)));
+            // 追加独立对账权后仍须受本人范围约束。
+            rights.setPermissionList(List.of("srm:migration:query", "srm:migration:reconcile"));
+            assertEquals(List.of(31L), service.referenceIds(PageModule.srmMigration, List.of(31L, 32L)));
+            // 一次授权一次查询，核验两批候选均绑定完整主键和本人条件。
+            var queries = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+            verify(mapper, times(2)).selectList(queries.capture());
+            for (var query : queries.getAllValues()) {
+                // 数据库只读取主键，不能先加载全部批次再过滤。
+                assertEquals("id", query.getSqlSelect());
+                assertTrue(query.getSqlSegment().contains("id IN"));
+                assertTrue(query.getSqlSegment().contains("create_by"));
+                assertTrue(query.getParamNameValuePairs().values().containsAll(List.of(31L, 32L, 7L)));
+            }
+            // 未授权时排除对账批次，有权后可在本人的迁移范围内查询。
+            var restricted = queries.getAllValues().getFirst();
+            assertTrue(restricted.getSqlSegment().contains("object_type <>"));
+            assertTrue(restricted.getParamNameValuePairs().containsValue(MigrationObject.RECONCILE));
+            assertFalse(queries.getValue().getSqlSegment().contains("object_type"));
+        } finally {
+            // 清理本次模拟身份和权限。
+            RequestUtil.remove();
+        }
+    }
+
 
     /** 缺少失败行查看权时拒绝筛选 -> 授权查询在数据库分页前过滤。 */
     @Test

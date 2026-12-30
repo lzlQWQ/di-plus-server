@@ -15,6 +15,8 @@ import com.diluxue.diplus.boot.module.business.srm.score.domain.vo.SrmScoreAppli
 import com.diluxue.diplus.boot.module.business.srm.score.domain.vo.SrmScoreItemVO;
 import com.diluxue.diplus.boot.module.business.srm.score.domain.vo.SrmScoreVO;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
@@ -66,6 +68,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -87,7 +90,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class SrmScoreServiceImpl implements SrmScoreService, DataChangeLogSnapshotProvider {
+public class SrmScoreServiceImpl implements SrmScoreService, DataChangeLogSnapshotProvider, PageRecords.ReferenceSource {
     /** 评分字段目录与申请动态字段共用标识。 */
     private static final String RESOURCE = "srmScore";
     /** 新增授权不赋予在审修改权。 */
@@ -126,20 +129,36 @@ public class SrmScoreServiceImpl implements SrmScoreService, DataChangeLogSnapsh
                 || grants != null && grants.getPermissionList() != null && grants.getPermissionList().contains(permission));
     }
 
-    /** 按身份核对档案权限 -> 再校验开放来源。 */
+    /**
+     * 执行流程：核对供方身份 -> 应用校验所属档案路径 -> 再核验收窄后的标签权。
+     * @param type 当前评分申请关联的往来档案身份
+     * @return 最终字段范围仍允许读取该身份的档案
+     * @throws BusinessException 所需来源路径未授权
+     */
     private boolean reference(PartnerArchiveEnum type) {
         // 缺少主档查询或名称权限不允许查询其评分。
         if (!archives.canReference(type)) return false;
+        // 档案查询的字段白名单也参与本次评分读取。
         RequestUtil.requireOpenRoute(type == PartnerArchiveEnum.FACTORY
                 ? "GET /openapi/partner/factory/page" : "GET /openapi/partner/supplier/page");
-        return true;
+        // 直接校验单一来源时也须使用该路径生效后的档案权限。
+        return RequestUtil.getOpenAccount() == null || archives.canReference(type);
     }
 
-    /** 按可见身份约束 SQL -> 让总数和分页共享范围。 */
+    /**
+     * 执行流程：分别核对供应商和加工厂 -> 按最后的白名单复核供应商 -> 生成固定的身份范围条件。
+     * @return 可嵌入申请查询的受控条件，供列表、计数和批量读取共用
+     * @throws BusinessException 两种身份均无权查看
+     */
     private String sourceScope() {
-        // 权限枚举决定固定子句，不拼接用户参数。
-        boolean supplier = reference(PartnerArchiveEnum.SUPPLIER);
+        // 供应商先核验，不能假定后续加工厂路由不影响该身份。
+        boolean supplierCandidate = reference(PartnerArchiveEnum.SUPPLIER);
+        // 第二个来源可能收窄第一个来源的字段。
         boolean factory = reference(PartnerArchiveEnum.FACTORY);
+        // 若供应商姓名已被隐藏，只能使用仍符合条件的加工厂。
+        boolean supplier = supplierCandidate && (RequestUtil.getOpenAccount() == null
+                || archives.canReference(PartnerArchiveEnum.SUPPLIER));
+        // 权限枚举决定固定子句，不拼接用户参数。
         check(supplier || factory, "无供方档案查看权限");
         return supplier && factory ? "a.archive_type IN (1,2)" : supplier ? "a.archive_type=1" : "a.archive_type=2";
     }
@@ -572,6 +591,45 @@ public class SrmScoreServiceImpl implements SrmScoreService, DataChangeLogSnapsh
             view.setItems(BeanUtil.copyList(row.getLines(), SrmScoreItemVO.class));
             return view;
         }).toList();
+    }
+
+    /**
+     * 步骤一 -> 固定本地分类评分申请来源 -> 步骤二 -> 交给动态字段入口登记。
+     * @return 当前服务独占的来源集合
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 仅登记保存扩展值时使用的资源。
+        return Set.of(PageModule.srmScore);
+    }
+
+    /**
+     * 步骤一 -> 核对来源和评分查询权 -> 步骤二 -> 无键时仅核对供方身份授权，
+     * 有键时按原申请范围、可见身份及待审批指派一次查询 -> 步骤三 -> 只返回申请主键。
+     *
+     * @param module 已注册的分类评分来源
+     * @param ids 已校验的本地申请主键，不能使用组合、结果或明细键
+     * @return 当前可见的申请主键子集
+     * @throws BusinessException 来源错误、身份缺失或无权读取任何供方档案时拒绝
+     */
+    @Override
+    @Transactional(readOnly = true)
+    public List<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 额外复核业务操作，禁止用其他来源的同号记录取得评分资料。
+        check(module == PageModule.srmScore && RequestUtil.getRequestUserId() != null
+                && granted("srm:score:query"), "无权引用分类评分申请");
+        // 只记录本批规模，不记录申请、供方或分值。
+        log.info("分类评分 - 核对引用范围, count: {}", ids.size());
+        if (ids.isEmpty()) {
+            // 即使只显示列名也沿用原供方字段及开放应用授权，无需查询任何申请。
+            sourceScope();
+            return List.of();
+        }
+        // 复用列表的非重放范围，历史审批人不会因曾经受派而永久获得读取权。
+        var query = applicationScope().select(SrmScoreApplicationEntity::getId)
+                .in(SrmScoreApplicationEntity::getId, ids).orderByDesc(SrmScoreApplicationEntity::getId);
+        // 扩展值由统一入口裁剪，仅传递本地申请表实际命中的主键。
+        return applications.selectList(query).stream().map(SrmScoreApplicationEntity::getId).toList();
     }
 
     /** 业务档案权限 -> 申请部门或创建人范围与本人指派节点取并集。 */

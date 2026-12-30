@@ -1,6 +1,9 @@
 package com.diluxue.diplus.boot.module.business.srm.bid.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
@@ -55,6 +58,69 @@ import static org.junit.jupiter.api.Assertions.*;
  * @since 2026/12/29
  */
 class SrmBidServiceTest {
+    /** 核验查询点和空集 -> 检查普通范围 -> 授审批权后仅追加本人未结任务，仍受候选主键约束。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void referencesUseBidScopeAndPendingApprovalWithinRequestedKeys() {
+        // 注册真实表映射以验证数据库条件，无须连接开发库。
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "bid-references");
+        TableInfoHelper.initTableInfo(assistant, SrmBidEntity.class);
+        // 两个权限场景均绑定同一经办人和同一部门范围。
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(DataScopeTypeEnum.SRM_BID)).thenReturn(
+                new ResolvedDataScope(ResolvedDataScope.Kind.DEPARTMENTS, 7L, List.of(8L)));
+        // 只提供主单查询依赖，防止误查明细或报价。
+        var bids = mock(SrmBidDao.class);
+        var service = new SrmBidService(bids, null, null, null, null, null, new DataScopeOperations(resolver),
+                resolver, null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        // 主单扩展值只归属询价资源。
+        assertEquals(Set.of(PageModule.srmBid), service.referenceModules());
+        // 权限源绑定当前模拟请求。
+        var actor = mock(RequestUser.class);
+        when(actor.getUserId()).thenReturn(7L);
+        RequestUtil.setRequestUser(actor);
+        try {
+            // 单独审批权不能探测询价字段和可见行。
+            var rights = new UserPermission();
+            rights.setPermissionList(List.of("srm:bid:approve"));
+            RequestUtil.setPermissionSource(() -> rights);
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.srmBid, List.of()));
+            // 已授查询权的空集和错误来源均不查询业务表。
+            rights.setPermissionList(List.of("srm:bid:query"));
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.srmMigration, List.of(21L)));
+            assertTrue(service.referenceIds(PageModule.srmBid, List.of()).isEmpty());
+            verifyNoInteractions(bids, resolver);
+            // 批量查询只返回范围内的真实主键，不把未返回候选键交给动态字段服务。
+            var head = new SrmBidEntity();
+            head.setId(21L);
+            when(bids.selectList(any())).thenReturn(List.of(head));
+            assertEquals(List.of(21L), service.referenceIds(PageModule.srmBid, List.of(21L, 22L)));
+            // 拥有审批权时，与部门范围求并的仅为本人待审且未关闭的询价。
+            rights.setPermissionList(List.of("srm:bid:query", "srm:bid:approve"));
+            assertEquals(List.of(21L), service.referenceIds(PageModule.srmBid, List.of(21L, 22L)));
+            // 每个权限场景仅查询一次，两个主键均作为绑定参数传入。
+            var queries = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+            verify(bids, times(2)).selectList(queries.capture());
+            for (var query : queries.getAllValues()) {
+                // 两种情况都必须保留候选主键和部门条件，且只投影主键。
+                assertEquals("id", query.getSqlSelect());
+                assertTrue(query.getSqlSegment().contains("id IN"));
+                assertTrue(query.getSqlSegment().contains("department_id"));
+                assertTrue(query.getParamNameValuePairs().values().containsAll(List.of(21L, 22L, 8L)));
+            }
+            // 不允许没有审批权的查询额外放开任何待办。
+            assertFalse(queries.getAllValues().getFirst().getSqlSegment().contains("approver_id"));
+            // 验证本人待审批支路，排除无待审记录及其他经办人。
+            var sql = queries.getValue().getSqlSegment();
+            assertTrue(sql.contains("AND (status='OPEN'") && sql.contains("pending_id IS NOT NULL")
+                    && sql.contains("approver_id=") && sql.contains(" OR "));
+            assertTrue(queries.getValue().getParamNameValuePairs().containsValue(7L));
+        } finally {
+            // 清理模拟经办人和权限，避免污染下一条测试。
+            RequestUtil.remove();
+        }
+    }
+
     /** 仅有截止日期拒绝推断到期状态 -> 已有字段权但公司关闭时返回可操作的筛选提示。 */
     @Test
     void urgentFilterRequiresFlagAndDoesNotMisreportDisabledReminder() {
@@ -304,7 +370,9 @@ class SrmBidServiceTest {
                 var advice = new TransactionInterceptor();
                 advice.setTransactionManager(tx);
                 advice.setTransactionAttributeSource(new AnnotationTransactionAttributeSource());
+                // 实现引用来源接口后仍按 DiPlusApplication 的类代理测试本域审批事务。
                 var proxy = new ProxyFactory(service);
+                proxy.setProxyTargetClass(true);
                 proxy.addAdvice(advice);
                 var approvedService = (SrmBidService) proxy.getProxy();
                 var error = assertThrows(BusinessException.class, () -> approvedService.decideRequest(decision));

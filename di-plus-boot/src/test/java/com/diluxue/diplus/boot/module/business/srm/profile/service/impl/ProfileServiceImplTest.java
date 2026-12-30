@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.srm.profile.service.impl;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.UserPermission;
@@ -50,6 +51,7 @@ import com.diluxue.diplus.boot.module.business.srm.profile.domain.entity.Profile
 import com.diluxue.diplus.boot.module.business.srm.score.service.SrmScoreService;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
 import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.*;
@@ -94,6 +96,96 @@ class ProfileServiceImplTest {
     @Mock private FieldAccess fields;
     @Mock private UserService users;
     @InjectMocks private ProfileServiceImpl service;
+
+    /** 拒绝错模块、缺失身份字段或原档详情权限的请求，空键不得读取任何业务记录。 */
+    @Test
+    void referenceColumnsEnforceOriginalPermissionsWithoutReadingRows() {
+        // 同一账号按步骤补齐查询权、供应商详情权和档案类型字段权。
+        var permission = new UserPermission();
+        permission.setPermissionList(List.of("srm:profile:query", "partner:supplier:query"));
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> permission);
+        try {
+            // 即使来源存在，档案类型或原档详情缺权时也不能显示扩展列。
+            assertEquals(Set.of(PageModule.srmProfile, PageModule.srmProfileChange), service.referenceModules());
+            when(fields.canView("srmProfile", "archiveType")).thenReturn(true, false, true);
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.srmProfile, List.of()));
+            permission.setPermissionList(List.of("srm:profile:query", "partner:supplier:query", "partner:supplier:detail"));
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.srmProfileChange, List.of(1L)));
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.srmReview, List.of(1L)));
+            // 即使身份和原档权限已齐全，不能借由档案扩展的命中结果推断受限的准入状态。
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.srmProfile, List.of(41L)));
+            verify(fields).canView("srmProfile", "admitted");
+            // 空主键只检查权限，不应读取原档、申请行或本人待签列表。
+            assertTrue(service.referenceIds(PageModule.srmProfileChange, List.of()).isEmpty());
+            verifyNoInteractions(archives, changes, scopes, dao);
+        } finally {
+            // 清理演练账号的权限来源。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 档案同键校验和申请会签范围分别批量命中，各自只返回来源主键。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void referencesRestrictIdentityAndPendingVersionsInBatches() {
+        // 初始化两个实体的 MP 元数据，检查最终查询而不连接数据库。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "reference-archive"),
+                PartnerArchiveEntity.class);
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "reference-change"),
+                ProfileChangeEntity.class);
+        // 只给供应商原档详情权。加工厂有查询权仍不得入选。
+        var permission = new UserPermission();
+        permission.setPermissionList(List.of("srm:profile:query", "partner:supplier:query", "partner:supplier:detail",
+                "partner:factory:query"));
+        var actor = mock(RequestUser.class);
+        when(actor.getUserId()).thenReturn(71L);
+        when(fields.canView("srmProfile", "archiveType")).thenReturn(true);
+        when(fields.canView("srmProfile", "admitted")).thenReturn(true);
+        // 核对准入档案必须与身份限定的原档同键，不查询其他资料。
+        var archive = new PartnerArchiveEntity();
+        archive.setId(41L);
+        when(archives.list(any(Wrapper.class))).thenAnswer(call -> {
+            // 确认只有有权读取的身份和本次主键参与匹配。
+            LambdaQueryWrapper<?> query = call.getArgument(0);
+            assertEquals("id", query.getSqlSelect());
+            assertTrue(query.getSqlSegment().contains("p.id = partner_archive.id AND p.archive_id = partner_archive.id"));
+            assertTrue(query.getSqlSegment().contains("archive_type"));
+            assertEquals(Set.of(1, 41L, 42L), Set.copyOf(query.getParamNameValuePairs().values()));
+            return List.of(archive);
+        });
+        // 申请按部门和待签版本收敛。未完成准入时可没有 archiveId，不能把主档键当作申请键。
+        var pending = new ProfileChangeEntity();
+        pending.setId(81L);
+        pending.setVersion(5);
+        when(scopes.resolve(DataScopeTypeEnum.SRM_PROFILE)).thenReturn(
+                new ResolvedDataScope(ResolvedDataScope.Kind.DEPARTMENTS, 71L, List.of(61L)));
+        when(changes.pendingCountersigns(71L)).thenReturn(List.of(pending));
+        when(changes.selectList(any(Wrapper.class))).thenAnswer(call -> {
+            // 真实包装器必须包含办理人、版本、部门和档案身份约束。
+            LambdaQueryWrapper<?> query = call.getArgument(0);
+            assertEquals("id", query.getSqlSelect());
+            var where = query.getSqlSegment();
+            assertTrue(where.contains("approver_id") && where.contains("version") && where.contains("department_id")
+                    && where.contains("archive_type"));
+            assertEquals(Set.of(1, 5, 61L, 71L, 81L, 82L), Set.copyOf(query.getParamNameValuePairs().values()));
+            return List.of(pending);
+        });
+        // 通过真实操作人与字段入口执行两次读取，确认无逐行详情查询。
+        RequestUtil.setRequestUser(actor);
+        RequestUtil.setPermissionSource(() -> permission);
+        try {
+            assertEquals(List.of(41L), service.referenceIds(PageModule.srmProfile, List.of(41L, 42L)));
+            assertEquals(List.of(81L), service.referenceIds(PageModule.srmProfileChange, List.of(81L, 82L)));
+            verify(archives).list(any(Wrapper.class));
+            verify(changes).selectList(any(Wrapper.class));
+            verify(changes).pendingCountersigns(71L);
+            verifyNoInteractions(dao, events, users, designs);
+        } finally {
+            // 释放演练账号。
+            RequestUtil.remove();
+        }
+    }
 
     /**
      * 准备有效在审节点 -> 应用代办同一名授权员工 -> 每个决定在改变会签、节点或记录事件前拒绝。

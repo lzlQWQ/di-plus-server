@@ -5,6 +5,12 @@ import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.partner.account.domain.entity.PartnerAccountEntity;
 import com.diluxue.diplus.boot.module.business.partner.accountchange.domain.entity.PartnerAccountChangeEntity;
 import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.boot.module.business.partner.accountchange.dao.PartnerAccountChangeDao;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import org.springframework.test.util.ReflectionTestUtils;
+import java.util.Set;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
@@ -40,6 +46,57 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 账户变更审核与撤审的方向和归一化校验。 */
 class PartnerAccountChangeTest {
+    /** 拒绝缺少账户权限的空键请求，批量读取沿用原档与账户关联、只读范围，禁止查询账户内容。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void referenceChecksAccountIdentityAndReadScopeWithoutLoadingAccountData() {
+        // 只使用 MP 包装器和测试替身，不访问实际申请和账户。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "reference-account"),
+                PartnerAccountChangeEntity.class);
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.read(DataScopeTypeEnum.PARTNER_ACCOUNT_CHANGE))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 35L, List.of()));
+        var archives = mock(PartnerArchiveService.class);
+        when(archives.canReference(PartnerArchiveEnum.SUPPLIER)).thenReturn(true);
+        var dao = mock(PartnerAccountChangeDao.class);
+        var service = new PartnerAccountChangeServiceImpl(null, null, null, null, null,
+                new DataScopeOperations(resolver), archives, null, null, null);
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        // 真实范围组件确保请求只查当前用户权限内的供应商申请。
+        var request = new PartnerAccountChangeEntity();
+        request.setId(37L);
+        when(dao.selectList(any(Wrapper.class))).thenAnswer(call -> {
+            // 同时匹配供应商、账户归属与申请键，不允许读取账户号、户名等列。
+            LambdaQueryWrapper<?> query = call.getArgument(0);
+            assertEquals("id", query.getSqlSelect());
+            var where = query.getSqlSegment();
+            assertTrue(where.contains("create_by") && where.contains("supplier") && where.contains("b.deleted = 0")
+                    && where.contains("a.deleted = 0") && where.contains("b.id = partner_account_change.account_id")
+                    && where.contains("a.id = partner_account_change.archive_id"));
+            assertEquals(Set.of(true, 35L, 37L, 38L), Set.copyOf(query.getParamNameValuePairs().values()));
+            return List.of(request);
+        });
+        // 同一账号先缺账户权，补齐后只允许查询申请。
+        var permission = new UserPermission();
+        permission.setPermissionList(List.of("partner:accountChange:query"));
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> permission);
+        try {
+            assertEquals(Set.of(PageModule.partnerAccountChange), service.referenceModules());
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.partnerAccountChange, List.of()));
+            permission.setPermissionList(List.of("partner:accountChange:query", "partner:supplier:accountQuery"));
+            assertTrue(service.referenceIds(PageModule.partnerAccountChange, List.of()).isEmpty());
+            verifyNoInteractions(resolver, dao);
+            // 只读授权一批一查，严禁降级成查账户或逐行读取申请。
+            assertEquals(List.of(37L), service.referenceIds(PageModule.partnerAccountChange, List.of(37L, 38L)));
+            verify(dao).selectList(any(Wrapper.class));
+            verify(resolver).read(DataScopeTypeEnum.PARTNER_ACCOUNT_CHANGE);
+        } finally {
+            // 释放本次读取上下文。
+            RequestUtil.remove();
+        }
+    }
+
     /** 账号移除分隔符，保留前导零。 */
     @Test
     void rejectCosmeticOrEmptyChange() {

@@ -57,6 +57,8 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import java.math.BigDecimal;
@@ -90,7 +92,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class SrmMigrationServiceImpl extends ServiceImpl<SrmMigrationDao, SrmMigrationEntity>
-        implements SrmMigrationService {
+        implements SrmMigrationService, PageRecords.ReferenceSource {
 
     /** 迁移批次及明细共用同一记录范围。 */
     private static final String RESOURCE = "srmMigration";
@@ -126,6 +128,46 @@ public class SrmMigrationServiceImpl extends ServiceImpl<SrmMigrationDao, SrmMig
     private final SrmScoreDao grades;
     private final MaterialItemService materials;
     private final SrmRuleService rules;
+
+    /**
+     * 声明可查询扩展值的迁移批次。
+     * 执行流程：绑定批次资源 -> 返回不可变集合，不将原始行注册为来源。
+     * @return 仅含迁移批次的来源集合
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 主表扩展值以批次键保存，外部来源键及明细行键均不可替代。
+        return Set.of(PageModule.srmMigration);
+    }
+
+    /**
+     * 批量核验迁移批次扩展值的可读范围。
+     * 执行流程：校验模块和批次查询权，缺权拒绝 -> 无候选直接返回，否则限定候选批次 ->
+     * 缺独立对账权时排除对账批次 -> 叠加批次数据范围并返回可见主键。
+     * @param module 当前引用的来源模块
+     * @param ids 已校验并去重的本地批次键
+     * @return 有权读取的本地批次键
+     * @throws BusinessException 模块不符或缺少迁移查询权
+     */
+    @Override
+    public List<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 独立对账权不能替代迁移查询权。
+        require(module == PageModule.srmMigration && granted(QUERY));
+        // 空选择只核验权限，不能退化为查询所有批次。
+        if (ids.isEmpty()) return List.of();
+        // 沿用批次列表的独立对账控制，不读取历史原文和映射明细。
+        var query = Wrappers.lambdaQuery(SrmMigrationEntity.class).select(SrmMigrationEntity::getId)
+                .in(SrmMigrationEntity::getId, ids)
+                .ne(!granted(RECONCILE), SrmMigrationEntity::getObjectType, MigrationObject.RECONCILE)
+                .orderByDesc(SrmMigrationEntity::getCreateTime, SrmMigrationEntity::getId);
+        // 与列表、详情一样在数据库收窄本人和部门范围，批量读一次。
+        var available = super.list(scopes.query(query, DataScopeTypeEnum.SRM_MIGRATION,
+                SrmMigrationEntity::getDepartmentId));
+        // 不记录来源编号及实际迁移内容。
+        log.info("供应商迁移 - 核验引用范围, count: {}", available.size());
+        // 不存在或被范围、对账权限排除的批次不返回动态值。
+        return available.stream().map(SrmMigrationEntity::getId).toList();
+    }
 
     /** 校验主动筛选权限 -> 与表头、动态条件及部门范围求交 -> 装配分页。 */
     @Override

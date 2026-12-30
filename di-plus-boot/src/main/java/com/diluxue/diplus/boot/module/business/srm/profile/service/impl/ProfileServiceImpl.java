@@ -76,6 +76,8 @@ import com.diluxue.diplus.boot.module.business.srm.score.service.SrmScoreService
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import lombok.RequiredArgsConstructor;
@@ -104,7 +106,7 @@ import java.util.stream.Stream;
 @Service
 @RequiredArgsConstructor
 @Slf4j
-public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> implements ProfileService {
+public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> implements ProfileService, PageRecords.ReferenceSource {
     /** 资料扩展与变更单分别使用档案和申请主键。 */
     private static final String PROFILE = "srmProfile";
     /** 单据按部门、创建人及当前任务分派人授权。 */
@@ -145,6 +147,49 @@ public class ProfileServiceImpl extends ServiceImpl<ProfileDao, ProfileEntity> i
     private final TradeOrderDao orders;
     private final DataScopeOperations sourceScope;
     private final FinanceLedgerService ledger;
+
+    /**
+     * 声明档案和申请两个独立的动态字段来源。
+     * @return 由本领域校验记录权限的模块
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 申请主键与原档主键不可相互替代。
+        return Set.of(PageModule.srmProfile, PageModule.srmProfileChange);
+    }
+
+    /**
+     * 复核档案身份和原档权限 -> 区分准入档案与申请 -> 在各自可见范围内批量取主键。
+     * @param module 供方档案或申请
+     * @param ids 引用请求已校验的本地主键，空集合仅核对授权
+     * @return 有权查看的档案或申请主键，绝不返回原档资料、证照或申请快照
+     */
+    @Override
+    public Collection<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 与 identity 一致，必须同时能查询准入资料并识别供方身份。
+        require(referenceModules().contains(module) && allowed(QUERY), "无权查询供方资料");
+        requireView(PROFILE, "archiveType");
+        // 引用可能展示详情列，供应商与加工厂分别复核查询和详情权，不得用其中一类授权放行另一类。
+        var types = Stream.of(PartnerArchiveEnum.SUPPLIER, PartnerArchiveEnum.FACTORY)
+                .filter(type -> allowed(type.getQueryPermission()) && allowed(type.getDetailPermission()))
+                .map(PartnerArchiveEnum::getValue).toList();
+        // 没有可见身份时连列也不返回。无主键时不读取会签或业务记录。
+        require(!types.isEmpty(), "缺少供方原档查询或详情权限");
+        // 准入扩展只存在于已准入档案，命中本身可能暴露准入状态，沿用原档联查和准入筛选的字段权。
+        if (module == PageModule.srmProfile) requireView(PROFILE, "admitted");
+        if (ids.isEmpty()) return List.of();
+        if (module == PageModule.srmProfileChange) {
+            // 本人待签版本、办理人、创建人和部门范围与申请详情完全一致。待准入的新单允许尚未生成原档。
+            return changes.selectList(scope(false).select(ProfileChangeEntity::getId)
+                            .in(ProfileChangeEntity::getArchiveType, types).in(ProfileChangeEntity::getId, ids))
+                    .stream().map(ProfileChangeEntity::getId).toList();
+        }
+        // 原档查询自动排除已删除记录；同键准入扩展必须存在，不能把单独的供应商或加工厂原档当作准入记录。
+        return archives.list(Wrappers.lambdaQuery(PartnerArchiveEntity.class).select(PartnerArchiveEntity::getId)
+                        .in(PartnerArchiveEntity::getArchiveType, types).in(PartnerArchiveEntity::getId, ids)
+                        .exists("SELECT 1 FROM partner_srm_profile p WHERE p.id = partner_archive.id AND p.archive_id = partner_archive.id"))
+                .stream().map(PartnerArchiveEntity::getId).toList();
+    }
 
     /** 核验查询范围与筛选字段 -> 原档分页 -> 批量加载扩展与人员。 */
     @Override

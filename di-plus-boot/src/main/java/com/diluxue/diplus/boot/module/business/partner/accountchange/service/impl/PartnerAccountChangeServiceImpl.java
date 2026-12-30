@@ -43,8 +43,12 @@ import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerAr
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
+import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 import java.util.Objects;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -63,7 +67,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountChangeDao, PartnerAccountChangeEntity>
-        implements PartnerAccountChangeService, DataChangeLogSnapshotProvider {
+        implements PartnerAccountChangeService, DataChangeLogSnapshotProvider, PageRecords.ReferenceSource {
 
     /** 主资源与新增资源分别认定写权。 */
     private static final String RESOURCE = "partnerAccountChange";
@@ -77,6 +81,38 @@ public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountC
     private final PartnerAccountService accounts;
     private final PartnerAccountDao accountDao;
     private final FileService files;
+
+    /**
+     * 声明收款账户变更的申请主键来源。
+     * @return 本领域唯一授权模块，不包括账户本身
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 申请扩展仅可从申请模块读取。
+        return Set.of(PageModule.partnerAccountChange);
+    }
+
+    /**
+     * 复核查询入口 -> 限定原档身份及来源账户 -> 在申请只读范围内批量查询申请主键。
+     * @param module 账户变更模块
+     * @param ids 引用请求已校验的申请主键，空集合只检查权限
+     * @return 原账户关联有效且有权查看的申请主键，不查询账号、户名或影像
+     */
+    @Override
+    public Collection<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 保留原查询权以及两类往来单位各自的原档、账户和开放路由校验。
+        check(module == PageModule.partnerAccountChange && granted("partner:accountChange:query"), "无权查询收款账户变更");
+        // 有键才读取申请。无键仍需按原档权限决定能否查看字段定义。
+        var query = Wrappers.lambdaQuery(PartnerAccountChangeEntity.class).select(PartnerAccountChangeEntity::getId);
+        if (ids.isEmpty()) {
+            // 跳过业务表和范围查询，不把空主键集合传递为无条件检索。
+            restrictSources(query);
+            return List.of();
+        }
+        // 只读条件包含来源同一性、逻辑删除、人员关联及部门范围，不能用账户键替代申请键。
+        query.in(PartnerAccountChangeEntity::getId, ids);
+        return super.list(scope(query, false)).stream().map(PartnerAccountChangeEntity::getId).toList();
+    }
 
     /** 步骤一 -> 排除自由排序 -> 步骤二 -> 同一权限条件下计算总数和当前页。 */
     @Override
@@ -463,27 +499,53 @@ public class PartnerAccountChangeServiceImpl extends ServiceImpl<PartnerAccountC
 
     /** 步骤一 -> 检查往来方与收款账户查询 -> 步骤二 -> 原表查询和总数共用来源及建档范围。 */
     private LambdaQueryWrapper<PartnerAccountChangeEntity> scope(LambdaQueryWrapper<PartnerAccountChangeEntity> query, boolean write) {
-        // 分身份收敛，不因一类的查询权限放开另一类。
-        boolean supplier = readable(true);
+        // 分页、详情、写入和只读引用采用同一原档及账户范围。
+        restrictSources(query);
+        // 写入仍限原业务范围，人员关联只叠加到只读查询。
+        return write ? scopes.query(query, DataScopeTypeEnum.PARTNER_ACCOUNT_CHANGE, PartnerAccountChangeEntity::getDepartmentId)
+                : scopes.read(query, DataScopeTypeEnum.PARTNER_ACCOUNT_CHANGE, PartnerAccountChangeEntity::getDepartmentId);
+    }
+
+    /**
+     * 执行流程：分别校验两类原档及账户读权 -> 按最后一次来源授权复核先前身份 -> 校验申请与当前有效账户归属一致。
+     * @param query 申请查询条件，未获任何身份授权时直接拒绝
+     * @throws BusinessException 两种身份均不能读取或依赖的开放路由未授权
+     */
+    private void restrictSources(LambdaQueryWrapper<PartnerAccountChangeEntity> query) {
+        // 先识别可用的供应商身份，供加工厂路由生效后再次求交。
+        boolean supplierCandidate = readable(true);
+        // 加工厂与供应商分别要求本身份的账户查询权。
         boolean factory = readable(false);
+        // 最后一条加工厂路由也能限制供应商名称，不能沿用较宽的中间授权。
+        boolean supplier = supplierCandidate && (RequestUtil.getOpenAccount() == null
+                || archives.canReference(PartnerArchiveEnum.SUPPLIER));
+        // 无可用身份则整体拒绝，否则按当前有效身份收窄申请。
         check(supplier || factory, "无往来单位或账户查询权限");
         if (supplier != factory) query.eq(PartnerAccountChangeEntity::getSupplier, supplier);
         // 当前身份必须与创建时一致。应用请求同时验证源路由。
         query.exists("SELECT 1 FROM partner_archive a JOIN partner_account b ON b.archive_id = a.id AND b.deleted = 0 "
                 + "WHERE a.deleted = 0 AND a.id = partner_account_change.archive_id AND b.id = partner_account_change.account_id "
                 + "AND a.archive_type = IF(partner_account_change.supplier = 1, 1, 2)");
-        return write ? scopes.query(query, DataScopeTypeEnum.PARTNER_ACCOUNT_CHANGE, PartnerAccountChangeEntity::getDepartmentId)
-                : scopes.read(query, DataScopeTypeEnum.PARTNER_ACCOUNT_CHANGE, PartnerAccountChangeEntity::getDepartmentId);
     }
 
-    /** 步骤一 -> 核对查询与名称权限 -> 步骤二 -> 按已授权身份校验开放来源。 */
+    /**
+     * 执行流程：核对档案和账户读权 -> 依次核验档案和账户路由 -> 再查档案必要字段。
+     * @param supplier 是否核验供应商，否时核验加工厂
+     * @return 当前身份仍可读取该类档案及账户时为真
+     * @throws BusinessException 业务可见但来源路由未授权
+     */
     private boolean readable(boolean supplier) {
+        // 业务身份决定主档字段与账号权限，不按档案名称推断。
         var type = supplier ? PartnerArchiveEnum.SUPPLIER : PartnerArchiveEnum.FACTORY;
+        // 只使用固定的授权路径段。
         var partner = supplier ? "supplier" : "factory";
+        // 不具备本身份基本条件时不请求其关联路由。
         if (!archives.canReference(type) || !granted("partner:" + partner + ":accountQuery")) return false;
+        // 同一身份的主档和账户接口均须授权。
         RequestUtil.requireOpenRoute("GET /openapi/partner/" + partner + "/page");
         RequestUtil.requireOpenRoute("GET /openapi/partner/" + partner + "/{id}/accounts");
-        return true;
+        // 单条申请也复用此判断，账户白名单收窄后不能借主档初始授权放行。
+        return RequestUtil.getOpenAccount() == null || archives.canReference(type);
     }
 
     /** 步骤一 -> 取有效执行人 -> 步骤二 -> 根据本次权限集合判断。 */

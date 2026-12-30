@@ -47,6 +47,8 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -71,7 +73,7 @@ import static com.diluxue.diplus.boot.module.business.srm.bid.constant.SrmBidEnu
 @Service
 @Slf4j
 @RequiredArgsConstructor
-public class SrmBidService {
+public class SrmBidService implements PageRecords.ReferenceSource {
     /** 公司设计、角色以及个人字段目录的共同标识。 */
     private static final String RESOURCE = "srmBid";
     /** 只向内部经办人提示的提前小时数。 */
@@ -243,6 +245,44 @@ public class SrmBidService {
         return "status='OPEN' AND id IN (SELECT l.bid_id FROM partner_srm_bid_line l WHERE l.status IN ('OPEN','WAITING','QUOTED')"
                 + " AND l.deadline>{0} AND l.deadline<={1} AND (l.create_by={2} OR EXISTS (SELECT 1 FROM partner_srm_bid_assignment a"
                 + " WHERE a.line_id=l.id AND a.round_no=l.round_no AND a.withdrawn=0 AND a.create_by={2})))";
+    }
+
+    /**
+     * 声明询价主单的动态字段来源。
+     * 执行流程：绑定询价模块 -> 返回不可变集合，需求行及报价行不独立注册。
+     * @return 仅含询价主单的来源集合
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 与主单 design.save 的资源一致，禁止使用明细行主键代替。
+        return Set.of(PageModule.srmBid);
+    }
+
+    /**
+     * 批量核验询价主单扩展值的可读范围。
+     * 执行流程：校验来源与查询权，缺权拒绝 -> 无候选直接返回，否则限定主单键 ->
+     * 按列表及详情的记录范围和本人待审授权过滤 -> 只返回可见主键。
+     * @param module 当前引用的来源模块
+     * @param ids 已校验并去重的本地询价主单键
+     * @return 有权读取的本地主单键
+     * @throws BusinessException 模块不符或缺少询价查询权
+     */
+    @Override
+    public List<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 从当前应用与执行人共同生效的权限中检查查询点，审批权不能替代查询权。
+        require(module == PageModule.srmBid && allowed("srm:bid:query"));
+        // 空选择只核验权限，绝不展开全表。
+        if (ids.isEmpty()) return List.of();
+        // 只投影主单键，避免查询行明细和敏感报价。
+        var query = Wrappers.lambdaQuery(SrmBidEntity.class).select(SrmBidEntity::getId)
+                .in(SrmBidEntity::getId, ids).orderByDesc(SrmBidEntity::getId);
+        // 仅当有审批权时额外包含待本人审批的未关闭单据，且仍须命中候选键。
+        restrict(query);
+        // 复用本域主单 DAO，一次查询全部候选，日志不带单号和经办人。
+        var available = bids.selectList(query);
+        log.info("内部询价 - 核验引用范围, count: {}", available.size());
+        // 无权或不存在的主单不提供动态值。
+        return available.stream().map(SrmBidEntity::getId).toList();
     }
 
     /** 校验筛选来源 -> 按授权范围数据库分页 -> 补齐本页主单信息。 */
