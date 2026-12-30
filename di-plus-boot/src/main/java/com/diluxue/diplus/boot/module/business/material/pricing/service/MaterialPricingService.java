@@ -266,7 +266,15 @@ public class MaterialPricingService {
         if (parts.save(input)) persist(row);
     }
 
-    /** 批量装配真实来源名称和已授权扩展字段，不回显失效主键。 */
+    /**
+     * 批量装配真实来源名称和已授权扩展字段，不回显失效主键。
+     * 执行流程：空集直接返回，否则批量解析来源 -> 按报价或损耗预检通用权限 ->
+     * 逐行复核实际使用的附加条件，缺权时不提供审核动作 -> 装配名称及动态字段。
+     * @param rows 已按记录范围和来源筛选的规则
+     * @param detail 是否按详情权限填充审计信息
+     * @return 与输入顺序一致的规则视图
+     * @throws BusinessException 关联来源失效或已不可见时拒绝返回
+     */
     private List<MaterialPricingVO> views(List<MaterialPricingEntity> rows, boolean detail) {
         if (rows.isEmpty()) return List.of();
         var result = BeanUtil.copyList(rows, MaterialPricingVO.class);
@@ -291,14 +299,21 @@ public class MaterialPricingService {
                     .in(BasicCurrencyEntity::getId, currency).select(BasicCurrencyEntity::getId, BasicCurrencyEntity::getName))
                     .forEach(v -> money.put(v.getId(), v.getName()));
         }
+        // 无状态查看权时，不提示公司流程或采购来源。
         var policy = fields.canView(RESOURCE, "status") ? reviewPolicy() : null;
-        // 按原始行映射来源标志，不把采购单号或未授权字段传给客户端。
-        var generated = rows.stream().filter(row -> row.getPurchaseId() != null).map(MaterialPricingEntity::getId).collect(Collectors.toSet());
+        // 同页可能混有损耗和报价。通用条件按类型各检查一次，避免逐行查询权限。
+        boolean priceVisible = policy != null && canViewMatchFields(true);
+        boolean lossVisible = policy != null && canViewMatchFields(false);
+        // copyList 保持来源顺序。按原始值判断条件，隐藏字段不能因未输出而被当成未设置。
+        var originals = rows.iterator();
         for (var value : result) {
-            // 仅有状态查看权的使用者可识别自动生成并办理停用。
-            if (policy != null) value.setPurchaseDraft(generated.contains(value.getId()));
-            if (policy != null && fields.canView(RESOURCE, value.getPrice() == null ? "lossRate" : "price")) {
-                value.setReviewActions(policy.transitions(value.getStatus(), value.getPrice() != null)
+            // 来源标记独立于审核权限，继续仅由状态字段控制。
+            var original = originals.next();
+            if (policy != null) value.setPurchaseDraft(original.getPurchaseId() != null);
+            // 只有满足实办字段条件时，才从当前状态允许的动作中筛选已授权项。
+            boolean price = original.getPrice() != null;
+            if ((price ? priceVisible : lossVisible) && canViewLossFields(original)) {
+                value.setReviewActions(policy.transitions(value.getStatus(), price)
                         .keySet().stream().filter(this::reviewAllowed).toList());
             }
             var material = items.get(value.getMaterialId());
@@ -641,19 +656,49 @@ public class MaterialPricingService {
         });
     }
 
-    /** 匹配条件与结果都需可见，禁止通过试算结果猜测隐藏字段。 */
-    void requireMatchFields(boolean price) {
-        require(allowed(PREFIX + "query") && Stream.of("materialId", "unitName", "spec", "colorCode",
+    /**
+     * 匹配和审核共用同一套必需字段。
+     * 执行流程：核对查询权和公共匹配字段 -> 报价另查供应商和币种，损耗无需这些权限 -> 返回授权交集。
+     * @param price 是否为采购单价
+     * @return 匹配条件与结果均可见时为真
+     */
+    private boolean canViewMatchFields(boolean price) {
+        // 逐项检查原匹配契约，不以单价或损耗率一个字段代表所有条件。
+        return allowed(PREFIX + "query") && Stream.of("materialId", "unitName", "spec", "colorCode",
                 "minQty", "validFrom", "validTo", "status", price ? "price" : "lossRate")
-                .allMatch(key -> fields.canView(RESOURCE, key)));
-        if (price) require(supplierAccess() && currencyAccess());
+                .allMatch(key -> fields.canView(RESOURCE, key)) && (!price || supplierAccess() && currencyAccess());
     }
 
-    /** 有值的附加条件分别授权，升级前的普通规则不额外要求新字段授权。 */
+    /**
+     * 执行流程：按当前账号重新核对匹配字段 -> 缺权拒绝试算或办理，授权完整时继续。
+     * @param price 是否为采购单价
+     * @throws BusinessException 必需字段或来源不可见
+     */
+    void requireMatchFields(boolean price) {
+        // 不信任列表缓存的动作，办理时仍须核验本次请求。
+        require(canViewMatchFields(price));
+    }
+
+    /**
+     * 执行流程：逐项识别数量上限、固定损耗与分类 -> 跳过未设置条件，汇总已设置条件的查看权。
+     * @param row 库中原始规则
+     * @return 本行所有有效附加条件均可见时为真
+     */
+    private boolean canViewLossFields(MaterialPricingEntity row) {
+        // 普通规则仍沿用原权限，不因新字段为空而额外要求授权。
+        return (row.getMaxQty() == null || fields.canView(RESOURCE, "maxQty"))
+                && (row.getFixedLoss() == null || fields.canView(RESOURCE, "fixedLoss"))
+                && (row.getCategoryId() == null || fields.canView(RESOURCE, "categoryId"));
+    }
+
+    /**
+     * 执行流程：按行核对附加条件 -> 缺权即拒绝，未设置的条件不影响原规则。
+     * @param row 待校验规则
+     * @throws BusinessException 本行使用的附加字段不可见
+     */
     void requireLossFields(MaterialPricingEntity row) {
-        if (row.getMaxQty() != null) require(fields.canView(RESOURCE, "maxQty"));
-        if (row.getFixedLoss() != null) require(fields.canView(RESOURCE, "fixedLoss"));
-        if (row.getCategoryId() != null) require(fields.canView(RESOURCE, "categoryId"));
+        // 执行时以当前记录和当前请求权限为准。
+        require(canViewLossFields(row));
     }
 
     /** 父链按从近到远排列。脏数据形成环时终止，不沿环重复查库。 */
