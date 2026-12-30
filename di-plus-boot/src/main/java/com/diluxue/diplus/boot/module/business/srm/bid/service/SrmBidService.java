@@ -400,8 +400,15 @@ public class SrmBidService {
         var removed = assigned.stream().filter(SrmBidAssignmentEntity::getWithdrawn)
                 .map(SrmBidAssignmentEntity::getId).collect(Collectors.toSet());
         rows.stream().collect(Collectors.groupingBy(SrmBidQuoteVO::getLineId)).values().forEach(group -> latest(group, removed));
+        // 只在完整比价和转价双方授权内检查供应商来源，整单复用一次权限判断。
+        boolean pricingSource = full && pricingSourceAccess();
         for (var row : rows) {
             row.setArchiveName(names.get(row.getArchiveId()).getName());
+            // 在审提案与原中标可能属于不同单位，按当前报价分别标记，不能从外协权限反推。
+            if (pricingSource && Boolean.TRUE.equals(row.getCurrent())
+                    && PartnerArchiveEnum.SUPPLIER.equalsValue(names.get(row.getArchiveId()).getArchiveType())) {
+                row.setCanTransferPricing(true);
+            }
             row.setCurrencyName(currencyNames.get(row.getCurrencyId()));
             if (row.getCurrencyName() == null) row.setCurrencyId(null);
             if (row.getProofId() != null) row.setProof(SrmBidFiles.preview(proofs.get(row.getProofId()), true,
@@ -1106,6 +1113,17 @@ public class SrmBidService {
         return decisionId;
     }
 
+    /** 读取询价转价所需的字段与操作权 -> 检查采购价新增和供应商来源，任一不可用时隐藏来源提示。 */
+    boolean pricingSourceAccess() {
+        // 具体物料、分类、税费、扩展资料和数据范围仍由提交时的采购价服务检查。
+        return allowed("srm:bid:transfer") && fields.canEdit(RESOURCE, "confirmed")
+                && Stream.of("pricingId", "archiveId", "current", "categoryId", "awardId", "confirmed")
+                        .allMatch(key -> fields.canView(RESOURCE, key))
+                && allowed("material:pricing:query") && allowed("material:pricing:add")
+                && allowed("partner:supplier:query") && fields.canView("partnerSupplier", "name")
+                && fields.canView("materialPricing", "supplierId") && fields.canEdit("materialPricingCreate", "supplierId");
+    }
+
     /** 候选提示与提交检查共用目标单据、加工厂和外发工序的来源权限。 */
     private boolean processAccess(String demand) {
         var kind = CooperationKind.process;
@@ -1224,6 +1242,8 @@ public class SrmBidService {
             row.setCooperationId(input.getCooperationId());
             history.setCooperationId(input.getCooperationId());
         } else {
+            // 手动转价与审批联动共用此处，重查中标档案身份，拒绝把加工厂编号当作采购供应商。
+            check(PartnerArchiveEnum.SUPPLIER.equalsValue(archive.getArchiveType()), "只有供应商中标时才能生成采购价草稿");
             row.setPricingId(draft(input, quote, row.getCategoryId()));
             history.setPricingId(row.getPricingId());
         }

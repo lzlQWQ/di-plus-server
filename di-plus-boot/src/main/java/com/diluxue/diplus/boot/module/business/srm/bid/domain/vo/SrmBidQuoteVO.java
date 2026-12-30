@@ -158,6 +158,10 @@ public class SrmBidQuoteVO implements DetailColumn {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "当前有效报价", editable = false, order = 60)
     private Boolean current;
+    /** 当前有效报价能否作为采购价来源。沿用采购价关联权限，未授权时不披露供方身份。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "pricingId")
+    private Boolean canTransferPricing;
     /** 明细扩展值。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)

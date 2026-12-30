@@ -319,13 +319,20 @@ class SrmBidServiceTest {
                         && Long.valueOf(10L).equals(e.getPricingId())));
             } else {
                 // 人工构造外协主键也不能把供应商中标误当成加工厂，拒绝后仍可按原路径转价。
-                when(bids.update(any(SrmBidEntity.class), any())).thenReturn(1, 1, 0);
+                when(bids.update(any(SrmBidEntity.class), any())).thenReturn(1, 1, 1, 0);
                 input.setMaterialId(null);
                 input.setCooperationId(18L);
                 var rejected = assertThrows(BusinessException.class, () -> service.createTransfer(input));
                 assertEquals("只有加工厂中标时才能关联外协加工单", rejected.getMessage());
                 input.setMaterialId(7L);
                 input.setCooperationId(null);
+                // 当中标档案为加工厂时，即使请求给齐采购价参数也不能写入供应商价格。
+                supplier.setArchiveType(2);
+                // 确认在调用采购价服务之前就拒绝，供方身份恢复后仍可正常转价。
+                assertEquals("只有供应商中标时才能生成采购价草稿",
+                        assertThrows(BusinessException.class, () -> service.createTransfer(input)).getMessage());
+                verifyNoInteractions(pricing);
+                supplier.setArchiveType(1);
                 assertEquals(10L, service.createTransfer(input));
                 assertThrows(BusinessException.class, () -> service.createTransfer(input));
             }
@@ -334,7 +341,7 @@ class SrmBidServiceTest {
             assertEquals(5L, sent.getValue().getSupplierId());
             assertEquals(new BigDecimal("2.00"), sent.getValue().getPrice());
             assertEquals("件", sent.getValue().getUnitName());
-            verify(selection, times(nested ? 4 : 2)).bid(3L, 5L, true, "交样日期满足");
+            verify(selection, times(nested ? 4 : 3)).bid(3L, 5L, true, "交样日期满足");
             verifyNoMoreInteractions(pricing);
         } finally {
             RequestUtil.remove();
@@ -365,6 +372,13 @@ class SrmBidServiceTest {
             assertNull(row.getCanLinkCooperation());
             when(fields.canView("processOutsource", "businessType")).thenReturn(true);
             when(fields.canEdit("srmBid", "cooperationId")).thenReturn(false);
+            // 采购价权限与外协关联权限独立，供方写入和询价价格引用可见性均不可缺少。
+            assertTrue(service.pricingSourceAccess());
+            when(fields.canEdit("materialPricingCreate", "supplierId")).thenReturn(false);
+            assertFalse(service.pricingSourceAccess());
+            when(fields.canEdit("materialPricingCreate", "supplierId")).thenReturn(true);
+            when(fields.canView("srmBid", "pricingId")).thenReturn(false);
+            assertFalse(service.pricingSourceAccess());
             service.markCooperation(row, winner);
             assertNull(row.getCanLinkCooperation());
             when(fields.canEdit("srmBid", "cooperationId")).thenReturn(true);
