@@ -154,6 +154,35 @@ class WebhookPayloadTest {
         assertEquals("L",first.at("/明细/0/码").asText());
         assertEquals(2,json.readTree(mapper.render(template,List.of(row,row),schema,null,"uuid","manual")).get("data").size());
     }
+    /** 同名原单值与动态值各取本单字段路径，既不收取引用显示值，也不回退到历史布局。 */
+    @Test void displayOnlyReferenceNeverOverridesSavedFieldsOrBecomesAMapping() throws Exception {
+        var access=mock(FieldAccess.class);
+        when(access.canView(anyString(),anyString())).thenReturn(true);
+        when(access.canView("partnerSupplier","ext_12")).thenReturn(false);
+        var payload=new WebhookPayload(json,access,null,null,null,null,null,null,null,null,null,null);
+        var own=new PageDesignService.Field("ext_12","备注",PageDesignService.Kind.TEXT,null,"record",false,true,true,false,true);
+        var visible=new PageDesignService.Visible(own,false,false,List.of());
+        var current=new PageDesignService.Schema(2,List.of(visible),List.of(),null);
+        var catalog=payload.catalog("materialAccessory",current);
+        var paths=List.of(new Node("saved","RAW","remark",null,null),
+                new Node("own","DISPLAY","extensions.ext_12",null,null));
+        payload.validate(paths,catalog,"",0,new int[1]);
+        var display="reference.supplier.partnerSupplier.ext_12";
+        var input=Map.of("remark","单据备注","extensions",Map.of("ext_12",List.of("本单扩展")),
+                display,"来源展示值","reference",Map.of("supplier",Map.of("partnerSupplier",Map.of("ext_12","来源展示值"))));
+        var output=json.readTree(payload.render(paths,List.of(input),current,null,"req","manual"));
+        assertEquals("单据备注",output.path("saved").asText());
+        assertEquals("本单扩展",output.path("own").asText());
+        assertEquals(2,output.size());
+        assertFalse(output.toString().contains("来源展示值"));
+        for (String mode:List.of("RAW","DISPLAY")) {
+            var invalid=List.of(new Node("other",mode,display,null,null));
+            assertThrows(BusinessException.class,()->payload.validate(invalid,catalog,"",0,new int[1]));
+        }
+        var revoked=payload.catalog("materialAccessory",schema);
+        assertThrows(BusinessException.class,()->payload.validate(paths,revoked,"",0,new int[1]));
+    }
+
     @Test void inheritedSpecAndUnitFields() {
         var access=mock(com.diluxue.diplus.base.common.permission.FieldAccess.class);
         when(access.canView(anyString(),anyString())).thenReturn(true);
