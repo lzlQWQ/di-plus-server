@@ -96,7 +96,7 @@ public interface PartnerSupplierDao extends BaseMapper<PartnerSupplierEntity> {
                                            @Param("excludeId") Long excludeId);
 
     /**
-     * 带前置启停状态与旧主表版本号条件更新供应商主档启停状态。
+     * 带前置启停状态与旧主表版本号条件更新供应商主档启停状态，外部接入档案同时保存本地停用标记。
      *
      * @param patch           承载目标 ID、目标 status、更新人与更新时间的补丁实体
      * @param expectedStatus  要求的前置启停状态（0 或 1）

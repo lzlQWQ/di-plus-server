@@ -13,6 +13,7 @@ import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerA
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.bo.PartnerContactBO;
 import com.diluxue.diplus.boot.module.business.partner.supplier.constant.PartnerSupplierEnum;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Data;
 
@@ -39,11 +40,46 @@ public class PartnerSupplierVO implements UserService.AuditRow, PartnerBasicRefe
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Long id;
 
-    /** 仅列表用，未获准入查看权时不披露状态。 */
+    /** 列表、详情按准入查看权展示，未获权时不披露状态。 */
     @Schema(description = "供方是否已准入")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "srmProfile")
     private Boolean admitted;
+
+    /** 仅向有相应操作及字段修改权的详情调用者返回本次可办性。 */
+    @Schema(description = "详情基本资料当前是否可编辑，仍须按各字段权限操作")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private Boolean basicWritable;
+
+    /** 是否可以直接改码，与档案编码共用可见范围。 */
+    @Schema(description = "详情能否直接修改档案编码")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "code")
+    private Boolean codeWritable;
+
+    /** 是否可以直接更改供货类型，不代替资料变更申请权限。 */
+    @Schema(description = "详情能否直接修改供货类型")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "supplierType")
+    private Boolean supplierTypeWritable;
+
+    /** 付款方式由独立的子表操作和字段权限控制。 */
+    @Schema(description = "详情付款方式当前是否可编辑")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private Boolean payTypeWritable;
+
+    /** 附件使用独立审核状态，仅返回当前可办性。 */
+    @Schema(description = "详情附件当前是否可编辑")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private Boolean attachmentWritable;
 
     /** 主表乐观锁版本号（并发定位字段，不受字段权限裁剪）。 */
     @Schema(description = "主表乐观锁版本号")
@@ -594,7 +630,7 @@ public class PartnerSupplierVO implements UserService.AuditRow, PartnerBasicRefe
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "启停状态", editable = true, order = 77)
     private Integer status;
 
-    /** 仅标记本地禁写，未授予状态查看权时仍可据此禁用编辑控件。 */
+    /** 标记专用接口同步的外部来源，业务资料按当前主体权限和审核状态维护。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Boolean externalManaged;
 

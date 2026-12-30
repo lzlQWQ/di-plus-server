@@ -549,6 +549,184 @@ class PartnerSupplierTest {
     }
 
     /**
+     * 准备未准入的已绑定供应商 -> 普通账号修改有权字段并夹带只读字段 -> 校验主档、供货类型及来源 -> 失效版本拒绝。
+     */
+    @Test
+    void localWriterCanChangeAssignedFieldsWithoutTakingOverExternalSource() {
+        // 外部仅授权物料，本地已经停用，仍可按权限改资料。
+        var archive = makeArchive(SUPPLIER_ID_1, "PS001", "演示供方", PartnerArchiveEnum.STATUS_DISABLED, 2);
+        archive.setSourceTenantId("openapi:17");
+        archive.setSourceId("DEMO-S1");
+        archive.setExternalMode("MATERIAL");
+        archive.setExternalBasis("DEMO-ALLOW-01");
+        archive.setLocalDisabled(PartnerArchiveEnum.FLAG_YES);
+        // 模拟未审核的供货档案和已锁定双版本。
+        var ext = makeExtension(SUPPLIER_ID_1, 10, 0, 0, 0);
+        ext.setIsSpecified(PartnerArchiveEnum.FLAG_NO);
+        ext.setIsProviderBarcode(PartnerArchiveEnum.FLAG_NO);
+        ext.setCspVsPsConsistency(PartnerArchiveEnum.FLAG_NO);
+        when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, 2)).thenReturn(archive);
+        when(partnerSupplierDao.lockExtension(SUPPLIER_ID_1)).thenReturn(ext);
+        when(partnerSupplierDao.update(any(PartnerSupplierEntity.class), any(Wrapper.class))).thenReturn(1);
+        // 员工仅可编辑供货类型和备注，名称只读且没有改名权。
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:supplier:update"), List.of(
+                grant("partnerSupplier", "supplierType", true, true),
+                grant("partnerSupplier", "remark", true, true),
+                grant("partnerSupplier", "name", true, false)));
+        // 同时提交授权值与本应只读的名称，服务合并不能扩大字段权。
+        var input = new PartnerSupplierUpdateDTO();
+        input.setId(SUPPLIER_ID_1);
+        input.setVersion(2);
+        input.setExtensionVersion(1);
+        input.setSupplierType(PartnerSupplierEnum.SUPPLIER_TYPE_ALL);
+        input.setRemark("本地补录");
+        input.setName("不可改名");
+        RequestUtil.recordSubmittedProperties(input, Set.of("name", "remark", "supplierType"));
+        service.update(input);
+
+        // 仅备注和供货类型生效，来源身份、外部状态和本地限制都不改变。
+        var target = ArgumentCaptor.forClass(PartnerArchiveEntity.class);
+        verify(partnerArchiveService).update(eq(archive), target.capture(), isNull());
+        assertEquals("演示供方", target.getValue().getName());
+        assertEquals("本地补录", target.getValue().getRemark());
+        assertEquals("openapi:17", target.getValue().getSourceTenantId());
+        assertEquals("DEMO-S1", target.getValue().getSourceId());
+        assertEquals("MATERIAL", target.getValue().getExternalMode());
+        assertEquals("DEMO-ALLOW-01", target.getValue().getExternalBasis());
+        assertEquals(PartnerArchiveEnum.FLAG_YES, target.getValue().getLocalDisabled());
+        assertEquals(PartnerArchiveEnum.STATUS_DISABLED, target.getValue().getStatus());
+        // 供货类型变更仍要核实没有本地准入及供货组合。
+        verify(partnerArchiveService).requireUnmanaged(SUPPLIER_ID_1);
+        var patch = ArgumentCaptor.forClass(PartnerSupplierEntity.class);
+        verify(partnerSupplierDao).update(patch.capture(), any(Wrapper.class));
+        assertEquals(PartnerSupplierEnum.SUPPLIER_TYPE_ALL, patch.getValue().getSupplierType());
+        // 外部更新推进版本后，旧表单须拒绝，不能反向覆盖来源更正。
+        ext.setVersion(2);
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT,
+                assertThrows(BusinessException.class, () -> service.update(input)).getErrorCode());
+    }
+
+    /**
+     * 旧扩展版本拒绝 -> 已审保留原资料时允许暂停与恢复 -> 本地停用优先 -> 本地解除停用后可按外部核准恢复。
+     */
+    @Test
+    void sourceSyncPreservesLocalDisablementAndRespectsApprovedData() {
+        // 模拟来源暂停前本地已停用的供应商及最新双版本。
+        var archive = makeArchive(SUPPLIER_ID_1, "PS001", "演示供方", PartnerArchiveEnum.STATUS_DISABLED, 2);
+        archive.setSourceTenantId("openapi:17");
+        archive.setSourceId("DEMO-S1");
+        archive.setExternalMode("MATERIAL");
+        archive.setLocalDisabled(PartnerArchiveEnum.FLAG_YES);
+        when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, 2)).thenReturn(archive);
+        when(partnerSupplierDao.lockExtension(SUPPLIER_ID_1)).thenReturn(makeExtension(SUPPLIER_ID_1, 10, 1, 0, 0));
+        // 仅专用来源能推进外部核准范围。
+        var input = new PartnerSupplierExternalUpdateDTO();
+        input.setId(SUPPLIER_ID_1);
+        input.setVersion(2);
+        input.setExtensionVersion(0);
+        input.setSupplierType(PartnerSupplierEnum.SUPPLIER_TYPE_FABRIC);
+        input.setName("演示供方");
+        input.setExternalMode("SUSPENDED");
+        input.setExternalBasis("DEMO-PAUSE");
+        try (var source = Mockito.mockStatic(OpenSourceAspect.class)) {
+            source.when(OpenSourceAspect::current).thenReturn(new OpenSourceAspect.Source(17, 10, OPERATOR_ID,
+                    "partner/supplier/external", "DEMO-S1", 2));
+            // 本地改过供货资料后，旧版本请求不能覆盖。
+            assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT,
+                    assertThrows(BusinessException.class, () -> service.updateExternal(input)).getErrorCode());
+            input.setExtensionVersion(1);
+            // 已审核的资料不能借暂停改动。保留现状的同一动作可办。
+            input.setRemark("绕过审核的改动");
+            assertThrows(BusinessException.class, () -> service.updateExternal(input));
+            input.setRemark(null);
+            input.setSupplierType(PartnerSupplierEnum.SUPPLIER_TYPE_ACCESSORY);
+            assertThrows(BusinessException.class, () -> service.updateExternal(input));
+            input.setSupplierType(PartnerSupplierEnum.SUPPLIER_TYPE_FABRIC);
+            service.updateExternal(input);
+
+            // 同一来源恢复时，比较本地停用与仅外部暂停两种情况。
+            archive.setExternalMode("SUSPENDED");
+            input.setExternalMode("MATERIAL");
+            input.setExternalBasis("DEMO-RESUME");
+            service.updateExternal(input);
+            archive.setLocalDisabled(PartnerArchiveEnum.FLAG_NO);
+            service.updateExternal(input);
+        }
+        // 三次成功写入中，只有最后一笔可以恢复启用。
+        var target = ArgumentCaptor.forClass(PartnerArchiveEntity.class);
+        verify(partnerArchiveService, times(3)).update(eq(archive), target.capture(), isNull());
+        assertEquals(List.of("SUSPENDED", "MATERIAL", "MATERIAL"),
+                target.getAllValues().stream().map(PartnerArchiveEntity::getExternalMode).toList());
+        assertEquals(List.of(PartnerArchiveEnum.STATUS_DISABLED, PartnerArchiveEnum.STATUS_DISABLED, PartnerArchiveEnum.STATUS_ENABLED),
+                target.getAllValues().stream().map(PartnerArchiveEntity::getStatus).toList());
+        verify(partnerSupplierDao, never()).update(any(PartnerSupplierEntity.class), any(Wrapper.class));
+    }
+
+    /**
+     * 两条合规记录反序入参 -> 两档一起核对简称 -> 冲突时第一条状态及审计均不得先行写入。
+     */
+    @Test
+    void batchEnableRejectsConflictsBeforeAnyWrite() {
+        // 混用外部核准和普通供应商，两条均符合启用前置条件。
+        var first = makeArchive(SUPPLIER_ID_1, "PS001", "甲供应商", PartnerArchiveEnum.STATUS_DISABLED, 2);
+        first.setExternalMode("MATERIAL");
+        var second = makeArchive(SUPPLIER_ID_2, "PS002", "乙供应商", PartnerArchiveEnum.STATUS_DISABLED, 2);
+        when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, 2)).thenReturn(first);
+        when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_2, 2)).thenReturn(second);
+        when(partnerSupplierDao.lockExtension(SUPPLIER_ID_1)).thenReturn(makeExtension(SUPPLIER_ID_1, 10, 0, 0, 0));
+        when(partnerSupplierDao.lockExtension(SUPPLIER_ID_2)).thenReturn(makeExtension(SUPPLIER_ID_2, 20, 0, 0, 0));
+        // 只有整批传入时，才能发现两个原本停用的档案互相占用。
+        doThrow(new BusinessException(UserErrorCode.ALREADY_EXIST, "供应商简称冲突"))
+                .when(partnerArchiveService).validateSupplierEnable(Set.of(SUPPLIER_ID_1, SUPPLIER_ID_2));
+        var action = new PartnerSupplierActionDTO();
+        action.setTargets(List.of(targetOf(SUPPLIER_ID_2, 2, 1), targetOf(SUPPLIER_ID_1, 2, 1)));
+        action.setStatus(PartnerArchiveEnum.STATUS_ENABLED);
+        // 业务错误按原码返回，不能有单行成功写入。
+        assertEquals(UserErrorCode.ALREADY_EXIST, assertThrows(BusinessException.class, () -> service.changeStatus(action)).getErrorCode());
+        verify(partnerSupplierDao, never()).updateArchiveStatus(any(), anyInt(), anyInt());
+        verify(partnerArchiveService, never()).publishBatchAuditEvent(any(), anyLong(), any(), anyString(), anyList());
+    }
+
+    /**
+     * 本地停用 -> 逐项核对未核准状态禁止启用 -> 核准后本地恢复并清除限制 -> 普通开放入口拒绝启停。
+     */
+    @Test
+    void localStatusRespectsExternalQualificationAndWritesAnIndependentFlag() {
+        // 使用未在 SRM 准入的外部供方，直接走原档启停。
+        var archive = makeArchive(SUPPLIER_ID_1, "PS001", "演示供方", PartnerArchiveEnum.STATUS_ENABLED, 2);
+        archive.setExternalMode("MATERIAL");
+        when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, 2)).thenReturn(archive);
+        when(partnerSupplierDao.lockExtension(SUPPLIER_ID_1)).thenReturn(makeExtension(SUPPLIER_ID_1, 10, 0, 0, 0));
+        when(partnerSupplierDao.updateArchiveStatus(any(PartnerArchiveEntity.class), anyInt(), eq(2))).thenReturn(1);
+        // 本地停用必须留下可持续的限制。
+        var action = new PartnerSupplierActionDTO();
+        action.setTargets(List.of(targetOf(SUPPLIER_ID_1, 2, 1)));
+        action.setStatus(PartnerArchiveEnum.STATUS_DISABLED);
+        service.changeStatus(action);
+        archive.setStatus(PartnerArchiveEnum.STATUS_DISABLED);
+        archive.setLocalDisabled(PartnerArchiveEnum.FLAG_YES);
+        action.setStatus(PartnerArchiveEnum.STATUS_ENABLED);
+        // 仅展示、暂停、撤回都不能凭本地启用转为可用。
+        for (String mode : List.of("DISPLAY", "SUSPENDED", "REVOKED")) {
+            archive.setExternalMode(mode);
+            assertThrows(BusinessException.class, () -> service.changeStatus(action));
+        }
+        // 已重新核准，可显式在本地恢复。
+        archive.setExternalMode("PURCHASE");
+        service.changeStatus(action);
+        RequestUtil.setOpenAccount(77L);
+        assertEquals(UserErrorCode.NO_PERMISSION,
+                assertThrows(BusinessException.class, () -> service.changeStatus(action)).getErrorCode());
+        // 只有两个合规动作真正写入，停用写 1、启用写 0。
+        var patches = ArgumentCaptor.forClass(PartnerArchiveEntity.class);
+        verify(partnerSupplierDao, times(2)).updateArchiveStatus(patches.capture(), anyInt(), eq(2));
+        // 停用、未通过核准和普通应用拒绝均不做范围查重，只有合规启用才需要。
+        verify(partnerArchiveService).validateSupplierEnable(Set.of(SUPPLIER_ID_1));
+        assertEquals(List.of(PartnerArchiveEnum.FLAG_YES, PartnerArchiveEnum.FLAG_NO),
+                patches.getAllValues().stream().map(PartnerArchiveEntity::getLocalDisabled).toList());
+    }
+
+    /**
      * 验证只填供应商名称和类型时可按默认关闭条码建档。
      *
      * <p>执行流程：步骤一 -> 准备自动编号与正常写入条件 -> 步骤二 -> 不提交条码开关和方向建档 ->
@@ -621,13 +799,13 @@ class PartnerSupplierTest {
     }
 
     /**
-     * 验证表单编辑的改名权、审核锁与外来来源限制。
+     * 验证表单编辑的改名权、审核锁与外部来源写入边界。
      *
      * <p>执行流程：步骤一 -> 未审本地供应商表单修改 extendStr1 成功 ->
-     * 步骤二 -> 验证已审档案、外来档案以及实际改名缺少 partner:supplier:rename 时全部拒绝。</p>
+     * 步骤二 -> 已审档案拒绝 -> 步骤三 -> 旧下发允许本地维护、拒绝普通开放接口改写 -> 步骤四 -> 缺少改名权限时拒绝。</p>
      */
     @Test
-    void updateEnforcesRenameAuditAndExternalLocks() {
+    void updateEnforcesRenameAuditAndSourceIsolation() {
         PartnerArchiveEntity archive = makeArchive(SUPPLIER_ID_1, "PS001", "华盛面料", PartnerArchiveEnum.STATUS_ENABLED, 2);
         PartnerSupplierEntity ext = makeExtension(SUPPLIER_ID_1, 10, 0, 0, 0);
         ext.setIsSpecified(PartnerArchiveEnum.FLAG_NO);
@@ -650,12 +828,21 @@ class PartnerSupplierTest {
         when(partnerSupplierDao.lockExtension(SUPPLIER_ID_1)).thenReturn(makeExtension(SUPPLIER_ID_1, 10, 1, 0, 0));
         assertThrows(BusinessException.class, () -> service.update(input));
 
-        // 外来供应商禁止编辑
+        // 旧下发供应商可在本地维护，不能由普通开放接口接管。
         PartnerArchiveEntity externalArchive = makeArchive(SUPPLIER_ID_1, "PS001", "华盛面料", PartnerArchiveEnum.STATUS_ENABLED, 2);
         externalArchive.setSourceTenantId("tenant-ext");
         when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, 2)).thenReturn(externalArchive);
         when(partnerSupplierDao.lockExtension(SUPPLIER_ID_1)).thenReturn(ext);
-        assertThrows(BusinessException.class, () -> service.update(input));
+        service.update(input);
+        // 原始来源企业标识不应被表单清空。
+        var target = ArgumentCaptor.forClass(PartnerArchiveEntity.class);
+        verify(partnerArchiveService).update(eq(externalArchive), target.capture(), isNull());
+        assertEquals("tenant-ext", target.getValue().getSourceTenantId());
+        assertEquals("新备用字段1", target.getValue().getExtendStr1());
+        // 同一执行人经普通开放入口调用时，不因持有管理权限而解除来源隔离。
+        RequestUtil.setOpenAccount(77L);
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class, () -> service.update(input)).getErrorCode());
+        RequestUtil.setOpenAccount(null);
 
         // 实际改名缺少 partner:supplier:rename 必须拒绝
         setCurrentUser(OPERATOR_ID, false, List.of("partner:supplier:update"), List.of(
@@ -672,7 +859,7 @@ class PartnerSupplierTest {
     }
 
     /**
-     * 验证启停与修改备用字段 1 的精准操作权、字段权、防重态、审核锁与外来来源拦截。
+     * 验证启停与修改备用字段 1 的精准操作权、字段权、防重态及审核锁。
      *
      * <p>执行流程：步骤一 -> 启用记录执行停用成功且不改审核态；重复同态停用整批拒绝 ->
      * 步骤二 -> 未审本地记录修改 extendStr1 成功；已审或无 extendStr1 修改权拒绝。</p>
@@ -721,7 +908,7 @@ class PartnerSupplierTest {
      *
      * <p>执行流程：步骤一 -> 传入 supplierType 或 supplierCategory 筛选时调序直接拒绝 ->
      * 步骤二 -> 无筛选重查本页两行相邻，上移第二行准确交换两行 sortOrder ->
-     * 步骤三 -> 首行上移或相邻行含外来供应商时拒绝。</p>
+     * 步骤三 -> 本地可调整外来供应商顺序，普通开放接口调整被拒。</p>
      */
     @Test
     void changeOrderValidatesFilterAdjacencyAndExternalRows() {
@@ -760,11 +947,14 @@ class PartnerSupplierTest {
         assertTrue(patches.stream().anyMatch(p -> SUPPLIER_ID_2 == p.getId() && Integer.valueOf(10).equals(p.getSortOrder())));
         assertTrue(patches.stream().anyMatch(p -> SUPPLIER_ID_1 == p.getId() && Integer.valueOf(20).equals(p.getSortOrder())));
 
-        // 相邻行含外来供应商拒绝
+        // 相邻行含外来供应商时，本地允许重新排序，开放应用整批拒绝。
         PartnerArchiveEntity externalA1 = makeArchive(SUPPLIER_ID_1, "PS001", "甲供应商", 1, 2);
         externalA1.setSourceTenantId("ext-tenant");
         when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, 2)).thenReturn(externalA1);
-        assertThrows(BusinessException.class, () -> service.changeOrder(validUp));
+        service.changeOrder(validUp);
+        RequestUtil.setOpenAccount(77L);
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class, () -> service.changeOrder(validUp)).getErrorCode());
+        verify(partnerSupplierDao, times(4)).updateSortOrder(any(PartnerSupplierEntity.class), eq(1));
     }
 
     /**
@@ -778,6 +968,11 @@ class PartnerSupplierTest {
     void threeApprovalStateMachinesEnforceExactTransitions() {
         PartnerArchiveEntity local = makeArchive(SUPPLIER_ID_1, "PS001", "华盛面料", 1, 2);
         when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, 2)).thenReturn(local);
+
+        // 本地操作外部核准档案，普通、财务和附件审核仍各自核对操作权与状态。
+        local.setExternalMode("PURCHASE");
+        local.setSourceTenantId("openapi:17");
+        local.setSourceId("DEMO-S1");
 
         // 1. 普通审核 00 -> 10
         when(partnerSupplierDao.lockExtension(SUPPLIER_ID_1)).thenReturn(makeExtension(SUPPLIER_ID_1, 10, 0, 0, 0));
@@ -820,6 +1015,13 @@ class PartnerSupplierTest {
         when(partnerSupplierDao.updateFilesState(any(PartnerSupplierEntity.class), eq(1), eq(1))).thenReturn(1);
         service.changeAttachmentApproval(approvalAction(SUPPLIER_ID_1, 2, 1, false));
         verify(partnerSupplierDao).updateFilesState(any(PartnerSupplierEntity.class), eq(1), eq(1));
+
+        // 即使有代办人的权限，普通开放应用仍不能替外部来源档案调整三类审核。
+        RequestUtil.setOpenAccount(77L);
+        var revoke = approvalAction(SUPPLIER_ID_1, 2, 1, false);
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class, () -> service.changeApproval(revoke)).getErrorCode());
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class, () -> service.changeFinanceApproval(revoke)).getErrorCode());
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class, () -> service.changeAttachmentApproval(revoke)).getErrorCode());
     }
 
     /**
@@ -833,6 +1035,8 @@ class PartnerSupplierTest {
     void payTypesMaintainAndSyncDefaultToArchive() {
         stubEnabledPayTypeDict();
         PartnerArchiveEntity archive = makeArchive(SUPPLIER_ID_1, "PS001", "华盛面料", 1, 2);
+        // 外部专用来源在未审核时允许本地维护付款方式。
+        archive.setExternalMode("PURCHASE");
         archive.setPayTypeName("历史旧付款名");
         PartnerSupplierEntity ext = makeExtension(SUPPLIER_ID_1, 10, 0, 0, 0);
         when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, 2)).thenReturn(archive);
@@ -896,6 +1100,8 @@ class PartnerSupplierTest {
     @Test
     void attachmentsMaintainEnforceFileTypeAuditLockAndBinding() {
         PartnerArchiveEntity archive = makeArchive(SUPPLIER_ID_1, "PS001", "华盛面料", 1, 2);
+        // 外部专用来源与本地档案沿用相同的附件审核状态。
+        archive.setExternalMode("PURCHASE");
         // 即使主档普通已审 (checkState=1)，只要附件未审 (filesState=0) 仍允许维护附件列表
         PartnerSupplierEntity extUnlocked = makeExtension(SUPPLIER_ID_1, 10, 1, 0, 0);
         when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, 2)).thenReturn(archive);
@@ -949,6 +1155,84 @@ class PartnerSupplierTest {
         delReq.setExtensionVersion(1);
         delReq.setRows(List.of(delRow));
         assertThrows(BusinessException.class, () -> service.deleteAttachments(delReq));
+    }
+
+    /**
+     * 同一外部供应商先验证本地的两种明细 -> 切换各自审核状态 -> 从普通开放入口复核只读和禁写。
+     */
+    @Test
+    void externalRowWorkbookUsesSeparateAuditAndCallerChecks() {
+        // 只替换已授权数据查询，真实执行分组权限、来源及审核校验。
+        var supplier = Mockito.spy(service);
+        var detail = makeVo(SUPPLIER_ID_1, "PS001", "演示供方", 10);
+        detail.setExternalManaged(true);
+        Mockito.doReturn(detail).when(supplier).queryDetail(SUPPLIER_ID_1);
+        Mockito.doReturn(List.of()).when(supplier).queryAttachments(SUPPLIER_ID_1);
+        Mockito.doReturn(List.of()).when(supplier).queryPayTypes(SUPPLIER_ID_1);
+        // 本地可预览未审核的付款方式和附件。
+        assertEquals(SUPPLIER_ID_1, supplier.queryRowSheet(SUPPLIER_ID_1, "payTypes", true).getId());
+        assertEquals(SUPPLIER_ID_1, supplier.queryRowSheet(SUPPLIER_ID_1, "attachments", true).getId());
+        // 主档审核锁付款方式，但附件仍由独立审核决定。
+        detail.setCheckState(PartnerSupplierEnum.AUDIT_CHECKED);
+        assertThrows(BusinessException.class, () -> supplier.queryRowSheet(SUPPLIER_ID_1, "payTypes", true));
+        assertEquals(SUPPLIER_ID_1, supplier.queryRowSheet(SUPPLIER_ID_1, "attachments", true).getId());
+        detail.setFilesState(PartnerSupplierEnum.AUDIT_CHECKED);
+        assertThrows(BusinessException.class, () -> supplier.queryRowSheet(SUPPLIER_ID_1, "attachments", true));
+        // 已授查看的开放调用仍可读取，预览写入则不能从普通接口绕过来源约束。
+        detail.setCheckState(PartnerSupplierEnum.AUDIT_UNCHECKED);
+        RequestUtil.setOpenAccount(77L);
+        assertEquals(SUPPLIER_ID_1, supplier.queryRowSheet(SUPPLIER_ID_1, "payTypes", false).getId());
+        assertEquals(UserErrorCode.NO_PERMISSION,
+                assertThrows(BusinessException.class, () -> supplier.queryRowSheet(SUPPLIER_ID_1, "payTypes", true)).getErrorCode());
+    }
+
+    /**
+     * 按档案编码导入外部供应商 -> 复核本地更新、来源不变及审核锁 -> 验证普通开放应用的预检和写入均被拒。
+     */
+    @Test
+    void externalImportAllowsLocalWriterAndProtectsSourceInTransaction() {
+        // 仅展示的供应商也可在本地维护备注，不能把来源及启停状态改作常规本地档案。
+        var archive = makeArchive(SUPPLIER_ID_1, "PS001", "演示供方", PartnerArchiveEnum.STATUS_DISABLED, 2);
+        archive.setSourceTenantId("openapi:17");
+        archive.setSourceId("DEMO-S1");
+        archive.setExternalMode("DISPLAY");
+        var ext = makeExtension(SUPPLIER_ID_1, 10, 0, 0, 0);
+        when(partnerArchiveService.list(any(Wrapper.class))).thenReturn(List.of(archive));
+        when(partnerSupplierDao.selectList(any(Wrapper.class))).thenReturn(List.of(ext));
+        when(partnerCategoryService.list(any(Wrapper.class))).thenReturn(List.of());
+        when(partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.SUPPLIER)).thenReturn(List.of(archive));
+        when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, null)).thenReturn(archive);
+        when(partnerSupplierDao.lockExtension(SUPPLIER_ID_1)).thenReturn(ext);
+        // 复用普通导入协议核对预检和服务写入。
+        var data = new PartnerSupplierImportDTO();
+        data.setSupplierType("面料");
+        data.setName("演示供方");
+        data.setCode("PS001");
+        data.setRemark("本地导入");
+        var row = new ExcelImportRowDTO<PartnerSupplierImportDTO>();
+        row.setRowNumber(2);
+        row.setData(data);
+        var request = new ExcelImportRequestDTO<PartnerSupplierImportDTO>();
+        request.setRows(List.of(row));
+        assertEquals(ExcelImportStatusEnum.SUCCESS, supplierImporter.importRows(request).getStatus());
+
+        // 普通审核锁及调用端归属必须在预检、保存两次检查。
+        ext.setCheckState(PartnerSupplierEnum.AUDIT_CHECKED);
+        assertEquals(ExcelImportStatusEnum.VALIDATION_FAILED, supplierImporter.importRows(request).getStatus());
+        assertThrows(BusinessException.class, () -> service.saveImported(List.of(data)));
+        ext.setCheckState(PartnerSupplierEnum.AUDIT_UNCHECKED);
+        RequestUtil.setOpenAccount(77L);
+        assertEquals(ExcelImportStatusEnum.VALIDATION_FAILED, supplierImporter.importRows(request).getStatus());
+        assertEquals(UserErrorCode.NO_PERMISSION,
+                assertThrows(BusinessException.class, () -> service.saveImported(List.of(data))).getErrorCode());
+        // 只有首次本地导入实际落库，保留主档身份、来源和范围。
+        var delta = ArgumentCaptor.forClass(PartnerArchiveEntity.class);
+        verify(partnerArchiveService).update(eq(archive), delta.capture(), any());
+        assertEquals("本地导入", delta.getValue().getRemark());
+        assertEquals("openapi:17", delta.getValue().getSourceTenantId());
+        assertEquals("DEMO-S1", delta.getValue().getSourceId());
+        assertEquals("DISPLAY", delta.getValue().getExternalMode());
+        assertEquals(PartnerArchiveEnum.STATUS_DISABLED, delta.getValue().getStatus());
     }
 
     /**
@@ -1113,8 +1397,11 @@ class PartnerSupplierTest {
         assertEquals(ExcelImportStatusEnum.VALIDATION_FAILED, mismatch.getStatus());
         assertEquals(0, mismatch.getSavedCount());
 
-        // 3. 名称一致时保存成功：nameEn 更新，纯空白 nameTw 保留原繁体名
+        // 3. 外部来源档案允许本地导入译名，空白列不覆盖旧值。
         existing.setName("华盛面料");
+        existing.setSourceTenantId("openapi:17");
+        existing.setSourceId("DEMO-S1");
+        existing.setExternalMode("MATERIAL");
         when(partnerArchiveService.lockIdentityRange(PartnerArchiveEnum.SUPPLIER)).thenReturn(List.of(existing));
         when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID_1, null)).thenReturn(existing);
         when(partnerSupplierDao.lockExtension(SUPPLIER_ID_1)).thenReturn(existingExt);
@@ -1127,6 +1414,11 @@ class PartnerSupplierTest {
         verify(partnerSupplierDao).update(updExtCaptor.capture(), any(Wrapper.class));
         assertEquals("Huasheng Fabric", updExtCaptor.getValue().getNameEn());
         assertNull(updExtCaptor.getValue().getNameTw());
+
+        // 4. 普通开放入口既不得通过预检，也不得直接调用事务写入。
+        RequestUtil.setOpenAccount(77L);
+        assertEquals(ExcelImportStatusEnum.VALIDATION_FAILED, translationImporter.importRows(req).getStatus());
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class, () -> service.saveTranslations(List.of(dto))).getErrorCode());
     }
 
     /**
@@ -1239,6 +1531,18 @@ class PartnerSupplierTest {
         assertTrue(attSql.contains("agreement_id IS NULL"));
         assertTrue(attSql.contains("change_id IS NULL"));
         assertTrue(attSql.contains("deleted = 0"));
+
+        // 供应商启停与本地限制一并按旧版本、前置状态更新，普通档案无需触碰本地限制列。
+        var statusStatement = config.getMappedStatement(PartnerSupplierDao.class.getName() + ".updateArchiveStatus");
+        var patch = new PartnerArchiveEntity();
+        assertFalse(statusStatement.getBoundSql(Map.of("patch", patch)).getSql().contains("local_disabled"));
+        for (int flag : List.of(PartnerArchiveEnum.FLAG_NO, PartnerArchiveEnum.FLAG_YES)) {
+            // 解除限制的 0 值也必须进入更新。
+            patch.setLocalDisabled(flag);
+            String statusSql = normalizeSql(statusStatement.getBoundSql(Map.of("patch", patch)).getSql());
+            assertTrue(statusSql.contains("local_disabled = ?"));
+            assertTrue(statusSql.contains("AND status = ? AND version = ?"));
+        }
     }
 
     /**
@@ -1258,6 +1562,67 @@ class PartnerSupplierTest {
         assertEquals(Boolean.TRUE, service.queryDetail(SUPPLIER_ID_1).getAdmitted());
         assertEquals(Boolean.FALSE, service.queryDetail(SUPPLIER_ID_1).getAdmitted());
         assertNull(service.queryDetail(SUPPLIER_ID_1).getAdmitted());
+        // 前两次已有投影，不为同一次详情发起重复准入查询。
+        verify(partnerArchiveService).allowsIdentityEdit(SUPPLIER_ID_1);
+    }
+
+    /** 状态不可见时仅返回已授权字段的可办性，禁止混用准入、普通审核与附件审核。 */
+    @Test
+    void hiddenStatesOnlyExposeAuthorizedEditCapabilities() {
+        var archive = makeArchive(SUPPLIER_ID_1, "PS001", "华盛面料", PartnerArchiveEnum.STATUS_ENABLED, 2);
+        archive.setSourceTenantId("DEMO");
+        var extension = makeExtension(SUPPLIER_ID_1, 10, 0, 0, 1);
+        when(partnerArchiveService.getOne(any(Wrapper.class), eq(false))).thenReturn(archive);
+        when(partnerSupplierDao.selectById(SUPPLIER_ID_1)).thenReturn(extension);
+        when(partnerArchiveService.admissionStates(PartnerArchiveEnum.SUPPLIER, List.of(SUPPLIER_ID_1))).thenReturn(Map.of());
+        when(partnerArchiveService.allowsIdentityEdit(SUPPLIER_ID_1)).thenReturn(false, true);
+        var grants = List.of(grant("partnerSupplier", "supplierType", true, true),
+                grant("partnerSupplier", "code", true, false), grant("partnerSupplierAttachment", "name", true, true),
+                grant("partnerSupplierPayType", "name", true, true));
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:supplier:detail"), grants);
+        var readonly = service.queryDetail(SUPPLIER_ID_1);
+        assertNull(readonly.getBasicWritable());
+        assertNull(readonly.getSupplierTypeWritable());
+        assertNull(readonly.getAttachmentWritable());
+        assertNull(readonly.getPayTypeWritable());
+        verify(partnerArchiveService, never()).allowsIdentityEdit(SUPPLIER_ID_1);
+
+        // 只有启停权，或没有额外改名权，均不能由详情推导基本资料可办性。
+        var nameOnly = List.of(grant("partnerSupplier", "status", true, true), grant("partnerSupplier", "name", true, true));
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:supplier:detail", "partner:supplier:update"), nameOnly);
+        assertNull(service.queryDetail(SUPPLIER_ID_1).getBasicWritable());
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:supplier:detail", "partner:supplier:update", "partner:supplier:rename"), nameOnly);
+        assertEquals(Boolean.TRUE, service.queryDetail(SUPPLIER_ID_1).getBasicWritable());
+        verify(partnerArchiveService, never()).allowsIdentityEdit(SUPPLIER_ID_1);
+
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:supplier:detail", "partner:supplier:update",
+                "partner:supplier:attachmentList", "partner:supplier:attachmentQuery", "partner:supplier:attachmentUpdate",
+                "partner:supplier:payTypeQuery", "partner:supplier:payTypeUpdate"), grants);
+        var linked = service.queryDetail(SUPPLIER_ID_1);
+        assertNull(linked.getAdmitted());
+        assertNull(linked.getCodeWritable());
+        assertEquals(Boolean.TRUE, linked.getBasicWritable());
+        assertEquals(Boolean.FALSE, linked.getSupplierTypeWritable());
+        assertEquals(Boolean.TRUE, linked.getPayTypeWritable());
+        assertEquals(Boolean.FALSE, linked.getAttachmentWritable());
+        assertEquals(Boolean.TRUE, service.queryDetail(SUPPLIER_ID_1).getSupplierTypeWritable());
+
+        extension.setCheckState(1);
+        extension.setFilesState(0);
+        var checked = service.queryDetail(SUPPLIER_ID_1);
+        assertEquals(Boolean.FALSE, checked.getBasicWritable());
+        assertEquals(Boolean.FALSE, checked.getSupplierTypeWritable());
+        assertEquals(Boolean.FALSE, checked.getPayTypeWritable());
+        assertEquals(Boolean.TRUE, checked.getAttachmentWritable());
+        verify(partnerArchiveService, times(2)).allowsIdentityEdit(SUPPLIER_ID_1);
+        var mapper = new ObjectMapper().registerModule(FieldAccess.jacksonModule(() -> fieldAccess));
+        var output = mapper.valueToTree(checked);
+        assertFalse(output.has("checkState"));
+        assertFalse(output.has("filesState"));
+        assertFalse(output.has("admitted"));
+        assertFalse(output.has("codeWritable"));
+        assertFalse(output.path("supplierTypeWritable").asBoolean(true));
+        assertTrue(output.path("attachmentWritable").asBoolean(false));
     }
 
     /**

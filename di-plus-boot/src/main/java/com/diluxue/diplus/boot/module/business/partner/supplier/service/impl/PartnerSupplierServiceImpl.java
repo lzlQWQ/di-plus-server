@@ -6,6 +6,7 @@ import com.diluxue.diplus.boot.module.system.openapi.OpenSourceAspect;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import com.diluxue.diplus.boot.module.business.partner.account.service.PartnerAccountService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
 import com.diluxue.diplus.boot.module.system.design.PartnerRows;
 
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
@@ -277,10 +278,105 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         assembleSupplierDetails(List.of(detail));
         // 详情和列表沿用相同准入查看权，未授权时保留空值，不把未知状态当成未准入。
         detail.setAdmitted(partnerArchiveService.admissionStates(PartnerArchiveEnum.SUPPLIER, List.of(id)).get(id));
+        fillEditCapabilities(archive, extension, detail);
         auditUsers.fillAuditNames(List.of(detail), RESOURCE_SUPPLIER, true);
         var actor = RequestUtil.getRequestUser();
         if (actor == null || !Boolean.TRUE.equals(actor.getAdministratorFlag())) detail.setCheckBy(null);
         return detail;
+    }
+
+    /**
+     * 按负责该操作的权限和字段核对详情可办性。审核及准入字段的输出仍受各自查看权保护。
+     *
+     * @param archive 已验证身份的主档
+     * @param extension 当前供应商扩展资料
+     * @param detail 仅用于本次详情的输出
+     */
+    private void fillEditCapabilities(PartnerArchiveEntity archive, PartnerSupplierEntity extension, PartnerSupplierVO detail) {
+        boolean nativeWrite = !PartnerArchiveService.blocksOpenWrite(archive);
+        boolean basic = nativeWrite && Objects.equals(extension.getCheckState(), PartnerSupplierEnum.AUDIT_UNCHECKED);
+        // 先校验操作和字段范围，避免只读用户从操作提示反推状态。
+        if (hasOperationPermission(PERM_UPDATE) && hasEditableField(RESOURCE_SUPPLIER)) {
+            detail.setBasicWritable(basic);
+            boolean code = canEditSupplier("code");
+            boolean type = canEditSupplier("supplierType");
+            if (code || type) {
+                // 可见时复用本次投影，不可见时只作一次内部判定。提交仍执行锁内校验。
+                boolean direct = basic && (detail.getAdmitted() == null
+                        ? partnerArchiveService.allowsIdentityEdit(archive.getId()) : !detail.getAdmitted());
+                if (code) detail.setCodeWritable(direct);
+                if (type) detail.setSupplierTypeWritable(direct);
+            }
+        }
+        // 付款方式与附件使用各自授权，附件审核独立于基本资料审核。
+        if (hasOperationPermission("partner:supplier:payTypeQuery") && hasOperationPermission("partner:supplier:payTypeUpdate")
+                && hasEditableField(RESOURCE_PAY_TYPE)) {
+            detail.setPayTypeWritable(basic);
+        }
+        if (hasOperationPermission("partner:supplier:attachmentList") && hasOperationPermission("partner:supplier:attachmentQuery")
+                && hasOperationPermission("partner:supplier:attachmentUpdate") && hasEditableField(RESOURCE_ATTACHMENT)) {
+            detail.setAttachmentWritable(nativeWrite && Objects.equals(extension.getFilesState(), PartnerSupplierEnum.AUDIT_UNCHECKED));
+        }
+    }
+
+    /** 只遍历当前账号在本资源下有修改权的候选，沿用字段目录裁剪，避免详情加载全系统字段。 */
+    private boolean hasEditableField(String resource) {
+        RequestUser actor = RequestUtil.getRequestUser();
+        if (actor != null && Boolean.TRUE.equals(actor.getAdministratorFlag())) return true;
+        UserPermission permission = RequestUtil.getUserPermission();
+        if (permission == null || permission.getFieldPermissions() == null) return false;
+        return permission.getFieldPermissions().stream().anyMatch(grant -> grant != null
+                && resource.equals(grant.getResourceCode()) && Boolean.TRUE.equals(grant.getCanEdit())
+                && canEditDetailField(resource, grant.getFieldCode()));
+    }
+
+    /** 启停走独立操作，改名还需额外操作权。仅有这些授权时不能误报基本资料可编辑。 */
+    private boolean canEditDetailField(String resource, String field) {
+        if (!fieldAccess.canEdit(resource, field)) return false;
+        if (!RESOURCE_SUPPLIER.equals(resource)) return true;
+        return switch (field) {
+            case "status" -> false;
+            case "name", "shortName" -> hasOperationPermission(PERM_RENAME);
+            case "nameTw", "nameEn", "nameVi", "nameJa" -> hasOperationPermission(PERM_RENAME)
+                    && Boolean.TRUE.equals(queryConfiguration().getUseIntl());
+            case "otherContactName", "otherContactPhone", "otherContactEmail", "otherContactPosition", "otherContactRemark" ->
+                    fieldAccess.canView(RESOURCE_SUPPLIER, "otherContactSlot");
+            default -> true;
+        };
+    }
+
+    /**
+     * 检查分组权限 -> 获取主档状态 -> 导入前校验实际调用端和分组审核锁 -> 按保存版本返回明细。
+     *
+     * @param id 供应商档案编号
+     * @param section 付款方式或附件分组
+     * @param writing 为真时预览导入
+     * @return 已授权的当前分组数据
+     * @throws BusinessException 分组无权限、应用越界或明细已审核时拒绝预览
+     */
+    @Override
+    public PartnerRows.Sheet queryRowSheet(Long id, String section, boolean writing) {
+        // 核对实际分组权限，禁止利用其他分组授权修改本组。
+        var group = PartnerRows.authorize(PageModule.partnerSupplier, section, writing);
+        // 从当前记录获得来源和审核状态，忽略请求中的任何同名列。
+        var detail = queryDetail(id);
+        // 附件采用独立审核锁，付款方式跟随普通审核状态。
+        boolean files = group == PartnerRows.ATTACHMENTS;
+        if (writing && (PartnerArchiveService.blocksOpenWrite(Boolean.TRUE.equals(detail.getExternalManaged()))
+                || PartnerArchiveService.blocksOpenWrite(detail.getSourceTenantId(), detail.getSourceId()))) {
+            // 不返回受限的明细内容或当前来源标识。
+            throw businessError(UserErrorCode.NO_PERMISSION, "开放应用不能通过导入修改外部来源供应商明细",
+                    "queryRowSheet", String.valueOf(id));
+        }
+        // 与正式保存保持相同审核边界。
+        if (writing && !Objects.equals(PartnerSupplierEnum.AUDIT_UNCHECKED,
+                files ? detail.getFilesState() : detail.getCheckState())) {
+            // 普通审核和附件审核独立生效。
+            throw businessError(UserErrorCode.PARAM_ERROR, "已审核的明细不允许导入", "queryRowSheet", String.valueOf(id));
+        }
+        // 附带父档和扩展版本以便写入时复核。
+        return new PartnerRows.Sheet(id, detail.getVersion(), detail.getExtensionVersion(),
+                files ? queryAttachments(id) : queryPayTypes(id));
     }
 
     /**
@@ -362,7 +458,22 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         if (input.getContactEmail() != null) delta.setContactEmail(StringUtils.trimToNull(input.getContactEmail()));
         if (input.getAddress() != null) delta.setAddress(StringUtils.trimToNull(input.getAddress()));
         if (input.getRemark() != null) delta.setRemark(StringUtils.trimToNull(input.getRemark()));
+        // 改名与变更供货类型均以锁内差异判定，未更改字段不要求额外操作权。
         boolean renamed = !Objects.equals(before.getName(), delta.getName()) || !Objects.equals(before.getShortName(), delta.getShortName());
+        // 本地审核后仍允许来源暂停或撤回，但不能借状态同步改写审核过的业务值。
+        boolean typeChanged = !Objects.equals(extension.getSupplierType(), input.getSupplierType());
+        if (Objects.equals(extension.getCheckState(), PartnerSupplierEnum.AUDIT_CHECKED)
+                && (renamed || typeChanged || !Objects.equals(before.getExternalCode(), delta.getExternalCode())
+                || !Objects.equals(before.getContactName(), delta.getContactName())
+                || !Objects.equals(before.getContactPhone(), delta.getContactPhone())
+                || !Objects.equals(before.getContactEmail(), delta.getContactEmail())
+                || !Objects.equals(before.getAddress(), delta.getAddress())
+                || !Objects.equals(before.getRemark(), delta.getRemark()))) {
+            // 整笔拒绝并由上层回滚来源版本，调用方可用当前资料单独提交状态。
+            throw businessError(UserErrorCode.PARAM_ERROR, "供应商已审核，修改资料请先撤审。仅同步状态时请保留当前资料",
+                    "updateExternal", String.valueOf(before.getId()));
+        }
+        // 仅发生改名时复核改名权限。
         if (renamed) requireOperationPermission(PERM_RENAME, "缺少供应商改名操作权限");
         boolean activated = !Objects.equals(before.getStatus(), delta.getStatus())
                 && Objects.equals(delta.getStatus(), PartnerArchiveEnum.STATUS_ENABLED);
@@ -372,7 +483,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         }
         // 复用主档及扩展差异校验，已建立本地组合时禁止单独改写供货类型。
         partnerArchiveService.update(before, delta, null);
-        if (!Objects.equals(extension.getSupplierType(), input.getSupplierType())) {
+        if (typeChanged) {
             var target = copyExtensionEntity(extension);
             target.setSupplierType(input.getSupplierType());
             persistExtensionDiff(extension, target);
@@ -414,10 +525,12 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         archive.setSourceId(source.externalId());
         archive.setExternalMode(mode.name());
         archive.setExternalBasis(input.getExternalBasis().trim());
-        archive.setStatus(mode.allowsMaterial() ? PartnerArchiveEnum.STATUS_ENABLED : PartnerArchiveEnum.STATUS_DISABLED);
+        // 来源恢复只解除外部限制。本地停用或清退保留至本地授权人员显式启用。
+        archive.setStatus(mode.allowsMaterial() && !Objects.equals(archive.getLocalDisabled(), PartnerArchiveEnum.FLAG_YES)
+                ? PartnerArchiveEnum.STATUS_ENABLED : PartnerArchiveEnum.STATUS_DISABLED);
     }
 
-    /** 来源没有指定首批组合时不推测分类或维护人，待该来源补充，后续组合完全由本地管理。 */
+    /** 未传首批组合时不推测分类或维护人，可由来源补充或经本地关联准入建立，后续组合沿用本地权限。 */
     private void initializeExternalProfile(Long id, PartnerSupplierExternalAddDTO input) {
         if (input.getCategoryIds() == null && input.getPrimaryCategoryId() == null && input.getOwnerId() == null) return;
         if (!ExternalSupplierMode.valueOf(input.getExternalMode()).allowsMaterial()) {
@@ -494,7 +607,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     /**
      * 在可重复读本地事务中更新供应商主档、扩展资料及多选分类关系差异。
      *
-     * <p>执行流程：步骤一 -> 锁定供应商主档与扩展表并核对双版本、外来来源及普通审核锁 ->
+     * <p>执行流程：步骤一 -> 锁定供应商主档与扩展表并核对双版本、开放应用归属及普通审核锁 ->
      * 步骤二 -> 以最新原值构造更新基线并通过 fieldAccess.merge 合并合法提交项 ->
      * 步骤三 -> 校验多语言开关、实际改名权、重名/简称、企业税号、字典项、角色、联系人与文件绑定 ->
      * 步骤四 -> 分别差异更新主档（含分类关系）与扩展表并推进对应乐观锁版本。</p>
@@ -513,11 +626,11 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         if (input == null || input.getId() == null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "编辑供应商定位参数不能为空", "update", "null");
         }
-        // 锁定供应商主档与扩展资料并核对双版本、非外来来源与未审核状态
+        // 锁定供应商主档与扩展资料并核对双版本、开放应用归属与未审核状态
         PartnerArchiveEntity beforeArchive = partnerArchiveService.lock(
                 PartnerArchiveEnum.SUPPLIER, input.getId(), input.getVersion());
         PartnerSupplierEntity beforeExtension = lockExtensionWithVersion(input.getId(), input.getExtensionVersion());
-        ensureMutableLocalUnchecked(beforeArchive, beforeExtension, "update");
+        ensureMutableUnchecked(beforeArchive, beforeExtension, "update");
 
         // 读取当前有效分类 ID 列表并构造基于最新数据库原值的更新基线
         List<Long> beforeCategoryIds = partnerArchiveService.queryCategoryIds(beforeArchive.getId());
@@ -610,14 +723,14 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
      * 批量启停供应商档案（仅允许 0→1 或 1→0，不改变三组审核状态）。
      *
      * <p>执行流程：步骤一 -> 校验启停专属载荷、精确启用/停用操作权与 status 字段修改权 ->
-     * 步骤二 -> 按 ID 升序锁定全部目标主档与扩展表，逐行核对版本、非外来与前置状态防重 ->
+     * 步骤二 -> 按 ID 升序锁定全部目标主档与扩展表，逐行核对版本、启用资格与前置状态，启用时再复核重名 ->
      * 步骤三 -> 仅带前置状态与旧版本号条件更新主表 status，不触碰审核状态 ->
      * 步骤四 -> 逐档投递批量审计事件。</p>
      *
      * @param input 仅包含 {@code targets} 与 {@code status} 的启停请求体
      */
     @Override
-    @Transactional(rollbackFor = Exception.class)
+    @Transactional(isolation = Isolation.REPEATABLE_READ, rollbackFor = Exception.class)
     public void changeStatus(PartnerSupplierActionDTO input) {
         // 校验启停动作专属载荷且目标状态必须为 0 或 1
         validateStatusActionPayload(input);
@@ -638,8 +751,12 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
             PartnerArchiveEntity archive = partnerArchiveService.lock(
                     PartnerArchiveEnum.SUPPLIER, target.getId(), target.getVersion());
             lockExtensionWithVersion(target.getId(), target.getExtensionVersion());
-            if (hasExternalSource(archive)) {
-                throw businessError(UserErrorCode.PARAM_ERROR, "外企业下发供应商不允许启停", "changeStatus", String.valueOf(archive.getId()));
+            // 普通开放接口不得替代专用来源同步，本地启用也不能越过暂停或未核准状态。
+            requireNativeWrite(archive, "changeStatus");
+            if (Objects.equals(targetStatus, PartnerArchiveEnum.STATUS_ENABLED) && !PartnerArchiveService.allowsEnable(archive)) {
+                // 保留可修改资料的能力，拒绝仅靠本地启用扩大业务范围。
+                throw businessError(UserErrorCode.PARAM_ERROR, "当前外部核准状态不允许启用，请先核准物料或采购业务",
+                        "changeStatus", String.valueOf(archive.getId()));
             }
             // 已准入记录必须通过整档流程。
             partnerArchiveService.requireUnmanaged(archive.getId());
@@ -653,6 +770,11 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
             lockedArchives.add(archive);
         }
 
+        // 在第一条写入前复核整批，避免同一简称被两个原本都停用的供应商同时占用。
+        if (Objects.equals(targetStatus, PartnerArchiveEnum.STATUS_ENABLED)) {
+            partnerArchiveService.validateSupplierEnable(lockedArchives.stream()
+                    .map(PartnerArchiveEntity::getId).collect(Collectors.toSet()));
+        }
         // 写入前复核会话并逐行执行带前置状态与旧版本的条件更新
         RequestUtil.verifyCurrentSession();
         Long operatorId = RequestUtil.getRequestUserId();
@@ -662,6 +784,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
             PartnerArchiveEntity patch = new PartnerArchiveEntity();
             patch.setId(archive.getId());
             patch.setStatus(targetStatus);
+            // 仅对专用同步的档案保留本地决定，与主表状态、版本一并更新。
+            patch.setLocalDisabled(PartnerArchiveService.localDisabled(archive, targetStatus));
             patch.setUpdateBy(operatorId);
             patch.setUpdateTime(now);
             int affected = super.baseMapper.updateArchiveStatus(patch, expectedStatus, archive.getVersion());
@@ -685,7 +809,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
      * 批量快捷修改供应商备用字段 1（校验来源、审核锁与 {@code extendStr1} 修改权）。
      *
      * <p>执行流程：步骤一 -> 校验快捷修改专属载荷与 extendStr1 字段修改权 ->
-     * 步骤二 -> 按 ID 升序锁定全部目标主档与扩展表，校验非外来且普通未审 ->
+     * 步骤二 -> 按 ID 升序锁定全部目标主档与扩展表，校验调用权限且普通未审 ->
      * 步骤三 -> 条件更新主档 extendStr1 并推进主表版本 -> 步骤四 -> 逐档投递批量审计事件。</p>
      *
      * @param input 仅包含 {@code targets} 与 {@code extendStr1} 的请求体
@@ -704,7 +828,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
             PartnerArchiveEntity archive = partnerArchiveService.lock(
                     PartnerArchiveEnum.SUPPLIER, target.getId(), target.getVersion());
             PartnerSupplierEntity ext = lockExtensionWithVersion(target.getId(), target.getExtensionVersion());
-            ensureMutableLocalUnchecked(archive, ext, "changeExtension");
+            ensureMutableUnchecked(archive, ext, "changeExtension");
             lockedArchives.add(archive);
         }
 
@@ -734,7 +858,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
      *
      * <p>执行流程：步骤一 -> 校验调序专属载荷、精确上下移操作权、sortOrder 字段修改权及禁止筛选限制 ->
      * 步骤二 -> 在同一事务内按 query 重查当前页验证目标行与相邻行在当前页真实相邻且未越界 ->
-     * 步骤三 -> 按主键升序锁定两行主档与扩展表，核验双版本与均非外来记录 ->
+     * 步骤三 -> 按主键升序锁定两行主档与扩展表，核验双版本及调用端权限 ->
      * 步骤四 -> 计算互换后的 sortOrder，带版本号更新两行扩展记录并投递审计事件。</p>
      *
      * @param input 仅包含相邻两行双版本定位、方向与查询分页条件的请求体
@@ -797,7 +921,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
      * 批量办理供应商普通审核或撤销普通审核（00 ↔ 10）。
      *
      * <p>执行流程：步骤一 -> 校验审核专属载荷与精确审/撤审权限 ->
-     * 步骤二 -> 按 ID 升序锁定全部目标主档与扩展表，核验非外来来源与前置状态（00→10 或 10→00） ->
+     * 步骤二 -> 按 ID 升序锁定全部目标主档与扩展表，核验开放应用归属与前置状态（00→10 或 10→00） ->
      * 步骤三 -> 带前置状态与旧扩展版本条件更新普通审核状态及审核人/时间 ->
      * 步骤四 -> 逐档投递批量审计事件。</p>
      *
@@ -817,10 +941,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
             PartnerArchiveEntity archive = partnerArchiveService.lock(
                     PartnerArchiveEnum.SUPPLIER, target.getId(), target.getVersion());
             PartnerSupplierEntity ext = lockExtensionWithVersion(target.getId(), target.getExtensionVersion());
-            if (hasExternalSource(archive)) {
-                throw businessError(UserErrorCode.PARAM_ERROR, "外企业下发供应商不允许审核或撤审",
-                        "changeApproval", String.valueOf(archive.getId()));
-            }
+            // 限制开放应用借普通操作改写其他来源，本地按本动作权限办理。
+            requireNativeWrite(archive, "changeApproval");
             validateNormalApprovalPrecondition(ext, approve);
             lockedExtensions.add(ext);
         }
@@ -862,7 +984,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
      * 批量办理供应商财务审核或撤销财务审核（10 ↔ 11）。
      *
      * <p>执行流程：步骤一 -> 校验审核专属载荷与精确财审/撤财审权限 ->
-     * 步骤二 -> 按 ID 升序锁定全部目标主档与扩展表，核验非外来来源与前置状态（10→11 或 11→10） ->
+     * 步骤二 -> 按 ID 升序锁定全部目标主档与扩展表，核验开放应用归属与前置状态（10→11 或 11→10） ->
      * 步骤三 -> 带前置状态与旧扩展版本条件更新财务审核状态及财审人/时间 ->
      * 步骤四 -> 逐档投递批量审计事件。</p>
      *
@@ -882,10 +1004,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
             PartnerArchiveEntity archive = partnerArchiveService.lock(
                     PartnerArchiveEnum.SUPPLIER, target.getId(), target.getVersion());
             PartnerSupplierEntity ext = lockExtensionWithVersion(target.getId(), target.getExtensionVersion());
-            if (hasExternalSource(archive)) {
-                throw businessError(UserErrorCode.PARAM_ERROR, "外企业下发供应商不允许财务审核或撤审",
-                        "changeFinanceApproval", String.valueOf(archive.getId()));
-            }
+            // 限制开放应用借普通操作改写其他来源，本地按本动作权限办理。
+            requireNativeWrite(archive, "changeFinanceApproval");
             validateFinanceApprovalPrecondition(ext, approve);
             lockedExtensions.add(ext);
         }
@@ -928,7 +1048,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
      * 批量办理供应商附件列表独立审核或撤销附件审核（0 ↔ 1）。
      *
      * <p>执行流程：步骤一 -> 校验审核专属载荷与精确附件审/撤附件审权限 ->
-     * 步骤二 -> 按 ID 升序锁定全部目标主档与扩展表，核验非外来、前置状态及附件审核前至少 1 条已保存有效附件 ->
+     * 步骤二 -> 按 ID 升序锁定全部目标主档与扩展表，核验开放应用归属、前置状态及附件审核前至少 1 条已保存有效附件 ->
      * 步骤三 -> 带前置附件审核状态与旧扩展版本条件更新 filesState 及审核人/时间 ->
      * 步骤四 -> 逐档投递批量审计事件。</p>
      *
@@ -948,10 +1068,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
             PartnerArchiveEntity archive = partnerArchiveService.lock(
                     PartnerArchiveEnum.SUPPLIER, target.getId(), target.getVersion());
             PartnerSupplierEntity ext = lockExtensionWithVersion(target.getId(), target.getExtensionVersion());
-            if (hasExternalSource(archive)) {
-                throw businessError(UserErrorCode.PARAM_ERROR, "外企业下发供应商不允许审核或撤审附件",
-                        "changeAttachmentApproval", String.valueOf(archive.getId()));
-            }
+            // 限制开放应用借普通操作改写其他来源，本地按本动作权限办理。
+            requireNativeWrite(archive, "changeAttachmentApproval");
             if (approve) {
                 if (Objects.equals(ext.getFilesState(), PartnerSupplierEnum.AUDIT_CHECKED)) {
                     throw businessError(UserErrorCode.PARAM_ERROR, "所选供应商附件已审核，不能重复审核",
@@ -1043,7 +1161,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     /**
      * 批量新增供应商付款方式明细并按默认项回写主档付款方式。
      *
-     * <p>执行流程：步骤一 -> 锁定供应商主档与扩展表，校验非外来与未审状态 ->
+     * <p>执行流程：步骤一 -> 锁定供应商主档与扩展表，校验开放应用归属与未审状态 ->
      * 步骤二 -> 锁定全部现存有效付款明细，逐行拦截未知键并校验提交字段修改权与启用字典项 ->
      * 步骤三 -> 合并现存与新增行核对默认项不超过 1 个 ->
      * 步骤四 -> 批量插入新行，按最终默认项回写主档付款方式并投递批量审计事件。</p>
@@ -1056,11 +1174,11 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         if (input == null || input.getArchiveId() == null || input.getRows() == null || input.getRows().isEmpty()) {
             throw businessError(UserErrorCode.PARAM_ERROR, "付款方式明细新增参数不能为空", "createPayTypes", "null");
         }
-        // 锁定未审本地供应商父档与全部现存有效付款明细
+        // 锁定未审供应商父档与全部现存有效付款明细
         PartnerArchiveEntity archive = partnerArchiveService.lock(
                 PartnerArchiveEnum.SUPPLIER, input.getArchiveId(), input.getVersion());
         PartnerSupplierEntity ext = lockExtensionWithVersion(input.getArchiveId(), input.getExtensionVersion());
-        ensureMutableLocalUnchecked(archive, ext, "createPayTypes");
+        ensureMutableUnchecked(archive, ext, "createPayTypes");
         List<PartnerSupplierPayTypeEntity> existingRows = super.baseMapper.lockPayTypesBySupplier(archive.getId());
 
         // 加载启用中的付款方式字典（名称 -> 字典项 ID）
@@ -1097,7 +1215,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     /**
      * 批量保存（更新或混合新增）供应商付款方式明细并按默认项回写主档付款方式。
      *
-     * <p>执行流程：步骤一 -> 锁定供应商主档与扩展表，校验非外来与未审状态 ->
+     * <p>执行流程：步骤一 -> 锁定供应商主档与扩展表，校验开放应用归属与未审状态 ->
      * 步骤二 -> 锁定全部现存有效付款明细，区分已有行（验归属与行版本、按字段权合并）与混合新增行 ->
      * 步骤三 -> 计算合并后全量明细并校验默认项不超过 1 个 ->
      * 步骤四 -> 分别差异更新已有行并插入新增行，同步回写默认付款方式至主档并投递审计事件。</p>
@@ -1113,7 +1231,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         PartnerArchiveEntity archive = partnerArchiveService.lock(
                 PartnerArchiveEnum.SUPPLIER, input.getArchiveId(), input.getVersion());
         PartnerSupplierEntity ext = lockExtensionWithVersion(input.getArchiveId(), input.getExtensionVersion());
-        ensureMutableLocalUnchecked(archive, ext, "updatePayTypes");
+        ensureMutableUnchecked(archive, ext, "updatePayTypes");
 
         List<PartnerSupplierPayTypeEntity> existingRows = super.baseMapper.lockPayTypesBySupplier(archive.getId());
         Map<Long, PartnerSupplierPayTypeEntity> existingById = new LinkedHashMap<>(existingRows.size());
@@ -1193,7 +1311,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     /**
      * 批量逻辑删除供应商付款方式明细。
      *
-     * <p>执行流程：步骤一 -> 锁定未审本地供应商父档与全部现存有效明细 ->
+     * <p>执行流程：步骤一 -> 锁定未审供应商父档与全部现存有效明细 ->
      * 步骤二 -> 核验每行仅包含定位 id 与 version 且无业务或未知属性，校验归属与行版本 ->
      * 步骤三 -> 带归属与版本号条件逻辑删除（不清空主档原付款方式）并投递审计事件。</p>
      *
@@ -1208,7 +1326,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         PartnerArchiveEntity archive = partnerArchiveService.lock(
                 PartnerArchiveEnum.SUPPLIER, input.getArchiveId(), input.getVersion());
         PartnerSupplierEntity ext = lockExtensionWithVersion(input.getArchiveId(), input.getExtensionVersion());
-        ensureMutableLocalUnchecked(archive, ext, "deletePayTypes");
+        ensureMutableUnchecked(archive, ext, "deletePayTypes");
 
         List<PartnerSupplierPayTypeEntity> existingRows = super.baseMapper.lockPayTypesBySupplier(archive.getId());
         Map<Long, PartnerSupplierPayTypeEntity> existingById = new HashMap<>(existingRows.size());
@@ -1335,7 +1453,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     /**
      * 批量新增供应商附件列表行（锁定父档复核 {@code filesState == 0} 并验文件绑定）。
      *
-     * <p>执行流程：步骤一 -> 锁定供应商主档与扩展表，校验非外来且附件未审（filesState == 0） ->
+     * <p>执行流程：步骤一 -> 锁定供应商主档与扩展表，校验开放应用归属且附件未审（filesState == 0） ->
      * 步骤二 -> 逐行拦截未知键、校验提交字段修改权、必填登记名及文件绑定授权 ->
      * 步骤三 -> 强制写入固定 supplierId 与 fileType=2 并批量插入 ->
      * 步骤四 -> 投递批量审计事件。</p>
@@ -1379,7 +1497,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     /**
      * 批量保存（更新或混合新增）供应商附件列表行。
      *
-     * <p>执行流程：步骤一 -> 锁定供应商主档与扩展表，校验非外来且附件未审（filesState == 0） ->
+     * <p>执行流程：步骤一 -> 锁定供应商主档与扩展表，校验开放应用归属且附件未审（filesState == 0） ->
      * 步骤二 -> 锁定本次涉及的已有供应商附件行并核验全部归属当前供应商且 file_type=2、版本一致 ->
      * 步骤三 -> 逐行拦截未知键、校验权限与新文件绑定授权，差异更新已有行并插入混合新增行 ->
      * 步骤四 -> 投递批量审计事件。</p>
@@ -1462,7 +1580,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     /**
      * 批量逻辑删除供应商附件列表行。
      *
-     * <p>执行流程：步骤一 -> 锁定供应商主档与扩展表，校验非外来且附件未审（filesState == 0） ->
+     * <p>执行流程：步骤一 -> 锁定供应商主档与扩展表，校验开放应用归属且附件未审（filesState == 0） ->
      * 步骤二 -> 核验每行仅包含定位 id 与 version 且无业务或未知属性，按升序锁行核验归属与版本 ->
      * 步骤三 -> 带归属、类别与版本号条件逻辑删除并投递批量审计事件。</p>
      *
@@ -1719,7 +1837,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                     throw businessError(UserErrorCode.DATA_NOT_EXIST, "供应商扩展资料缺失",
                             "saveImported", String.valueOf(existingSummary.getId()));
                 }
-                ensureMutableLocalUnchecked(beforeArchive, beforeExt, "saveImported");
+                ensureMutableUnchecked(beforeArchive, beforeExt, "saveImported");
                 PartnerArchiveEntity deltaArchive = copyArchiveEntity(beforeArchive);
                 PartnerSupplierEntity deltaExt = copyExtensionEntity(beforeExt);
                 basicReferences.applyImport(deltaArchive, row, true);
@@ -1750,7 +1868,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
      * 在单次本地事务中整批保存已预检通过的 6 列多语言译名更新数据。
      *
      * <p>执行流程：步骤一 -> 复核多语言开关已开启 ->
-     * 步骤二 -> 按编号查出并按主键升序锁定目标供应商主档与扩展表，复核名称一致、非外来且未审核 ->
+     * 步骤二 -> 按编号查出并按主键升序锁定目标供应商主档与扩展表，复核名称一致、开放应用归属且未审核 ->
      * 步骤三 -> 仅以非空白译名覆盖更新扩展表并递增版本，空串与纯空白保持原值，逐档投递审计事件。</p>
      *
      * @param rows 已通过整批预检的多语言导入行列表
@@ -1798,7 +1916,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
                 throw businessError(UserErrorCode.DATA_NOT_EXIST, "供应商扩展资料不存在",
                         "saveTranslations", String.valueOf(item.getId()));
             }
-            ensureMutableLocalUnchecked(lockedArchive, lockedExt, "saveTranslations");
+            ensureMutableUnchecked(lockedArchive, lockedExt, "saveTranslations");
             // 再次复核名称与数据库现有名称严格一致，绝不改主名称
             String expectedName = StringUtils.trimToNull(row.getName());
             if (expectedName == null || !expectedName.equals(StringUtils.trimToNull(lockedArchive.getName()))) {
@@ -2741,19 +2859,17 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     }
 
     /**
-     * 校验目标供应商为本企业档案且处于未审核状态（普通已审即锁基本资料与付款方式）。
+     * 校验目标供应商的调用端权限和未审核状态（普通已审即锁基本资料与付款方式）。
      *
-     * <p>执行流程：步骤一 -> 核查非外企业下发 -> 步骤二 -> 核查 checkState == 0。</p>
+     * <p>执行流程：步骤一 -> 核查调用端与来源记录的写入边界 -> 步骤二 -> 核查 checkState == 0。</p>
      *
      * @param archive 主档实体
      * @param ext     扩展实体
      * @param action  场景名
      */
-    private void ensureMutableLocalUnchecked(PartnerArchiveEntity archive, PartnerSupplierEntity ext, String action) {
-        if (hasExternalSource(archive)) {
-            throw businessError(UserErrorCode.PARAM_ERROR, "外企业下发供应商不允许本地修改",
-                    action, String.valueOf(archive.getId()));
-        }
+    private void ensureMutableUnchecked(PartnerArchiveEntity archive, PartnerSupplierEntity ext, String action) {
+        // 先核对调用端对来源记录的写入边界，再检查当前审核状态。
+        requireNativeWrite(archive, action);
         if (Objects.equals(ext.getCheckState(), PartnerSupplierEnum.AUDIT_CHECKED)) {
             throw businessError(UserErrorCode.PARAM_ERROR, "供应商已审核，请先撤审后再修改",
                     action, String.valueOf(archive.getId()));
@@ -2761,19 +2877,17 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
     }
 
     /**
-     * 校验目标供应商附件列表处于可维护状态（本企业且附件独立审核未审 {@code filesState == 0}）。
+     * 校验目标供应商附件列表处于可维护状态（调用端可写且附件独立审核未审 {@code filesState == 0}）。
      *
-     * <p>执行流程：步骤一 -> 校验非外来来源 -> 步骤二 -> 校验 filesState == 0。</p>
+     * <p>执行流程：步骤一 -> 校验开放应用归属 -> 步骤二 -> 校验 filesState == 0。</p>
      *
      * @param archive 主档实体
      * @param ext     扩展实体
      * @param action  场景名
      */
     private void ensureAttachmentMutable(PartnerArchiveEntity archive, PartnerSupplierEntity ext, String action) {
-        if (hasExternalSource(archive)) {
-            throw businessError(UserErrorCode.PARAM_ERROR, "外企业下发供应商不允许修改附件列表",
-                    action, String.valueOf(archive.getId()));
-        }
+        // 先核对调用端对来源记录的写入边界，再检查当前审核状态。
+        requireNativeWrite(archive, action);
         if (Objects.equals(ext.getFilesState(), PartnerSupplierEnum.AUDIT_CHECKED)) {
             throw businessError(UserErrorCode.PARAM_ERROR, "供应商附件已审核，请先撤销附件审核后再修改",
                     action, String.valueOf(archive.getId()));
@@ -3163,7 +3277,7 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         }
     }
 
-    /** 按指定 ID 锁定调序涉及的主档与扩展表，并核验双版本与非外来来源。 */
+    /** 按指定 ID 锁定调序涉及的主档与扩展表，并核验双版本与开放应用归属。 */
     private void lockOrderTarget(Long targetId,
                                  PartnerSupplierActionDTO input,
                                  Map<Long, PartnerArchiveEntity> archiveMap,
@@ -3174,10 +3288,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         PartnerArchiveEntity archive = partnerArchiveService.lock(
                 PartnerArchiveEnum.SUPPLIER, targetId, expectedArchiveVer);
         PartnerSupplierEntity ext = lockExtensionWithVersion(targetId, expectedExtVer);
-        if (hasExternalSource(archive)) {
-            throw businessError(UserErrorCode.PARAM_ERROR, "外企业下发供应商不允许参与排序调整",
-                    "changeOrder", String.valueOf(targetId));
-        }
+        // 限制开放应用借普通操作改写其他来源，本地按本动作权限办理。
+        requireNativeWrite(archive, "changeOrder");
         archiveMap.put(targetId, archive);
         extMap.put(targetId, ext);
     }
@@ -4250,6 +4362,8 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         copy.setSourceTenantId(source.getSourceTenantId());
         copy.setExternalMode(source.getExternalMode());
         copy.setExternalBasis(source.getExternalBasis());
+        // 资料变更、导入与来源同步共享底稿，保留独立的本地停用决定。
+        copy.setLocalDisabled(source.getLocalDisabled());
         copy.setSourceId(source.getSourceId());
         copy.setName(source.getName());
         copy.setShortName(source.getShortName());
@@ -4391,18 +4505,21 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         return fieldAccess.canEdit(RESOURCE_SUPPLIER, fieldCode);
     }
 
-    /** 强制校验当前用户具备指定操作权限码，无权抛 30005。 */
-    private void requireOperationPermission(String permissionCode, String message) {
+    /** 详情按钮与实际写入共用操作授权规则。 */
+    private boolean hasOperationPermission(String permissionCode) {
         RequestUser currentUser = RequestUtil.getRequestUser();
         if (currentUser != null && Boolean.TRUE.equals(currentUser.getAdministratorFlag())) {
-            return;
+            return true;
         }
         UserPermission permission = RequestUtil.getUserPermission();
-        if (permission != null
+        return permission != null
                 && permission.getPermissionList() != null
-                && permission.getPermissionList().contains(permissionCode)) {
-            return;
-        }
+                && permission.getPermissionList().contains(permissionCode);
+    }
+
+    /** 强制校验当前用户具备指定操作权限码，无权抛 30005。 */
+    private void requireOperationPermission(String permissionCode, String message) {
+        if (hasOperationPermission(permissionCode)) return;
         BusinessException exception = new BusinessException(UserErrorCode.NO_PERMISSION, message);
         log.error("供应商档案 - 缺少操作权限, permissionCode: {}", permissionCode, exception);
         throw exception;
@@ -4425,10 +4542,19 @@ public class PartnerSupplierServiceImpl extends ServiceImpl<PartnerSupplierDao, 
         return DEFAULT_OPERATOR_NAME;
     }
 
-    /** 判断档案是否由外企业下发同步而来。 */
-    private static boolean hasExternalSource(PartnerArchiveEntity archive) {
-        return archive.getExternalMode() != null || StringUtils.isNotBlank(archive.getSourceTenantId())
-                || StringUtils.isNotBlank(archive.getSourceId());
+    /**
+     * 普通维护入口先检查实际调用端与锁定档案的来源 -> 非授权的开放应用拒绝 -> 本地沿用业务权限和审核规则。
+     *
+     * @param archive 已核对版本的供应商主档
+     * @param action 触发校验的操作，仅用于审计定位
+     * @throws BusinessException 开放应用通过普通入口写入已有外部来源的档案时拒绝
+     */
+    private void requireNativeWrite(PartnerArchiveEntity archive, String action) {
+        // 来源专用调用在 updateExternal 中单独校验应用、来源键和版本。
+        if (PartnerArchiveService.blocksOpenWrite(archive)) {
+            throw businessError(UserErrorCode.NO_PERMISSION, "开放应用不能通过普通接口修改外部来源供应商",
+                    action, String.valueOf(archive.getId()));
+        }
     }
 
     /** 比较两个 BigDecimal 是否数值相等。 */

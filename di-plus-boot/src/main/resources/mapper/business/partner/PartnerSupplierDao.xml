@@ -471,10 +471,13 @@
         END
     </select>
 
-    <!-- 带前置状态与旧版本条件更新供应商主表启停状态，不触碰三组审核状态 -->
+    <!-- 本地启停与专用来源的本地停用标记共用前置状态、版本条件和同一行更新。 -->
     <update id="updateArchiveStatus">
         UPDATE partner_archive
         SET status = #{patch.status},
+            <if test="patch.localDisabled != null">
+                local_disabled = #{patch.localDisabled},
+            </if>
             version = version + 1,
             update_by = #{patch.updateBy},
             update_time = #{patch.updateTime}

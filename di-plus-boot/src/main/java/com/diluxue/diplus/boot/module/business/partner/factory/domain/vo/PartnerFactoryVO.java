@@ -49,6 +49,20 @@ public class PartnerFactoryVO implements UserService.AuditRow, PartnerBasicRefer
     @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "srmProfile")
     private Boolean admitted;
 
+    /** 详情仅返回已授权字段的可办性，不附带关联记录。 */
+    @Schema(description = "详情能否直接修改加工厂编码，绑定客户时仍需校验客户编码授权")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "code")
+    private Boolean codeWritable;
+
+    /** 关联客户不可见时仍按实际权限判定改名能力。 */
+    @Schema(description = "详情能否修改加工厂名称，绑定客户时仍需校验客户名称授权")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "name")
+    private Boolean nameWritable;
+
     /** 档案主表乐观锁版本号。 */
     @Schema(description = "主表乐观锁版本号")
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)

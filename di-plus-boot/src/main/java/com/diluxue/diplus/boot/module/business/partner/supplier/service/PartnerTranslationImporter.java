@@ -253,8 +253,9 @@ public class PartnerTranslationImporter extends AbstractExcelImporter<PartnerTra
                     if (name != null && !name.equals(StringUtils.trimToNull(archive.getName()))) {
                         errors.add(rowNumber, "name", "名称与系统现有供应商名称不一致");
                     }
-                    if (StringUtils.isNotBlank(archive.getSourceTenantId()) || StringUtils.isNotBlank(archive.getSourceId())) {
-                        errors.add(rowNumber, "code", "外企业下发供应商不允许修改译名");
+                    // 译名和整档维护共用调用端来源校验，不限制获授权的管理端人员。
+                    if (PartnerArchiveService.blocksOpenWrite(archive)) {
+                        errors.add(rowNumber, "code", "开放应用不能通过导入修改外部来源供应商译名");
                     }
                     PartnerSupplierEntity ext = extById.get(archive.getId());
                     if (ext == null) {

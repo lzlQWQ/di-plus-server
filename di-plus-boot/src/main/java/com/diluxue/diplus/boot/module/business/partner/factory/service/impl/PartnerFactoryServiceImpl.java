@@ -272,6 +272,7 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
             throw businessError(UserErrorCode.DATA_NOT_EXIST, "加工厂扩展资料不存在", "queryDetail", String.valueOf(id));
         }
         PartnerFactoryVO vo = assembleSingleFactoryVo(archive, extension);
+        fillEditCapabilities(vo, extension);
         // 详情场景完整补齐关联名称、图片预览及受控其他联系人
         enrichFactoryVos(List.of(vo), true);
         auditUsers.fillAuditNames(List.of(vo), PartnerFactoryEnum.RESOURCE_FACTORY, true);
@@ -279,6 +280,28 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         vo.setOtherContacts(partnerArchiveService.filterVisibleContacts(
                 PartnerArchiveEnum.FACTORY, archive.getOtherContacts()));
         return vo;
+    }
+
+    /**
+     * 仅按当前调用者能修改的字段给出详情编辑能力，不能用隐藏的客户或准入状态作默认值。
+     *
+     * @param detail 已验证身份的详情
+     * @param extension 加工厂扩展，关联状态以客户主键为准
+     */
+    private void fillEditCapabilities(PartnerFactoryVO detail, PartnerFactoryEntity extension) {
+        if (!hasOperationPermission(PartnerFactoryEnum.PERM_UPDATE)) return;
+        String resource = PartnerFactoryEnum.RESOURCE_FACTORY;
+        // 同步客户编码或名称需对应客户权限。具备解绑权限时还可先在表单取消绑定。
+        boolean independent = extension.getCustomerId() == null || (hasOperationPermission(PartnerFactoryEnum.PERM_GEN_CUSTOMER)
+                && fieldAccess.canEdit(resource, "isGenCustomer"));
+        boolean canSync = !independent && hasOperationPermission(CustomerStatusEnum.PERM_UPDATE);
+        if (fieldAccess.canEdit(resource, "code")) {
+            boolean allowed = independent || (canSync && fieldAccess.canEdit(CustomerStatusEnum.RESOURCE_CUSTOMER, "code"));
+            detail.setCodeWritable(allowed && partnerArchiveService.allowsIdentityEdit(detail.getId()));
+        }
+        if (hasOperationPermission(PartnerFactoryEnum.PERM_RENAME) && fieldAccess.canEdit(resource, "name")) {
+            detail.setNameWritable(independent || (canSync && fieldAccess.canEdit(CustomerStatusEnum.RESOURCE_CUSTOMER, "name")));
+        }
     }
 
     /**

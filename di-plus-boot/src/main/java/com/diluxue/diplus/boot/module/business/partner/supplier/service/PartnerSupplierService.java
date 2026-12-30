@@ -1,6 +1,8 @@
 package com.diluxue.diplus.boot.module.business.partner.supplier.service;
 
 import com.baomidou.mybatisplus.extension.service.IService;
+import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.boot.module.system.design.PartnerRows;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.vo.PartnerConfigurationVO;
@@ -151,6 +153,17 @@ public interface PartnerSupplierService extends IService<PartnerSupplierEntity> 
      * @return 供应商详情视图
      */
     PartnerSupplierVO queryDetail(Long id);
+
+    /**
+     * 检查分组权限 -> 获取主档状态 -> 导入前校验实际调用端和分组审核锁 -> 按保存版本返回明细。
+     *
+     * @param id 供应商档案编号
+     * @param section 付款方式或附件分组
+     * @param writing 为真时预览导入
+     * @return 已授权的当前分组数据
+     * @throws BusinessException 分组无权限、应用越界或明细已审核时拒绝预览
+     */
+    PartnerRows.Sheet queryRowSheet(Long id, String section, boolean writing);
 
     /**
      * 在可重复读本地事务中新建供应商主档、扩展资料及多选分类关系。

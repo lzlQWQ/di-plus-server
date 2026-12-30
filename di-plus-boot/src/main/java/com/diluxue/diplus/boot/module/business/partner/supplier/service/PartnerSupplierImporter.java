@@ -346,10 +346,10 @@ public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSuppli
             PartnerSupplierEntity existingExt = existingArchive == null ? null : extById.get(existingArchive.getId());
             Long selfId = existingArchive == null ? null : existingArchive.getId();
 
-            // 更新已有供应商时校验外来来源保护与审核锁
+            // 更新已有供应商时校验调用端与审核锁，写入时再按锁内实际档案复核。
             if (existingArchive != null) {
-                if (isExternalSource(existingArchive)) {
-                    errors.add(rowNumber, "code", "外企业下发供应商不允许本地导入修改");
+                if (PartnerArchiveService.blocksOpenWrite(existingArchive)) {
+                    errors.add(rowNumber, "code", "开放应用不能通过导入修改外部来源供应商");
                 }
                 if (existingExt == null) {
                     errors.add(rowNumber, "code", "供应商扩展资料缺失，无法更新");
@@ -703,11 +703,6 @@ public class PartnerSupplierImporter extends AbstractExcelImporter<PartnerSuppli
         if (StringUtils.isNotBlank(value)) {
             target.add(fieldCode);
         }
-    }
-
-    /** 判断主档是否来自外企业下发。 */
-    private static boolean isExternalSource(PartnerArchiveEntity archive) {
-        return StringUtils.isNotBlank(archive.getSourceTenantId()) || StringUtils.isNotBlank(archive.getSourceId());
     }
 
     /** 判断当前登录用户是否具备指定操作权限码。 */

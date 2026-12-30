@@ -1948,6 +1948,40 @@ class PartnerFactoryTest {
         verify(customerArchiveService, never()).lockByIds(List.of(driftedCustomerId));
     }
 
+    /** 未授权查看准入及客户信息时，分别检查改码、改名，不额外读取客户资料。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void hiddenFactoryAdmissionAndCustomerDoNotUnlockIdentityFields() {
+        var archive = buildArchive(FACTORY_ID_1, "PF01", "演示加工厂", 1, 2);
+        var extension = buildExtension(FACTORY_ID_1, 2, 3);
+        LambdaQueryChainWrapper<PartnerArchiveEntity> query = mock(LambdaQueryChainWrapper.class);
+        when(partnerArchiveService.lambdaQuery()).thenReturn(query);
+        when(query.eq(any(SFunction.class), any())).thenReturn(query);
+        when(query.one()).thenReturn(archive);
+        when(partnerFactoryDao.selectOne(any())).thenReturn(extension);
+        when(partnerFactoryDao.selectOne(any(), anyBoolean())).thenReturn(extension);
+        when(partnerArchiveService.allowsIdentityEdit(FACTORY_ID_1)).thenReturn(false, true);
+        var grants = List.of(grant("partnerFactory", "code", true, true), grant("partnerFactory", "name", true, true));
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:detail"), grants);
+        var readonly = factoryService.queryDetail(FACTORY_ID_1);
+        assertNull(readonly.getCodeWritable());
+        assertNull(readonly.getNameWritable());
+        verify(partnerArchiveService, never()).allowsIdentityEdit(FACTORY_ID_1);
+
+        setCurrentUser(OPERATOR_ID, false, List.of("partner:factory:detail", "partner:factory:update", "partner:factory:rename"), grants);
+        var linked = factoryService.queryDetail(FACTORY_ID_1);
+        assertNull(linked.getAdmitted());
+        assertEquals(Boolean.FALSE, linked.getCodeWritable());
+        assertEquals(Boolean.TRUE, linked.getNameWritable());
+        assertEquals(Boolean.TRUE, factoryService.queryDetail(FACTORY_ID_1).getCodeWritable());
+        extension.setCustomerId(1933058779095909041L);
+        var bound = factoryService.queryDetail(FACTORY_ID_1);
+        assertNull(bound.getCustomerId());
+        assertEquals(Boolean.FALSE, bound.getCodeWritable());
+        assertEquals(Boolean.FALSE, bound.getNameWritable());
+        verify(customerArchiveService, never()).queryBasicMapByIds(anyCollection());
+    }
+
     /**
      * 验证加工厂全链路以 {@code partner_factory.customer_id} 为单一事实源派生并判定绑定状态，不信任失配的 {@code isGenCustomer}。
      *
