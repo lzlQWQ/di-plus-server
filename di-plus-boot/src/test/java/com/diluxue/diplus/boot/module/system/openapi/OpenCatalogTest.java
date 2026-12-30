@@ -426,6 +426,13 @@ class OpenCatalogTest {
             // 档案身份之间不共享收款账户查询权。
             verifyGrants(routes, "GET /openapi/partner/" + kind + "/{id}/accounts/{accountId}/plaintext",
                     Set.of("partner:" + kind + ":accountQuery", "partner:accountChange:plaintext"));
+            var key = "POST /openapi/partner/" + kind + "/accounts";
+            var create = operation(docs, key);
+            assertTrue(create.get("description").toString().contains("按 rows 提交顺序"), key);
+            assertEquals(List.of("10002"), ((Map<?, ?>) create.get("x-response-example")).get("data"), key);
+            if (create.get("x-webhook-example") instanceof Map<?, ?> event) {
+                assertEquals(List.of(), event.get("ids"), key);
+            }
         }
     }
 

@@ -59,6 +59,11 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpInputMessage;
@@ -394,7 +399,10 @@ class PartnerAccountTest {
     void createAccountDefaultsDisabledNormalizesAccountAndGuardsDirectEnable() {
         PartnerArchiveEntity factoryArchive = buildArchive(FACTORY_ID, PartnerArchiveEnum.FACTORY, 3, null, null);
         when(partnerArchiveService.lock(PartnerArchiveEnum.FACTORY, FACTORY_ID, 3)).thenReturn(factoryArchive);
-        when(partnerAccountDao.insert(any(PartnerAccountEntity.class))).thenReturn(1);
+        when(partnerAccountDao.insert(any(PartnerAccountEntity.class))).thenAnswer(call -> {
+            call.<PartnerAccountEntity>getArgument(0).setId(ACCOUNT_ID_1);
+            return 1;
+        });
 
         // 仅授工厂账户新建权与基础可写字段权，不授 accountEnable 与 status 修改权
         setCurrentUser(OPERATOR_ID, false, List.of(PartnerAccountService.PERM_FACTORY_ACCOUNT_CREATE), List.of(
@@ -422,7 +430,9 @@ class PartnerAccountTest {
         addDTO.setExtensionVersion(2);
         addDTO.setRows(List.of(row));
 
-        accountService.create(PartnerArchiveEnum.FACTORY, addDTO);
+        var response = new PartnerAccountController(accountService).createFactoryAccounts(addDTO);
+        assertTrue(response.getOk());
+        assertEquals(List.of(Long.toString(ACCOUNT_ID_1)), response.getData());
         verify(partnerArchiveService).lockExtensionVersion(PartnerArchiveEnum.FACTORY, FACTORY_ID, 2);
 
         ArgumentCaptor<PartnerAccountEntity> entityCaptor = ArgumentCaptor.forClass(PartnerAccountEntity.class);
@@ -1226,6 +1236,115 @@ class PartnerAccountTest {
         public Boolean getAdministratorFlag() {
             return administratorFlag;
         }
+    }
+
+    /** 构造两个供应商账户，请求顺序与银行目录的加锁顺序相反。 */
+    private static PartnerAccountAddDTO supplierBatch() {
+        var input = new PartnerAccountAddDTO();
+        input.setArchiveId(SUPPLIER_ID);
+        input.setVersion(1);
+        input.setExtensionVersion(2);
+        var first = new PartnerAccountAddDTO.Row();
+        first.setPayee("演示户乙");
+        first.setBankId(BANK_ID_2);
+        first.setBankAccount("000002");
+        first.setAccountType(PartnerAccountEnum.ACCOUNT_TYPE_PUBLIC);
+        var second = new PartnerAccountAddDTO.Row();
+        second.setPayee("演示户甲");
+        second.setBankId(BANK_ID_1);
+        second.setBankAccount("000001");
+        second.setAccountType(PartnerAccountEnum.ACCOUNT_TYPE_PRIVATE);
+        input.setRows(List.of(first, second));
+        return input;
+    }
+
+    /** 模拟已核权的主档和银行目录，保留实际行校验、归一化与事务内的插入流程。 */
+    private void prepareSupplierBatch() {
+        when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID, 1))
+                .thenReturn(buildArchive(SUPPLIER_ID, PartnerArchiveEnum.SUPPLIER, 1, null, null));
+        when(mockPartnerBankService.lockById(BANK_ID_1)).thenReturn(buildBank(BANK_ID_1, "示例银行甲", "01", "0001", 1));
+        when(mockPartnerBankService.lockById(BANK_ID_2)).thenReturn(buildBank(BANK_ID_2, "示例银行乙", "02", "0002", 1));
+    }
+
+    /** 执行流程：按相反的主键顺序新增 -> 检查响应只含字符串主键 -> 核对审计只记录数量。 */
+    @Test
+    void supplierCreateReturnsOnlyAssignedIdsInInputOrder() throws Exception {
+        prepareSupplierBatch();
+        when(partnerAccountDao.insert(any(PartnerAccountEntity.class))).thenAnswer(call -> {
+            var entity = call.<PartnerAccountEntity>getArgument(0);
+            assertEquals(SUPPLIER_ID, entity.getArchiveId());
+            assertEquals(PartnerAccountEnum.STATUS_DISABLED, entity.getStatus());
+            entity.setId(entity.getBankId() == BANK_ID_2 ? ACCOUNT_ID_2 : ACCOUNT_ID_1);
+            return 1;
+        });
+        var response = new PartnerAccountController(accountService).createSupplierAccounts(supplierBatch());
+        var ids = List.of(Long.toString(ACCOUNT_ID_2), Long.toString(ACCOUNT_ID_1));
+        assertTrue(response.getOk());
+        assertEquals(ids, response.getData());
+        var mapper = new ObjectMapper();
+        var envelope = mapper.valueToTree(response);
+        assertEquals(mapper.valueToTree(ids), envelope.get("data"));
+        assertFalse(envelope.toString().contains("演示户"));
+        assertFalse(envelope.toString().contains("000002"));
+        verify(partnerArchiveService).lockExtensionVersion(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID, 2);
+        verify(partnerArchiveService).publishBatchAuditEvent(eq(PartnerArchiveEnum.SUPPLIER), eq(SUPPLIER_ID),
+                eq(DataChangeLogActionEnum.INSERT), eq("新增收款账户（2 条）"), eq(List.of()));
+    }
+
+    /** 执行流程：第一行正常回填 -> 第二行缺少主键 -> 通过真实事务拦截器确认整批回滚且不登记成功审计。 */
+    @Test
+    void missingSecondKeyRollsBackBatchWithoutSuccessAudit() {
+        prepareSupplierBatch();
+        when(partnerAccountDao.insert(any(PartnerAccountEntity.class))).thenAnswer(call -> {
+            var entity = call.<PartnerAccountEntity>getArgument(0);
+            if (entity.getBankId() == BANK_ID_2) entity.setId(ACCOUNT_ID_2);
+            return 1;
+        });
+        // 使用现有服务方法的事务注解，事务管理器仅记录提交或回滚信号。
+        var manager = mock(PlatformTransactionManager.class);
+        var status = new SimpleTransactionStatus();
+        when(manager.getTransaction(any())).thenReturn(status);
+        var transaction = new TransactionInterceptor();
+        transaction.setTransactionManager(manager);
+        transaction.setTransactionAttributeSource(new AnnotationTransactionAttributeSource());
+        var proxy = new ProxyFactory(accountService);
+        proxy.addAdvice(transaction);
+        var controller = new PartnerAccountController((PartnerAccountService) proxy.getProxy());
+        var error = assertThrows(BusinessException.class, () -> controller.createSupplierAccounts(supplierBatch()));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, error.getErrorCode());
+        verify(partnerAccountDao, times(2)).insert(any(PartnerAccountEntity.class));
+        verify(manager).rollback(status);
+        verify(manager, never()).commit(any());
+        verify(partnerArchiveService, never()).publishBatchAuditEvent(any(), any(), any(), any(), any());
+    }
+
+    /** 执行流程：模拟第二条记录重用错误主键 -> 拒绝不完整回执 -> 不得记录整批成功。 */
+    @Test
+    void duplicateAssignedIdsAreNeverReportedAsSuccess() {
+        prepareSupplierBatch();
+        when(partnerAccountDao.insert(any(PartnerAccountEntity.class))).thenAnswer(call -> {
+            call.<PartnerAccountEntity>getArgument(0).setId(ACCOUNT_ID_1);
+            return 1;
+        });
+        assertThrows(BusinessException.class, () -> accountService.create(PartnerArchiveEnum.SUPPLIER, supplierBatch()));
+        verify(partnerArchiveService, never()).publishBatchAuditEvent(any(), any(), any(), any(), any());
+    }
+
+    /** 执行流程：跨身份新建权和开放应用外部档案均不能进入插入或回执流程。 */
+    @Test
+    void supplierCreateChecksIdentityAndExternalArchiveBeforeIssuingIds() {
+        setCurrentUser(OPERATOR_ID, false, List.of(PartnerAccountService.PERM_FACTORY_ACCOUNT_CREATE), List.of());
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class,
+                () -> accountService.create(PartnerArchiveEnum.SUPPLIER, supplierBatch())).getErrorCode());
+        verify(partnerArchiveService, never()).lock(any(), anyLong(), anyInt());
+        setCurrentUser(OPERATOR_ID, true, List.of(), List.of());
+        RequestUtil.setOpenAccount(401L);
+        when(partnerArchiveService.lock(PartnerArchiveEnum.SUPPLIER, SUPPLIER_ID, 1))
+                .thenReturn(buildArchive(SUPPLIER_ID, PartnerArchiveEnum.SUPPLIER, 1, "TENANT_A", "EXT_A"));
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class,
+                () -> accountService.create(PartnerArchiveEnum.SUPPLIER, supplierBatch())).getErrorCode());
+        verify(partnerAccountDao, never()).insert(any(PartnerAccountEntity.class));
+        verify(partnerArchiveService, never()).publishBatchAuditEvent(any(), any(), any(), any(), any());
     }
 
     /** 旧账号防护 -> 检查短号遮罩和主档覆盖限制。 */

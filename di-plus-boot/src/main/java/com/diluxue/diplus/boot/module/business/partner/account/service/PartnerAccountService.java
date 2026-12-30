@@ -62,8 +62,9 @@ public interface PartnerAccountService extends IService<PartnerAccountEntity> {
      *
      * @param type  可信业务身份枚举
      * @param input 包含父档版本与待新增行列表的请求参数
+     * @return 按输入行顺序返回已保存的账户主键字符串，失败时整批回滚
      */
-    void create(PartnerArchiveEnum type, PartnerAccountAddDTO input);
+    List<String> create(PartnerArchiveEnum type, PartnerAccountAddDTO input);
 
     /**
      * 批量保存（更新已有行或混合新增行）指定往来单位档案的收款账户，逐项核验字段权限与行版本，任一行失败整批回滚。

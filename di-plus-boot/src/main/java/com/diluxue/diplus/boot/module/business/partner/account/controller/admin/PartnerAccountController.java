@@ -59,19 +59,18 @@ public class PartnerAccountController {
     /**
      * 新增加工厂收款账户。
      *
-     * <p>执行流程：步骤一 -> 校验防重、工厂账户新建权与受控入参 -> 步骤二 -> 委托服务事务新增后返回空成功响应。</p>
+     * <p>执行流程：校验防重、工厂账户新建权与受控入参 -> 整批登记成功后按提交顺序返回账户主键。</p>
      *
      * @param input 新增收款账户请求体
-     * @return 空成功响应
+     * @return 与请求明细一一对应的账户主键字符串列表
      */
     @PostMapping("/factory/accounts")
     @RepeatSubmit
     @SaCheckPermission(value = "partner:factory:accountCreate", type = "admin")
     @Operation(summary = "新增加工厂收款账户")
-    public ResponseDTO<Void> createFactoryAccounts(@Valid @RequestBody PartnerAccountAddDTO input) {
-        // 固定传入加工厂身份枚举执行批量校验与写入
-        partnerAccountService.create(PartnerArchiveEnum.FACTORY, input);
-        return ResponseDTO.ok();
+    public ResponseDTO<List<String>> createFactoryAccounts(@Valid @RequestBody PartnerAccountAddDTO input) {
+        // 仅返回本次新增的主键，不回显银行账号或其他账户资料。
+        return ResponseDTO.ok(partnerAccountService.create(PartnerArchiveEnum.FACTORY, input));
     }
 
     /**
@@ -148,19 +147,18 @@ public class PartnerAccountController {
     /**
      * 新增供应商收款账户。
      *
-     * <p>执行流程：步骤一 -> 校验防重、供应商账户新建权与受控入参 -> 步骤二 -> 委托服务事务新增后返回空成功响应。</p>
+     * <p>执行流程：校验防重、供应商账户新建权与受控入参 -> 整批登记成功后按提交顺序返回账户主键。</p>
      *
      * @param input 新增收款账户请求体
-     * @return 空成功响应
+     * @return 与请求明细一一对应的账户主键字符串列表
      */
     @PostMapping("/supplier/accounts")
     @RepeatSubmit
     @SaCheckPermission(value = "partner:supplier:accountCreate", type = "admin")
     @Operation(summary = "新增供应商收款账户")
-    public ResponseDTO<Void> createSupplierAccounts(@Valid @RequestBody PartnerAccountAddDTO input) {
-        // 固定传入供应商身份枚举执行批量校验与写入
-        partnerAccountService.create(PartnerArchiveEnum.SUPPLIER, input);
-        return ResponseDTO.ok();
+    public ResponseDTO<List<String>> createSupplierAccounts(@Valid @RequestBody PartnerAccountAddDTO input) {
+        // 仅返回本次新增的主键，不回显银行账号或其他账户资料。
+        return ResponseDTO.ok(partnerAccountService.create(PartnerArchiveEnum.SUPPLIER, input));
     }
 
     /**

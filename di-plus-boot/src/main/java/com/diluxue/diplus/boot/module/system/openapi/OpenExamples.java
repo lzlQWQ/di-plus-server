@@ -1141,6 +1141,8 @@ final class OpenExamples {
                     Map.of("body", Map.of("id", "10001", "version", 1, "extensionVersion", 1, "name", "DEMO-外部供方",
                             "supplierType", 3, "externalCode", "EXT-001", "externalMode", "DISPLAY",
                             "externalBasis", "DEMO-外部准入单-002"));
+            case "POST /openapi/partner/supplier/accounts", "POST /openapi/partner/factory/accounts" ->
+                    Map.of("data", List.of("10002"));
             case "GET /openapi/partner/supplier/{id}/accounts", "GET /openapi/partner/factory/{id}/accounts" ->
                     Map.of("data", List.of(Map.of("id", "22", "archiveId", "10001", "bankAccount", "****1234",
                             "status", 0, "remark", "待复核")));

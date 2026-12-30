@@ -237,6 +237,10 @@ public class OpenSpecification {
             if (path.matches("/openapi/partner/(supplier|factory)/accounts(/status)?")) {
                 op.put("description", op.get("description") + "。新户仅允许停用登记，普通编辑已有账户只改备注。"
                         + "启停、户名、账号、银行及票税等变更须提交 POST /openapi/partner/account-change 并经财务复核。");
+                if (createsPartnerAccounts()) {
+                    op.put("description", op.get("description") + "整批写入成功后，data 按 rows 提交顺序返回账户主键字符串数组。"
+                            + "单行也返回数组，任一行失败整批回滚。回执不含银行账户资料。");
+                }
                 // 保留原授权键供升级和回收时核对，旧请求仅返回拒绝原因。
                 if (path.endsWith("/status")) op.put("deprecated", true);
             }
@@ -904,7 +908,13 @@ public class OpenSpecification {
                     + "另授 system:webhook:send，显式传 X-Webhook-Notify: 1 才可入队。接收方按独立授权回查，"
                     + "ids 可能为空。回写时不传 Notify，使用 X-Webhook-Origin 传原事件 requestId。");
             op.put("x-webhook-example", Map.of("requestId", "demo-event-01", "operation", binding.route().key(),
-                    "occurredAt", "2026-12-30T00:00:00Z", "ids", List.of("10001")));
+                    "occurredAt", "2026-12-30T00:00:00Z", "ids", createsPartnerAccounts() ? List.of() : List.of("10001")));
+        }
+
+        // 收款账户的主键回执只提供给本次请求方。通知沿用原有空主键列表。
+        private boolean createsPartnerAccounts() {
+            return "POST".equals(verb) && ("/openapi/partner/supplier/accounts".equals(path)
+                    || "/openapi/partner/factory/accounts".equals(path));
         }
 
         private Object header(String name) {

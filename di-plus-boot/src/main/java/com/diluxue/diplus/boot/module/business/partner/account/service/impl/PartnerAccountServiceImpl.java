@@ -38,6 +38,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -201,14 +202,15 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
      * <p>执行流程：步骤一 -> 校验身份、未知属性与新增必填字段修改权 ->
      * 步骤二 -> 锁定父档并核验开放应用来源 ->
      * 步骤三 -> 按升序锁定本批引用的银行目录行，逐行归一化与权限校验并构造实体 ->
-     * 步骤四 -> 复核当前会话后批量持久化并投递事务提交后审计事件。</p>
+     * 步骤四 -> 复核会话并按输入顺序写入、核验主键 -> 登记提交后审计事件并返回主键列表。</p>
      *
      * @param type  可信业务身份枚举
      * @param input 批量新增收款账户请求体
+     * @return 按请求行顺序排列的账户主键字符串，单条新增也返回列表
      */
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public void create(PartnerArchiveEnum type, PartnerAccountAddDTO input) {
+    public List<String> create(PartnerArchiveEnum type, PartnerAccountAddDTO input) {
         if (type == null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "档案身份不能为空", "create", "null");
         }
@@ -216,7 +218,8 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
         log.info("往来单位收款账户 - 新增收款账户, archiveId: {}", input.getArchiveId());
         // 拦截嵌套行中的未识别属性，防止绕过顶层过滤传入身份切换键或未知键
         rejectUnknownFields(input.getRows(), "create");
-        // 一次性校验全部新增必填受控字段的修改权限
+        // 复核固定身份对应的新建权和全部新增必填字段的修改权限。
+        requireOperationPermission(resolveCreatePermission(type));
         requireCreateFieldPermissions();
 
         // 锁定父档主表与本侧身份扩展行，核对两级乐观锁版本与开放应用来源
@@ -233,14 +236,18 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
 
         // 写库前复核当前请求会话有效性，防止等锁期间授权或登录态失效
         RequestUtil.verifyCurrentSession();
-        // 逐条插入收款账户，交由 ASSIGN_ID 自动分配雪花主键
+        // 使用写入实体回填的主键，保持原始行序，不能用银行加锁顺序或账户列表排序推断新增记录。
+        var accountIds = new LinkedHashSet<String>();
         for (PartnerAccountEntity entity : entities) {
             boolean saved = super.save(entity);
-            if (!saved) {
+            Long accountId = entity.getId();
+            if (!saved || accountId == null || accountId <= 0 || !accountIds.add(accountId.toString())) {
                 throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "新增收款账户失败，请刷新后重试",
                         "create", String.valueOf(archive.getId()));
             }
         }
+        // 写入期间会话失效须整体回滚，禁止部分主键或成功事件流出。
+        RequestUtil.verifyCurrentSession();
         // 在事务提交后向父档投递不含敏感原值的受控审计日志
         partnerArchiveService.publishBatchAuditEvent(
                 type,
@@ -251,6 +258,7 @@ public class PartnerAccountServiceImpl extends ServiceImpl<PartnerAccountDao, Pa
         );
         // 记录新增成功计数日志
         log.info("往来单位收款账户 - 新增收款账户成功, count: {}", entities.size());
+        return List.copyOf(accountIds);
     }
 
     /**
