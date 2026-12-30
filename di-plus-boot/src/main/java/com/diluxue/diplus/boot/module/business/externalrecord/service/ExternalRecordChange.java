@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.externalrecord.service;
 
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordEditDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.entity.ExternalRecordEntity;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.model.ExternalRecordLine;
 import java.time.LocalDateTime;
@@ -21,8 +22,48 @@ record ExternalRecordChange(Action action, String externalId, Long sourceVersion
                             String docNo, String title, LocalDateTime completedAt,
                             String referenceNo, List<ExternalRecordLine> lines, String reason) {
 
-    /** 仅四类动作，撤销后只能恢复。 */
+    /** 来源动作，撤销后只能恢复。 */
     enum Action { ADD, EDIT, WITHDRAW, RESTORE }
+
+    /** 本地更正尚未由来源确认，来源版本仍是上次接收值。 */
+    static final String LOCAL_EDIT = "LOCAL_EDIT";
+
+    /**
+     * 本地提交总是要求版本。来源对本地已更正记录的后续动作也须确认看到的版本。
+     * @param row 在当前应用和模块范围内锁定的记录
+     * @param version 本次确认的本地版本，未发生本地更正的来源可沿用原协议
+     */
+    static void checkVersion(ExternalRecordEntity row, Integer version) {
+        if ((version != null || LOCAL_EDIT.equals(row.getLastAction())) && !Objects.equals(version, row.getVersion())) {
+            log.warn("外部已办记录版本变化，记录 {}", row.getId());
+            throw new BusinessException(UserErrorCode.AUTHORIZATION_CONFLICT, "已办资料已变更，请读取最新详情并核对本地版本后再提交");
+        }
+    }
+
+    /**
+     * 步骤一 -> 验证单头及版本 -> 步骤二 -> 从已锁定原值补齐未更正的必填字段。
+     * @param input 来源应用实际提交内容
+     * @param row 同一应用、同一模块下的当前已办
+     * @param lines 按列合并后的完整明细、整组替换，或空值表示保留
+     * @return 本次更正内容
+     */
+    static ExternalRecordChange correction(ExternalRecordEditDTO input, ExternalRecordEntity row,
+                                           List<ExternalRecordLine> lines) {
+        var number = input.getDocNo();
+        var title = input.getTitle();
+        var completed = input.getCompletedAt();
+        if (input.getVersion() == null && (number == null || title == null || completed == null || input.getLinePatches() != null)) {
+            throw failure("按列更正须回传详情中的本地版本，未回传时请填写单号、标题及办结时间");
+        }
+        if (number == null && title == null && completed == null && input.getReferenceNo() == null && lines == null) {
+            throw failure("请填写要更正的单头或明细");
+        }
+        if (number != null && number.isBlank()) throw failure("来源单号不能为空");
+        if (title != null && title.isBlank()) throw failure("来源标题不能为空");
+        return new ExternalRecordChange(Action.EDIT, input.getExternalId(), input.getSourceVersion(),
+                number == null ? row.getDocNo() : number, title == null ? row.getTitle() : title,
+                completed == null ? row.getCompletedAt() : completed, input.getReferenceNo(), lines, null);
+    }
 
     /**
      * 步骤一 -> 拒绝超出数据库精度的办结时间 -> 步骤二 -> 核验明细行号唯一性。
@@ -121,7 +162,7 @@ record ExternalRecordChange(Action action, String externalId, Long sourceVersion
      * @param message 对接方可据此修正的失败原因
      * @return 不包含来源键与原始内容的异常
      */
-    private static BusinessException failure(String message) {
+    static BusinessException failure(String message) {
         log.error("外部已办记录受理失败，原因 {}", message);
         return new BusinessException(UserErrorCode.PARAM_ERROR, message);
     }

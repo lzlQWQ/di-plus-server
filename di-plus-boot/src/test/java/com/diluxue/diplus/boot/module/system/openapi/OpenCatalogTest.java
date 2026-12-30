@@ -187,10 +187,11 @@ class OpenCatalogTest {
      * @param routes 开放业务目录
      */
     private void verifyBusinessCoverage(RequestMappingHandlerMapping mvc, OpenRoutes routes) {
-        // 公司级策略、页面历史、按钮选行及后台资源目录不提供外部授权。
+        // 公司策略、页面历史、按钮选行、后台目录和按本地键更正均不授予来源应用。
         var internal = Set.of("GET /admin/automation", "PUT /admin/automation",
                 "GET /admin/pageFields/{kind}/{id}/history", "GET /admin/pageFields/{kind}/webhook-sections",
-                "GET /admin/pageFields/{kind}/{id}/webhook-rows", "GET /admin/external-record/modules");
+                "GET /admin/pageFields/{kind}/{id}/webhook-rows", "GET /admin/external-record/modules",
+                "PUT /admin/external-record/{kind}/local");
         var handlers = new HashMap<String, java.lang.reflect.Method>();
         mvc.getHandlerMethods().forEach((mapping, handler) -> {
             // 动态模板也要单独核验对应的外部 MVC 映射，不能只按控制器类名核对。
@@ -241,6 +242,7 @@ class OpenCatalogTest {
             assertTrue(names.add(module.name()), module.name());
             assertFalse(module.queryPermissions().isEmpty(), module.name());
             String root = " /openapi/external-record/" + module.name();
+            assertThrows(BusinessException.class, () -> routes.binding("PUT" + root + "/local"), root);
             for (var entry : actions.entrySet()) {
                 String key = entry.getKey().replace(" ", root);
                 var grants = new HashSet<>(module.queryPermissions());
@@ -262,8 +264,15 @@ class OpenCatalogTest {
             assertNotNull(((Map<?, ?>) request.get("body")).get("sourceVersion"), key);
         }
         // 回执禁止透传本地账户资料。请求示例与账户白名单保持一致。
+        var mapper = io.swagger.v3.core.util.Json.mapper();
+        var edit = mapper.valueToTree(docs.document("PUT /openapi/external-record/productItem"))
+                .at("/components/schemas/ExternalRecordEditDTO/properties");
+        assertTrue(edit.has("version") && edit.has("lines") && edit.has("linePatches"));
         for (var module : modules) {
             if (!module.accountReceipt()) continue;
+            var receipt = mapper.valueToTree(docs.document("PUT /openapi/external-record/" + module.name()))
+                    .at("/components/schemas/ExternalRecordEditDTO/properties");
+            assertTrue(receipt.has("version") && !receipt.has("linePatches") && !receipt.has("lines"));
             String key = "POST /openapi/external-record/" + module.name();
             var request = (Map<?, ?>) operation(docs, key).get("x-request-example");
             var body = (Map<?, ?>) request.get("body");
@@ -956,6 +965,12 @@ class OpenCatalogTest {
         var voucher = stockRequest(docs, "/openapi/accounting/voucher/generate");
         assertEquals(Set.of("templateId", "templateVersion", "sources"), voucher.keySet());
         assertEquals(2, ((List<?>) voucher.get("sources")).size());
+        var schemaMapper = io.swagger.v3.core.util.Json.mapper();
+        var updateVoucher = schemaMapper.valueToTree(docs.document("PUT /openapi/accounting/voucher"))
+                .at("/components/schemas/VoucherUpdateDTO/properties");
+        assertTrue(updateVoucher.has("bookId") && !updateVoucher.has("externalNo"));
+        assertTrue(schemaMapper.valueToTree(docs.document("POST /openapi/accounting/voucher/external"))
+                .at("/components/schemas/VoucherUpdateDTO/properties").has("externalNo"));
         // 按体积分摊生成独立申请，不能在批量生成阶段代绑附件。
         var trade = stockRequest(docs, "/openapi/finance/tradefee");
         assertFalse(trade.containsKey("sourceId") || trade.containsKey("sourceVersion") || trade.containsKey("attachments"));

@@ -25,6 +25,16 @@ public class ExternalRecordVO {
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Long id;
 
+    /** 详情回读的本地并发版本。来源系统更正本地已修改的资料前必须核对。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private Integer version;
+
+    /** 当前资料是否有待来源系统确认的本地更正，仅在详情提供。 */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private Boolean localEdited;
+
     /** 业务模块。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private String kind;

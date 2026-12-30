@@ -11,6 +11,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 import static com.diluxue.diplus.boot.module.business.externalrecord.domain.model.ExternalRecordLine.KEY;
@@ -42,6 +43,11 @@ public class ExternalRecordActionDTO {
     @NotNull(message = "请填写来源版本，版本号必须是正整数")
     @Positive(message = "来源版本必须是正整数")
     private Long sourceVersion;
+
+    /** 详情中的本地版本，有本地更正时须回读后传入，来源版本仍独立递增。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @PositiveOrZero(message = "已办记录版本无效")
+    private Integer version;
 
     /** 最近一次撤销或恢复原因。 */
     @FieldProperty(kind = FieldProperty.Kind.MAP)

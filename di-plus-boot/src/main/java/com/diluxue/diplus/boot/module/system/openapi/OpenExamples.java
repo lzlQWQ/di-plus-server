@@ -56,7 +56,7 @@ final class OpenExamples {
      * @return 当前操作的合成请求或返回值
      */
     private static Map<String, Object> externalRecord(String key) {
-        // 更正提交完整的记录，来源标识不随标题或明细改变。
+        // 示例采用完整更正，按列更正须额外回传本地版本。来源标识不随标题或明细改变。
         var module = OpenRoutes.externalModule(key.split("/")[3]);
         if (module == null) return Map.of();
         boolean receipt = module.accountReceipt();
@@ -84,7 +84,12 @@ final class OpenExamples {
         item.put("id", "10001");
         item.put("kind", module.name());
         item.put("withdrawn", false);
-        if (!key.endsWith("/page")) return Map.of("data", item);
+        if (!key.endsWith("/page")) {
+            // 本例已接收第二个来源版本，未在网页更正。
+            item.put("version", 1);
+            item.put("localEdited", false);
+            return Map.of("data", item);
+        }
         item.remove("lines");
         return Map.of("data", Map.of("list", List.of(item), "pageNum", 1, "pageSize", 20, "total", 1, "pages", 1, "emptyFlag", false));
     }

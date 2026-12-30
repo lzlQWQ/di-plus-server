@@ -197,18 +197,20 @@ public class OpenSpecification {
             if (externalRecord != null) {
                 op.put("description", op.get("description") + "独立保存外部已办记录，不生成本地审批、库存、资金或其他业务单据。"
                         + "写入使用正文中的 externalId 和递增 sourceVersion，同版本同内容同操作返回原记录，旧版本或同版冲突拒绝。"
-                        + "更正须传单号、标题和办结时间。"
+                        + "更正时，回传详情 version 可只传有权修改的列。未传 version 须填写单号、标题和办结时间。localEdited 为 true 时，更正或撤销须先核对详情并回传 version，否则返回 30038。"
                         + (externalRecord.accountReceipt() ? "仅登记办结回执，标题固定为「" + externalRecord.title()
                         + "」。externalId 和 docNo 须以英文字母开头，仅含英文字母、数字及连字符，数字合计各不超过八个。"
                         + "禁止提交账户资料、关联号或明细。撤销原因固定为「来源撤销」，恢复原因固定为「来源恢复」。"
                         : "referenceNo 和 referenceLineNo 用于对照。referenceNo 与 lines 省略则保留，分别用空字符串与空数组清空。"
-                        + "lines 最多 100 行，quantity 为十进制字符串。"));
+                        + "lines 最多 100 行，quantity 为十进制字符串。"
+                        + ("PUT".equals(verb) ? "更正已有明细的单列时传 version 和 linePatches，每项包含原详情的零基 index 和要改的列，不可与 lines 同传。" : "")));
             }
             if (path.equals("/openapi/partner/supplier/external")) {
                 op.put("description", op.get("description") + "承接外部准入结果。externalMode 为 DISPLAY（展示）、MATERIAL（物料）、"
                         + "PURCHASE（采购）、SUSPENDED（暂停）或 REVOKED（撤销）。MATERIAL、PURCHASE 分别要求启用和供方准入两项权限，"
                         + "PURCHASE 另验审核权。仅这两种状态可传 categoryIds、primaryCategoryId 和 ownerId 初始化首批供货组合。"
-                        + "其余状态要求停用权。更正前读取最新档案版本和扩展版本，改名另验改名权，选填文本省略保留、空串清除。");
+                        + "其余状态要求停用权。更正前读取最新档案版本和扩展版本，改名另验改名权，选填文本省略保留、空串清除。"
+                        + "本地人员可按原有权限维护资料。已审核档案更改业务资料前须撤审，来源重新核准不能解除本地停用或清退。");
             }
             // 同一 DTO 在不同动作下有不同的必填条件和来源授权。
             String usage = actionNotes(route.key());
@@ -967,7 +969,7 @@ public class OpenSpecification {
                         if (name.equals("ExternalRecordVO")) properties.putObject("id").put("type", "string");
                         // 账户回执只允许固定标题和固定理由，不提供任意文本或行的写入位置。
                         if (externalRecord.accountReceipt()) {
-                            properties.remove(List.of("referenceNo", "lines"));
+                            properties.remove(List.of("referenceNo", "lines", "linePatches"));
                             if (properties.path("title") instanceof ObjectNode title) title.putArray("enum").add(externalRecord.title());
                             if (!"GET".equals(verb) && properties.path("reason") instanceof ObjectNode reason) {
                                 reason.putArray("enum").add(path.endsWith("/withdrawal") ? "来源撤销" : "来源恢复");
@@ -1025,6 +1027,7 @@ public class OpenSpecification {
                             properties.remove(List.of("templateId", "templateVersion", "sourceId", "sourceVersion", "sources"));
                         }
                         if (!path.equals("/openapi/accounting/template")) properties.remove("adjustmentId");
+                        if (!path.equals("/openapi/accounting/voucher/external")) properties.remove("externalNo");
                     }
                     // 月成本允许只录单价、只录入库金额或同时录入。
                     if (path.equals("/openapi/finance/month-cost/prices") && name.equals("Price") && model instanceof ObjectNode price) {
@@ -3290,7 +3293,10 @@ public class OpenSpecification {
                         "传 templateId 和 templateVersion。单一来源传 sourceId 和 sourceVersion，合并时改传 1 至 100 个来源的 sources 数组。"
                         + "每项传 id 和 version，来源同日同类型且不得重复。分录合计最多 200 行。逐张核对权限、状态和版本。";
                 case "GET /openapi/accounting/voucher/{id}" ->
-                        "有来源查看权时按分录组返回来源单号 sourceNumbers。";
+                        "有来源查看权时按分录组返回来源单号 sourceNumbers。可更改账套的草稿在具备相应权限时返回 bookLocked，模板制证的账套固定。";
+                case "POST /openapi/accounting/voucher/external", "PUT /openapi/accounting/voucher" ->
+                        "外来凭证号仅导入时提交。未审核的外来草稿可以按权限更换账套，修改传 id、version、bookId 和其他实际改动。"
+                        + "原账套仍保留同号占用，本单可以换回。作废凭证后释放该单占用的全部账套。";
                 case "POST /openapi/accounting/template", "PUT /openapi/accounting/template" ->
                         "应付对账模板可用 adjustmentId 指定调价差额科目，传字符串 0 清除。原价和调价差额分别入账，负差额反向。";
                 case "POST /openapi/finance/advance" ->
@@ -3948,6 +3954,7 @@ public class OpenSpecification {
                     }
                     properties.putObject("version").put("type", "integer");
                     if (path.endsWith("/voucher/{id}")) {
+                        properties.putObject("bookLocked").put("type", "boolean").put("readOnly", true);
                         // 首张来源键兼容既有调用，完整来源按分录组查询。
                         for (String field : List.of("sourceId", "sourceNumber", "templateId", "templateName", "date", "externalNo")) {
                             properties.putObject(field).put("type", "string");

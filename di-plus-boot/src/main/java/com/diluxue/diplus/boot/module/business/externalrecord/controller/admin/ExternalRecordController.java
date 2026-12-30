@@ -8,6 +8,7 @@ import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmi
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordActionDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordAddDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordEditDTO;
+import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordUpdateDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.query.ExternalRecordQueryDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.vo.ExternalRecordModuleVO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.vo.ExternalRecordVO;
@@ -27,7 +28,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 外部已办记录。网页只读，开放应用按模块和动作独立授权。
+ * 外部已办记录。网页可按字段更正资料，开放应用按模块和动作独立授权。
  *
  * @author lzl
  * @since 2026/12/30
@@ -120,6 +121,22 @@ public class ExternalRecordController {
     public ResponseDTO<String> update(@PathVariable String kind, @Valid @RequestBody ExternalRecordEditDTO input) {
         // 服务层仅接受已完成应用身份绑定的请求。
         return ResponseDTO.ok(service.edit(kind, input));
+    }
+
+    /**
+     * 本地更正已办资料。验证查询与更正权限后，按原模块和本地版本更新。
+     *
+     * @param kind 已办所属业务模块
+     * @param input 本地主键、版本和本次更正项
+     * @return 更正后的本地记录主键
+     */
+    @PutMapping("/{kind}/local")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"system:externalRecord:query", "system:externalRecord:edit"}, type = "admin")
+    @Operation(summary = "本地更正外部已办资料")
+    public ResponseDTO<String> updateLocal(@PathVariable String kind, @Valid @RequestBody ExternalRecordUpdateDTO input) {
+        // 与来源更正入口隔离，网页既不提交也不改变来源标识。
+        return ResponseDTO.ok(service.updateLocal(kind, input));
     }
 
     /**

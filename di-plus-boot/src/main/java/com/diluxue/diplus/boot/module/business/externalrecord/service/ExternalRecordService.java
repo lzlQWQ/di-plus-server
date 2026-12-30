@@ -16,6 +16,8 @@ import com.diluxue.diplus.boot.module.business.externalrecord.dao.ExternalRecord
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordActionDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordAddDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordEditDTO;
+import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordLinePatchDTO;
+import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordUpdateDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.query.ExternalRecordQueryDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.entity.ExternalRecordEntity;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.model.ExternalRecordLine;
@@ -25,6 +27,9 @@ import com.diluxue.diplus.boot.module.business.externalrecord.domain.vo.External
 import com.diluxue.diplus.boot.module.business.externalrecord.service.ExternalRecordChange.Action;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.design.WebhookOperationAdvice;
+import jakarta.validation.Validator;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
@@ -50,6 +55,8 @@ public class ExternalRecordService extends ServiceImpl<ExternalRecordDao, Extern
     private final DataScopeOperations scopes;
     /** 由统一权限注册表校验可写入字段。 */
     private final FieldAccess fields;
+    /** 对单列更正后的完整行复用原有明细格式约束。 */
+    private final Validator validator;
 
     /**
      * 步骤一 -> 遍历业务白名单 -> 步骤二 -> 保留当前后台账号可查询的模块。
@@ -89,6 +96,7 @@ public class ExternalRecordService extends ServiceImpl<ExternalRecordDao, Extern
         var row = super.getOne(visible(module(kind)).eq(ExternalRecordEntity::getId, id));
         if (row == null) throw denied();
         var view = BeanUtil.copy(row, ExternalRecordVO.class);
+        view.setLocalEdited(ExternalRecordChange.LOCAL_EDIT.equals(row.getLastAction()));
         view.setLines(BeanUtil.copyList(row.getLines(), ExternalRecordLineVO.class));
         return view;
     }
@@ -106,7 +114,7 @@ public class ExternalRecordService extends ServiceImpl<ExternalRecordDao, Extern
         return receive(kind, new ExternalRecordChange(Action.ADD, input.getExternalId(), input.getSourceVersion(),
                 input.getDocNo(), input.getTitle(), input.getCompletedAt(),
                 Objects.requireNonNullElse(input.getReferenceNo(), ""),
-                Objects.requireNonNullElse(input.getLines(), List.of()), null));
+                Objects.requireNonNullElse(input.getLines(), List.of()), null), null);
     }
 
     /**
@@ -117,10 +125,63 @@ public class ExternalRecordService extends ServiceImpl<ExternalRecordDao, Extern
      */
     @Transactional(rollbackFor = Exception.class)
     public String edit(String kind, ExternalRecordEditDTO input) {
-        // 可选关联号及明细未提交时保留，明确提交空串或空数组才清空。
+        if (RequestUtil.getOpenAccount() == null) throw denied();
+        var module = module(kind);
+        // 旧调用继续要求原有三项单头字段。按列更正需显式核对所依据的详情版本。
+        var row = lockSource(module, input.getExternalId());
+        if (!Objects.equals(input.getSourceVersion(), row.getSourceVersion())) {
+            ExternalRecordChange.checkVersion(row, input.getVersion());
+        }
         checkLines("externalRecord", input.getLines());
-        return receive(kind, new ExternalRecordChange(Action.EDIT, input.getExternalId(), input.getSourceVersion(),
-                input.getDocNo(), input.getTitle(), input.getCompletedAt(), input.getReferenceNo(), input.getLines(), null));
+        var lines = input.getLinePatches() == null ? input.getLines()
+                : patchLines(row.getLines(), input.getLines(), input.getLinePatches());
+        var change = ExternalRecordChange.correction(input, row, lines);
+        change.validateReceipt(module);
+        return applySource(module, row, change, input.getVersion());
+    }
+
+    /**
+     * 本地更正。按模块与建档范围锁定原记录，合并已授权字段，保留来源键、来源版本和状态。
+     * @param kind 已办所属业务模块
+     * @param input 管理端提交的版本和本次实际改动
+     * @return 当前记录主键
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public String updateLocal(String kind, ExternalRecordUpdateDTO input) {
+        // 来源应用已有按应用和来源键隔离的更正入口，不允许借用网页身份。
+        if (RequestUtil.getOpenAccount() != null) throw denied();
+        var module = module(kind);
+        // 仅以本地键查找，同一外部键可以属于不同应用。
+        var row = super.getOne(visible(module).eq(ExternalRecordEntity::getId, input.getId()).last("FOR UPDATE"));
+        if (row == null) throw denied();
+        ExternalRecordChange.checkVersion(row, input.getVersion());
+        if (row.getWithdrawn()) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "已撤回的记录请先由来源应用恢复");
+        }
+        // 仅改表头时不要求明细编辑权，替换明细需同时拥有整组各列权限。
+        checkLines("externalRecord", input.getLines());
+        var before = BeanUtil.copy(row, ExternalRecordUpdateDTO.class);
+        var after = fields.merge(before, input);
+        if (after.getLinePatches() != null) {
+            after.setLines(patchLines(before.getLines(), input.getLines(), after.getLinePatches()));
+            // 下标与差异列仅用于本次定位，不计入持久化内容的比较。
+            after.setLinePatches(null);
+        }
+        if (before.equals(after)) return row.getId().toString();
+        // 沿用来源协议的整秒、重复行号及收款账户回执校验。
+        var change = new ExternalRecordChange(Action.EDIT, row.getExternalId(), row.getSourceVersion(),
+                after.getDocNo(), after.getTitle(), after.getCompletedAt(), after.getReferenceNo(), after.getLines(), null);
+        change.validateReceipt(module);
+        // 仅持久化差异，防止省略字段、隐藏明细和来源状态被整体覆盖。
+        var patch = new ExternalRecordEntity();
+        if (!Objects.equals(before.getDocNo(), after.getDocNo())) patch.setDocNo(after.getDocNo());
+        if (!Objects.equals(before.getTitle(), after.getTitle())) patch.setTitle(after.getTitle());
+        if (!Objects.equals(before.getCompletedAt(), after.getCompletedAt())) patch.setCompletedAt(after.getCompletedAt());
+        if (!Objects.equals(before.getReferenceNo(), after.getReferenceNo())) patch.setReferenceNo(after.getReferenceNo());
+        if (!Objects.equals(before.getLines(), after.getLines())) patch.setLines(after.getLines());
+        patch.setLastAction(ExternalRecordChange.LOCAL_EDIT);
+        saveChange(module, row, patch);
+        return row.getId().toString();
     }
 
     /**
@@ -133,7 +194,7 @@ public class ExternalRecordService extends ServiceImpl<ExternalRecordDao, Extern
     public String withdraw(String kind, ExternalRecordActionDTO input) {
         // 状态动作不可夹带明细变化。
         return receive(kind, new ExternalRecordChange(Action.WITHDRAW, input.getExternalId(),
-                input.getSourceVersion(), null, null, null, null, null, input.getReason()));
+                input.getSourceVersion(), null, null, null, null, null, input.getReason()), input.getVersion());
     }
 
     /**
@@ -146,16 +207,17 @@ public class ExternalRecordService extends ServiceImpl<ExternalRecordDao, Extern
     public String restore(String kind, ExternalRecordActionDTO input) {
         // 恢复只改变外部记录状态，不参与本地业务流转。
         return receive(kind, new ExternalRecordChange(Action.RESTORE, input.getExternalId(),
-                input.getSourceVersion(), null, null, null, null, null, input.getReason()));
+                input.getSourceVersion(), null, null, null, null, null, input.getReason()), input.getVersion());
     }
 
     /**
      * 步骤一 -> 识别可信应用并核实模块权限 -> 步骤二 -> 首次写入或按版本判重、迁移。
      * @param kind 业务模块
      * @param change 经过字段权限裁剪的动作
+     * @param version 来源确认的本地已办版本
      * @return 首次受理时的主键，后续动作保持不变
      */
-    private String receive(String kind, ExternalRecordChange change) {
+    private String receive(String kind, ExternalRecordChange change, Integer version) {
         // 网页管理员也不能冒充来源系统写入。账号永远来自网关，不随代办身份切换。
         Long account = RequestUtil.getOpenAccount();
         if (account == null) throw denied();
@@ -168,29 +230,62 @@ public class ExternalRecordService extends ServiceImpl<ExternalRecordDao, Extern
             var created = insert(module, account, change);
             if (created != null) return created;
         }
-        var row = super.getOne(visible(module)
-                .eq(ExternalRecordEntity::getExternalId, change.externalId()).last("FOR UPDATE"));
+        return applySource(module, lockSource(module, change.externalId()), change, version);
+    }
+
+    /**
+     * 核对可信应用及当前身份后，在该应用与业务范围中锁定原记录。
+     * @param module 业务模块
+     * @param key 当前应用的来源唯一键
+     * @return 供当前事务核对的已办原值
+     */
+    private ExternalRecordEntity lockSource(ExternalRecordModule module, String key) {
+        RequestUtil.verifyCurrentSession();
+        var row = super.getOne(visible(module).eq(ExternalRecordEntity::getExternalId, key).last("FOR UPDATE"));
         if (row == null) throw denied();
+        return row;
+    }
+
+    /**
+     * 步骤一 -> 同版本核对内容并识别重放 -> 步骤二 -> 确认本地版本并写入。
+     * @param module 业务模块
+     * @param row 已锁定的原值
+     * @param change 通过字段及内容校验的来源动作
+     * @param version 调用方确认的本地版本
+     * @return 受理的记录主键
+     */
+    private String applySource(ExternalRecordModule module, ExternalRecordEntity row, ExternalRecordChange change, Integer version) {
         if (change.replay(row)) {
             // 同版本同内容仅返回原主键，既不更新审计信息，也不重复通知订阅方。
             markReplay();
             return row.getId().toString();
         }
-        // 同步核验应用、模块、原来源版本、原状态、数据范围以及本地乐观锁版本。
+        // 原请求可重放，后续更正或撤回须先确认本地更正。
+        ExternalRecordChange.checkVersion(row, version);
+        saveChange(module, row, change.values());
+        return row.getId().toString();
+    }
+
+    /**
+     * 复用同一组条件更新，防止来源和管理端并发覆盖。
+     * @param module 当前身份可访问的业务模块
+     * @param row 经范围校验并锁定的原始记录
+     * @param patch 本次有权更正的业务差异
+     */
+    private void saveChange(ExternalRecordModule module, ExternalRecordEntity row, ExternalRecordEntity patch) {
+        // 核验应用、模块、原来源版本、原状态、数据范围以及本地乐观锁版本。
         var update = Wrappers.lambdaUpdate(ExternalRecordEntity.class)
                 .eq(ExternalRecordEntity::getId, row.getId())
-                .eq(ExternalRecordEntity::getAccountId, account)
-                .eq(ExternalRecordEntity::getKind, kind)
+                .eq(ExternalRecordEntity::getAccountId, row.getAccountId())
+                .eq(ExternalRecordEntity::getKind, module.name())
                 .eq(ExternalRecordEntity::getSourceVersion, row.getSourceVersion())
                 .eq(ExternalRecordEntity::getWithdrawn, row.getWithdrawn());
         if (module.scope() != null) {
             scopes.update(update, module.scope(), ExternalRecordEntity::getDepartmentId, ExternalRecordEntity::getCreateBy);
         }
-        var patch = change.values();
         patch.setVersion(row.getVersion());
         RequestUtil.verifyCurrentSession();
         if (!super.update(patch, update)) throw denied();
-        return row.getId().toString();
     }
 
     /**
@@ -257,6 +352,59 @@ public class ExternalRecordService extends ServiceImpl<ExternalRecordDao, Extern
         for (String key : List.of("lines", "lineNo", "itemCode", "quantity", "unit", "referenceLineNo")) {
             fields.requireEdit(resource, key);
         }
+    }
+
+    /**
+     * 步骤一 -> 在锁定版本内按原序号定位 -> 步骤二 -> 验证明细组和实际提交列的修改权
+     * -> 步骤三 -> 复制后只更正这些列，复用原字段校验，不替换隐藏值。
+     * @param original 当前已办原始明细，同一版本下顺序固定
+     * @param replacement 同次请求中的整组替换，禁止混用两种写入方式
+     * @param patches 已有行的更正项
+     * @return 保留未修改位置和未提交列的完整明细
+     */
+    List<ExternalRecordLine> patchLines(List<ExternalRecordLine> original, List<ExternalRecordLine> replacement,
+                                        List<ExternalRecordLinePatchDTO> patches) {
+        fields.requireEdit("externalRecord", "lines");
+        if (replacement != null || patches.isEmpty() || patches.size() > 100) {
+            throw ExternalRecordChange.failure("明细按列更正须选择 1 至 100 行，不能同时替换整组明细");
+        }
+        var result = new ArrayList<ExternalRecordLine>(original == null ? List.of() : original);
+        var changed = new HashSet<Integer>();
+        for (var patch : patches) {
+            var index = patch.getIndex();
+            if (index == null || index < 0 || index >= result.size() || !changed.add(index)) {
+                throw ExternalRecordChange.failure("明细更正位置不存在或重复，请按原详情顺序从零填写");
+            }
+            var line = BeanUtil.copy(result.get(index), ExternalRecordLine.class);
+            if (patch.getLineNo() == null && patch.getItemCode() == null && patch.getUnit() == null
+                    && patch.getQuantity() == null && patch.getReferenceLineNo() == null) {
+                throw ExternalRecordChange.failure("请填写要更正的明细列");
+            }
+            if (patch.getLineNo() != null) {
+                fields.requireEdit("externalRecord", "lineNo");
+                line.setLineNo(patch.getLineNo());
+            }
+            if (patch.getItemCode() != null) {
+                fields.requireEdit("externalRecord", "itemCode");
+                line.setItemCode(patch.getItemCode());
+            }
+            if (patch.getQuantity() != null) {
+                fields.requireEdit("externalRecord", "quantity");
+                line.setQuantity(patch.getQuantity());
+            }
+            if (patch.getUnit() != null) {
+                fields.requireEdit("externalRecord", "unit");
+                line.setUnit(patch.getUnit());
+            }
+            if (patch.getReferenceLineNo() != null) {
+                fields.requireEdit("externalRecord", "referenceLineNo");
+                line.setReferenceLineNo(patch.getReferenceLineNo());
+            }
+            var errors = validator.validate(line);
+            if (!errors.isEmpty()) throw ExternalRecordChange.failure(errors.iterator().next().getMessage());
+            result.set(index, line);
+        }
+        return result;
     }
 
     /** 请求内的重放标记不持久化，通知出口据此忽略已发送过的动作。 */

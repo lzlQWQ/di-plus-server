@@ -5,6 +5,8 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordActionDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordAddDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordEditDTO;
+import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordLinePatchDTO;
+import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordUpdateDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.query.ExternalRecordQueryDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.model.ExternalRecordLine;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.vo.ExternalRecordCreation;
@@ -29,6 +31,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 /**
  * 外部已办记录状态、版本、字段权限注册和明细协议回归验证。
@@ -176,17 +182,142 @@ class ExternalRecordChangeTest {
                 mapper.readValue("{\"lineNo\":\"1\",\"unknown\":true}", ExternalRecordLine.class));
     }
 
+    /** 已经本地更正的记录不接受未回读、过期或重放的旧来源内容。 */
+    @Test
+    void localCorrectionRequiresSourceAcknowledgement() {
+        var first = document(Action.ADD, 1L, List.of());
+        var row = first.values();
+        row.setVersion(0);
+        // 老应用未发生本地更正时可不传本地版本，显式版本仍须有效。
+        ExternalRecordChange.checkVersion(row, null);
+        ExternalRecordChange.checkVersion(row, 0);
+        assertThrows(BusinessException.class, () -> ExternalRecordChange.checkVersion(row, 1));
+        row.setLastAction(ExternalRecordChange.LOCAL_EDIT);
+        row.setVersion(1);
+        assertThrows(BusinessException.class, () -> first.replay(row));
+        assertThrows(BusinessException.class, () -> ExternalRecordChange.checkVersion(row, null));
+        assertThrows(BusinessException.class, () -> ExternalRecordChange.checkVersion(row, 0));
+        ExternalRecordChange.checkVersion(row, 1);
+        assertFalse(document(Action.EDIT, 2L, List.of()).replay(row));
+        assertFalse(state(Action.WITHDRAW, 2L, "来源撤回").replay(row));
+        assertEquals(1L, row.getSourceVersion());
+    }
+
+    /** 本地部分更新不接收来源键或来源版本，单列修改不依赖其他字段的提交权。 */
+    @Test
+    void localCorrectionValidatesOnlyItsWritableFieldsAndLineContract() {
+        try (var factory = Validation.buildDefaultValidatorFactory()) {
+            var validator = factory.getValidator();
+            var input = new ExternalRecordUpdateDTO();
+            assertEquals(2, validator.validate(input).size());
+            input.setId(1L);
+            input.setVersion(0);
+            input.setTitle("更新资料");
+            assertTrue(validator.validate(input).isEmpty());
+            assertFalse(validator.validateValue(ExternalRecordUpdateDTO.class, "title", " ", FieldAccess.Update.class).isEmpty());
+            assertFalse(validator.validateValue(ExternalRecordUpdateDTO.class, "lines", null, FieldAccess.Update.class).isEmpty());
+            input.setLines(List.of(line("无效 行")));
+            assertFalse(validator.validate(input).isEmpty());
+            assertEquals(java.util.Set.of("id", "version", "docNo", "title", "completedAt", "referenceNo", "lines", "linePatches"),
+                    Arrays.stream(ExternalRecordUpdateDTO.class.getDeclaredFields()).map(java.lang.reflect.Field::getName)
+                            .collect(Collectors.toSet()));
+        }
+    }
+
     /** 字段目录在独立上下文内加载，新增与更正权限不能串用。 */
     @Test
     void declaresSeparateCreationAndOutputFields() {
         var fields = new FieldAccess(ExternalRecordVO.class, ExternalRecordLineVO.class, ExternalRecordCreation.class,
-                ExternalRecordAddDTO.class, ExternalRecordEditDTO.class, ExternalRecordActionDTO.class);
+                ExternalRecordAddDTO.class, ExternalRecordEditDTO.class, ExternalRecordActionDTO.class, ExternalRecordUpdateDTO.class);
         for (var key : List.of("externalId", "sourceVersion", "docNo", "title", "completedAt", "referenceNo",
                 "lines", "lineNo", "itemCode", "quantity", "unit", "referenceLineNo")) {
             assertTrue(fields.definition("externalRecordCreate", key).editable());
             assertTrue(fields.definition("externalRecord", key).editable());
         }
         assertFalse(fields.definition("externalRecord", "appId").editable());
+    }
+
+    /** 按旧序号只改数量，验证未授权列不必回传、原值不变且不能夹带其他列。 */
+    @Test
+    void narrowLineCorrectionKeepsHiddenColumnsAndRequiresEachSubmittedPermission() throws JsonProcessingException {
+        var mapper = new ObjectMapper().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+        var patch = mapper.readValue("{\"index\":1,\"quantity\":\"12.340001\"}", ExternalRecordLinePatchDTO.class);
+        var original = List.of(line("A"), line("B"));
+        original.get(1).setReferenceLineNo("隐藏的参照");
+        try (var factory = Validation.buildDefaultValidatorFactory()) {
+            var fields = mock(FieldAccess.class);
+            var service = new ExternalRecordService(null, fields, factory.getValidator());
+            var actual = service.patchLines(original, null, List.of(patch));
+            assertEquals(original.getFirst(), actual.getFirst());
+            assertEquals("1", original.get(1).getQuantity());
+            assertEquals("12.340001", actual.get(1).getQuantity());
+            assertEquals("隐藏的参照", actual.get(1).getReferenceLineNo());
+            assertEquals("B", actual.get(1).getLineNo());
+            verify(fields).requireEdit("externalRecord", "lines");
+            verify(fields).requireEdit("externalRecord", "quantity");
+            verifyNoMoreInteractions(fields);
+            doThrow(new IllegalStateException("被拒绝")).when(fields).requireEdit("externalRecord", "unit");
+            patch.setUnit("箱");
+            assertThrows(IllegalStateException.class, () -> service.patchLines(original, null, List.of(patch)));
+            assertEquals("件", original.get(1).getUnit());
+            // 显式空串只清空可选关联号，未知键及显式空值均不会被默默接纳。
+            patch.setUnit(null);
+            patch.setReferenceLineNo("");
+            assertEquals("", service.patchLines(original, null, List.of(patch)).get(1).getReferenceLineNo());
+            assertThrows(JsonProcessingException.class, () -> mapper.readValue("{\"amount\":2}", ExternalRecordLinePatchDTO.class));
+            assertThrows(JsonProcessingException.class, () -> mapper.readValue("{\"unit\":null}", ExternalRecordLinePatchDTO.class));
+        }
+    }
+
+    /** 只更正已有行，拒绝模糊定位、超精度、重号和与整组删改混用。 */
+    @Test
+    void partialRowsRejectInvalidIndexesAndOverwrites() {
+        try (var factory = Validation.buildDefaultValidatorFactory()) {
+            var service = new ExternalRecordService(null, mock(FieldAccess.class), factory.getValidator());
+            var lines = List.of(line("A"), line("B"));
+            var patch = new ExternalRecordLinePatchDTO();
+            patch.setIndex(0);
+            assertThrows(BusinessException.class, () -> service.patchLines(lines, null, List.of(patch)));
+            patch.setQuantity("0.1234567");
+            assertThrows(BusinessException.class, () -> service.patchLines(lines, null, List.of(patch)));
+            patch.setQuantity("0");
+            assertThrows(BusinessException.class, () -> service.patchLines(lines, null, List.of(patch, patch)));
+            assertThrows(BusinessException.class, () -> service.patchLines(lines, List.of(), List.of(patch)));
+            patch.setIndex(2);
+            assertThrows(BusinessException.class, () -> service.patchLines(lines, null, List.of(patch)));
+            patch.setIndex(0);
+            patch.setLineNo("B");
+            var edited = service.patchLines(lines, null, List.of(patch));
+            assertThrows(BusinessException.class, () -> document(Action.EDIT, 2L, edited));
+        }
+    }
+
+    /** 来源按列改动必须带本地版本，保持原协议必填、原值合并和相同版本内容重放。 */
+    @Test
+    void sourceCorrectionMayOmitHeadersOnlyAfterReadingLocalVersion() {
+        var row = document(Action.ADD, 1L, List.of(line("A"))).values();
+        var input = new ExternalRecordEditDTO();
+        input.setSourceVersion(2L);
+        input.setExternalId("source");
+        input.setTitle("改过的标题");
+        assertThrows(BusinessException.class, () -> ExternalRecordChange.correction(input, row, null));
+        input.setVersion(0);
+        var change = ExternalRecordChange.correction(input, row, null);
+        assertEquals("DOC-1", change.docNo());
+        assertEquals(DATE, change.completedAt());
+        assertEquals("改过的标题", change.title());
+        assertTrue(change.replay(change.values()));
+        input.setTitle(null);
+        assertThrows(BusinessException.class, () -> ExternalRecordChange.correction(input, row, null));
+        input.setDocNo(" ");
+        assertThrows(BusinessException.class, () -> ExternalRecordChange.correction(input, row, null));
+        input.setDocNo("DOC-2");
+        input.setCompletedAt(DATE);
+        input.setTitle("完整更正");
+        input.setVersion(null);
+        assertEquals("DOC-2", ExternalRecordChange.correction(input, row, null).docNo());
+        input.setLinePatches(List.of(new ExternalRecordLinePatchDTO()));
+        assertThrows(BusinessException.class, () -> ExternalRecordChange.correction(input, row, List.of(line("A"))));
     }
 
     /** 生成一行独立的对照数据，避免多个动作共用可变对象。 */

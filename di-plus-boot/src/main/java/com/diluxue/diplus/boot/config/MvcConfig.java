@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.config;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordActionDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordAddDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordEditDTO;
+import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordUpdateDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.vo.ExternalRecordCreation;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.vo.ExternalRecordLineVO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.vo.ExternalRecordVO;
@@ -1081,7 +1082,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 MaterialOverageControlLogVO.class,
                 // 只读工作台与外部来源入口共用展示目录，首次接收单独授权。
                 ExternalRecordVO.class, ExternalRecordLineVO.class, ExternalRecordCreation.class,
-                ExternalRecordAddDTO.class, ExternalRecordEditDTO.class, ExternalRecordActionDTO.class,
+                ExternalRecordAddDTO.class, ExternalRecordEditDTO.class, ExternalRecordActionDTO.class, ExternalRecordUpdateDTO.class,
                 // 排产档案三档（生产节点、生产流程、生产周期）全部主从受控模型与导出模型（18 个受控模型）
                 ApsNodeVO.class,
                 ApsNodeAddDTO.class,
