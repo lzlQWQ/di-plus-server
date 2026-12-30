@@ -24,6 +24,7 @@ import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
 import com.diluxue.diplus.boot.module.business.notice.dao.NoticeDao;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
@@ -35,6 +36,7 @@ import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -96,6 +98,39 @@ class MpsPermissionTest {
             assertThrows(BusinessException.class,() -> service.options(null,null));
             when(fields.canView("productionOrderLine","itemId")).thenReturn(false);
             assertFalse(service.extensionWritable());
+        }
+    }
+
+    @Test
+    void onlyAuthorizedColorIssuePreviewIncludesSourceColorCode() {
+        var rights = permissions("product:item:query", "mps:order:batch", "mps:order:color");
+        var regular = permissions("product:item:query", "mps:order:batch");
+        var row = new OrderLineEntity();
+        row.setId(1L);
+        row.setItemId(2L);
+        row.setItemCode("KH-1");
+        row.setQuantity(BigDecimal.TEN);
+        row.setColor("藏青");
+        row.setColorCode("NV");
+        try (var request = mockStatic(RequestUtil.class)) {
+            request.when(RequestUtil::getUserPermission).thenReturn(regular);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            assertFalse(service.previewLines(List.of(row), Map.of(), null).getFirst().containsKey("colorCode"));
+            request.when(RequestUtil::getUserPermission).thenReturn(rights);
+            var preview = service.previewLines(List.of(row), Map.of(1L, BigDecimal.ONE), null).getFirst();
+            assertEquals("NV", preview.get("colorCode"));
+            assertEquals("9", preview.get("available"));
+            assertFalse(service.previewLines(List.of(row), Map.of(), 7L).getFirst().containsKey("colorCode"));
+            row.setColorCode(null);
+            assertEquals("", service.previewLines(List.of(row), Map.of(), null).getFirst().get("colorCode"));
+            row.setColorCode("NV");
+            when(fields.canView("mpsOrder", "color")).thenReturn(false);
+            var hidden = service.previewLines(List.of(row), Map.of(), null).getFirst();
+            assertFalse(hidden.containsKey("color"));
+            assertFalse(hidden.containsKey("colorCode"));
+            when(fields.canView("mpsOrder", "color")).thenReturn(true);
+            when(fields.canView("productionOrderLine", "colorCode")).thenReturn(false);
+            assertFalse(service.previewLines(List.of(row), Map.of(), null).getFirst().containsKey("colorCode"));
         }
     }
 

@@ -903,8 +903,26 @@ public class MpsService {
         permit(authorized("productionLineId") && authorized("available"));
         var result = option(parent(id,true,false));
         var used = occupied(id,excludeId);
-        result.put("lines",productionLines(id).values().stream().map(row -> line(from(row),row,used)).toList());
+        result.put("lines", previewLines(productionLines(id).values(), used, excludeId));
         return result;
+    }
+
+    /**
+     * 按色预览沿用来源配码的色号查看权。编辑现有草稿不追加来源色号。
+     * @param rows 已校验订单和款号范围的配码
+     * @param used 其他有效制单已占用数量
+     * @param excludeId 编辑时排除的草稿
+     * @return 可见的配码和余量
+     */
+    List<Map<String,Object>> previewLines(Collection<OrderLineEntity> rows, Map<Long,BigDecimal> used, Long excludeId) {
+        boolean includeCode = excludeId == null && granted("mps:order:batch") && granted("mps:order:color")
+                && authorized("itemId") && authorized("itemCode") && authorized("color") && view(LINE,"colorCode");
+        return rows.stream().map(row -> {
+            var result = line(from(row), row, used);
+            // 与 issueGroups 一致，无色号为同一空值组。未获授权则整个属性缺席。
+            if (includeCode) result.put("colorCode", Objects.toString(row.getColorCode(), ""));
+            return result;
+        }).toList();
     }
 
     private LambdaQueryWrapper<ProcessOperationEntity> operationScope() {
