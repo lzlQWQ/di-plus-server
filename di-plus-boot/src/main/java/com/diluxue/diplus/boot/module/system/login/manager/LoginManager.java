@@ -754,6 +754,52 @@ public class LoginManager {
     }
 
     /**
+     * 返回当前身份可见的字段。布局发布不切换登录代次，旧缓存可能缺少新定义或仍含已删除字段。
+     * 超级管理员按服务端已核实的账号标记读取当前目录。普通账号只收窄同代快照，不因新建字段扩权。
+     * 执行时只读一次目录，不修改共享缓存，也不影响同一会话的菜单及记录范围。
+     *
+     * @param user 本次请求的登录身份
+     * @param permissions 本次鉴权固定的有效权限
+     * @return 经过现行字段定义复核的授权副本
+     */
+    public List<UserPermission.FieldGrant> loginFields(AdminRequestUser user, UserPermission permissions) {
+        if (user == null || user.getUserId() == null || Boolean.TRUE.equals(user.getDisabledFlag())
+                || permissions == null || permissions.getFieldPermissions() == null) {
+            return new ArrayList<>();
+        }
+        if (Boolean.TRUE.equals(user.getAdministratorFlag())) {
+            return buildSuperAdminFieldGrants();
+        }
+        List<UserPermission.FieldGrant> result = new ArrayList<>();
+        Map<String, Boolean> dynamic = null;
+        for (var grant : permissions.getFieldPermissions()) {
+            if (grant == null || !Boolean.TRUE.equals(grant.getCanView())
+                    || StringUtils.isBlank(grant.getResourceCode()) || StringUtils.isBlank(grant.getFieldCode())) {
+                continue;
+            }
+            boolean edit = Boolean.TRUE.equals(grant.getCanEdit());
+            if (grant.getFieldCode().startsWith("ext_")) {
+                if (dynamic == null) {
+                    dynamic = new HashMap<>();
+                    FieldAccess access = resolveFieldAccess();
+                    if (access != null) {
+                        for (var definition : access.catalog()) {
+                            if (definition.fieldCode().startsWith("ext_")) {
+                                dynamic.put(fieldKey(definition.resourceCode(), definition.fieldCode()), definition.editable());
+                            }
+                        }
+                    }
+                }
+                Boolean allowed = dynamic.get(fieldKey(grant.getResourceCode(), grant.getFieldCode()));
+                if (allowed == null) continue;
+                edit &= allowed;
+            }
+            result.add(new UserPermission.FieldGrant(grant.getResourceCode(), grant.getFieldCode(), true, edit));
+        }
+        return result;
+    }
+
+    /**
      * 构造超级管理员全目录字段授权列表（全部可查，仅业务允许写字段可改）。
      *
      * 执行流程：步骤一 -> 获取当前生效字段注册表 ->

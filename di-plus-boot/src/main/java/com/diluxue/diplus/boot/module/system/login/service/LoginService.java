@@ -57,7 +57,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -406,11 +405,8 @@ public class LoginService implements StpInterface {
         // 由同一份有效权限生成菜单列表并按需补齐导航目录
         List<MenuVO> menus = loginManager.buildLoginMenus(permissions);
         result.setMenuList(menus);
-        // 复制字段查看与修改授权，无授权统一返回空列表 []
-        List<UserPermission.FieldGrant> fieldPermissions = permissions == null || permissions.getFieldPermissions() == null
-                ? new ArrayList<>()
-                : new ArrayList<>(permissions.getFieldPermissions());
-        result.setFieldPermissions(fieldPermissions);
+        // 权限定代，字段按现行目录复核。页面发布无需使正在填写的单据重新登录。
+        result.setFieldPermissions(loginManager.loginFields(user, permissions));
         // 查询上次成功登录记录以展示安全提示
         LoginLogVO last = loginLogService.queryLastByUserId(user.getUserId(), UserTypeEnum.ADMIN_USER, LoginLogResultEnum.LOGIN_SUCCESS);
         if (last != null) {

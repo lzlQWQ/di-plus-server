@@ -190,6 +190,78 @@ class EffectivePermissionTest {
         RequestUtil.remove();
     }
 
+    @Test
+    void freshCatalogReplacesStaleSuperuserFieldsWithoutChangingCachedGrants() {
+        var registry = mock(FieldAccess.class);
+        ReflectionTestUtils.setField(loginManager, "fieldAccess", registry);
+        var old = new UserPermission.FieldGrant("productSize", "ext_101", true, true);
+        var permissions = new UserPermission();
+        permissions.setFieldPermissions(List.of(old));
+        var actor = new AdminRequestUser();
+        actor.setId(42L);
+        actor.setAdministratorFlag(true);
+        actor.setDisabledFlag(false);
+        when(registry.catalog()).thenReturn(List.of(
+                new FieldAccess.Definition("productSize", "尺码", "ext_102", "新字段", false),
+                new FieldAccess.Definition("productColor", "颜色", "ext_103", "色号附注", true)));
+
+        assertEquals(List.of(new UserPermission.FieldGrant("productSize", "ext_102", true, false),
+                        new UserPermission.FieldGrant("productColor", "ext_103", true, true)),
+                loginManager.loginFields(actor, permissions));
+        assertEquals(List.of(old), permissions.getFieldPermissions());
+        assertTrue(loginManager.loginFields(actor, null).isEmpty());
+        actor.setDisabledFlag(true);
+        assertTrue(loginManager.loginFields(actor, permissions).isEmpty());
+        verify(registry, times(1)).catalog();
+    }
+
+    @Test
+    void ordinaryAdminKeepsOnlyGrantedDynamicFieldsAndNeverInheritsNewOrRelatedColumns() {
+        var registry = mock(FieldAccess.class);
+        ReflectionTestUtils.setField(loginManager, "fieldAccess", registry);
+        var actor = new AdminRequestUser();
+        actor.setId(42L);
+        actor.setAdministratorFlag(false);
+        var permissions = new UserPermission();
+        permissions.setRoleList(List.of("ADMIN"));
+        var cached = List.of(
+                new UserPermission.FieldGrant("productSize", "code", true, false),
+                new UserPermission.FieldGrant("productSize", "ext_101", true, false),
+                new UserPermission.FieldGrant("productSize", "ext_102", true, true),
+                new UserPermission.FieldGrant("productSize", "ext_103", true, true),
+                new UserPermission.FieldGrant("productSize", "ext_104_new", false, true));
+        permissions.setFieldPermissions(cached);
+        when(registry.catalog()).thenReturn(List.of(
+                new FieldAccess.Definition("productSize", "尺码", "ext_101", "旧字段", true),
+                new FieldAccess.Definition("productSize", "尺码", "ext_102", "改为只读", false),
+                new FieldAccess.Definition("productSizeRelated", "关联", "ext_103", "同名关联", false),
+                new FieldAccess.Definition("productSize", "尺码", "ext_104_new", "新增填写", true),
+                new FieldAccess.Definition("productSize", "尺码", "ext_105", "刚发布", true)));
+
+        var result = loginManager.loginFields(actor, permissions);
+        assertEquals(List.of(cached.get(0), cached.get(1),
+                new UserPermission.FieldGrant("productSize", "ext_102", true, false)), result);
+        result.get(1).setCanView(false);
+        assertTrue(cached.get(1).getCanView());
+        assertTrue(cached.get(2).getCanEdit());
+        assertEquals(5, permissions.getFieldPermissions().size());
+        verify(registry, times(1)).catalog();
+        verifyNoInteractions(userRoleService, roleFieldPermissionDao, userDirectPermissionDao);
+    }
+
+    @Test
+    void ordinaryAccountWithoutDynamicGrantsDoesNotLoadOrInheritTheCatalog() {
+        var registry = mock(FieldAccess.class);
+        ReflectionTestUtils.setField(loginManager, "fieldAccess", registry);
+        var actor = new AdminRequestUser();
+        actor.setId(42L);
+        actor.setAdministratorFlag(false);
+        var permissions = new UserPermission();
+        permissions.setFieldPermissions(List.of(new UserPermission.FieldGrant("productSize", "code", true, false)));
+        assertEquals(permissions.getFieldPermissions(), loginManager.loginFields(actor, permissions));
+        verifyNoInteractions(registry);
+    }
+
     /**
      * 验证无角色员工可仅凭个人授权生效：跳过角色查询、角色侧全未设补本人、仅授操作不补页面。
      *
