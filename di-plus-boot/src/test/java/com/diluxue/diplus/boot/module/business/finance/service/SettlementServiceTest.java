@@ -42,6 +42,11 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -188,6 +193,45 @@ class SettlementServiceTest {
             assertThrows(BusinessException.class, () -> service.update(true, "transferSettlement", both));
             verifyNoInteractions(numbers);
             verify(states, never()).insert(any(SettlementLine.class));
+            verify(stock, never()).recordSettlement(any(), anyString());
+        }
+
+        /** 锁内最后一个批次仍可读，但此时会话失效，整批不得先占号或写首行。 */
+        @Test
+        void expiredSessionAfterReadingLastLotStopsBeforeNumberAndSnapshots() {
+            var expired = new BusinessException("会话失效");
+            when(stockRefs.canSeeLot(13L)).thenAnswer(call -> {
+                // 只在读取末行后失效，避免仅靠入口校验通过测试。
+                RequestUtil.setSessionVerifier(() -> { throw expired; });
+                return true;
+            });
+            assertSame(expired, assertThrows(BusinessException.class,
+                    () -> service.update(true, "transferSettlement", both)));
+            verify(finance).allocations("SALE", both.lineIds(), null);
+            verifyNoInteractions(numbers);
+            verify(states, never()).update(any(SettlementLine.class), any());
+            verify(states, never()).insert(any(SettlementLine.class));
+            verify(stock, never()).recordSettlement(any(), anyString());
+        }
+
+        /** 通过真实事务拦截器 -> 首行插入成功、末行写失败 -> 同一事务必须回滚且不推进原单。 */
+        @Test
+        void failedSecondSnapshotRollsBackOuterSettlementTransaction() {
+            // 模拟事务管理器，不连接数据库。检验代理实际使用的事务声明和回滚分支。
+            var tx = mock(PlatformTransactionManager.class);
+            var status = mock(TransactionStatus.class);
+            when(tx.getTransaction(any())).thenReturn(status);
+            var factory = new ProxyFactory(service);
+            factory.addAdvice(new TransactionInterceptor(tx, new AnnotationTransactionAttributeSource()));
+            var proxy = (SettlementService) factory.getProxy();
+            doReturn(1, 0).when(states).insert(any(SettlementLine.class));
+            assertThrows(BusinessException.class, () -> proxy.update(true, "transferSettlement", both));
+            var order = inOrder(tx, numbers, states);
+            order.verify(tx).getTransaction(any());
+            order.verify(numbers).generateOrderNo(BizOrderTypeEnum.FINANCE_DISPATCH_SETTLE);
+            order.verify(states, times(2)).insert(any(SettlementLine.class));
+            order.verify(tx).rollback(status);
+            verify(tx, never()).commit(any());
             verify(stock, never()).recordSettlement(any(), anyString());
         }
 

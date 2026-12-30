@@ -364,6 +364,8 @@ public class SettlementService {
             // 逐行生成新快照，未写库前共同持有原单锁。
             changes.add(transition(shipping, action, item, input, fee));
         }
+        // 等待原单和行占用校验期间会话可能失效。先复核再发号或替换快照，原单写入时仍须复核。
+        RequestUtil.verifyCurrentSession();
         if (TRANSFER.equals(action)) {
             // 全部有效的出货行共用一个结算号，后续财审按该号整批流转。
             number = numbers.generateOrderNo(BizOrderTypeEnum.FINANCE_DISPATCH_SETTLE);
