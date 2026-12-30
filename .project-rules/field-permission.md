@@ -17,6 +17,8 @@
 | 新增 `CREATE`、编辑 `UPDATE` | 在本操作允许填写的属性上用 `MAP`，不重复声明名称或 `editable`，不映射只读字段。新增必须由用户填写的项标记 `requiredOnCreate = true`。 |
 | 普通属性 | 按已确认用途，用 `PLAIN` 或类上的 `plain` 二选一声明，如定位用的主键。普通属性不受字段过滤，不能借此放行受控资料或绕过操作校验。密码、内部标记等不应对外提供的值不得放入展示模型。 |
 
+`PLAIN` 属性不进入字段权限授权目录，`canViewField`/`canEditField` 对其恒为 `false`；不得用 `canViewField`/`canEditField` 作为 `PLAIN` 属性、所在列或来源引用的显示门禁。来源行的启停或可用性判断使用对应的受控字段（如 `disabledFlag`）或既有业务条件。
+
 例如，[UserVO](../di-plus-boot/src/main/java/com/diluxue/diplus/boot/module/system/user/domain/vo/UserVO.java) 定义姓名，[DepartmentVO](../di-plus-boot/src/main/java/com/diluxue/diplus/boot/module/system/department/domain/vo/DepartmentVO.java) 和 [UserGroupMemberVO](../di-plus-boot/src/main/java/com/diluxue/diplus/boot/module/system/usergroup/domain/vo/UserGroupMemberVO.java) 引用它：
 
 ```java
