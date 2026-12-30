@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.dispatch.domain.vo;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import lombok.Data;
@@ -22,6 +23,25 @@ import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 @Data
 @FieldResource(value = "dispatchJob", name = "工序派工", purpose = FieldResource.Purpose.OUTPUT)
 public class DispatchVO implements PageDesignService.Row {
+    /**
+     * 派工前的制单工序快照。工价和工时由制单及工序档案双重授权，不能通过派工单回写。
+     * @param stepId 制单工序行主键，仅用于区分同一工序的不同行
+     * @param processId 派工时提交的工序档案主键
+     * @param processName 制单工序名称
+     * @param processCode 制单工序编码
+     * @param workHours 制单工时
+     * @param price 制单工价
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @FieldResource(value = "dispatchJob", purpose = FieldResource.Purpose.OUTPUT)
+    public record TicketProcess(
+            @SerializeAsString @FieldProperty(resource = "mpsOrder", value = "steps") Long stepId,
+            @SerializeAsString @FieldProperty Long processId,
+            @FieldProperty("processId") String processName,
+            @FieldProperty(resource = "mpsOrder", value = "operationCode") String processCode,
+            @SerializeAsString @FieldProperty(resource = "mpsOrder") BigDecimal workHours,
+            @SerializeAsString @FieldProperty(resource = "mpsOrder") BigDecimal price) {}
+
     /** 派工主键。 */
     @SerializeAsString
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)

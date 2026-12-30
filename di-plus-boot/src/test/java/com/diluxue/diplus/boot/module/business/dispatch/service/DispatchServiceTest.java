@@ -1,5 +1,20 @@
 package com.diluxue.diplus.boot.module.business.dispatch.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.cutting.service.CuttingService;
+import com.diluxue.diplus.boot.module.business.mps.dao.MpsLineDao;
+import com.diluxue.diplus.boot.module.business.mps.dao.MpsStepDao;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsStep;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
+import com.diluxue.diplus.boot.module.business.process.operation.dao.ProcessOperationDao;
+import com.diluxue.diplus.boot.module.business.process.operation.domain.entity.ProcessOperationEntity;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.dispatch.dao.DispatchDao;
@@ -31,6 +46,92 @@ import static org.mockito.Mockito.*;
  * @since 2026/12/29
  */
 class DispatchServiceTest {
+    /** 工票选单同时受应用、制单、配码和字段权限约束，不改变原派工保存入口。 */
+    @Test
+    void ticketProcessesRequireAuthorizedSourceAndMatchTheScannedLine() {
+        // 初始化测试用实体列映射，核实本次查询确实附加启用、审核和原单限定。
+        var metadata = new MapperBuilderAssistant(new MybatisConfiguration(), "dispatch-ticket-process");
+        TableInfoHelper.initTableInfo(metadata, MpsStep.class);
+        TableInfoHelper.initTableInfo(metadata, MpsLine.class);
+        TableInfoHelper.initTableInfo(metadata, ProcessOperationEntity.class);
+        // 模拟完成应用身份验证且代办人员有派工查询权，外部路径仍须逐项授权。
+        var operator = mock(RequestUser.class);
+        when(operator.getAdministratorFlag()).thenReturn(true);
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        // 已扫码票由服务端定位到制单和配码。
+        var cutting = mock(CuttingService.class);
+        when(cutting.ticket(7L, false)).thenReturn(new CuttingService.Ticket(7L, "TC-7", BigDecimal.TEN, 11L, 12L, 1));
+        var mps = mock(MpsService.class);
+        var order = new MpsOrder();
+        order.id = 11L;
+        when(mps.get(11L, false)).thenReturn(order);
+        // 分别拦截行归属、制单工序和档案有效性查询。
+        var lines = mock(MpsLineDao.class);
+        var steps = mock(MpsStepDao.class);
+        var operations = mock(ProcessOperationDao.class);
+        var service = new DispatchService(fields, null, null, null, null, cutting, operations, null,
+                null, null, null, null, null, mps, lines, steps);
+        RequestUtil.setRequestUser(operator);
+        RequestUtil.setOpenAccount(1L);
+        try {
+            // 未授制单查询路径时，在查询原始工票前即被拒绝。
+            RequestUtil.setOpenRouteVerifier(key -> {
+                if (key.equals("GET /openapi/mps/order/{id}")) throw new BusinessException("未授权制单");
+            });
+            assertThrows(BusinessException.class, () -> service.ticketProcesses(7L));
+            verifyNoInteractions(cutting, mps);
+            // 允许制单路径，但缺明细组权限也不得查询工序行。
+            RequestUtil.setOpenRouteVerifier(key -> {});
+            assertThrows(BusinessException.class, () -> service.ticketProcesses(7L));
+            verifyNoInteractions(lines, steps);
+            when(mps.authorized("steps")).thenReturn(true);
+            when(mps.authorized("operationId")).thenReturn(true);
+            // 配码不属于本制单时不能返回任何工序。
+            assertThrows(BusinessException.class, () -> service.ticketProcesses(7L));
+            verifyNoInteractions(steps);
+            when(lines.exists(any())).thenReturn(true);
+            // 没有制单工序不能让空集合条件变成全档案查询。
+            assertTrue(service.ticketProcesses(7L).isEmpty());
+            verifyNoInteractions(operations);
+            // 第二项已停用，第一、三项为相同工序在不同制单步骤的快照。
+            var first = new MpsStep();
+            first.id = 21L;
+            first.operationId = 31L;
+            first.operationName = "门襟";
+            first.operationCode = "P01";
+            first.price = BigDecimal.ONE;
+            first.workHours = BigDecimal.TEN;
+            var inactive = new MpsStep();
+            inactive.id = 22L;
+            inactive.operationId = 32L;
+            var last = new MpsStep();
+            last.id = 23L;
+            last.operationId = 31L;
+            last.operationName = "门襟复缝";
+            when(steps.selectList(any())).thenReturn(List.of(first, inactive, last));
+            // 模拟档案查询返回唯一合格项，并核实选择条件。
+            var active = new ProcessOperationEntity();
+            active.setId(31L);
+            when(operations.selectList(any())).thenAnswer(call -> {
+                String where = call.<Wrapper<?>>getArgument(0).getSqlSegment();
+                assertTrue(where.contains("status") && where.contains("check_state") && where.contains(" IN "));
+                return List.of(active);
+            });
+            // 未授权工价、工时和编码，仍可按序选择工序名称和主键。
+            var limited = service.ticketProcesses(7L);
+            assertEquals(List.of(21L, 23L), limited.stream().map(DispatchVO.TicketProcess::stepId).toList());
+            assertEquals(new DispatchVO.TicketProcess(21L, 31L, "门襟", null, null, null), limited.getFirst());
+            // 单列授权独立生效，制单工价不能由工序档案默认值替代。
+            when(mps.authorized("price")).thenReturn(true);
+            assertEquals(new DispatchVO.TicketProcess(21L, 31L, "门襟", null, null, BigDecimal.ONE),
+                    service.ticketProcesses(7L).getFirst());
+        } finally {
+            // 清理本测试线程的代办与授权上下文。
+            RequestUtil.remove();
+        }
+    }
+
     /** 已签收派工被质检计薪占用 -> 拦截反签收 -> 解除后仍须通过派工工资及入库检查。 */
     @Test
     void qualityWageBlocksReversalUntilReleased() {
@@ -48,7 +149,7 @@ class DispatchServiceTest {
         providers.addBean("stock", stock);
         var service = new DispatchService(null, null, null, null, null, null, null, null,
                 providers.getBeanProvider(WorkshopService.class), providers.getBeanProvider(WorkpayService.class),
-                providers.getBeanProvider(StockService.class), null, null);
+                providers.getBeanProvider(StockService.class), null, null, null, null, null);
         // 质检工资未作废时不能触发后续冲销。
         doThrow(new BusinessException("质检工资占用")).doNothing().when(workshop).requirePayFree(71L);
         assertThrows(BusinessException.class, () -> service.verifyReversal(row));

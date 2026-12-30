@@ -13,6 +13,7 @@ import com.diluxue.diplus.boot.module.business.dispatch.service.DispatchService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
@@ -47,6 +48,19 @@ public class DispatchController {
     public ResponseDTO<DispatchVO> queryDetail(@PathVariable Long id) {
         // 回显已授权记录。
         return ResponseDTO.ok(service.queryDetail(id));
+    }
+
+    /**
+     * 选定裁剪工票后按制单顺序列出可派工的生产工序，来源或范围失效时拒绝查询。
+     * @param id 已扫码的裁剪工票主键
+     * @return 获授权的制单工序，无符合条件的工序时为空列表
+     */
+    @GetMapping("/tickets/{id}/processes")
+    @Operation(summary = "查询裁剪工票对应的制单工序")
+    @SaCheckPermission(value = "dispatch:job:query", type = "admin")
+    public ResponseDTO<List<DispatchVO.TicketProcess>> queryTicketProcesses(@PathVariable @Positive Long id) {
+        // 由原票确定制单及其配码，不接受调用方指定其他来源。
+        return ResponseDTO.ok(service.ticketProcesses(id));
     }
 
     /** 接收扫码值 -> 查已签收派工供计件及入库引用。 */

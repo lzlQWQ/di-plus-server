@@ -30,6 +30,11 @@ import com.diluxue.diplus.boot.module.business.dispatch.dao.DispatchDao;
 import com.diluxue.diplus.boot.module.business.dispatch.domain.dto.*;
 import com.diluxue.diplus.boot.module.business.dispatch.domain.entity.DispatchEntity;
 import com.diluxue.diplus.boot.module.business.dispatch.domain.vo.DispatchVO;
+import com.diluxue.diplus.boot.module.business.mps.dao.MpsLineDao;
+import com.diluxue.diplus.boot.module.business.mps.dao.MpsStepDao;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsStep;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.personnel.service.PersonnelService;
 import com.diluxue.diplus.boot.module.business.process.constant.ProcessEnums;
 import com.diluxue.diplus.boot.module.business.process.operation.dao.ProcessOperationDao;
@@ -85,6 +90,9 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
     private final ObjectProvider<StockService> stock;
     private final ObjectProvider<OrderTrackService> progress;
     private final AuditEventPublisher publisher;
+    private final MpsService mps;
+    private final MpsLineDao mpsLines;
+    private final MpsStepDao mpsSteps;
 
     /** 校验业务条件 -> 拒绝时仅记录不含输入原文的原因。 */
     private static void check(boolean accepted, String reason) {
@@ -235,6 +243,52 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> {
         return super.page(new Page<>(1, OPTION_LIMIT, false), scopes.query(query, DISPATCH_JOB, DispatchEntity::getDepartmentId))
                 .getRecords().stream().map(r -> new SelectOptionVO(r.getId(),
                         r.getNumber() + " · " + r.getProcessName() + " · " + r.getEmployeeName())).toList();
+    }
+
+    /**
+     * 按工票反查已授权的制单与配码，按制单工序顺序投影可派工的工序快照。
+     * 仅提供选单建议，独立派工仍按原有工序、工票锁与累计件数规则校验。
+     * @param id 已扫码的裁剪工票主键
+     * @return 当前启用且已审核的工序，未授权的金额与工时不返回
+     * @throws BusinessException 来源失效、配码不属于该制单或超出操作、字段、记录范围
+     */
+    @Transactional(readOnly = true)
+    public List<DispatchVO.TicketProcess> ticketProcesses(Long id) {
+        // 同时约束派工、工票、工序、员工和制单接口，外部应用不能借派工路径越权获取制单信息。
+        sources();
+        view("ticketId", "processId");
+        RequestUtil.requireOpenRoute("GET /openapi/mps/order/{id}");
+        // 制单工序组和工序引用列都是必要条件，不能把失权伪装成空工序。
+        permit(mps.authorized("steps") && mps.authorized("operationId"));
+        // 通过有效工票的已审计划定位制单，复核制单、生产订单、所有款号的可见范围。
+        var ticket = cutting.ticket(id, false);
+        var order = mps.get(ticket.mpsId(), false);
+        // 制单有多条配码时也必须验证当前工票确实引用该制单的有效行。
+        permit(ticket.mpsLineId() != null && mpsLines.exists(Wrappers.lambdaQuery(MpsLine.class)
+                .eq(MpsLine::getOrderId, order.id).eq(MpsLine::getId, ticket.mpsLineId())));
+        // 同档案可以在制单中出现多次，按制单顺序保留各行的独立快照。
+        var steps = mpsSteps.selectList(Wrappers.lambdaQuery(MpsStep.class)
+                .select(MpsStep::getId, MpsStep::getOperationId, MpsStep::getOperationName,
+                        MpsStep::getOperationCode, MpsStep::getWorkHours, MpsStep::getPrice)
+                .eq(MpsStep::getOrderId, order.id).orderByAsc(MpsStep::getSeq, MpsStep::getId));
+        // 空集合不执行 IN，避免误取无关工序。
+        var ids = steps.stream().map(MpsStep::getOperationId).filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) return List.of();
+        // 只批量检查本制单涉及的档案，与保存时的工序状态门槛一致。
+        var enabled = new HashSet<Long>();
+        processes.selectList(Wrappers.lambdaQuery(ProcessOperationEntity.class)
+                .select(ProcessOperationEntity::getId).in(ProcessOperationEntity::getId, ids)
+                .eq(ProcessOperationEntity::getStatus, ProcessEnums.EnableStatus.ENABLED.getValue())
+                .eq(ProcessOperationEntity::getCheckState, ProcessEnums.CheckState.CHECKED.getValue()))
+                .forEach(operation -> enabled.add(operation.getId()));
+        // 制单自身及工序档案同时授权后才可投影相应列，未授权时既不返回快照也不回退到现价。
+        boolean code = mps.authorized("operationCode");
+        boolean hours = mps.authorized("workHours");
+        boolean price = mps.authorized("price");
+        // 仅从制单快照生成行，禁用和未审核档案不参与选择。
+        return steps.stream().filter(step -> enabled.contains(step.operationId))
+                .map(step -> new DispatchVO.TicketProcess(step.id, step.operationId, step.operationName,
+                        code ? step.operationCode : null, hours ? step.workHours : null, price ? step.price : null)).toList();
     }
 
     /** 按当前可见单据筛选 -> 供动态列与开放平台复核，空子集不扩大到全部。 */
