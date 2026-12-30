@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.module.support.dict.service.DictService;
@@ -144,6 +145,13 @@ public class StockReferences {
         return grants != null && grants.getPermissionList() != null && grants.getPermissionList().contains(permission);
     }
 
+    /** 只对已登录的管理端补展示键，未识别入口和开放应用均保持原契约。 */
+    static boolean adminReferences() {
+        // 同时排除带开放账号的代办请求。
+        return RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null
+                && RequestUtil.getRequestUser() != null;
+    }
+
     /** 同一标签包含的多个字段 -> 逐个核准 -> 缺一即拒绝。 */
     private boolean see(String resource, String... keys) {
         // 字段不可见时禁止通过拼接标签间接读取。
@@ -226,13 +234,21 @@ public class StockReferences {
                 };
     }
 
-    /** 在客户和规格的授权范围内筛选销售行，再截取候选。 */
+    /** 核对转单权限和客户范围 -> 复用同批已验权销售行 -> 管理端附带该行实际所属的单头。 */
     List<Map<String, Object>> salesOptions(StockKind k, Long customer, Long skuId, String keyword) {
         require(granted(k.permission + "transfer") && visible(k, "salesLineId"));
         if (customer == null) return List.of();
         require(lookup(k, "customerId", Set.of(customer), null, true).containsKey(customer));
-        return sales.options(customer, skuId, keyword, null).stream().map(o -> Map.<String, Object>of(
-                "value", o.id().toString(), "label", o.label(), "skuId", o.skuId().toString())).toList();
+        // 销售桥已对单头、行及规格授权，选中值始终是销售行键。
+        return sales.options(customer, skuId, keyword, null).stream().map(o -> {
+            // 主键只随有权的销售标签回显，不把单头拼入标签。
+            var out = option(o.id().toString(), o.label());
+            out.put("skuId", o.skuId().toString());
+            if (adminReferences() && o.orderId() != null && StringUtils.isNotBlank(o.label())) {
+                out.put("salesOrderId", o.orderId().toString());
+            }
+            return Collections.unmodifiableMap(out);
+        }).toList();
     }
 
     /** 按字段验证权限 -> 仓库内选库位或批次、款号内选颜色尺码 -> 返回字符串主键。 */
@@ -511,6 +527,10 @@ public class StockReferences {
                     if (report.mpsLineId != null) {
                         out.put("mpsLineId", report.mpsLineId.toString());
                         out.put("mpsLineName", row.number());
+                        // 仅库存报工候选使用已核对生产单及制单归属的配码，预约和任务投影不变。
+                        if (exact == null && taskOrderId == null && adminReferences() && StringUtils.isNotBlank(row.number())) {
+                            out.put("mpsId", row.line().orderId.toString());
+                        }
                     }
                     if (row.split()) {
                         // 入库选择器只携带获授权的标签与精确规格键。
@@ -822,11 +842,29 @@ public class StockReferences {
     private Map<Long, String> lookup(StockKind k, String field, Set<Long> ids, String keyword, boolean active) {
         // 空集合禁止退化为无条件扫描，历史来源撤权时整列无标签。
         if (ids != null && ids.isEmpty() || !sourceAllowed(k, field)) return Map.of();
-        if ("skuId".equals(field)) return ids == null ? Map.of() : skus.labels(ids).values().stream()
-                .collect(java.util.stream.Collectors.toMap(e -> e.id(), e -> skuLabel(k, e)));
-        if ("salesLineId".equals(field)) return ids == null ? Map.of() : sales.labels(ids);
-        if ("mpsLineId".equals(field)) return ids == null ? Map.of() : mps.historyLines(ids).entrySet().stream()
-                .collect(Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().number()));
+        if ("skuId".equals(field)) {
+            if (ids == null) return Map.of();
+            // 复用已授权的规格档案，装箱行另按真实所属款号核对，不能根据同名规格推算。
+            var entries = skus.labels(ids).values();
+            entries.forEach(sku -> rememberHead(k, "packingSkuItemId", sku.id(), sku.styleId()));
+            return entries.stream().collect(Collectors.toMap(StockSkuCatalog.Entry::id, sku -> skuLabel(k, sku)));
+        }
+        if ("salesLineId".equals(field)) {
+            if (ids == null) return Map.of();
+            // 开放接口保持原标签契约，不为其建立单头索引。
+            if (!adminReferences()) return sales.labels(ids);
+            // 一次批量核对单头、客户及规格，不按行补查单头。
+            var options = sales.historyOptions(ids);
+            options.forEach(row -> rememberHead(k, "salesOrderId", row.id(), row.orderId()));
+            return options.stream().collect(Collectors.toMap(row -> row.id(), row -> row.label()));
+        }
+        if ("mpsLineId".equals(field)) {
+            if (ids == null) return Map.of();
+            // 同一次历史核验同时提供可见制单号和真实主档键。
+            var history = mps.historyLines(ids);
+            history.forEach((line, head) -> rememberHead(k, "mpsId", line, head.id()));
+            return history.entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey, entry -> entry.getValue().number()));
+        }
         // ID 模式按需要的所有主键查询，关键词模式用于下拉框。
         boolean exact = ids != null;
         // 用完整标签反查时先按编码筛选，精确匹配交给导入契约。
@@ -1015,11 +1053,59 @@ public class StockReferences {
         if (request != null) request.setAttribute(cacheKey(field, id), value, RequestAttributes.SCOPE_REQUEST);
     }
 
+    /**
+     * 装箱展示核实已批量回查的款号与规格归属。
+     * 执行流程为检查入口和原字段 -> 对照规格的所属款号 -> 核对同请求内款号可见性，不追加单行查询。
+     * @param k 真实装箱来源业务
+     * @param skuId 已授权的规格键
+     * @param styleId 该行实际保存的款号键
+     * @return 只有两者可见且所属关系一致时为真
+     */
+    public boolean packingItemVisible(StockKind k, Long skuId, Long styleId) {
+        // 与 StockService.packingSources 的成品入库、其他入库及销售出库范围一致。
+        if (!adminReferences() || skuId == null || styleId == null
+                || k != StockKind.selfin && k != StockKind.otherin && k != StockKind.sale
+                || !visible(k, "skuId") || !visible(k, "styleId")) return false;
+        // 不为缓存缺失的记录补查，也不从其他单据类型借用档案。
+        return styleId.toString().equals(cached(k.resource + ".packingSkuItemId", skuId))
+                && cached(k.resource + ".styleId", styleId) instanceof Optional<?> name && name.isPresent();
+    }
+
     /** 仅历史回显及类别分流使用请求内结果 -> 保存和状态变更始终重新查询。 */
     private static Object cached(String field, Long id) {
         // 进程内批处理不假定存在 Web 请求。
         var request = RequestContextHolder.getRequestAttributes();
         return request == null ? null : request.getAttribute(cacheKey(field, id), RequestAttributes.SCOPE_REQUEST);
+    }
+
+    /** 同一次来源查询已核准单头 -> 按库存业务、目标字段和原行键隔离，仅保存当前请求。 */
+    private static void rememberHead(StockKind k, String key, Long lineId, Long headId) {
+        // 不保存空来源，也不使用明细键代替主档。
+        if (headId != null && adminReferences()) remember(k.resource + "." + key, lineId, headId.toString());
+    }
+
+    /**
+     * 管理端详情完成逐行裁剪后，随可见的行键及名称补充所属单头。
+     * 执行流程为核对入口 -> 逐项匹配本次授权行 -> 缺少标签或来源时省略该键。
+     * @param k 当前库存类型
+     * @param row 已通过明细组、字段和来源范围核验的展示行
+     */
+    static void displayHeads(StockKind k, Map<String, Object> row) {
+        // 外部应用不能通过管理端的内部索引获取主档标识。
+        if (!adminReferences()) return;
+        // 仅处理现有三个明确的来源关系，行主键由服务端的库存投影生成。
+        displayHead(k, row, "sourceLine", "sourceDocumentId");
+        displayHead(k, row, "mpsLine", "mpsId");
+        displayHead(k, row, "salesLine", "salesOrderId");
+    }
+
+    /** 按原行和可见名称查找同请求的单头 -> 不能定位时不反查、不生成空值。 */
+    private static void displayHead(StockKind k, Map<String, Object> row, String source, String key) {
+        // 未投影行键或标签意味着该项不能回显。
+        if (!(row.get(source + "Id") instanceof String lineId)
+                || !(row.get(source + "Name") instanceof String name) || StringUtils.isBlank(name)) return;
+        // 单头与标签来自同一次批量读取，避免逐行重复往返。
+        if (cached(k.resource + "." + key, Long.valueOf(lineId)) instanceof String headId) row.put(key, headId);
     }
 
     /** 批量判仓时仅解析一次查询范围 -> 按请求和身份隔离，写入另行解析操作范围。 */
@@ -1328,6 +1414,10 @@ public class StockReferences {
         var all = new HashSet<>(lineIds);
         all.addAll(keys(reports, SupplyRecord::getMpsLineId));
         var history = mps.historyLines(all);
+        // 合并报工和库存配码查询时只索引当前入库行实际引用的有权制单。
+        history.forEach((id, head) -> {
+            if (lineIds.contains(id)) rememberHead(k, "mpsId", id, head.id());
+        });
         var sources = production(reports, false, history);
         Map<Long, String> labels = new HashMap<>();
         for (var report : reports) {
@@ -1339,6 +1429,59 @@ public class StockReferences {
         progress.forEach(id -> remember(k.resource + ".progressId", id, Optional.ofNullable(labels.get(id))));
         lineIds.forEach(id -> remember(k.resource + ".mpsLineId", id,
                 Optional.ofNullable(history.get(id)).map(MpsService.Source::number)));
+    }
+
+    /**
+     * 管理端预约列表核对仓库来源。
+     * 执行流程为限定配货或成品入库 -> 检查原单仓库列和档案权 -> 批量回查查看范围内的仓库。
+     * @param kind 预约对应的库存业务
+     * @param ids 已通过预约记录及字段授权的仓库主键
+     * @return 可见仓库键和标签，无法核实时省略
+     */
+    public Map<Long, String> transportWarehouseLabels(StockKind kind, Set<Long> ids) {
+        // 预约不能借用其他业务入口的仓库字段权。
+        if (!adminReferences() || ids.isEmpty() || kind != StockKind.allocate && kind != StockKind.selfin
+                || !visible(kind, "warehouseId")) return Map.of();
+        // 历史回显保留停用档案，查询条件仍限制仓库范围。
+        return lookup(kind, "warehouseId", ids, null, false);
+    }
+
+    /**
+     * 管理端预约明细按实际成品批次定位款号和规格。
+     * 执行流程为核对配货仓库和列权限 -> 排除重复键及异仓批次 -> 批量复核档案和制单 -> 返回可见主键。
+     * @param warehouseId 预约原单已授权的仓库
+     * @param ids 同一预约单中已授权的批次主键
+     * @return 以批次主键索引的款号及规格主键，缺少授权或身份不明时不回显
+     */
+    public Map<Long, Map<String, String>> transportLotReferences(Long warehouseId, Set<Long> ids) {
+        // 预约成品批次只使用配货对应的台账和来源权限。
+        var k = StockKind.allocate;
+        if (!adminReferences() || ids.isEmpty() || !visible(k, "warehouseId") || !visible(k, "lotId")
+                || !visible(k, "styleId") || !canSeeWarehouse(warehouseId)) return Map.of();
+        // 先按全部来源统计同键冲突，不能因先筛仓或款号而错误接受不唯一的批次。
+        var rows = candidates(k, ids, true);
+        var counts = rows.stream().collect(Collectors.groupingBy(lot -> lot.id, Collectors.counting()));
+        // 仅接受预约仓内唯一、确有成品款号且通过台账、档案、规格权限的批次。
+        var approved = authorizedLots(k, rows.stream().filter(lot -> ids.contains(lot.id) && counts.get(lot.id) == 1L
+                && warehouseId.equals(lot.warehouseId) && lot.styleId != null && lot.materialId == null).toList(), false);
+        // 与配货选批一致，有制单的批次不能绕过配码所属制单的查看范围。
+        var linked = keys(approved.values().stream().map(AuthorizedLot::lot).toList(), lot -> lot.mpsLineId);
+        var heads = !linked.isEmpty() && visible(k, "mpsLineId")
+                ? mps.historyLines(linked) : Map.<Long, MpsService.Source>of();
+        // 只向预约业务传递已核验的档案标识，不附带仓库以外的业务信息。
+        var result = new HashMap<Long, Map<String, String>>();
+        for (var candidate : approved.values()) {
+            // 旧批次可能没有规格键，不按款色码或标签推算。
+            var lot = candidate.lot();
+            if (StringUtils.isBlank(candidate.label()) || lot.mpsLineId != null && !heads.containsKey(lot.mpsLineId)) continue;
+            // 只复用同仓且唯一的授权批号，预约原有的逐行来源检查仍会独立核验字段权限。
+            remember(k.resource + ".lotId", lot.id, Optional.of(lot.batch));
+            // 已核准的规格名称和键必须来自同一款号。
+            result.put(lot.id, lot.skuId == null || StringUtils.isBlank(candidate.skuName())
+                    ? Map.of("itemId", lot.styleId.toString())
+                    : Map.of("itemId", lot.styleId.toString(), "skuId", lot.skuId.toString()));
+        }
+        return result;
     }
 
     /** 财务引用销售批次 -> 按原销售来源校验，避免借用调拨的类别权限。 */
@@ -1505,12 +1648,15 @@ public class StockReferences {
     /** 同一工作簿中，批号和条码查询复用按原厂、仓库、商品与来源权限裁剪后的候选。 */
     List<Map<String, Object>> visibleLots(StockKind k, Long warehouseId, Long factoryId) {
         // 同一工作簿可引用数百个批号，每仓只构造一次候选集。
-        String key = k.resource + ".lotOptions." + factoryId;
+        // 将管理端批次展示与开放接口的原投影分开，防止同请求切换身份时串用。
+        boolean displayMps = adminReferences();
+        String key = k.resource + ".lotOptions." + factoryId + "." + displayMps;
         LotOptions options;
         if (cached(key, warehouseId) instanceof LotOptions hit) {
             options = hit;
         } else {
-            options = new LotOptions(buildOptions(k, warehouseId, factoryId, null));
+            // 库存选批和按条件建盘允许管理端展示有权制单主档。
+            options = new LotOptions(buildOptions(k, warehouseId, factoryId, null, displayMps));
             remember(key, warehouseId, options);
         }
         return options.rows;
@@ -1533,7 +1679,8 @@ public class StockReferences {
     public List<Map<String, Object>> allocationLots(Long warehouseId) {
         require(warehouseId != null && visible(StockKind.allocate, "lotId"));
         lockFinishedWarehouse(warehouseId);
-        return buildOptions(StockKind.allocate, warehouseId, null, null);
+        // 自动配货只保留原操作所需的候选字段。
+        return buildOptions(StockKind.allocate, warehouseId, null, null, false);
     }
 
     /** 生产订单成品预留与配货都要求在用的成品仓，并复核查询和操作范围。 */
@@ -1545,14 +1692,14 @@ public class StockReferences {
     /** 读取已核验的入库条码批次 -> 按实际仓库和类别、物料、字段权限构造选项。 */
     List<Map<String, Object>> inboundOptions(StockKind kind, Long warehouseId, Set<Long> ids) {
         // 复用原选批逻辑，不按批号模糊搜索。
-        return buildOptions(kind, warehouseId, null, ids);
+        return buildOptions(kind, warehouseId, null, ids, false);
     }
 
     /** 取框单行键 -> 逐个校验仓库和商品权限 -> 禁止只返回局部可见的框内容。 */
     List<Map<String, Object>> frameOptions(StockKind kind, Long warehouseId, Set<Long> ids) {
         require(!ids.isEmpty());
         // 批次只查本框，避免通用下拉的关键词和条数限制截断结果。
-        var options = buildOptions(kind, warehouseId, null, ids);
+        var options = buildOptions(kind, warehouseId, null, ids, false);
         require(options.size() == ids.size() && options.stream().allMatch(row -> "accessory".equals(row.get("materialType"))));
         return options;
     }
@@ -1570,7 +1717,8 @@ public class StockReferences {
     }
 
     /** 业务单据和台账双重授权 -> 按商品类别附加已授权的派生值 -> 生成可搜索标签。 */
-    private List<Map<String, Object>> buildOptions(StockKind k, Long warehouseId, Long factoryId, Set<Long> selected) {
+    private List<Map<String, Object>> buildOptions(StockKind k, Long warehouseId, Long factoryId, Set<Long> selected,
+                                                   boolean displayMps) {
         require(lookup(k, "warehouseId", Set.of(warehouseId), null, true).containsKey(warehouseId));
         // 当前仓可能已从通用仓改为专用仓，候选按现有用途过滤历史批次。
         var warehouse = warehouses.selectOne(Wrappers.lambdaQuery(BasicWarehouseEntity.class)
@@ -1592,8 +1740,9 @@ public class StockReferences {
                 : bins(ids, warehouseId, null, true);
         boolean showBin = visible(k, "binId");
         var linked = keys(approved.values().stream().map(AuthorizedLot::lot).toList(), lot -> lot.mpsLineId);
-        var numbers = !linked.isEmpty() && visible(k, "mpsLineId")
-                ? lookup(k, "mpsLineId", linked, null, false) : Map.<Long, String>of();
+        // 一次核验配码、制单及生产单范围，避免用批次的物料归属键代替成品制单。
+        var heads = !linked.isEmpty() && visible(k, "mpsLineId")
+                ? mps.historyLines(linked) : Map.<Long, MpsService.Source>of();
         var result = new ArrayList<Map<String, Object>>();
         // 关键词只在授权文本内匹配，隐藏字段不进入下拉搜索。
         for (var candidate : approved.values()) {
@@ -1608,9 +1757,12 @@ public class StockReferences {
             // 只返回可供该业务操作的批次。
             var out = option(lot.id.toString(), lot.batch);
             if (lot.mpsLineId != null) {
-                if (!numbers.containsKey(lot.mpsLineId)) continue;
+                // 只接受按真实配码行命中的当前授权制单，缺失时该批次不可选。
+                var head = heads.get(lot.mpsLineId);
+                if (head == null || StringUtils.isBlank(head.number())) continue;
                 out.put("mpsLineId", lot.mpsLineId.toString());
-                out.put("mpsLineName", numbers.get(lot.mpsLineId));
+                out.put("mpsLineName", head.number());
+                if (displayMps && head.id() != null) out.put("mpsId", head.id().toString());
             }
             out.put("lotName", lot.batch);
             out.put(key + "Id", (lot.styleId == null ? lot.materialId : lot.styleId).toString());
@@ -1709,6 +1861,8 @@ public class StockReferences {
             var head = heads.get(row.documentId);
             if (head != null && (row.sourceLineId == null || parents.contains(row.sourceLineId))) {
                 if (k == StockKind.salereturn) remember("allocatedSale", row.id, row.sourceLineId != null);
+                // 仅在直接及间接来源均获授权后，记住直接上游的真实单头。
+                if (StringUtils.isNotBlank(head.number)) rememberHead(k, "sourceDocumentId", row.id, head.id);
                 labels.put(row.id, head.number + "#" + row.sequence);
             }
         }
@@ -1778,7 +1932,7 @@ public class StockReferences {
             var used = distributed(keys(rows, StockLine::getId), lookup.documentId());
             var parents = indirect(k, rows);
             // 复用真实批次的仓库、库位、商品、颜色与尺码授权，不扩大到其他批次。
-            var batches = buildOptions(k, lookup.warehouseId(), null, keys(rows, StockLine::getLotId)).stream()
+            var batches = buildOptions(k, lookup.warehouseId(), null, keys(rows, StockLine::getLotId), adminReferences()).stream()
                     .collect(Collectors.toMap(item -> Long.valueOf(item.get("value").toString()), Function.identity()));
             for (var head : heads) {
                 // 批转必须保证每个所选单据都有可承接明细，避免一张失效导致不完整交付。
@@ -1801,6 +1955,8 @@ public class StockReferences {
                     out.put("lotId", row.lotId.toString());
                     out.put("value", row.id.toString());
                     out.put("sourceLineName", name);
+                    // 选择值仍为原行，主档取已按客户、仓库、范围及真实来源行归属核准的当前单头。
+                    if (adminReferences() && StringUtils.isNotBlank(head.number)) out.put("sourceDocumentId", head.id.toString());
                     // 受限维度既不进入字段，也不能借标签泄露。
                     for (var key : List.of("po", "color", "size", "unit", "binId", "skuId")) {
                         if (!sourceDimension(k, row.sourceLineId != null, key)) {

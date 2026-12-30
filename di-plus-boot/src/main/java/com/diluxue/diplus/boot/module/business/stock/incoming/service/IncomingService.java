@@ -36,6 +36,8 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import com.diluxue.diplus.base.common.util.ExcelUtil.DynamicColumn;
 import java.math.BigDecimal;
@@ -62,7 +64,7 @@ import static java.math.BigDecimal.ZERO;
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> {
+public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> implements PageRecords.ReferenceSource {
     /** 单据与动态字段共用业务资源。 */
     private static final String RESOURCE = "stockIncoming";
     /** 导出前限量，查询多取一条以识别溢出。 */
@@ -98,14 +100,24 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> {
         }
     }
 
-    /** 当前账号 -> 来源档案操作权 -> 来源字段权。 */
-    private boolean reference(String permission, String resource) {
+    /**
+     * 获取当前执行身份 -> 管理员按原规则授权，其他身份必须持有指定操作。
+     * @param permission 客供查询或来源档案的操作编码
+     * @return 当前业务身份是否可以执行该操作
+     */
+    private boolean granted(String permission) {
         // 来源单独授权，不从当前加工单权限推导。
         var user = RequestUtil.getRequestUser();
+        // 角色和个人授权由请求上下文统一解析。
         var grants = RequestUtil.getUserPermission();
         return user != null && (Boolean.TRUE.equals(user.getAdministratorFlag()) || grants != null
-                && grants.getPermissionList() != null && grants.getPermissionList().contains(permission))
-                && fields.canView(resource, "name");
+                && grants.getPermissionList() != null && grants.getPermissionList().contains(permission));
+    }
+
+    /** 当前账号 -> 来源档案操作权 -> 来源字段权。 */
+    private boolean reference(String permission, String resource) {
+        // 来源档案的名称可见权始终单独检查。
+        return granted(permission) && fields.canView(resource, "name");
     }
 
     /** 先校验业务字段，缺权时禁止按隐藏条件筛选和转单。 */
@@ -136,14 +148,59 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> {
         return warehouses.selectList(query).stream().map(w -> new SelectOptionVO(w.getId(), w.getName())).toList();
     }
 
+    /**
+     * 核对客户档案查看及名称权限 -> 取得查询仓库范围，供客供列表和空引用共用。
+     * @return 可读取的实际仓库范围
+     * @throws BusinessException 客户或仓库权限不满足时拒绝
+     */
+    private ResolvedDataScope queryWarehouses() {
+        // 客户和仓库均为原详情的强制来源。
+        require(reference("customer:archive:query", "customer"));
+        return warehouseScope(false);
+    }
+
     /** 查询、编辑和转单先限制仓库及档案，再按做板归属取数。 */
     private LambdaQueryWrapper<IncomingEntity> scoped(LambdaQueryWrapper<IncomingEntity> query) {
-        require(reference("customer:archive:query", "customer"));
-        var scope = warehouseScope(false);
+        // 直接收货与做板流转使用同一客户及仓库权限。
+        var scope = queryWarehouses();
         if (scope.kind() != ResolvedDataScope.Kind.ALL) query.in(IncomingEntity::getWarehouseId, scope.warehouseIds());
         if (!reference("process:outsource:query", "processOutsource")) query.isNull(IncomingEntity::getProcessId);
         // 逐笔收发继承做板归属，创建人独立留痕。
         return scopes.query(query, DataScopeTypeEnum.STOCK_INCOMING, IncomingEntity::getDepartmentId, IncomingEntity::getOwnerId);
+    }
+
+    /**
+     * 登记客供来料加工 -> 以本单主键独立读取，不使用板号或上游收发主键。
+     * @return 本服务负责的来源模块
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 各种来料加工单共享同一资源与主表。
+        return Set.of(PageModule.stockIncoming);
+    }
+
+    /**
+     * 复核查询入口 -> 空键仅校验强制档案权限，否则用原查询叠加客户、仓库、工序和做板归属 ->
+     * 仅返回未删除的实际单据主键。
+     * @param module 已获查询权的客供资源
+     * @param ids 当前页引用的客供单据主键
+     * @return 授权范围内的原始单据键
+     * @throws BusinessException 模块不匹配或强制来源失权时拒绝
+     */
+    @Override
+    public List<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 该入口不经过原加工单 Controller，沿用其查询操作点。
+        require(module == PageModule.stockIncoming && granted("stock:incoming:query"));
+        if (ids.isEmpty()) {
+            // 不为获取列头查询业务行。
+            queryWarehouses();
+            return List.of();
+        }
+        // 精确查询被引用单据，禁止从板号、单号或其他关联单猜测本次来源。
+        var query = Wrappers.lambdaQuery(IncomingEntity.class).select(IncomingEntity::getId)
+                .in(IncomingEntity::getId, ids).orderByDesc(IncomingEntity::getCreateTime, IncomingEntity::getId);
+        // 与详情一致，按原单归属人而非最后经办人限定本人范围。
+        return super.baseMapper.selectList(scoped(query)).stream().map(IncomingEntity::getId).toList();
     }
 
     /** 业务条件和动态字段在计数前过滤。 */

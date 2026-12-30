@@ -1331,10 +1331,39 @@ public class StockService {
         return result;
     }
 
-    /** 按查看范围取当前单据 -> 只返回授权投影。 */
+    /** 按查看范围取当前单据 -> 裁剪单据和行字段 -> 仅在管理端详情补充行来源对应的真实单头。 */
     @Transactional(readOnly = true)
     public Map<String, Object> detail(StockKind k, Long id) {
-        return project(k, List.of(read(k, id, true)), true, false).getFirst().fields();
+        // 普通列表无行，导出、推送和打印直接走原投影，不附加详情专用键。
+        var out = project(k, List.of(read(k, id, true)), true, false).getFirst().fields();
+        if (StockReferences.adminReferences() && out.get("lines") instanceof List<?> rows) {
+            for (var row : rows) {
+                // 此处只接受上方 project 自行组装的明细，未授权的行键或名称已被剔除。
+                @SuppressWarnings("unchecked")
+                var item = (Map<String, Object>) row;
+                StockReferences.displayHeads(k, item);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 管理端预约按已保存的入库单批量回显单号。
+     * 执行流程为核对成品入库及仓库字段 -> 限定业务类型、仓库及人员查看范围 -> 只返回命中的非空单号。
+     * @param ids 已通过预约记录及关联字段权限的成品入库单键
+     * @return 入库单主键与可见单号，缺权时不返回映射
+     */
+    public Map<Long, String> transportReceiptNumbers(Collection<Long> ids) {
+        // 开放平台、缺少成品入库查看权或仓库来源权限的请求不能补主档资料。
+        if (!StockReferences.adminReferences() || ids.isEmpty() || !granted(selfin.permission + "query")
+                || !authorized(selfin, "number") || !authorized(selfin, "warehouseId")) return Map.of();
+        // 复用成品入库列表的仓库范围，按主键批量定位，禁止跨单据类型取号。
+        var query = criteria(selfin).select(StockDocument::getId, StockDocument::getNumber)
+                .in(StockDocument::getId, ids).orderByDesc(StockDocument::getCreateTime, StockDocument::getId);
+        // 关联本人仅用于原单查看，不扩大预约转入库操作范围。
+        return documents.selectList(scoped(selfin, query, true)).stream()
+                .filter(doc -> doc.number != null && !doc.number.isBlank())
+                .collect(Collectors.toMap(StockDocument::getId, StockDocument::getNumber));
     }
 
     /** 复检列表只回显当前身份有权限的盘点单号，按批处理本页的盘点主键。 */

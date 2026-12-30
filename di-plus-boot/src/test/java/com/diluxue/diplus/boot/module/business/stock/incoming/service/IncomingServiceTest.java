@@ -1,5 +1,18 @@
 package com.diluxue.diplus.boot.module.business.stock.incoming.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import java.util.Set;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.springframework.test.util.ReflectionTestUtils;
+import static org.mockito.Mockito.*;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import java.sql.SQLIntegrityConstraintViolationException;
@@ -39,6 +52,68 @@ import static org.junit.jupiter.api.Assertions.*;
  * @since 2026/12/29
  */
 class IncomingServiceTest {
+    /** 仅按做板归属和可见仓库查单 -> 撤销工序权排除带工序单 -> 撤销客户字段权拒绝空请求。 */
+    @Test
+    void referenceUsesBusinessOwnerWarehouseAndProcessAccess() {
+        // 保留实际列映射和数据范围拼接。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "incoming-ref"), IncomingEntity.class);
+        // 仅允许本人做板的收发记录，仓库限定到 41。
+        var resolver = mock(DataScopeResolver.class);
+        // 部门与仓库限制分别由业务范围服务解析。
+        when(resolver.resolve(DataScopeTypeEnum.STOCK_INCOMING)).thenReturn(new ResolvedDataScope(
+                ResolvedDataScope.Kind.SELF, 7L, List.of()));
+        when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY)).thenReturn(new ResolvedDataScope(
+                ResolvedDataScope.Kind.WAREHOUSES, 7L, List.of(), null, List.of(41L)));
+        // 只授予客户与仓库名称，不授予外协工序名称。
+        var fields = mock(FieldAccess.class);
+        // 必需档案的最小可见字段。
+        when(fields.canView("customer", "name")).thenReturn(true);
+        when(fields.canView("basicWarehouse", "name")).thenReturn(true);
+        // 模拟只命中指定两单中的第一单。
+        var mapper = mock(IncomingDao.class);
+        // 捕获正式 SQL 条件，确认未退回按当前收发单创建人判断。
+        when(mapper.selectList(any())).thenAnswer(call -> {
+            // 本次原单查询经过正式部门及本人范围约束。
+            LambdaQueryWrapper<IncomingEntity> query = call.getArgument(0);
+            // 查询片段先求值以生成参数引用。
+            var sql = query.getSqlSegment().replaceAll("\\s+", "");
+            // 做板责任人、仓库、工序缺权和原单键在同一次查询生效。
+            assertTrue(sql.contains("owner_id=") && sql.contains("warehouse_idIN") && sql.contains("process_idISNULL"));
+            assertFalse(sql.contains("create_by="));
+            assertTrue(query.getParamNameValuePairs().values().containsAll(List.of(7L, 41L, 101L, 102L)));
+            // 仅返回允许传递给扩展读取的真实主表键。
+            var row = new IncomingEntity();
+            // 该单与做板号具有不同身份。
+            row.setId(101L);
+            return List.of(row);
+        });
+        // 真实 ServiceImpl 以原有 mapper 字段取数。
+        var service = new IncomingService(null, null, null, null, new DataScopeOperations(resolver), resolver, fields,
+                null, null, null, null);
+        // 不创建 Spring 或数据库连接。
+        ReflectionTestUtils.setField(service, "baseMapper", mapper);
+        // 管理员的菜单权限不代替来源字段权。
+        var user = mock(RequestUser.class);
+        // 绑定测试请求身份。
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            // 空键、错误资源均不得读取客供单据。
+            assertEquals(Set.of(PageModule.stockIncoming), service.referenceModules());
+            assertTrue(service.referenceIds(PageModule.stockIncoming, List.of()).isEmpty());
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.stockReportNote, List.of(101L)));
+            verifyNoInteractions(mapper);
+            // 正常请求只发送一次受限查询。
+            assertEquals(List.of(101L), service.referenceIds(PageModule.stockIncoming, List.of(101L, 102L)));
+            when(fields.canView("customer", "name")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.stockIncoming, List.of()));
+            verify(mapper).selectList(any());
+        } finally {
+            // 不影响后续用例的代办人身份。
+            RequestUtil.remove();
+        }
+    }
+
     /** 创建未占用批次，后续场景按单据类别计算。 */
     private IncomingEntity batch(IncomingKind kind) {
         var row = new IncomingEntity();
