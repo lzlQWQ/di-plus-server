@@ -421,6 +421,29 @@ class OpenCatalogTest {
      * @param docs 由实际业务控制器构造的开放目录文档
      */
     private void verifySupplierFlows(OpenSpecification docs) {
+        // 列表展示授权后的准入状态，详情按各自的开放契约给出编辑能力。
+        for (String kind : List.of("factory", "supplier")) {
+            String route = "GET /openapi/partner/" + kind;
+            var pageResponse = (Map<?, ?>) operation(docs, route + "/page").get("x-response-example");
+            var page = (Map<?, ?>) pageResponse.get("data");
+            var row = (Map<?, ?>) ((List<?>) page.get("list")).getFirst();
+            assertEquals(true, row.get("admitted"), route);
+            assertTrue(Collections.disjoint(row.keySet(), Set.of("basicWritable", "codeWritable", "nameWritable",
+                    "supplierTypeWritable", "payTypeWritable", "attachmentWritable", "supplierTypeChangeAllowed")), route);
+            var archiveResponse = (Map<?, ?>) operation(docs, route + "/{id}").get("x-response-example");
+            var archive = (Map<?, ?>) archiveResponse.get("data");
+            assertEquals(row.get("id"), archive.get("id"), route);
+            assertEquals(false, archive.get("codeWritable"), route);
+            assertFalse(archive.containsKey("supplierTypeChangeAllowed"), route);
+            if ("factory".equals(kind)) {
+                assertFalse(archive.containsKey("admitted"), route);
+                assertEquals(true, archive.get("nameWritable"), route);
+            } else {
+                assertEquals(true, archive.get("admitted"), route);
+                assertEquals(true, archive.get("basicWritable"), route);
+                assertEquals(false, archive.get("supplierTypeWritable"), route);
+            }
+        }
         // 新申请直接生效，历史在途财务复核仍保留单独入口。
         assertTrue(operation(docs, "POST /openapi/srm/profile/admissions").get("description").toString().contains("直接归档"));
         assertTrue(operation(docs, "PUT /openapi/srm/profile/finance").get("description").toString().contains("历史申请"));

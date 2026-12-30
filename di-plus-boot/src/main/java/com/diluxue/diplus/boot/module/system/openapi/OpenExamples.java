@@ -1089,6 +1089,20 @@ final class OpenExamples {
      */
     private static Map<String, Object> partner(String key) {
         return switch (key) {
+            // 两类列表仅示意有准入查看权的结果，编辑能力由详情单独计算。
+            case "GET /openapi/partner/factory/page", "GET /openapi/partner/supplier/page" ->
+                    Map.of("data", Map.of("emptyFlag", false, "list", List.of(Map.of("id", "10001",
+                            "code", "DEMO-01", "name", "示例", "admitted", true, "version", 1, "extensionVersion", 1)),
+                            "pageNum", 1, "pageSize", 20, "pages", 1, "total", 1));
+            // 开放加工厂详情不投影准入状态，已准入档案不能直接改编码。
+            case "GET /openapi/partner/factory/{id}" ->
+                    Map.of("data", Map.of("id", "10001", "code", "DEMO-01", "name", "示例",
+                            "codeWritable", false, "nameWritable", true, "version", 1, "extensionVersion", 1));
+            // 已准入供应商不能直接改编码或供货类型，开放详情也不返回管理端的变更申请提示。
+            case "GET /openapi/partner/supplier/{id}" ->
+                    Map.of("data", Map.of("id", "10001", "code", "DEMO-01", "name", "示例", "admitted", true,
+                            "basicWritable", true, "codeWritable", false, "supplierTypeWritable", false,
+                            "version", 1, "extensionVersion", 1));
             case "POST /openapi/partner/supplier/external" ->
                     Map.of("body", Map.of("name", "DEMO-外部供方", "supplierType", 3, "externalCode", "EXT-001",
                             "externalMode", "DISPLAY", "externalBasis", "DEMO-外部准入单-001"), "data", 10001);
