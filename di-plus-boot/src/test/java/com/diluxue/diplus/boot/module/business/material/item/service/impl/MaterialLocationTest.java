@@ -84,13 +84,32 @@ class MaterialLocationTest {
         input.setVersion(2);
         when(fields.submitted(input, "locations")).thenReturn(true);
         when(items.lockVersion(7L, null)).thenReturn(3);
-        assertThatThrownBy(() -> service.delete(input)).isInstanceOf(BusinessException.class);
-        assertThatThrownBy(() -> service.update(input)).isInstanceOf(BusinessException.class);
+        when(items.accessory(7L)).thenReturn(false);
+        assertThatThrownBy(() -> service.delete(input)).isInstanceOf(BusinessException.class).hasMessage("记录已变更，请刷新");
+        assertThatThrownBy(() -> service.update(input)).isInstanceOf(BusinessException.class).hasMessage("记录已变更，请刷新");
         var order = inOrder(warehouse, items);
         order.verify(warehouse).lockRoot();
         order.verify(items).lockVersion(7L, null);
         order.verify(warehouse).lockRoot();
         order.verify(items).lockVersion(7L, null);
         verify(items, never()).referencedByLocation(any());
+        verifyNoInteractions(scopes);
+    }
+
+    /** 先核实档案边界，其他类型的版本冲突不能透露该记录的存在。 */
+    @Test
+    void wrongArchiveIsHiddenBeforeReportingStaleVersion() {
+        var warehouse = mock(BasicWarehouseDao.class);
+        ReflectionTestUtils.setField(service, "baseMapper", items);
+        ReflectionTestUtils.setField(service, "warehouses", warehouse);
+        when(warehouse.lockRoot()).thenReturn(1L);
+        var input = new MaterialItemUpdateDTO();
+        input.setId(7L);
+        input.setVersion(2);
+        when(items.lockVersion(7L, null)).thenReturn(3);
+        when(items.accessory(7L)).thenReturn(true);
+        assertThatThrownBy(() -> service.delete(input)).isInstanceOf(BusinessException.class).hasMessage("记录不存在或不可访问");
+        verify(items, never()).referencedByLocation(any());
+        verifyNoInteractions(scopes);
     }
 }

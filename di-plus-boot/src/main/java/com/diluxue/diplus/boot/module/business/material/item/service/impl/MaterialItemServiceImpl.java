@@ -575,8 +575,11 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
 
     /** 执行流程：在授权范围锁定版本 -> 检查调用端版本 -> 按实体类型处理器读取最新资料。 */
     private MaterialItemEntity lock(Long id, Integer version) {
-        var row = lockedArchive(id);
-        if (!version.equals(row.getVersion())) throw failure(UserErrorCode.AUTHORIZATION_CONFLICT, "记录已变更，请刷新", id);
+        var row = lockedArchive(id, version);
+        // 同一事务若已有较早的一致性快照，现读实体也必须与请求版本一致。
+        if (version == null || row == null || !version.equals(row.getVersion())) {
+            throw failure(UserErrorCode.AUTHORIZATION_CONFLICT, "记录已变更，请刷新", id);
+        }
         return row;
     }
 
@@ -585,14 +588,18 @@ public class MaterialItemServiceImpl extends ServiceImpl<MaterialItemDao, Materi
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
     public MaterialItemEntity lockSource(Long id) {
         lockWarehouseRoot();
-        return lockedArchive(id);
+        return lockedArchive(id, null);
     }
 
     /** 所有写入均先校验当前档案类型及记录范围。 */
-    private MaterialItemEntity lockedArchive(Long id) {
-        // 锁定后事务中的首次一致性读取可见该行最新状态。
+    private MaterialItemEntity lockedArchive(Long id, Integer expectedVersion) {
+        // 带范围的锁定读取得当前版本，先核实档案类型，避免通过冲突提示探测其他类型的记录。
         Integer locked = super.baseMapper.lockVersion(id, resolver.resolve(MaterialArchive.current().scope));
         if (locked == null || !Boolean.valueOf(MaterialArchive.current().accessory()).equals(super.baseMapper.accessory(id))) throw failure(UserErrorCode.DATA_NOT_EXIST, "记录不存在或不可访问", id);
+        // 编辑和删除必须在读取详情前拒绝旧版本。同步接收锁定原值时尚无调用端版本。
+        if (expectedVersion != null && !expectedVersion.equals(locked)) {
+            throw failure(UserErrorCode.AUTHORIZATION_CONFLICT, "记录已变更，请刷新", id);
+        }
         // 锁定记录后继续限定同一范围。
         return scopes.query(super.lambdaQuery().eq(MaterialItemEntity::getAccessoryFlag, MaterialArchive.current().accessory()).eq(MaterialItemEntity::getId, id), MaterialArchive.current().scope, MaterialItemEntity::getDepartmentId).one();
     }
