@@ -109,6 +109,19 @@ public class PhysicalController {
         return ResponseDTO.ok(service.detail(id));
     }
 
+    /**
+     * 多色合并打印。复核查询及打印权 -> 按同一生产订单核对所有报告 -> 整批返回可见数据。
+     * @param input 选中的报告主键和对应版本
+     * @return 按所选顺序排列的独立报告，跨单、撤权或版本变化时整批拒绝
+     */
+    @GetMapping("/order-color-prints")
+    @SaCheckPermission(value = {"quality:physical:query", "quality:physical:print"}, type = "admin")
+    @Operation(summary = "合并打印同一生产订单的多色理化报告")
+    public ResponseDTO<List<PhysicalVO>> queryOrderColorPrints(@Valid @ModelAttribute PhysicalQueryDTO.OrderColorPrint input) {
+        // 由服务端从真实色行核对归属，不接收客户端声明的订单编号。
+        return ResponseDTO.ok(service.orderColorPrints(input));
+    }
+
     /** 取完整筛选 -> 生成授权工作簿。 */
     @GetMapping("/export")
     @SaCheckPermission(value = {"quality:physical:query", "quality:physical:export"}, type = "admin")

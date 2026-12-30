@@ -9,6 +9,9 @@ import com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import com.diluxue.diplus.boot.module.business.quality.physical.dao.PhysicalDao;
+import com.diluxue.diplus.boot.module.business.quality.physical.domain.dto.PhysicalQueryDTO;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
@@ -133,6 +136,135 @@ class PhysicalServiceTest {
         row.setColor("藏青");
         row.setSizeName("M");
         return row;
+    }
+
+    /** 构造独立色行报告 -> 使用含零的检测值和附件键，便于验证合报裁剪。 */
+    private static PhysicalEntity colorReport(Long id, Long source, int version) {
+        // 仅第二张报告保留待审核状态，不能因同单打印而继承第一张的审核结论。
+        var doc = new PhysicalEntity();
+        doc.setId(id);
+        doc.setVersion(version);
+        doc.setStatus(id == 81L ? APPROVED.name() : SUBMITTED.name());
+        doc.setSourceType(Source.OrderColor.name());
+        doc.setSourceId(source);
+        doc.setSourceVersion(4);
+        doc.setSourceNumber("SC-01 / PO A / K01 / 0" + source);
+        // 实测值等于下限，判定应合格。附件不参与合报。
+        var line = new PhysicalEntity.Test();
+        line.setRowKey(100L + id);
+        line.setTestName("色牢度");
+        line.setLowerLimit(BigDecimal.ZERO);
+        line.setMeasured(BigDecimal.ZERO);
+        line.setReportImages(List.of(99L));
+        doc.setTests(List.of(line));
+        return doc;
+    }
+
+    /** 授权同单打印 -> 比较顺序、版本、字段和图片 -> 逐项制造失效、撤权和跨单，任一异常整批拒绝。 */
+    @Test
+    void orderColorPrintsKeepOriginalVersionsAndRejectPartialReports() {
+        // 使用生产环境的范围包装器和真实字段映射，只替换持久层与权限来源。
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "order-color-print");
+        TableInfoHelper.initTableInfo(assistant, TradeOrderEntity.class);
+        TableInfoHelper.initTableInfo(assistant, OrderLineEntity.class);
+        TableInfoHelper.initTableInfo(assistant, ProductItemEntity.class);
+        TableInfoHelper.initTableInfo(assistant, PhysicalEntity.class);
+        // 主单、来源和款号分别校验可见性。
+        var resolver = mock(DataScopeResolver.class);
+        var all = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 7L, List.of());
+        when(resolver.read(DataScopeTypeEnum.QUALITY_PHYSICAL)).thenReturn(all);
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCTION_ORDER)).thenReturn(all);
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(all);
+        // 使用同一订单的两条色行。后续覆盖单一条件，验证整批失败。
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var reports = mock(PhysicalDao.class);
+        var first = colorReport(81L, 1L, 7);
+        var second = colorReport(82L, 2L, 2);
+        when(reports.selectList(any())).thenReturn(List.of(first, second));
+        // 订单号可能相同，最终只接受同一张真实订单。
+        var orders = mock(TradeOrderDao.class);
+        var master = new TradeOrderEntity();
+        master.setId(71L);
+        master.setVersion(4);
+        master.setOrderNo("SC-01");
+        when(orders.selectList(any())).thenReturn(List.of(master));
+        // 返回实际配码与款号，按订单 PO、款号和色号区分同款不同颜色。
+        var lines = mock(OrderLineDao.class);
+        var blue = colorLine(1L, 71L, "A", "01");
+        var red = colorLine(2L, 71L, "A", "02");
+        red.setColor("红色");
+        when(lines.selectList(any())).thenReturn(List.of(blue, red));
+        var styles = mock(ProductItemDao.class);
+        var style = new ProductItemEntity();
+        style.setId(8L);
+        when(styles.selectList(any())).thenReturn(List.of(style));
+        // 不注入文件服务和库存模块，合报不签发附件链接也不改变库存。
+        var service = new PhysicalService(reports, fields, new DataScopeOperations(resolver), resolver,
+                mock(PageDesignService.class), null, mock(UserService.class), null, null, null, null, null, null, null,
+                orders, lines, styles, null, null, null, null, null, null);
+        // 提交次序与数据库返回相反，确保报告和版本按选中位置校验。
+        var request = new PhysicalQueryDTO.OrderColorPrint();
+        request.setIds(List.of(82L, 81L));
+        request.setVersions(List.of(2, 7));
+        var rights = new UserPermission();
+        rights.setPermissionList(List.of("quality:physical:query", "quality:physical:print",
+                "order:productionorder:query", "product:item:query"));
+        RequestUtil.setPermissionSource(() -> rights);
+        try {
+            // 明细授权完整时保留零和逐项判定，合报不返回附件。
+            var output = service.orderColorPrints(request);
+            assertEquals(List.of(82L, 81L), output.stream().map(PhysicalVO::getId).toList());
+            assertEquals(List.of(2, 7), output.stream().map(PhysicalVO::getVersion).toList());
+            assertEquals(List.of("SUBMITTED", "APPROVED"), output.stream().map(PhysicalVO::getStatus).toList());
+            assertEquals(BigDecimal.ZERO, output.getFirst().getTests().getFirst().measured());
+            assertTrue(output.getFirst().getTests().getFirst().passed());
+            assertNull(output.getFirst().getTests().getFirst().reportImages());
+            // 撤掉实测列后，其派生判定也不能回显。
+            when(fields.canView("qualityPhysical", "measured")).thenReturn(false);
+            var restricted = service.orderColorPrints(request).getFirst().getTests().getFirst();
+            assertNull(restricted.measured());
+            assertNull(restricted.passed());
+            // 报告重复或版本顺序不符，禁止打印剩余有效行。
+            request.setIds(List.of(82L, 82L));
+            assertThrows(BusinessException.class, () -> service.orderColorPrints(request));
+            request.setIds(List.of(82L, 81L));
+            request.setVersions(List.of(7, 2));
+            assertThrows(BusinessException.class, () -> service.orderColorPrints(request));
+            request.setVersions(List.of(2, 7));
+            // 待转、来源类型错误、原订单改版或已无可读明细时不得跳过此报告。
+            first.setStatus(WAIT.name());
+            assertThrows(BusinessException.class, () -> service.orderColorPrints(request));
+            first.setStatus(DRAFT.name());
+            first.setSourceType(Source.MpsLine.name());
+            assertThrows(BusinessException.class, () -> service.orderColorPrints(request));
+            first.setSourceType(Source.OrderColor.name());
+            first.setSourceVersion(3);
+            assertThrows(BusinessException.class, () -> service.orderColorPrints(request));
+            first.setSourceVersion(4);
+            when(reports.selectList(any())).thenReturn(List.of(first));
+            assertThrows(BusinessException.class, () -> service.orderColorPrints(request));
+            when(reports.selectList(any())).thenReturn(List.of(first, second));
+            // 两个订单显示编号相同也不能跨单合报。
+            var another = new TradeOrderEntity();
+            another.setId(72L);
+            another.setOrderNo(master.getOrderNo());
+            another.setVersion(4);
+            red.setOrderId(72L);
+            when(orders.selectList(any())).thenReturn(List.of(master, another));
+            assertThrows(BusinessException.class, () -> service.orderColorPrints(request));
+            red.setOrderId(71L);
+            when(orders.selectList(any())).thenReturn(List.of(master));
+            // 单独撤回源字段或打印动作时也要停止。
+            when(fields.canView("productItem", "colors")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.orderColorPrints(request));
+            when(fields.canView("productItem", "colors")).thenReturn(true);
+            rights.setPermissionList(List.of("quality:physical:query", "order:productionorder:query", "product:item:query"));
+            assertThrows(BusinessException.class, () -> service.orderColorPrints(request));
+        } finally {
+            // 保持测试线程的身份隔离。
+            RequestUtil.setPermissionSource(null);
+        }
     }
 
     /** 预缩撤盘 -> 分别核实查看仓和操作仓 -> 锁定可操作的本人盘点。 */

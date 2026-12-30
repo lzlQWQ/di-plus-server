@@ -401,8 +401,16 @@ public class PhysicalService {
         return result;
     }
 
-    /** 查真实归属 -> 严格订单范围与状态 -> 复核款号范围。写入按原单主键加锁后重新读取全部同色配码。 */
-    private List<Candidate> orderColors(List<Long> selected, String keyword, boolean active, boolean lock) {
+    /**
+     * 查真实归属 -> 严格订单范围与状态 -> 复核款号范围 -> 合报仅接受同一张生产订单。
+     * @param selected 原配码行键，未指定时按关键字查候选
+     * @param keyword 生产订单号
+     * @param active 生效来源按同色首行归组，历史查阅保留原行
+     * @param lock 写入时锁定原单，读取报告时不占写锁
+     * @param singleOrder 同单合报按真实订单主键判定，跨单拒绝
+     * @return 当前授权下可见的候选行及原单版本
+     */
+    private List<Candidate> orderColors(List<Long> selected, String keyword, boolean active, boolean lock, boolean singleOrder) {
         if (!orderColorVisible()) return List.of();
         var query = Wrappers.lambdaQuery(TradeOrderEntity.class)
                 .select(TradeOrderEntity::getId, TradeOrderEntity::getOrderNo, TradeOrderEntity::getVersion)
@@ -422,6 +430,8 @@ public class PhysicalService {
         var masters = tradeOrders.selectList(scoped.last(lock, "FOR UPDATE")).stream()
                 .collect(Collectors.toMap(TradeOrderEntity::getId, Function.identity()));
         if (masters.isEmpty()) return List.of();
+        // 只比较已授权的真实主键，展示串可能包含分隔符，不能按单号前缀判断。
+        if (singleOrder) check(masters.size() == 1, "合并打印请选择同一张生产订单的色行报告");
         // 历史报告只核原行；新增时须读全同单配码，防止用另一尺码的主键绕过唯一约束。
         var rows = orderLines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
                 .select(OrderLineEntity::getId, OrderLineEntity::getOrderId, OrderLineEntity::getItemId,
@@ -441,7 +451,7 @@ public class PhysicalService {
 
     /** 锁定来源并检查色行键和原单版本；释放时仍复核原始权限，不要求旧版本。 */
     private Candidate lockOrderColor(Long id, Integer version, boolean releasing) {
-        var rows = orderColors(List.of(id), null, !releasing, true);
+        var rows = orderColors(List.of(id), null, !releasing, true, false);
         check(rows.size() == 1 && (releasing || Objects.equals(rows.get(0).sourceVersion(), version)), STALE);
         return rows.get(0);
     }
@@ -457,7 +467,7 @@ public class PhysicalService {
         // 原单据权限和仓库在分页、保存时同样核对。
         var list = switch (type) {
             case MpsLine -> finished(null, input.getKeyword(), true);
-            case OrderColor -> orderColors(null, input.getKeyword(), true, false);
+            case OrderColor -> orderColors(null, input.getKeyword(), true, false, false);
             case FabricPurchase, AccessoryPurchase -> purchases(type, null, input.getKeyword(), true);
             default -> materials(type, null, input.getKeyword(), true).stream()
                     .map(row -> new Candidate(row.id, row.version, row.number)).toList();
@@ -521,7 +531,7 @@ public class PhysicalService {
             // 只保留已核验的来源，不允许通过隐藏来源的单号或总数反查。
             var keys = switch (type) {
                 case MpsLine -> finished(subset, null, false).stream().map(Candidate::sourceId).toList();
-                case OrderColor -> orderColors(subset, null, false, false).stream().map(Candidate::sourceId).toList();
+                case OrderColor -> orderColors(subset, null, false, false, false).stream().map(Candidate::sourceId).toList();
                 case FabricPurchase, AccessoryPurchase -> purchases(type, subset, null, false).stream().map(Candidate::sourceId).toList();
                 default -> materials(type, subset, null, false).stream().map(SupplyRecord::getId).toList();
             };
@@ -690,6 +700,53 @@ public class PhysicalService {
     @Transactional(readOnly = true)
     public PhysicalVO detail(Long id) {
         return views(List.of(read(id, false)), true, true).getFirst();
+    }
+
+    /**
+     * 合并打印同一生产订单的报告。校验打印权 -> 批量读取本次可见报告 -> 逐份核版本与状态
+     * -> 按真实配码核对生效订单、款号及来源版本 -> 全部通过才返回原顺序的无图投影。
+     * @param input 选中的报告及对应版本，禁止夹带其他业务来源
+     * @return 各自独立的理化报告，任一报告无权、未转、跨单或过期时整批拒绝
+     */
+    @Transactional(readOnly = true)
+    public List<PhysicalVO> orderColorPrints(PhysicalQueryDTO.OrderColorPrint input) {
+        // 应用同时复核单份打印路径。只具查询权或未获准逐项查看的身份不能借合报读取检测内容。
+        RequestUtil.requireOpenRoute("GET /openapi/quality/physical/{id}/print");
+        require(granted(PREFIX + "query") && granted(PREFIX + "print")
+                && view("sourceType", "sourceId", "status", TESTS, "testName") && orderColorVisible());
+        // 以勾选位置配对报告和版本，不合并内容相同的两份报告。
+        var selected = input.getIds();
+        check(selected.size() == input.getVersions().size() && new HashSet<>(selected).size() == selected.size(),
+                "请核对报告与版本是否一一对应，不能重复选择同一份报告");
+        // 与单份打印使用相同的理化单可读范围，只读取所选生产订单色行报告。
+        var query = Wrappers.lambdaQuery(PhysicalEntity.class).in(PhysicalEntity::getId, selected)
+                .eq(PhysicalEntity::getSourceType, Source.OrderColor.name()).orderByAsc(PhysicalEntity::getId);
+        var documents = dao.selectList(scopes.read(query, QUALITY_PHYSICAL,
+                PhysicalEntity::getDepartmentId, PhysicalEntity::getCreateBy)).stream()
+                .collect(Collectors.toMap(PhysicalEntity::getId, Function.identity()));
+        // 先按全部选中键核对身份，避免把某份失权或失效报告当成无数据略过。
+        var ordered = new ArrayList<PhysicalEntity>();
+        for (int index = 0; index < selected.size(); index++) {
+            // 只凭原单已保存的来源送检，版本和项目不得由前端补齐。
+            var doc = documents.get(selected.get(index));
+            check(doc != null && Source.OrderColor.name().equals(doc.getSourceType()) && doc.getSourceId() != null
+                    && Objects.equals(doc.getVersion(), input.getVersions().get(index)), STALE);
+            check((DRAFT.name().equals(doc.getStatus()) || SUBMITTED.name().equals(doc.getStatus())
+                    || APPROVED.name().equals(doc.getStatus())) && doc.getTests() != null && !doc.getTests().isEmpty(),
+                    "请选择已有检测项目的待检测、已提交或已审核报告");
+            ordered.add(doc);
+        }
+        // 同一色行不能重复出现。按生产订单主键归属、款号授权和跨尺码首行规则复核全部来源。
+        var sources = ordered.stream().map(PhysicalEntity::getSourceId).distinct().toList();
+        check(sources.size() == ordered.size(), "同一生产订单色行只能选择一份报告");
+        var versions = orderColors(sources, null, true, false, true).stream()
+                .collect(Collectors.toMap(Candidate::sourceId, Candidate::sourceVersion));
+        // 任何原订单调整、配码移除或款号权限变化都不得产生一份不完整的合报。
+        check(ordered.stream().allMatch(doc -> doc.getSourceVersion() != null
+                && doc.getSourceVersion().equals(versions.get(doc.getSourceId()))), STALE);
+        // 复用报告项目逐列授权，不签发文件预览地址，不修改检测、审核或库存状态。
+        log.info("理化物测 - 合并打印生产订单色行, count: {}", ordered.size());
+        return views(ordered, true, false);
     }
 
     /** 控制器仅接收服务端授权后的固定列和动态列。 */
