@@ -821,6 +821,81 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void changeApproval(CustomerActionDTO input) {
+        changeApproval(input, null, null);
+    }
+
+    /**
+     * 执行流程：检查客户及品牌权限 -> 锁定关联并按原品牌可见范围过滤 -> 保留业务顺序及历史行键。
+     * @param customerId 本地客户键
+     * @return 仅供同步事务核对的关联
+     */
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public List<CustomerBrandEntity> querySourceBrands(Long customerId) {
+        requireOperationPermission(CustomerStatusEnum.PERM_QUERY, "缺少客户查询权限");
+        requireOperationPermission(CustomerStatusEnum.PERM_PRODUCT_BRAND_QUERY, "缺少品牌查询权限");
+        if (!fieldAccess.canView(CustomerStatusEnum.RESOURCE_CUSTOMER, "brandIds")) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION);
+        }
+        var relations = super.baseMapper.selectAllBrandsForUpdate(customerId);
+        var visible = queryVisibleBrandIdsInScope(relations.stream().map(CustomerBrandEntity::getBrandId).toList());
+        return relations.stream().filter(row -> visible.contains(row.getBrandId()))
+                .sorted(java.util.Comparator.comparing(CustomerBrandEntity::getSortOrder)
+                        .thenComparing(CustomerBrandEntity::getId)).toList();
+    }
+
+    /**
+     * 执行流程：检查专用应用、编辑和停用授权 -> 按来源与版本删除 -> 登记操作审计。
+     * 只允许在接收事务内调用，普通客户接口不开放删除行为。
+     */
+    @Override
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public void deleteSourceCustomer(String sourceKey, Long id, Integer version) {
+        if (RequestUtil.getOpenAccount() == null || !RequestUtil.getOpenAccount().equals(RequestUtil.getRequestUserId())) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION);
+        }
+        RequestUtil.requireOpenRoute("POST /openapi/archive-sync/apply");
+        RequestUtil.requireOpenRoute("PUT /openapi/customer");
+        RequestUtil.requireOpenRoute("PUT /openapi/customer/status");
+        requireOperationPermission(CustomerStatusEnum.PERM_DISABLE, "缺少停用客户权限");
+        fieldAccess.requireEdit(CustomerStatusEnum.RESOURCE_CUSTOMER, "status");
+        RequestUtil.verifyCurrentSession();
+        if (super.baseMapper.deleteSourceCustomer(sourceKey, id, version, RequestUtil.getRequestUserId(), DateUtil.now()) != 1) {
+            throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "客户来源或版本不匹配", "接收客户删除", String.valueOf(id));
+        }
+        publishAuditEventAfterCommit(id, DataChangeLogActionEnum.DELETE, "接收客户删除", List.of());
+    }
+
+    /**
+     * 执行流程：验证开放入口及人员范围 -> 按原权限和状态校验执行审核。
+     * 来源身份不通过普通客户接口开放，更新人和审计日志仍使用当前账号。
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void applySourceApproval(CustomerActionDTO input, boolean finance, Long reviewer,
+                                    LocalDateTime reviewedAt, String financeName) {
+        if (RequestUtil.getOpenAccount() == null || !RequestUtil.getOpenAccount().equals(RequestUtil.getRequestUserId())) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION);
+        }
+        RequestUtil.requireOpenRoute("POST /openapi/archive-sync/apply");
+        RequestUtil.requireOpenRoute(finance ? "PUT /openapi/customer/finance-approval" : "PUT /openapi/customer/approval");
+        if (Boolean.TRUE.equals(input.getApproved())) {
+            if (reviewer == null || reviewedAt == null) {
+                throw new BusinessException(UserErrorCode.PARAM_ERROR, "来源审核人和时间不能为空");
+            }
+            requireOperationPermission(CustomerStatusEnum.PERM_SYSTEM_USER_QUERY, "缺少审核人员查询权限");
+            // 与客户业务员使用同一员工数据范围，不能引用无权限或已失效的人员。
+            queryEnabledSalesmanInScope(reviewer);
+        }
+        if (finance) {
+            changeFinanceApproval(input, reviewer, reviewedAt, financeName);
+        } else {
+            changeApproval(input, reviewer, reviewedAt);
+        }
+    }
+
+    /** 本地审核保存当前操作人及时间，接收审核保存来源人员和时间。 */
+    private void changeApproval(CustomerActionDTO input, Long reviewer, LocalDateTime reviewedAt) {
         if (input.getStatus() != null || input.getApproved() == null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "业务审核参数不合法", "业务审核", String.valueOf(input.getApproved()));
         }
@@ -852,8 +927,8 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
             CustomerArchiveEntity patch = new CustomerArchiveEntity();
             patch.setId(row.getId());
             patch.setCheckState(targetCheck);
-            patch.setCheckBy(approve ? operatorId : null);
-            patch.setCheckTime(approve ? now : null);
+            patch.setCheckBy(approve ? Objects.requireNonNullElse(reviewer, operatorId) : null);
+            patch.setCheckTime(approve ? Objects.requireNonNullElse(reviewedAt, now) : null);
             patch.setUpdateBy(operatorId);
             patch.setUpdateTime(now);
             int affected = super.baseMapper.updateCheckState(
@@ -885,6 +960,11 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void changeFinanceApproval(CustomerActionDTO input) {
+        changeFinanceApproval(input, null, null, null);
+    }
+
+    /** 财审人名称保存当时的快照，不能以接收应用的账号名称替代。 */
+    private void changeFinanceApproval(CustomerActionDTO input, Long reviewer, LocalDateTime reviewedAt, String financeName) {
         if (input.getStatus() != null || input.getApproved() == null) {
             throw businessError(UserErrorCode.PARAM_ERROR, "财务审核参数不合法", "财务审核", String.valueOf(input.getApproved()));
         }
@@ -910,16 +990,16 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
 
         RequestUtil.verifyCurrentSession();
         Long operatorId = RequestUtil.getRequestUserId();
-        String operatorName = resolveOperatorDisplayName();
+        String operatorName = reviewer == null ? resolveOperatorDisplayName() : financeName;
         LocalDateTime now = DateUtil.now();
         String operation = approve ? "财务审核客户档案" : "撤销客户财务审核";
         for (CustomerArchiveEntity row : lockedRows) {
             CustomerArchiveEntity patch = new CustomerArchiveEntity();
             patch.setId(row.getId());
             patch.setFinanceState(targetFinance);
-            patch.setFinanceBy(approve ? operatorId : null);
+            patch.setFinanceBy(approve ? Objects.requireNonNullElse(reviewer, operatorId) : null);
             patch.setFinanceName(approve ? operatorName : null);
-            patch.setFinanceTime(approve ? now : null);
+            patch.setFinanceTime(approve ? Objects.requireNonNullElse(reviewedAt, now) : null);
             patch.setUpdateBy(operatorId);
             patch.setUpdateTime(now);
             int affected = super.baseMapper.updateFinanceState(

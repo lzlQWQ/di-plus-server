@@ -10,7 +10,7 @@
     </select>
 
     <select id="categoryLabels" resultType="com.diluxue.diplus.base.module.support.dict.domain.entity.DictDataEntity">
-        SELECT d.data_value, d.data_label FROM dict_data d JOIN dict k ON d.dict_id=k.id
+        SELECT d.id, d.data_value, d.data_label FROM dict_data d JOIN dict k ON d.dict_id=k.id
         WHERE k.dict_code=#{dictionary} AND k.deleted=0 AND d.deleted=0
         ORDER BY d.id
     </select>

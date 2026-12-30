@@ -92,8 +92,10 @@ class OpenCatalogTest {
                     // 拦截所有新入口把表头复杂对象作为普通查询参数发布。
                     if (op.get("parameters") instanceof List<?> params) {
                         // 所有显式代办必须在应用名单内，不能让新业务继续使用旧回退说明。
-                        assertTrue(params.stream().map(p -> (Map<?, ?>) p).anyMatch(p -> "X-Act-As".equals(p.get("name"))
-                                && p.get("description").toString().contains("403 DELEGATE_DENIED")), key);
+                        if (!row.isArchiveSync()) {
+                            assertTrue(params.stream().map(p -> (Map<?, ?>) p).anyMatch(p -> "X-Act-As".equals(p.get("name"))
+                                    && p.get("description").toString().contains("403 DELEGATE_DENIED")), key);
+                        }
                         var names = params.stream().map(p -> (Map<?, ?>) p).filter(p -> "query".equals(p.get("in")))
                                 .map(p -> p.get("name")).toList();
                         assertTrue(Collections.disjoint(names, Set.of("headerFilters", "headerSort")), key);
@@ -105,6 +107,18 @@ class OpenCatalogTest {
             verifyBusinessCoverage(mvc, routes);
             verifyExternalRecords(routes, docs);
             verifySourceAndWebhook(routes, docs);
+            // 接收和查询必须各自授权，且不能发布代办参数。
+            for (String key : List.of("POST /openapi/archive-sync/apply", "GET /openapi/archive-sync/receipt")) {
+                assertTrue(unique.contains(key), key);
+                var route = routes.binding(key).route();
+                assertTrue(route.isArchiveSync());
+                assertTrue(route.any());
+                assertEquals(Set.of("customer:archive:query", "product:price:query", "material:item:query",
+                        "material:accessory:query"), Set.copyOf(route.permissions()));
+                var contract = operation(docs, key);
+                assertFalse(contract.get("parameters").toString().contains("X-Act-As"));
+                assertTrue(contract.get("x-response-example").toString().contains("APPLIED"));
+            }
             // 普通表头使用 Spring 索引参数，不能把筛选组当作任意 JSON 参数传给接口。
             for (String page : List.of("mps/order", "sales/order", "stock/transfer", "sample/quote",
                     "notice/fabric", "cooperation/material", "cooperation/outside", "order/material-plan",

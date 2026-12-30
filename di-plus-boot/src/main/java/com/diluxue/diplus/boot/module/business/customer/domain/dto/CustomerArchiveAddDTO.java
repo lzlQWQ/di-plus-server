@@ -42,7 +42,7 @@ public class CustomerArchiveAddDTO {
     /** 客户编码（留空自动生成 CU 编号，手填时按原文去首尾空白保存）。 */
     @Schema(description = "客户编码（留空自动生成 CU 编号）")
     @FieldProperty(kind = FieldProperty.Kind.MAP)
-    @Size(max = 64, message = "客户编码最多 64 字符")
+    @Size(max = 255, message = "客户编码最多 255 字符")
     private String code;
 
     /** 客户名称（新建唯一必填项）。 */

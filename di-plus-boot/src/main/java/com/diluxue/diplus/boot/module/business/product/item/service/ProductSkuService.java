@@ -11,6 +11,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBar
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPriceExcelVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPriceVO;
 import java.util.List;
+import java.util.Map;
 import java.math.BigDecimal;
 
 /**
@@ -26,6 +27,16 @@ public interface ProductSkuService {
 
     /** 逐规格复核权限、版本与款色码，按款记录变更前后值。 */
     void applyQuotedPrices(Long itemId, List<QuotedPrice> prices);
+
+    /**
+     * 将原建端的规格调价应用到已经核对的本地规格，保留未改动的金额和有效期。
+     * @param itemId 已按对照解析的本地款号主键
+     * @param id 已按对照解析的本地规格主键
+     * @param before 来源变更前的各项金额原文
+     * @param after 与原值同名的变动金额，显式空值用于清除
+     * @throws com.diluxue.diplus.base.common.exception.BusinessException 无权、归属不符、已审或原值冲突
+     */
+    void applySourcePrice(Long itemId, Long id, Map<String, String> before, Map<String, String> after);
 
     /**
      * 分页查询条码管理及相应状态分支，越权或版本异常时拒绝。

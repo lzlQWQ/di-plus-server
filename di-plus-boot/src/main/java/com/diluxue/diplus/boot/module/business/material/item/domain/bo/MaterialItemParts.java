@@ -20,6 +20,19 @@ public final class MaterialItemParts {
     }
     private MaterialItemParts() {}
 
+    /** 色号和名称只属于当前物料。来源行复用已核验的本端编号和原始序号。 */
+    @Data
+    public static class Color {
+        private String id;
+        private String code;
+        private String name;
+        private Integer sortOrder;
+
+        /** 仅接收服务经来源对照校验后设置，客户端不能借此传入其他物料的行号。 */
+        @JsonIgnore
+        private transient boolean fromSource;
+    }
+
     /** 物料提交的货位组合。行主键仅用于定位此物料原有行。 */
     @Data
     public static class Location {
@@ -31,7 +44,7 @@ public final class MaterialItemParts {
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, value = "locationSpecName", name = "货位规格", editable = true, order = 91)
         private String specName;
 
-        /** 引用本档所选字典色号。 */
+        /** 引用本档能唯一确定颜色的色号。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, value = "locationColorCode", name = "货位色号", editable = true, order = 92)
         private String colorCode;
 
@@ -191,9 +204,13 @@ public final class MaterialItemParts {
         /** 规格说明。 */
         private String remark;
 
-        /** 仅用于整组更新匹配原行，插入时服务端重新生成。 */
+        /** 仅更新原规格时保留行键，新增由服务端发号。 */
         @SerializeAsString
         private Long id;
+
+        /** 衣智序号可能不连续，仅在内部写入和回读时使用；页面仍按列表位置排序。 */
+        @JsonIgnore
+        private Integer sortOrder;
 
         @JsonIgnore
         @EqualsAndHashCode.Exclude
@@ -322,7 +339,7 @@ public final class MaterialItemParts {
 
     /** 物料详情按当前档案入口裁剪，款号快照另按实际来源逐行复核。 */
     @FieldResource(value = "materialItem", purpose = FieldResource.Purpose.OUTPUT,
-            plain = {"name", "code", "id", "remark", "submitted"})
+            plain = {"name", "code", "id", "remark", "submitted", "sortOrder"})
     public static class SpecView extends Spec {}
 
     /** 多单位。 */

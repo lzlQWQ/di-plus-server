@@ -23,6 +23,17 @@ final class OpenExamples {
         // 不读取用户数据或实例化其他业务的样例。
         return switch (key.split("/", 4)[2]) {
             case "accounting" -> accounting(key);
+            case "archive-sync" -> {
+                // 重试或查回执时，事件键不变，请求号每次重建。
+                String event = "demo-171-1";
+                var receipt = Map.of("eventKey", event, "status", "APPLIED", "appliedAt", "2026-12-29 10:00:00");
+                yield key.equals("GET /openapi/archive-sync/receipt")
+                        ? Map.of("query", Map.of("eventKey", event), "data", receipt)
+                        : Map.of("body", Map.of("eventKey", event, "mode", "SNAPSHOT", "actions", List.of(),
+                                "changes", List.of(Map.of("kind", "customer_archive", "sourceKey", "1001",
+                                        "operation", "INSERT", "after", Map.of("code", "001001", "name", "示例客户")))),
+                                "data", receipt);
+            }
             case "attendance" -> attendance(key);
             case "basic" -> basic(key);
             case "business" -> business(key);

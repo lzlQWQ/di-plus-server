@@ -51,6 +51,7 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
@@ -64,6 +65,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.ArgumentMatchers.any;
@@ -405,6 +407,61 @@ class ProductSkuServiceTest {
         assertEquals(0, entry.generateSkus(action));
         assertEquals(0, entry.updatePrices(action));
         verifyNoInteractions(skus);
+    }
+
+    /** 执行流程：核实归属和原价 -> 拒绝越权列、精度损失、已审和过期值 -> 仅写变动列并归档旧价。 */
+    @Test
+    void sourcePriceChecksOldValueAndRetainsOtherAmounts() {
+        // 构造版本已生效的未审规格，分别保留价格与有效期。
+        var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "source-prices");
+        TableInfoHelper.initTableInfo(assistant, ProductSkuEntity.class);
+        TableInfoHelper.initTableInfo(assistant, ProductItemEntity.class);
+        first.setOutPrice(new BigDecimal("80.0000"));
+        first.setCostPrice(new BigDecimal("43.2"));
+        first.setEffectiveFrom(LocalDate.of(2026, 1, 1));
+        // 使用原款号范围和真实价格合并逻辑，替代实际数据库。
+        var access = mock(FieldAccess.class);
+        when(access.canView(anyString(), anyString())).thenReturn(true);
+        var scopes = mock(DataScopeOperations.class);
+        when(scopes.update(ArgumentMatchers.<LambdaUpdateWrapper<ProductItemEntity>>any(), any(), any()))
+                .thenAnswer(call -> call.getArgument(0));
+        var entry = new ProductItemServiceImpl(null, null, null, null, null,
+                skus, null, null, null, null, null, access, resolver, scopes, null);
+        ReflectionTestUtils.setField(entry, "baseMapper", items);
+        var history = mock(ProductPriceHistoryDao.class);
+        ReflectionTestUtils.setField(entry, "priceHistory", history);
+        // 来源主键已换成本地编号，但仍必须按归属、权限及原金额核对。
+        var before = Map.of("out_price", "80");
+        var after = Map.of("out_price", "90.0123");
+        try (var grants = mockStatic(StpAdminUtil.class)) {
+            assertThrows(BusinessException.class, () -> entry.applySourcePrice(10L, 21L, before, after));
+            assertThrows(BusinessException.class, () -> entry.applySourcePrice(10L, 20L, after, before));
+            assertThrows(BusinessException.class, () -> entry.applySourcePrice(10L, 20L, before, Map.of("out_price", "90.01234")));
+            assertThrows(BusinessException.class, () -> entry.applySourcePrice(10L, 20L, Map.of("stock_qty", "1"), Map.of("stock_qty", "2")));
+            verifyNoInteractions(history, skus);
+            // 失败请求也须做字段鉴权。仅核对后面这笔成功请求实际用到的授权。
+            clearInvocations(access);
+            // 保留旧价和期限，不得额外更新成本价。
+            when(history.insert(any(ProductPriceHistoryEntity.class))).thenAnswer(call -> {
+                ProductPriceHistoryEntity previous = call.getArgument(0);
+                assertEquals(first.getOutPrice(), previous.getOutPrice());
+                assertEquals(first.getCostPrice(), previous.getCostPrice());
+                assertEquals(first.getEffectiveFrom(), previous.getEffectiveFrom());
+                return 1;
+            });
+            when(skus.update(any(), any())).thenAnswer(call -> {
+                LambdaUpdateWrapper<ProductSkuEntity> update = call.getArgument(1);
+                assertTrue(update.getSqlSet().contains("out_price"));
+                assertFalse(update.getSqlSet().contains("cost_price"));
+                assertTrue(update.getParamNameValuePairs().containsValue(new BigDecimal("90.0123")));
+                return 1;
+            });
+            when(items.update(any(), any())).thenReturn(1);
+            entry.applySourcePrice(10L, 20L, before, after);
+            verify(history).insert(any(ProductPriceHistoryEntity.class));
+            verify(skus).update(any(), any());
+            verify(access).requireEdit("productPrice", "outPrice");
+        }
     }
 
     /** 执行流程：绑定各类单行动作 -> 传入两个批量入口 -> 断言不会回退成无范围整款操作。 */

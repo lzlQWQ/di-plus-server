@@ -11,6 +11,7 @@ import com.diluxue.diplus.boot.module.business.customer.domain.dto.CustomerArchi
 import com.diluxue.diplus.boot.module.business.customer.domain.dto.CustomerOrderDTO;
 import com.diluxue.diplus.boot.module.business.customer.domain.dto.query.CustomerArchiveQueryDTO;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
+import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerBrandEntity;
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerArchiveVO;
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerConfigurationVO;
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerExcelVO;
@@ -113,6 +114,28 @@ public interface CustomerArchiveService extends IService<CustomerArchiveEntity> 
      * @param input 仅含定位列表与财审动作标记的请求体
      */
     void changeFinanceApproval(CustomerActionDTO input);
+
+    /**
+     * 仅供档案接收事务处理衣智删除，保留客户主键、历史单据与来源对照。
+     * @param sourceKey 衣智客户键
+     * @param id 已核对的本地客户键
+     * @param version 锁定的版本号
+     */
+    void deleteSourceCustomer(String sourceKey, Long id, Integer version);
+
+    /** 在已锁定的客户下按品牌数据范围读取有序关系，含可用原主键恢复的已移除关系。 */
+    List<CustomerBrandEntity> querySourceBrands(Long customerId);
+
+    /**
+     * 接收来源审核结果，审核人、时间走已核实的来源对照，执行人仍为专用账号。
+     * @param input 单条审核或撤审请求
+     * @param finance 是否财审
+     * @param reviewer 已对照的本地审核人
+     * @param reviewedAt 原审核时间
+     * @param financeName 来源财审人名称快照
+     */
+    void applySourceApproval(CustomerActionDTO input, boolean finance, Long reviewer,
+                             java.time.LocalDateTime reviewedAt, String financeName);
 
     /**
      * 列表上下移调整客户排序序号（仅默认排序下开放，锁后复核本页相邻性，处理同序号/撞号最小连续行段）。

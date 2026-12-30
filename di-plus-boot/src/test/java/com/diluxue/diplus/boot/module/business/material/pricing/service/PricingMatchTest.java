@@ -30,6 +30,7 @@ import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import com.diluxue.diplus.boot.module.business.material.item.domain.bo.MaterialItemParts;
 import com.diluxue.diplus.boot.module.business.material.pricing.domain.entity.MaterialPricingPartEntity;
 import com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingPartVO;
 import java.math.BigDecimal;
@@ -55,6 +56,26 @@ import static org.mockito.Mockito.*;
  */
 class PricingMatchTest {
     private static final LocalDate DAY = LocalDate.of(2026, 1, 1);
+
+    /** 不同物料可以分别定价，同一物料的同号异名不能只按色号套价。 */
+    @Test
+    void pricingChecksTheSelectedMaterialsOwnColors() {
+        var white = new MaterialItemParts.Color();
+        white.setCode("01");
+        white.setName("白色");
+        var blue = new MaterialItemParts.Color();
+        blue.setCode("01");
+        blue.setName("藏青");
+        var item = new MaterialItemEntity();
+        item.setColors(List.of(white));
+        MaterialPricingService.checkColor(item, "01");
+        item.setColors(List.of(blue));
+        MaterialPricingService.checkColor(item, "01");
+        item.setColors(List.of(white, blue));
+        assertThrows(BusinessException.class, () -> MaterialPricingService.checkColor(item, "01"));
+        MaterialPricingService.checkColor(item, "");
+        MaterialPricingService.checkColor(item, "02");
+    }
 
     /** 价格档草稿与新增分开授权，历史数量不可编辑。 */
     @Test

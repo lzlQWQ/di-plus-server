@@ -192,8 +192,9 @@ public class OpenSpecification {
             op.put("description",("GET".equals(verb) ? "允许只读或读写应用。" : "仅允许读写应用。")
                     + "需单独授权该接口，账号仍受字段及记录范围限制。"
                     + "业务权限为 " + String.join(route.any() ? " 或 " : " 和 ",route.permissions()));
-            // 所有入口一致核验代办人。供应商业务说明仅适用于供方操作及账户原文查询。
-            op.put("description", op.get("description") + "。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。");
+            op.put("description", op.get("description") + (route.isArchiveSync()
+                    ? "。仅限绑定的档案同步应用，禁止代办。写入另验每项业务操作的接口与字段授权。"
+                    : "。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。"));
             if (path.startsWith("/openapi/srm/") || path.startsWith("/openapi/pageFields/srm")
                     || path.startsWith("/openapi/partner/") && path.endsWith("/plaintext")) {
                 op.put("description", op.get("description") + supplierNotes());
@@ -811,10 +812,12 @@ public class OpenSpecification {
             op.put("parameters",parameters);
             parameters.add(Map.of("in","header","name","X-Request-Id","required",true,"description","每次调用生成新值，应用内唯一",
                     "schema",Map.of("type","string","pattern","^[A-Za-z0-9._-]{1,64}$"),"example","demo-0001"));
-            // 显式指定代办账号必须先授权，未传时使用应用专属账号。
-            parameters.add(Map.of("in","header","name","X-Act-As","required",false,"description",
-                    "代办用户主键，名单外返回 403 DELEGATE_DENIED",
-                    "schema",Map.of("type","string")));
+            if (!route.isArchiveSync()) {
+                // 显式指定代办账号必须先授权，未传时使用应用专属账号。
+                parameters.add(Map.of("in","header","name","X-Act-As","required",false,"description",
+                        "代办用户主键，名单外返回 403 DELEGATE_DENIED",
+                        "schema",Map.of("type","string")));
+            }
             request.put("method",verb);
             // 仅对网关实际允许的操作提供来源绑定、回查与订阅示例。
             var headers = new LinkedHashMap<>(Map.of("X-App-Id","<APP_ID>","X-App-Key","<APP_KEY>","X-Request-Id","<UNIQUE_REQUEST_ID>"));

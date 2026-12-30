@@ -210,7 +210,7 @@ public class PricingMatch {
         if (matched.isEmpty()) return;
         pricing.requireMatchFields(purchase);
         require(pricing.extensionIds(List.copyOf(matched.keySet())).size() == matched.size());
-        check(rules.lockApproved(matched).size() == matched.size(), "阶梯规则已变化或关联档案已停用，请重新匹配");
+        check(rules.lockApproved(matched).size() == matched.size(), "请核对阶梯规则、关联档案状态及物料色号是否唯一后重新匹配");
     }
 
     /** 旧版订单用料的色号可带中文名称，只有末尾括号成对出现才去掉名称。 */

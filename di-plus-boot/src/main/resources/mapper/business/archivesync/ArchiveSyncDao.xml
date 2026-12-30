@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.archivesync.dao.ArchiveSyncDao">
+    <!-- 开放应用只能访问约定配对，不从外部请求取企业。 -->
+    <sql id="pair">source_system = 'YIZHI' AND source_scope = '171' AND local_scope = 'di_plus'</sql>
+
+    <select id="currentDatabase" resultType="string">
+        SELECT DATABASE()
+    </select>
+    <insert id="insertReceipt">
+        INSERT INTO archive_sync_receipt (source_system, source_scope, local_scope, event_key)
+        VALUES ('YIZHI', '171', 'di_plus', #{eventKey})
+    </insert>
+    <select id="findReceipt" resultType="java.time.LocalDateTime">
+        SELECT applied_at FROM archive_sync_receipt WHERE <include refid="pair"/> AND event_key = #{eventKey}
+    </select>
+    <select id="findLocalKey" resultType="string">
+        SELECT local_key FROM archive_sync_link
+        WHERE <include refid="pair"/> AND kind = #{kind} AND source_key = #{sourceKey}
+        FOR UPDATE
+    </select>
+    <select id="findSourceKey" resultType="string">
+        SELECT source_key FROM archive_sync_link
+        WHERE <include refid="pair"/> AND kind = #{kind} AND local_key = #{localKey}
+        FOR UPDATE
+    </select>
+    <insert id="insertLink">
+        INSERT INTO archive_sync_link (id, source_system, source_scope, local_scope, kind, source_key, local_key)
+        VALUES (#{id}, 'YIZHI', '171', 'di_plus', #{kind}, #{sourceKey}, #{localKey})
+    </insert>
+</mapper>

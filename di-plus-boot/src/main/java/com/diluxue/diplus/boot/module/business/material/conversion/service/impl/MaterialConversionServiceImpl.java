@@ -560,7 +560,7 @@ public class MaterialConversionServiceImpl extends ServiceImpl<MaterialConversio
     @Override
     public void checkRemoval(String code, Long optionId) {
         // 字典服务持有原选项写锁，业务建档通过共享锁与之互斥。
-        if (!java.util.Set.of(UNIT, "material_color", "material_year", "product_season").contains(code)) return;
+        if (!java.util.Set.of(UNIT, "material_year", "product_season").contains(code)) return;
         check(optionId != null, "物料基础字典，不能停用、删除或更换编码");
         check(!super.baseMapper.usesOption(optionId), "该字典项已被物料引用，请先解除引用");
     }

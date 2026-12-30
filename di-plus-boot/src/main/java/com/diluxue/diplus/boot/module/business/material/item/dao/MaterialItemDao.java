@@ -115,9 +115,6 @@ public interface MaterialItemDao extends BaseMapper<MaterialItemEntity> {
     /** 仅用于恢复本次事务已按版本释放的组合，保留原行主键。 */
     int restoreCombination(@Param("row") MaterialItemLocationEntity row);
 
-    /** 同一事务内锁定启用的字典色号。 */
-    java.util.List<String> lockColors(@Param("codes") java.util.List<String> codes);
-
     /** 在档案行锁内核对未删除单据引用，含草稿和已结束单据。 */
     boolean usedByOrder(@Param("id") Long id);
 }

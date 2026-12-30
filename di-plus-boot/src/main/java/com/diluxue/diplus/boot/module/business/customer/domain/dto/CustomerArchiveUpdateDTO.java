@@ -61,7 +61,7 @@ public class CustomerArchiveUpdateDTO {
     @Schema(description = "客户编码")
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @NotBlank(groups = FieldAccess.Update.class, message = "客户编码不能为空")
-    @Size(groups = FieldAccess.Update.class, max = 64, message = "客户编码最多 64 字符")
+    @Size(groups = FieldAccess.Update.class, max = 255, message = "客户编码最多 255 字符")
     private String code;
 
     /** 客户名称（显式提交时不可清空；加工厂生成客户禁止改名）。 */

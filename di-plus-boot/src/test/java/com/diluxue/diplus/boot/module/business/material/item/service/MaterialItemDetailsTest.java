@@ -10,12 +10,16 @@ import com.diluxue.diplus.boot.config.MvcConfig;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.material.item.domain.bo.MaterialItemParts;
 import com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemUpdateDTO;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialColorTypeHandler;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.basic.location.dao.BasicLocationDao;
 import com.diluxue.diplus.boot.module.business.basic.location.domain.entity.BasicLocationEntity;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
+import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemSpecDao;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemSpecEntity;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemLocationDao;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemLocationEntity;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
@@ -34,6 +38,104 @@ class MaterialItemDetailsTest {
     private final MaterialItemDetails details = new MaterialItemDetails(null, null, null, null, null, null, null, null, null, fields);
     private final MaterialItemEntity item = new MaterialItemEntity();
     private final MaterialItemUpdateDTO data = new MaterialItemUpdateDTO();
+
+    @Test
+    void colorsAreOwnedAndKeepOriginalValuesAcrossExcelAndStorage() throws Exception {
+        var ids = mock(com.diluxue.diplus.base.handler.SnowflakeIdGenerator.class);
+        when(ids.nextLongId()).thenReturn(501L, 502L, 503L);
+        ReflectionTestUtils.setField(details, "colorIds", ids);
+        var colors = MaterialItemImporter.parseColors(MaterialItemImporter.line(" 01 ", "蓝|\\色\nA")
+                + "\n 01 |深蓝\n02");
+        item.setColors(colors);
+        details.prepareColors(item, null);
+        assertThat(colors).extracting(MaterialItemParts.Color::getId).containsExactly("501", "502", "503");
+        assertThat(colors.getFirst().getCode()).isEqualTo(" 01 ");
+        assertThat(colors.getFirst().getName()).isEqualTo("蓝|\\色\nA");
+        assertThat(colors.getLast().getName()).isEmpty();
+        var handler = new MaterialColorTypeHandler(List.class);
+        assertThat(handler.parse(handler.toJson(colors))).isEqualTo(colors);
+        data.setColors(colors);
+        var edit = MaterialItemImporter.parseColors(" 01 |天蓝");
+        item.setColors(edit);
+        var line = edit.getFirst();
+        line.setId("502");
+        line.setSortOrder(900);
+        details.prepareColors(item, data);
+        assertThat(line.getSortOrder()).isEqualTo(1);
+        line.setId("888");
+        assertThatThrownBy(() -> details.prepareColors(item, data)).isInstanceOf(BusinessException.class);
+        item.setColors(List.of());
+        details.prepareColors(item, data);
+        assertThat(item.getColors()).isNull();
+    }
+
+    @Test
+    void rejectRepeatedColorAndAmbiguousLocation() {
+        var ids = mock(com.diluxue.diplus.base.handler.SnowflakeIdGenerator.class);
+        when(ids.nextLongId()).thenReturn(501L, 502L, 503L);
+        ReflectionTestUtils.setField(details, "colorIds", ids);
+        item.setColors(MaterialItemImporter.parseColors("01|蓝\n01|蓝"));
+        assertThatThrownBy(() -> details.prepareColors(item, null)).isInstanceOf(BusinessException.class);
+        item.setColors(MaterialItemImporter.parseColors("01|蓝\n01|深蓝"));
+        details.prepareColors(item, null);
+        var bindings = mock(MaterialItemLocationDao.class);
+        var service = locations(mock(MaterialItemDao.class), bindings, List.of(1L, 2L));
+        var first = line(1L, "A");
+        first.setColorCode("01");
+        try (var ignored = grantQuery()) {
+            assertThatThrownBy(() -> service.saveLocations(item, List.of(first))).isInstanceOf(BusinessException.class)
+                    .hasMessageContaining("色号");
+            verify(bindings, never()).update(any(MaterialItemLocationEntity.class), any());
+        }
+    }
+
+    /** 编辑、排序和移除规格仅影响目标行；新行发号，动态列对应关系继续指向原行。 */
+    @Test
+    void editingSpecificationsKeepsOwnedKeysAndDynamicColumns() {
+        com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
+                new org.apache.ibatis.builder.MapperBuilderAssistant(new com.baomidou.mybatisplus.core.MybatisConfiguration(), ""),
+                MaterialItemSpecEntity.class);
+        var dao = mock(MaterialItemSpecDao.class);
+        var page = mock(PageDesignService.class);
+        var service = new MaterialItemDetails(dao, null, null, null, null, null, null, null, null, fields);
+        ReflectionTestUtils.setField(service, "pageFields", page);
+        item.setId(19L);
+        var first = new MaterialItemParts.Spec();
+        first.setId(30L);
+        first.setName("原规格");
+        first.setSortOrder(0);
+        var removed = new MaterialItemParts.Spec();
+        removed.setId(31L);
+        removed.setName("停用规格");
+        removed.setSortOrder(1);
+        var before = new MaterialItemUpdateDTO();
+        before.setSpecs(List.of(first, removed));
+        var changed = new MaterialItemParts.Spec();
+        changed.setId(30L);
+        changed.setName("改名规格");
+        var added = new MaterialItemParts.Spec();
+        added.setName("新增规格");
+        when(dao.update(any(MaterialItemSpecEntity.class), any())).thenReturn(1);
+        when(dao.deleteById(31L)).thenReturn(1);
+        when(dao.insert(any(MaterialItemSpecEntity.class))).thenAnswer(call -> {
+            MaterialItemSpecEntity record = call.getArgument(0);
+            assertThat(record.getId()).isNull();
+            assertThat(record.getItemId()).isEqualTo(19L);
+            record.setId(32L);
+            return 1;
+        });
+        var target = List.of(added, changed);
+        assertThat((Boolean) ReflectionTestUtils.invokeMethod(service, "saveSpecs", item, false,
+                before.getSpecs(), target)).isTrue();
+        assertThat(changed.getId()).isEqualTo(30L);
+        assertThat(changed.getSortOrder()).isEqualTo(1);
+        assertThat(added.getId()).isEqualTo(32L);
+        verify(dao).update(any(MaterialItemSpecEntity.class), any());
+        verify(dao).deleteById(31L);
+        verify(dao, never()).deleteById(30L);
+        verify(page).saveRows("materialItem", 19L, "specs", target, java.util.Arrays.asList(null, 30L),
+                List.of(32L, 30L), false);
+    }
 
     /** 先验证两种资源的字段目录，再接入全局注册表。 */
     @Test

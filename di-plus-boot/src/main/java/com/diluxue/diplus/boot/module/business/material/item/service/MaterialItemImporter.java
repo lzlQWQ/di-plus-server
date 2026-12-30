@@ -97,7 +97,7 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
                 ExcelImportTemplateColumnBO.builder().fieldName("unit").title("计量单位").formatDescription("采购单位名称").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("processUnit").title("工艺单位").formatDescription("空白同采购单位").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("specs").title("规格明细").formatDescription("规格名称|规格编码|说明|默认规格|规格单价|规格克重|长|宽|高|直径|厚度|内径|孔径|织带孔|规格日文名").build(),
-                ExcelImportTemplateColumnBO.builder().fieldName("colors").title("颜色色号").formatDescription("每行一个字典色号").build(),
+                ExcelImportTemplateColumnBO.builder().fieldName("colors").title("颜色色号").formatDescription("每行：色号|颜色名称；可只填色号").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("units").title("辅助单位").formatDescription("单位名称|采购基数|辅助基数|用途|默认辅助单位|整布重量|空差|纸筒").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("seasons").title("年份季节").formatDescription("年份|季节").build(),
                 ExcelImportTemplateColumnBO.builder().fieldName("composition").title("成分摘要").formatDescription("无成分明细时生效").build(),
@@ -288,7 +288,7 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
                 field = "safetyStock";
                 input.setSafetyStock(number(r.getSafetyStock()));
                 field = "colors";
-                input.setColors(parse(r.getColors(), 1).stream().map(cell -> cell.get(0)).toList());
+                input.setColors(parseColors(r.getColors()));
                 field = "specs";
                 input.setSpecs(new ArrayList<>());
                 for (var cell : parse(r.getSpecs(), 15)) {
@@ -519,6 +519,36 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
         return id;
     }
 
+    /** 原单列色号继续有效。保留首尾空格，不能把两个原始色号压成一个。 */
+    static List<MaterialItemParts.Color> parseColors(String text) {
+        if (text == null || text.isBlank()) return List.of();
+        var result = new ArrayList<MaterialItemParts.Color>();
+        for (var line : text.split("\\R")) {
+            if (line.isBlank()) continue;
+            var color = new MaterialItemParts.Color();
+            var value = new StringBuilder();
+            for (int i = 0; i < line.length(); i++) {
+                char c = line.charAt(i);
+                if (c == '|') {
+                    if (color.getCode() != null) throw new IllegalArgumentException("颜色列过多，请检查竖线分隔符");
+                    color.setCode(value.toString());
+                    value.setLength(0);
+                } else if (c == '\\' && i + 1 < line.length()) {
+                    char escaped = line.charAt(++i);
+                    if (escaped == 'n') value.append('\n');
+                    else if (escaped == '|' || escaped == '\\') value.append(escaped);
+                    else value.append('\\').append(escaped);
+                } else value.append(c);
+            }
+            if (color.getCode() == null) {
+                color.setCode(value.toString());
+                color.setName("");
+            } else color.setName(value.toString());
+            result.add(color);
+        }
+        return result;
+    }
+
     static List<List<String>> parse(String text, int width) {
         return ExcelDetailCells.parse(text, width);
     }
@@ -569,7 +599,8 @@ public class MaterialItemImporter extends AbstractExcelImporter<MaterialItemImpo
             if (row.getSupplierId() != null) out.setSupplierId(row.getSupplierId().toString());
             out.setSupplierCode(row.getSupplierCode());
             out.setDisabledFlag(Boolean.TRUE.equals(row.getDisabledFlag()) ? "停用" : "启用");
-            if (row.getColors() != null) out.setColors(row.getColors().stream().map(v -> line(v)).collect(Collectors.joining("\n")));
+            if (row.getColors() != null) out.setColors(row.getColors().stream()
+                    .map(v -> line(v.getCode(), v.getName())).collect(Collectors.joining("\n")));
             out.setGramWeight(line(row.getGramWeight()));
             out.setFabricWidth(line(row.getFabricWidth()));
             out.setShrinkWarp(line(row.getShrinkWarp()));

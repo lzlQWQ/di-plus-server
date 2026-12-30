@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.annotation.TableLogic;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.baomidou.mybatisplus.annotation.Version;
 import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
+import com.diluxue.diplus.boot.module.business.material.item.domain.bo.MaterialItemParts;
 import com.diluxue.diplus.base.common.domain.BaseEntity;
 import java.math.BigDecimal;
 import java.util.List;
@@ -100,9 +101,9 @@ public class MaterialItemEntity extends BaseEntity {
     @TableField(typeHandler = JacksonTypeHandler.class)
     private List<String> specifications;
 
-    /** 本系统的字典色号与历史对象颜色由专用处理器统一投影为色号。 */
+    /** 颜色及色号。 */
     @TableField(typeHandler = MaterialColorTypeHandler.class)
-    private List<String> colors;
+    private List<MaterialItemParts.Color> colors;
 
     /** 成分。 */
     private String composition;

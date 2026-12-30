@@ -61,17 +61,32 @@ class OpenGatewayTest {
         boolean legacy = scenario.equals("legacy");
         // 外部已办记录自行管理来源版本，即使不带来源头也要求严格校验字段。
         boolean external = scenario.equals("external");
-        boolean delegated = !scenario.equals("absent") && !external;
         String verb = external ? "PUT" : "GET";
         String path = external ? "/openapi/external-record/quality" :
                 legacy ? "/openapi/partner/supplier/page" : "/openapi/srm/selection/candidates";
-        // 用测试路径对应的真实权限码选择代办策略。
-        var route = new OpenRoutes.Route(verb + " " + path, "测试", "查询", List.of(external ?
-                "system:externalRecord:edit" : legacy ? "partner:supplier:query" : "srm:selection:select"), false);
+        verifyRoute(verb, path, external ? "system:externalRecord:edit" :
+                legacy ? "partner:supplier:query" : "srm:selection:select", scenario, status, outcome);
+    }
+
+    /** 两个接口均核对绑定、单独授权、代办、请求号和限速。 */
+    @ParameterizedTest
+    @CsvSource({"allowed,200,application", "unbound,403,ENDPOINT_DENIED", "other,403,ENDPOINT_DENIED",
+            "listed,403,ENDPOINT_DENIED", "denied,403,ENDPOINT_DENIED", "duplicate,409,DUPLICATE_REQUEST",
+            "quota,429,RATE_LIMIT"})
+    void archiveSyncRequiresBoundApplication(String scenario, int status, String outcome) throws Exception {
+        verifyRoute("GET", "/openapi/archive-sync/receipt", "customer:archive:query", scenario, status, outcome);
+        verifyRoute("POST", "/openapi/archive-sync/apply", "customer:archive:query", scenario, status, outcome);
+    }
+
+    /** 模拟应用登记和授权，调用真实网关并检查最终执行身份。 */
+    private void verifyRoute(String method, String path, String permission, String scenario, int status, String outcome) throws Exception {
+        var route = new OpenRoutes.Route(method + " " + path, "测试", "操作", List.of(permission), false);
         // 每个用例使用一次性凭据，不读取本机或数据库密钥。
         var secret = OpenGateway.secret();
         // 通过网关正常解析请求头，显式指定第三个账号为代办人。
-        var request = new MockHttpServletRequest(verb, path);
+        var request = new MockHttpServletRequest(method, path);
+        boolean delegated = route.isArchiveSync() ? scenario.equals("listed")
+                : !scenario.equals("absent") && !scenario.equals("external");
         request.setSecure(true);
         request.addHeader("X-App-Id", "srm-test");
         request.addHeader("X-App-Key", secret);
@@ -87,7 +102,7 @@ class OpenGatewayTest {
         when(row.getLong(2)).thenReturn(2L);
         when(row.getBytes(3)).thenReturn(OpenGateway.hash(secret));
         when(row.getBoolean(4)).thenReturn(true);
-        when(row.getString(7)).thenReturn(external ? "WRITE" : "READ");
+        when(row.getString(7)).thenReturn("GET".equals(method) ? "READ" : "WRITE");
         // 使用网关实际的结果转换逻辑，限制授权查询必须匹配当前路径或其历史键。
         var db = mock(JdbcTemplate.class);
         when(db.query(contains("FROM open_app"), ArgumentMatchers.<RowMapper<Object>>any(), eq("srm-test")))
@@ -121,6 +136,8 @@ class OpenGatewayTest {
         });
         // 实际执行网关过滤和授权，检查外部可见的状态与拒绝原因。
         var gateway = new OpenGateway(db, tx, routes, identity, endpoints, null);
+        org.springframework.test.util.ReflectionTestUtils.setField(gateway, "archiveSyncAppId",
+                scenario.equals("unbound") ? "" : scenario.equals("other") ? "other" : "srm-test");
         try {
             // 将实际过滤器与业务授权入口串在同一次请求。
             gateway.doFilterInternal(request, response, (req, res) -> {

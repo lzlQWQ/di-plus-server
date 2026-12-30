@@ -19,7 +19,7 @@ import lombok.Data;
 public class CustomerImportDTO {
 
     /** 第 1 列：客户编号（留空新增时事务内自动生成 CU 编号）。 */
-    @Size(max = 64, message = "客户编号最多 64 字符")
+    @Size(max = 255, message = "客户编号最多 255 字符")
     private String code;
 
     /** 第 2 列：客户简称。 */
