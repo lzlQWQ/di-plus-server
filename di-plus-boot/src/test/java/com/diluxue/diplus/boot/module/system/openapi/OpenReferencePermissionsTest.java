@@ -12,6 +12,13 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.redis.RedisService;
 import com.diluxue.diplus.boot.config.MvcConfig;
+import com.diluxue.diplus.boot.module.business.cutting.dao.CuttingDao;
+import com.diluxue.diplus.boot.module.business.cutting.dao.CuttingTicketDao;
+import com.diluxue.diplus.boot.module.business.cutting.domain.entity.CuttingEntity;
+import com.diluxue.diplus.boot.module.business.cutting.domain.entity.CuttingTicketEntity;
+import com.diluxue.diplus.boot.module.business.cutting.service.CuttingService;
+import com.diluxue.diplus.boot.module.business.dispatch.dao.DispatchDao;
+import com.diluxue.diplus.boot.module.business.dispatch.domain.entity.DispatchEntity;
 import com.diluxue.diplus.boot.module.business.dispatch.service.DispatchService;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
@@ -22,7 +29,10 @@ import com.diluxue.diplus.boot.module.business.partner.archive.service.impl.Part
 import com.diluxue.diplus.boot.module.business.performance.dao.PerformanceAccountDao;
 import com.diluxue.diplus.boot.module.business.performance.domain.entity.PerformanceAccountEntity;
 import com.diluxue.diplus.boot.module.business.performance.service.PerformanceService;
+import com.diluxue.diplus.boot.module.business.personnel.service.PersonnelService;
 import com.diluxue.diplus.boot.module.business.pieces.service.PieceService;
+import com.diluxue.diplus.boot.module.business.process.operation.dao.ProcessOperationDao;
+import com.diluxue.diplus.boot.module.business.process.operation.domain.entity.ProcessOperationEntity;
 import com.diluxue.diplus.boot.module.business.product.priceratio.service.ProductPriceRatioService;
 import com.diluxue.diplus.boot.module.business.project.dao.ProjectDao;
 import com.diluxue.diplus.boot.module.business.project.dao.ProjectLineDao;
@@ -34,6 +44,8 @@ import com.diluxue.diplus.boot.module.business.quality.workshop.domain.entity.Wo
 import com.diluxue.diplus.boot.module.business.quality.workshop.service.WorkshopService;
 import com.diluxue.diplus.boot.module.business.srm.relation.service.impl.RelationServiceImpl;
 import com.diluxue.diplus.boot.module.business.srm.score.service.impl.SrmScoreServiceImpl;
+import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
@@ -57,6 +69,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -88,7 +101,8 @@ class OpenReferencePermissionsTest {
     static void initColumns() {
         // 既有映射不替换，各实体只取本地列定义。
         for (var type : List.of(PartnerAccountChangeEntity.class, PerformanceAccountEntity.class, ProjectEntity.class,
-                ProjectLineEntity.class, MaterialItemEntity.class, Workshop.class)) {
+                ProjectLineEntity.class, MaterialItemEntity.class, Workshop.class, DispatchEntity.class,
+                CuttingEntity.class, CuttingTicketEntity.class, ProcessOperationEntity.class, SupplyRecord.class)) {
             if (TableInfoHelper.getTableInfo(type) != null) continue;
             // 独立的 MyBatis 映射容器仅供构造并检查查询表达式。
             var assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "open-reference");
@@ -330,6 +344,81 @@ class OpenReferencePermissionsTest {
     }
 
     /**
+     * 只模拟两个分支的持久记录。正式派工、工票和排产权限须在查询中生效。
+     * @param resolver 用例共用的正式数据范围解析桩
+     * @param scopes 实际过滤器
+     * @param mps 原制单范围和字段授权
+     * @return 只包含两笔已授权派工的业务服务
+     */
+    private DispatchService inspectionJobs(DataScopeResolver resolver, DataScopeOperations scopes, MpsService mps) {
+        // 计划 201 无排产，计划 202 只能通过已授权的排产 501 读取。
+        var schedules = mock(SupplyDao.class);
+        var schedule = new SupplyRecord();
+        schedule.id = 501L;
+        when(schedules.selectList(any())).thenReturn(List.of(schedule));
+        var unbound = new CuttingEntity();
+        unbound.setId(201L);
+        var bound = new CuttingEntity();
+        bound.setId(202L);
+        bound.setScheduleId(501L);
+        var plans = mock(CuttingDao.class);
+        when(plans.selectList(any())).thenAnswer(call -> {
+            // 原 SQL 必须同时约束制单和排产。没有排产权时只匹配未绑定记录。
+            LambdaQueryWrapper<?> q = call.getArgument(0);
+            String sql = q.getSqlSegment();
+            assertTrue(sql.contains("schedule_id IS NULL") && sql.contains("mps_id"), sql);
+            var keys = q.getParamNameValuePairs().values();
+            assertTrue(keys.contains(91L));
+            return keys.contains(501L) ? List.of(unbound, bound) : List.of(unbound);
+        });
+        // 工票行键 301、302 与计划、派工分别建模，按真实查询绑定返回子集。
+        var first = new CuttingTicketEntity();
+        first.setId(301L);
+        first.setPlanId(201L);
+        var second = new CuttingTicketEntity();
+        second.setId(302L);
+        second.setPlanId(202L);
+        var tickets = mock(CuttingTicketDao.class);
+        when(tickets.selectList(any())).thenAnswer(call -> {
+            LambdaQueryWrapper<?> q = call.getArgument(0);
+            assertTrue(q.getSqlSegment().contains("plan_id"));
+            var ids = q.getParamNameValuePairs().values();
+            assertTrue(ids.contains(201L));
+            return ids.contains(202L) ? List.of(first, second) : List.of(first);
+        });
+        var cutting = new CuttingService(plans, tickets, mps, null, null, schedules, FIELDS,
+                scopes, resolver, null, null, null, null, null, null, null, null);
+        // 固定一个业务员工和一道工序，不读取姓名或单价。
+        var employees = mock(PersonnelService.class);
+        when(employees.visibleEmployeeIds()).thenReturn(List.of(601L));
+        var processes = mock(ProcessOperationDao.class);
+        var operation = new ProcessOperationEntity();
+        operation.setId(701L);
+        when(processes.selectList(any())).thenReturn(List.of(operation));
+        var direct = new DispatchEntity();
+        direct.setId(81L);
+        direct.setTicketId(301L);
+        var linked = new DispatchEntity();
+        linked.setId(82L);
+        linked.setTicketId(302L);
+        var jobs = mock(DispatchDao.class);
+        when(jobs.selectList(any())).thenAnswer(call -> {
+            // 末路由复核只能继续缩小原集合。无工票条件时必须以不可能的主键拒绝全部派工。
+            LambdaQueryWrapper<?> q = call.getArgument(0);
+            var sql = q.getSqlSegment();
+            var ids = q.getParamNameValuePairs().values();
+            if (checks.contains("GET /openapi/project/bid/{id}")) assertTrue(ids.containsAll(List.of(81L, 82L)), sql);
+            if (ids.contains(0L)) return List.of();
+            assertTrue(sql.contains("ticket_id") && ids.containsAll(List.of(301L, 601L, 701L)), sql);
+            return ids.contains(302L) ? List.of(direct, linked) : List.of(direct);
+        });
+        var dispatch = new DispatchService(FIELDS, scopes, resolver, null, null, cutting, processes,
+                employees, null, null, null, null, null, mps, null, null);
+        ReflectionTestUtils.setField(dispatch, "baseMapper", jobs);
+        return dispatch;
+    }
+
+    /**
      * 同批准备派工、投标面料及辅料 -> 只在末条应用接口收窄字段 -> 检查查询对各来源行的取舍。
      * @param resource 被收窄的真实资源
      * @param field 被收窄的字段
@@ -339,20 +428,26 @@ class OpenReferencePermissionsTest {
     @CsvSource({"bidProject,number,bid", "bidProject,quantity,project", "bidProject,passed,project",
             "materialItem,code,fabric", "materialAccessory,name,accessory", "dispatchJob,number,dispatch",
             "personnelEmployee,name,dispatch", "processOperation,name,dispatch", "cuttingPlan,ticketNo,dispatch",
-            "mpsOrder,productionId,dispatch", "mpsOrder,lines,dispatch"})
+            "mpsOrder,productionId,dispatch", "mpsOrder,lines,dispatch",
+            "cuttingPlan,ticketStatus,tickets", "mpsOrder,quantity,tickets",
+            "cuttingPlan,scheduleId,schedule", "supplySchedule,bizDate,schedule", "cuttingPlan,remark,keep"})
     void workshopIntersectsDispatchProjectAndMaterials(String resource, String field, String denied) {
         // 质检两条业务链均具备独立操作权限。
         rights.setPermissionList(List.of("quality:workshop:query", "project:bid:query", "material:item:query",
                 "material:accessory:query", "dispatch:job:query", "mps:order:query", "cutting:plan:query",
-                "personnel:employee:query", "process:operation:query"));
+                "personnel:employee:query", "process:operation:query", "supply:schedule:query",
+                "order:productionorder:query", "product:item:query"));
         // 项目接口直接拒绝读字段时应停止该分支，禁止读取后续物料。
         boolean early = "bid".equals(denied);
-        // 派工详情内部的路由收窄由独立用例验证，本例保留已获权的派工候选。
-        var paths = List.of("GET /openapi/mps/order/{id}", "GET /openapi/project/bid/{id}",
-                "GET /openapi/material/item/{id}", "GET /openapi/material/accessory/{id}").subList(0, early ? 2 : 4);
+        // 派工、工票、工序和员工权限必须在项目及材料接口前生效。
+        var paths = List.of("GET /openapi/mps/order/{id}", "GET /openapi/dispatch/jobs/{id}",
+                "GET /openapi/cutting/plan/tickets", "GET /openapi/process/operation/options",
+                "GET /openapi/business/personnel/employees/options", "GET /openapi/project/bid/{id}",
+                "GET /openapi/material/item/{id}", "GET /openapi/material/accessory/{id}").subList(0, early ? 6 : 8);
         // 收回一项字段并保留所有其他来源授权。
         var resolver = restrictLast(paths, Set.of("bidProject", "materialItem", "materialAccessory", "dispatchJob",
-                "mpsOrder", "cuttingPlan", "processOperation", "personnelEmployee"), resource, field);
+                "mpsOrder", "cuttingPlan", "processOperation", "personnelEmployee", "supplySchedule",
+                "productionOrder", "productionOrderLine", "productItem"), resource, field);
         // 原查询包装器用同一数据范围裁剪项目和质检单。
         var scopes = new DataScopeOperations(resolver);
         // 模拟中标项目已归档，两条物料各一行。
@@ -388,13 +483,12 @@ class OpenReferencePermissionsTest {
         @SuppressWarnings("unchecked")
         ObjectProvider<ProjectService> provider = mock(ObjectProvider.class);
         when(provider.getObject()).thenReturn(service);
-        // 已通过派工服务核验的派工单仍须服从后置中标路由的收窄。
-        var dispatch = mock(DispatchService.class);
-        when(dispatch.visibleQualityIds()).thenReturn(List.of(81L));
-        // 在最后一次授权后再次按实际当前字段权限核对制单来源。
+        // 仅模拟本人可见制单键。授权仍走真实制单字段、生产单及款号链。
         var mps = mock(MpsService.class);
-        when(mps.authorized(anyString())).thenAnswer(call -> FIELDS.canView("mpsOrder", call.getArgument(0)));
-        when(mps.visibleOrderIds(true)).thenReturn(List.of(91L));
+        ReflectionTestUtils.setField(mps, "fields", FIELDS);
+        when(mps.authorized(anyString())).thenCallRealMethod();
+        when(mps.visibleOrderIds(anyBoolean())).thenReturn(List.of(91L));
+        var dispatch = inspectionJobs(resolver, scopes, mps);
         // 按实际生成的绑定参数核对分支间相互独立，禁止整批放行或整批拒绝。
         var dao = mock(WorkshopDao.class);
         when(dao.selectList(any())).thenAnswer(call -> {
@@ -405,8 +499,11 @@ class OpenReferencePermissionsTest {
             var ids = query.getParamNameValuePairs().values();
             assertEquals(!Set.of("bid", "project", "fabric").contains(denied), ids.contains(61L));
             assertEquals(!Set.of("bid", "project", "accessory").contains(denied), ids.contains(62L));
-            assertEquals(!"dispatch".equals(denied), ids.contains(81L));
-            assertEquals(!"dispatch".equals(denied), ids.contains(91L));
+            // 撤排产只影响绑定计划，撤两笔工票的共同条件才同时去掉两个派工。
+            boolean factory = !Set.of("dispatch", "tickets").contains(denied);
+            assertEquals(factory, ids.contains(81L));
+            assertEquals(factory && !"schedule".equals(denied), ids.contains(82L));
+            assertEquals(factory, ids.contains(91L));
             return List.of();
         });
         // 共用一批来源检查，不随候选主键数量叠加读取。
@@ -415,7 +512,10 @@ class OpenReferencePermissionsTest {
         workshop.referenceIds(PageModule.qualityWorkshop, List.of(41L, 42L));
         verify(dao).selectList(any());
         verify(materials, times(early ? 0 : 2)).selectList(any());
-        assertEquals(paths, checks);
+        // 撤去派工必需列时不再读取。其他末路由收窄按原派工子集执行一次来源复核。
+        var expected = new ArrayList<>(paths);
+        if (!"dispatch".equals(denied)) expected.addAll(paths.subList(2, 5));
+        assertEquals(expected, checks);
         assertFalse(FIELDS.canView(resource, field));
     }
 

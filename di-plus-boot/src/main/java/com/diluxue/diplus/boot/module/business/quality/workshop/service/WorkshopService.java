@@ -160,15 +160,19 @@ public class WorkshopService implements PageRecords.ReferenceSource {
         // 先核验制单入口，再按派工、工票、工序及人员的应用权限求交。
         if (factory) RequestUtil.requireOpenRoute("GET /openapi/mps/order/{id}");
         // 只保留原业务授权后的派工候选。
-        var jobs = factory ? dispatch.visibleQualityIds() : List.<Long>of();
+        var initialJobs = factory ? dispatch.visibleQualityIds() : List.<Long>of();
         // 中标单及材料接口可能收回先前的派工、制单字段。
         var beforeProject = RequestUtil.getUserPermission();
         // 项目行按项目及材料最终权限独立过滤。
         var lines = !Boolean.FALSE.equals(project) && canProject() ? projects.getObject().visibleInspectionLineIds() : List.<Long>of();
         // 仅在权限源发生变化时复核。派工失权不能影响独立获权的项目行。
-        if (factory && beforeProject != RequestUtil.getUserPermission()) {
+        boolean narrowed = factory && beforeProject != RequestUtil.getUserPermission();
+        if (narrowed) {
             factory = canDispatch() && mps.authorized("productionId") && mps.authorized("lines");
         }
+        // 项目或物料路由还可能撤回工票状态、制单数量或排产字段。仅在原派工集合内按最终权限再过滤。
+        var jobs = !factory || initialJobs.isEmpty() ? List.<Long>of()
+                : narrowed ? dispatch.visibleIds(initialJobs) : initialJobs;
         // 最后一次才解析制单范围，确保本人关联授权也已完成求交。
         var orders = factory ? mps.visibleOrderIds(read) : List.<Long>of();
         // 两条来源链不交叉关联，任一分支缺失时仅保留有权来源。
