@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -43,10 +44,13 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -73,7 +77,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 @Service
 @RequiredArgsConstructor
 @Slf4j
-public class PackingService {
+public class PackingService implements PageRecords.ReferenceSource {
     private final PackingDao plans;
     private final PackingBoxDao boxes;
     private final PackingPieceDao pieces;
@@ -192,6 +196,67 @@ public class PackingService {
         return true;
     }
 
+    /**
+     * 登记成品装箱计划 -> 只允许计划主键，箱贴、件码和库存来源键不得混入。
+     * @return 本服务负责的只读展示来源
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 计划与库存单据分别维护自己的动态值。
+        return Set.of(PageModule.stockPacking);
+    }
+
+    /**
+     * 复核装箱查询权 -> 空键仅校验权限，非空按计划主键及只读人员范围批量查询 ->
+     * 逐类复核库存来源 -> 仅返回可见计划主键。
+     * @param module 目标装箱资源
+     * @param ids 当前页引用的装箱计划主键
+     * @return 装箱与来源单据均可查看的计划主键子集
+     * @throws BusinessException 模块不符或未授权查询时拒绝
+     */
+    @Override
+    public List<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 与原详情使用相同查询动作及只读范围，不获取库存、箱贴或件码写锁。
+        require(module == PageModule.stockPacking);
+        permit(Operation.query);
+        if (ids.isEmpty()) return List.of();
+        // 来源类型、来源单据和计划主键均取自实际计划记录。
+        var query = Wrappers.lambdaQuery(PackingEntity.class)
+                .select(PackingEntity::getId, PackingEntity::getKind, PackingEntity::getDocumentId)
+                .in(PackingEntity::getId, ids).orderByDesc(PackingEntity::getCreateTime, PackingEntity::getId);
+        // 已撤销记录仍按原列表检查历史来源，不以有效占用键代替计划身份。
+        var group = plans.selectList(scopes.read(query, SCOPE, PackingEntity::getDepartmentId, PackingEntity::getCreateBy));
+        // 只回传计划主键，原库存单据不外露。
+        return visiblePlans(group).stream().map(PackingEntity::getId).toList();
+    }
+
+    /**
+     * 按计划真实库存类型归组 -> 无此类型时跳过，否则一次核对该类全部来源 ->
+     * 仅保留同类型同来源且整单可见的计划，维持原查询顺序。
+     * @param group 已通过装箱范围检查的本批主单
+     * @return 已复核库存仓库、来源及规格权限的计划
+     */
+    private List<PackingEntity> visiblePlans(List<PackingEntity> group) {
+        // 未登记的库存类型不能通过其他来源的同号记录获得展示权。
+        var grouped = group.stream().collect(Collectors.groupingBy(PackingEntity::getKind));
+        // 通过权限的身份必须是计划键，禁止在不同类型之间共享来源单据集合。
+        var allowed = new HashSet<Long>();
+        for (var kind : StockKind.values()) {
+            // 每个实际类型最多读取一批库存来源，无此类计划时不查来源表。
+            var plansByKind = grouped.get(kind.name());
+            if (plansByKind == null) continue;
+            // 同一已撤销来源可能生成多张历史计划，来源只需校验一次。
+            var documentIds = plansByKind.stream().map(PackingEntity::getDocumentId).distinct().toList();
+            // 复用库存来源对操作权、必要列、仓库和行级授权的整单校验。
+            var readable = stocks.packingSources(kind, documentIds, false).stream()
+                    .map(StockDocument::getId).collect(Collectors.toSet());
+            // 仅向当前来源类型对应的计划授予读取权。
+            plansByKind.stream().filter(plan -> readable.contains(plan.documentId)).map(PackingEntity::getId).forEach(allowed::add);
+        }
+        // 导出、列表和引用均不改变计划原始顺序。
+        return group.stream().filter(plan -> allowed.contains(plan.id)).toList();
+    }
+
     /** 复核列表权限 -> 逐批求装箱与库存范围的交集 -> 仅为当前页加载扩展。 */
     public PageResult<PackingVO> queryPage(PackingQueryDTO input) {
         return page(input, true);
@@ -237,13 +302,8 @@ public class PackingService {
         for (int cursor = 1; ; cursor++) {
             // 按来源种类分组，避免单据逐个读取。
             var group = plans.selectPage(new Page<>(cursor, BATCH, false), scoped).getRecords();
-            var allowed = new HashSet<Long>();
-            group.stream().collect(Collectors.groupingBy(PackingEntity::getKind)).forEach((kind, list) ->
-                    stocks.packingSources(StockKind.valueOf(kind), list.stream().map(PackingEntity::getDocumentId).distinct().toList(),
-                            false).forEach(doc -> allowed.add(doc.id)));
             // 未通过来源校验的行不参与计数和返回。
-            for (var item : group) {
-                if (!allowed.contains(item.documentId)) continue;
+            for (var item : visiblePlans(group)) {
                 if (total++ >= offset && rows.size() < input.getPageSize()) rows.add(header(item));
             }
             if (group.size() < BATCH) break;
@@ -260,6 +320,14 @@ public class PackingService {
         return result;
     }
 
+    /**
+     * 仅允许管理端带出已授权的引用键 -> 其他通道及无入口上下文的任务沿用原返回内容。
+     * @return 当前请求是否允许附带引用键
+     */
+    private static boolean adminReferences() {
+        return RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null;
+    }
+
     /** 复制仅展示的字段 -> 在下游业务服务直接读 VO 时也保护字段。 */
     private PackingVO header(PackingEntity item) {
         var value = new PackingVO();
@@ -269,6 +337,10 @@ public class PackingService {
         if (fields.canView(RESOURCE, "status")) value.status = item.getStatus();
         if (fields.canView(RESOURCE, "kind")) value.kind = item.getKind();
         if (fields.canView(RESOURCE, "documentNumber")) value.documentNumber = item.getDocumentNumber();
+        // 仅来源类型与库存单号均可见时才允许定位，不能只凭数字猜测库存单种类。
+        if (adminReferences() && value.kind != null && value.documentNumber != null && !value.documentNumber.isBlank()) {
+            value.documentId = item.getDocumentId();
+        }
         if (fields.canView(RESOURCE, "capacity")) value.capacity = item.getCapacity();
         if (fields.canView(RESOURCE, "quantity")) value.quantity = item.getQuantity();
         if (fields.canView(RESOURCE, "mark")) value.mark = item.getMark();
@@ -299,22 +371,46 @@ public class PackingService {
         var value = header(plan);
         design.fill(RESOURCE, List.of(value));
         if (!fields.canView(RESOURCE, "boxes")) return value;
-        // 来源行只用于当前规格名称，禁止在前端透出报工、批次及其他内部键。
+        // 明细严格按真实库存行关联，仍不提供报工、批次、库存行号等内部键。
         var lines = doc.lines.stream().collect(Collectors.toMap(StockLine::getId, row -> row));
+        // 复用库存整单核验已预载的规格及款号标签，不按单件重复取数。
+        boolean showPieces = fields.canView(RESOURCE, "pieces") && fields.canView(RESOURCE, "quantity");
+        boolean showSku = showPieces && fields.canView(RESOURCE, "sku");
+        boolean includeReferences = showSku && adminReferences();
+        var skuNames = new HashMap<Long, String>();
+        var referenceLines = new HashSet<Long>();
+        if (showSku) {
+            // 一行成品可能生成多箱多件，同一款号或规格在本次投影中只读取一次。
+            doc.lines.stream().map(StockLine::getSkuId).filter(Objects::nonNull).distinct()
+                    .forEach(key -> skuNames.put(key, references.label(kind, "skuId", key)));
+            if (includeReferences) {
+                // 只取原库存单中已通过批量档案校验的行，配码换款或失权时两种引用均不可用。
+                doc.lines.stream().filter(line -> Objects.equals(line.documentId, plan.documentId))
+                        .filter(line -> references.packingItemVisible(kind, line.skuId, line.styleId))
+                        .map(StockLine::getId).forEach(referenceLines::add);
+            }
+        }
         var byBox = contents(id, null).stream().collect(Collectors.groupingBy(PackingPieceEntity::getBoxId));
         value.boxes = new ArrayList<>();
         for (var box : cartons(id)) {
             var row = new PackingVO.Box();
-            BeanUtils.copyProperties(box, row);
+            BeanUtils.copyProperties(box, row, "planId");
             var entries = byBox.getOrDefault(box.id, List.of());
             row.quantity = entries.size();
-            if (fields.canView(RESOURCE, "pieces") && fields.canView(RESOURCE, "quantity")) {
+            if (showPieces) {
                 row.pieces = new ArrayList<>();
                 for (var piece : entries) {
                     var unit = new PackingVO.Piece();
                     BeanUtils.copyProperties(piece, unit);
                     var line = lines.get(piece.lineId);
-                    if (line != null && fields.canView(RESOURCE, "sku")) unit.sku = references.label(kind, "skuId", line.skuId);
+                    if (line != null && showSku) {
+                        unit.sku = skuNames.get(line.skuId);
+                        // 单件只取本张库存单已核过的原行，不按规格文字匹配款号或推断配码。
+                        if (unit.sku != null && !unit.sku.isBlank() && referenceLines.contains(line.id)) {
+                            unit.skuId = line.skuId;
+                            unit.itemId = line.styleId;
+                        }
+                    }
                     row.pieces.add(unit);
                 }
             }
@@ -390,10 +486,14 @@ public class PackingService {
             plan = read(plan.id, false);
             box = boxes.selectById(box.id);
         }
+        // 取锁重读后复核箱贴身份，不把已更换装箱计划的箱贴映射到原计划。
+        require(box != null && Objects.equals(box.planId, plan.id) && Objects.equals(box.boxCode, boxCode));
         check(Stage.DRAFT.name().equals(plan.status) && !Seal.OPEN.name().equals(box.boxStatus),
                 "托盘仅允许绑定未过账的已封箱箱贴");
         var value = new PackingVO.Box();
         value.id = box.id;
+        // 计划键仅传递给托盘服务，原装箱接口和审计中不输出此内部键。
+        value.planId = plan.id;
         value.boxCode = box.boxCode;
         value.boxStatus = box.boxStatus;
         value.quantity = contents(plan.id, box.id).size();

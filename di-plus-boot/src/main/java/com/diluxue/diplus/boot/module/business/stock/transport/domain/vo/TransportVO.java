@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.stock.transport.domain.vo;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.boot.module.business.stock.transport.service.TransportService;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonValue;
 import java.util.List;
 import java.util.Map;
@@ -24,8 +25,27 @@ public class TransportVO extends TransportVOBase {
     /** 按已授权条件分页。 */
     public record Listing(long total, List<Record> list) {}
 
-    /** 当前有效来源，数量以十进制字符串返回。 */
-    public record Source(String value, String label, String available) {}
+    /**
+     * 当前有效来源，原始选择值和可用量不随关联展示改变。
+     * @param value 仍为候选自身主键，采购为行键，成品为批次键
+     * @param label 来源按当前授权生成的选项标签
+     * @param available 十进制可用量，仓库选项无数量
+     * @param sourceParentId 仅可见采购行所属的采购单主键
+     * @param sourceParentKind 所属采购单的业务资源，面料和辅料独立授权
+     * @param itemId 可见成品批次对应的款号主键
+     * @param skuId 已按批次与款号核对的规格主键，历史未分规格时省略
+     */
+    public record Source(String value, String label, String available,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) String sourceParentId,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) String sourceParentKind,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) String itemId,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) String skuId) {
+        /** 保留原候选的标识、标签与可用量 -> 省略不适用或未授权的关联键。 */
+        public Source(String value, String label, String available) {
+            // 原选项不根据文案推测采购、款号和规格归属。
+            this(value, label, available, null, null, null, null);
+        }
+    }
 
     /** 调运单号。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "调运单号", editable = false, order = 10)

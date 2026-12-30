@@ -6,14 +6,22 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.stock.service.StockReferences;
+import com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields.Reference;
+import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.diluxue.diplus.boot.module.business.stock.transport.dao.TransportDao;
 import com.diluxue.diplus.boot.module.business.stock.transport.domain.dto.TransportUpdateDTO;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
 import com.diluxue.diplus.boot.module.business.stock.packing.service.PackingService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
@@ -37,6 +45,7 @@ import cn.dev33.satoken.annotation.SaCheckPermission;
 import java.math.BigDecimal;
 import java.util.Arrays;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 import org.springframework.web.bind.annotation.GetMapping;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -46,6 +55,388 @@ import static org.junit.jupiter.api.Assertions.*;
  * @since 2026/12/29
  */
 class TransportServiceTest {
+    /** 装运单仅按本单键批量查询 -> 缺仓库权限只剩无仓任务 -> 撤销装运查询权后拒绝。 */
+    @Test
+    void referencesKeepWarehouseAndOwnerScope() {
+        // 复用正式 MP 条件，避免测试只核对调用次数。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "transport-ref"), Transport.class);
+        // 授权本人记录与仓库 41。
+        var resolver = mock(DataScopeResolver.class);
+        // 无仓库权限时该仓库也不得回显。
+        when(resolver.resolve(DataScopeTypeEnum.STOCK_TRANSPORT)).thenReturn(new ResolvedDataScope(
+                ResolvedDataScope.Kind.SELF, 7L, List.of()));
+        when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY)).thenReturn(new ResolvedDataScope(
+                ResolvedDataScope.Kind.WAREHOUSES, 7L, List.of(), null, List.of(41L)));
+        // 仓库编码、名称均可见，独立操作权稍后分别验证。
+        var fields = mock(FieldAccess.class);
+        // 仅模拟仓库档案字段授权。
+        when(fields.canView(eq("basicWarehouse"), anyString())).thenReturn(true);
+        // 捕获整批主键、仓库和本人约束，不读取任务附件、明细或来源编号。
+        var documents = mock(TransportDao.class);
+        // 以真实条件校验仓库并集不会覆盖本人限制。
+        when(documents.selectList(any())).thenAnswer(call -> {
+            // 该查询只选择单头主键。
+            LambdaQueryWrapper<Transport> query = call.getArgument(0);
+            // 去除 MP 生成的空白后比对业务条件。
+            var sql = query.getSqlSegment().replaceAll("\\s+", "");
+            // 无仓任务仍可显示，带仓任务必须获授档案查询权限。
+            assertTrue(sql.contains("warehouse_idISNULL") && sql.contains("create_by="));
+            assertTrue(query.getParamNameValuePairs().values().containsAll(List.of(7L, 101L, 102L)));
+            assertEquals(StpAdminUtil.hasPermission("basic:warehouse:query"), sql.contains("warehouse_idIN"));
+            assertEquals(StpAdminUtil.hasPermission("basic:warehouse:query"), query.getParamNameValuePairs().containsValue(41L));
+            // 模拟只命中一个可见任务。
+            var task = new Transport();
+            // 真实单头键独立于预约或库存来源键。
+            task.setId(101L);
+            return List.of(task);
+        });
+        // 使用真实查询授权与原数据范围包装器。
+        var service = new TransportService(documents, null, fields, new DataScopeOperations(resolver), resolver,
+                null, null, null, null, null, null, null, null, null, null);
+        // 在当前线程隔离两类操作授权。
+        try (var auth = mockStatic(StpAdminUtil.class)) {
+            // 非装运或无权空请求均不查询主单。
+            assertEquals(Set.of(PageModule.stockTransport), service.referenceModules());
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.stockTransport, List.of()));
+            auth.when(() -> StpAdminUtil.hasPermission("stock:transport:query")).thenReturn(true);
+            // 即使有预约查询授权，其他库存单据也不能借用预约的记录范围。
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.stockSelfin, List.of(101L)));
+            assertTrue(service.referenceIds(PageModule.stockTransport, List.of()).isEmpty());
+            verifyNoInteractions(documents);
+            // 先无仓库权限，再授予可见仓。两次均只取本批单据。
+            assertEquals(List.of(101L), service.referenceIds(PageModule.stockTransport, List.of(101L, 102L)));
+            auth.when(() -> StpAdminUtil.hasPermission("basic:warehouse:query")).thenReturn(true);
+            assertEquals(List.of(101L), service.referenceIds(PageModule.stockTransport, List.of(101L, 102L)));
+            verify(documents, times(2)).selectList(any());
+        }
+    }
+
+    /**
+     * 初始化真实 MP 字段 -> 分页使用所给记录，详情定位首条 -> 复用实际仓库与人员范围逻辑。
+     * @param docs 待投影页，首条同时供详情使用
+     * @param fields 测试中的字段权限
+     * @param stock 已授权库存单查询
+     * @param references 仓库及批次来源
+     * @param supply 采购候选及历史授权结果
+     * @return 使用指定记录和授权的装运服务
+     */
+    private TransportService referenceService(List<Transport> docs, FieldAccess fields, StockService stock,
+                                              StockReferences references, SupplyService supply) {
+        // 服务实际使用列映射，避免依赖测试执行次序。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "transport-links"), Transport.class);
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "transport-link-lines"), TransportLine.class);
+        // 本组只隔离字段与来源权限，仓库及本人收敛由独立用例覆盖。
+        var resolver = mock(DataScopeResolver.class);
+        // 仅对测试数据模拟仓库与单据均在范围内。
+        when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 7L, List.of()));
+        // 校验传入分页查询一次选择两类真实外键。
+        var documents = mock(TransportDao.class);
+        // 详情只读本组首单。
+        when(documents.selectOne(any())).thenReturn(docs.getFirst());
+        // 分页保留原顺序及总数，关联不可见不能丢行。
+        when(documents.selectPage(any(Page.class), any())).thenAnswer(call -> {
+            // 真实选择列需要包含已转主键和仓库键。
+            LambdaQueryWrapper<Transport> query = call.getArgument(1);
+            // 排除仅在测试实体上预填、真实查询未选取的情况。
+            assertTrue(query.getSqlSelect().contains("stock_document_id") && query.getSqlSelect().contains("warehouse_id"));
+            // 使用原分页容器返回当前测试页。
+            Page<Transport> page = call.getArgument(0);
+            // 模拟授权后正常分页。
+            page.setRecords(docs);
+            page.setTotal(docs.size());
+            return page;
+        });
+        // 原明细始终从首单查询，不依赖保存请求。
+        var lines = mock(TransportLineDao.class);
+        // 详情行的引用来自持久化的关系。
+        when(lines.selectList(any())).thenReturn(docs.getFirst().getLines());
+        // 真实执行权限及投影，仅替换跨模块数据源。
+        return new TransportService(documents, lines, fields, new DataScopeOperations(resolver), resolver,
+                mock(PageDesignService.class), stock, references, null, supply, null, null, null, null, null);
+    }
+
+    /**
+     * 绑定测试用户 -> 指定管理端入口 -> 明确未绑定开放账号，代办场景再单独覆盖。
+     * @param current 测试线程的请求上下文
+     */
+    private void adminRequest(MockedStatic<RequestUtil> current) {
+        // 已登录的管理端用户，操作权限由各测试独立指定。
+        var user = mock(RequestUser.class);
+        // 真实管理端请求同时具有入口和已认证身份。
+        current.when(RequestUtil::getRequestUser).thenReturn(user);
+        current.when(RequestUtil::getInterfaceEntry).thenReturn(ApiEntryEnum.ADMIN);
+        // 真实管理端的开放账号为空。Mockito 默认返回的 Long 零值会被视为已绑定应用。
+        current.when(RequestUtil::getOpenAccount).thenReturn(null);
+    }
+
+    /** 同仓两类入口 -> 复核各自权限和有效转单 -> 检查原单号、身份、字段失权及开放接口裁剪。 */
+    @Test
+    void receiptAndWarehouseReferencesFollowVisibleLabels() {
+        // 已转入库的真实单头。
+        var inbound = new Transport();
+        // 三个标识不能互相替代，入库键超过 JS 安全整数。
+        inbound.setId(1L);
+        inbound.setKind(Kind.INBOUND.name());
+        inbound.setStatus(State.CONVERTED.name());
+        inbound.setWarehouseId(41L);
+        inbound.setStockDocumentId(9007199254740993L);
+        // 预约与入库共用仓库，预约入口未取得该仓库标签。
+        var booking = new Transport();
+        // 异常旧数据不能借用已转入库关系。
+        booking.setId(2L);
+        booking.setKind(Kind.BOOKING.name());
+        booking.setWarehouseId(41L);
+        booking.setStockDocumentId(inbound.getStockDocumentId());
+        // 只开放列表和详情当前需要的字段。
+        var fields = mock(FieldAccess.class);
+        // 货品和附件仍然不可见。
+        when(fields.canView("stockTransport", "warehouseId")).thenReturn(true);
+        when(fields.canView("stockTransport", "stockDocumentId")).thenReturn(true);
+        when(fields.canView(eq("basicWarehouse"), anyString())).thenReturn(true);
+        // 入库编号按原单键批量返回。
+        var stock = mock(StockService.class);
+        // 详情分别覆盖有效编号、隐藏编号、原单键不匹配和开放应用读取。
+        when(stock.transportReceiptNumbers(Set.of(inbound.getStockDocumentId()))).thenReturn(Map.of(inbound.getStockDocumentId(), "RK01"));
+        when(stock.detail(StockKind.selfin, inbound.getStockDocumentId())).thenReturn(
+                Map.of("id", "9007199254740993", "number", "RK01"), Map.of("id", "9007199254740993"),
+                Map.of("id", "2", "number", "RK02"), Map.of("id", "9007199254740993", "number", "RK01"));
+        // 预约未命中授权范围，入库仓库有权限。
+        var references = mock(StockReferences.class);
+        // 仓库范围和实际入口的标签都须命中。
+        when(references.canSeeWarehouse(41L)).thenReturn(true);
+        when(references.label(StockKind.selfin, "warehouseId", 41L)).thenReturn("成品仓");
+        when(references.transportWarehouseLabels(StockKind.selfin, Set.of(41L))).thenReturn(Map.of(41L, "成品仓"));
+        // 使用整页记录，不能对两条记录分别回查入库单。
+        var service = referenceService(List.of(inbound, booking), fields, stock, references, null);
+        // 查询不依赖表头或动态条件。
+        var input = new TransportUpdateDTO.Query();
+        // 覆盖同页多个入口的批量投影。
+        input.setPageNum(1L);
+        input.setPageSize(10L);
+        // 隔离请求身份，避免影响其他用例。
+        try (var auth = mockStatic(StpAdminUtil.class); var current = mockStatic(RequestUtil.class)) {
+            // 仅管理端允许新的展示投影。
+            auth.when(() -> StpAdminUtil.hasPermission(anyString())).thenReturn(true);
+            adminRequest(current);
+            // 保留两条主单，但只有入库行命中授权来源。
+            var page = service.page(input);
+            // 回显名称与键成对出现，不能借同仓的另一个入口。
+            assertEquals(2, page.total());
+            assertEquals("41", page.list().getFirst().fields().get("warehouseId"));
+            assertEquals("成品仓", page.list().getFirst().fields().get("warehouseName"));
+            assertEquals("9007199254740993", page.list().getFirst().fields().get("stockDocumentId"));
+            assertEquals("RK01", page.list().getFirst().fields().get("stockDocumentNumber"));
+            assertFalse(page.list().getLast().fields().containsKey("warehouseId"));
+            assertFalse(page.list().getLast().fields().containsKey("stockDocumentId"));
+            // 详情仅在原单身份及原字段授权都有效时展示主键。
+            assertEquals("9007199254740993", service.detail(1L, false).fields().get("stockDocumentId"));
+            assertFalse(service.detail(1L, false).fields().containsKey("stockDocumentId"));
+            // 回执错配时，另一张单据的编号也不能出现在详情中。
+            var mismatch = service.detail(1L, false).fields();
+            assertFalse(mismatch.containsKey("stockDocumentId"));
+            assertFalse(mismatch.containsKey("stockDocumentNumber"));
+            // 开放应用保留旧详情的编号，不增加主键或分页来源。
+            current.when(RequestUtil::getInterfaceEntry).thenReturn(ApiEntryEnum.OPEN_API);
+            var open = service.detail(1L, false).fields();
+            // 额外记录标识不进入原接口。
+            assertEquals("RK01", open.get("stockDocumentNumber"));
+            assertFalse(open.containsKey("stockDocumentId"));
+            assertFalse(service.page(input).list().getFirst().fields().containsKey("warehouseId"));
+            // 撤转后遗留的键，以及其他类型任务误存的仓库键都不能沿用原标签。
+            current.when(RequestUtil::getInterfaceEntry).thenReturn(ApiEntryEnum.ADMIN);
+            inbound.setStatus(State.APPROVED.name());
+            var cancelled = service.detail(1L, false).fields();
+            assertFalse(cancelled.containsKey("stockDocumentId"));
+            assertFalse(cancelled.containsKey("stockDocumentNumber"));
+            inbound.setStatus(State.CONVERTED.name());
+            inbound.setKind(Kind.AIR.name());
+            var unrelated = service.detail(1L, false).fields();
+            assertFalse(unrelated.containsKey("warehouseId"));
+            assertFalse(unrelated.containsKey("warehouseName"));
+            assertFalse(unrelated.containsKey("stockDocumentId"));
+            assertFalse(unrelated.containsKey("stockDocumentNumber"));
+            // 撤销字段后，即使仍有来源权限也不再查询。
+            inbound.setKind(Kind.INBOUND.name());
+            when(fields.canView(eq("stockTransport"), anyString())).thenReturn(false);
+            assertFalse(service.page(input).list().getFirst().fields().containsKey("stockDocumentId"));
+            assertFalse(service.detail(1L, false).fields().containsKey("stockDocumentNumber"));
+            verify(stock, times(4)).detail(StockKind.selfin, inbound.getStockDocumentId());
+            verify(stock).transportReceiptNumbers(Set.of(inbound.getStockDocumentId()));
+            verify(references).transportWarehouseLabels(StockKind.allocate, Set.of(41L));
+            verify(references).transportWarehouseLabels(StockKind.selfin, Set.of(41L));
+        }
+    }
+
+    /** 面辅料采购行分别带出原单 -> 错配和无权不投影 -> 原采购行选择值与应用接口保持不变。 */
+    @Test
+    void purchaseReferencesNeedVisibleLabelsAndMatchingParent() {
+        // 空运的采购行指向独立的采购单。
+        var doc = new Transport();
+        // 货品所属运输单键与采购行及父单互异。
+        doc.setId(5L);
+        doc.setKind(Kind.AIR.name());
+        // 本次运输只有一条已保存的面料采购行。
+        var row = source("PURCHASE", 32L);
+        // 持久化父单用于再次核对供货模块的回查。
+        row.setId(6L);
+        row.setTransportId(5L);
+        row.setSourceParentId(81L);
+        doc.setLines(List.of(row));
+        // 模拟采购原模块已完成行、主单、物料和采购仓授权。
+        var supply = mock(SupplyService.class);
+        // 采购行键永远用于选择，主单键只供显示。
+        var fabric = new SupplyService.Option("32", "采购一 × 2", "81", "2",
+                Map.of("purchaseId", new Reference("fabricPurchase", "81")));
+        // 另一种物料必须使用独立的采购页面。
+        var accessory = new SupplyService.Option("33", "采购二 × 1", "82", "1",
+                Map.of("purchaseId", new Reference("accessoryPurchase", "82")));
+        // 同一批内另外三行分别缺少可见标签、父单不一致和类别错误。
+        when(supply.transportPurchases(null, null, false, true)).thenReturn(List.of(fabric, accessory,
+                new SupplyService.Option("34", "", "81", "1", fabric.referenceKeys()),
+                new SupplyService.Option("35", "采购三", "82", "1", fabric.referenceKeys()),
+                new SupplyService.Option("36", "其他订单", "83", "1", Map.of("purchaseId", new Reference("productionOrder", "83")))));
+        // 历史回显按采购行回查，不再查一次候选。
+        when(supply.transportPurchases(32L, null, false, false)).thenReturn(List.of(fabric));
+        // 先保留装运明细授权，随后单独撤销数量。
+        var fields = mock(FieldAccess.class);
+        // 可见原装运列不替代供货模块的引用授权。
+        when(fields.canView(eq("stockTransport"), anyString())).thenReturn(true);
+        // 本单不含仓库或库存单。
+        var service = referenceService(List.of(doc), fields, null, null, supply);
+        // 真实 JSON 检查字段省略及字符串主键。
+        var mapper = new ObjectMapper();
+        // 候选仅请求采购行，无额外查询参数。
+        var input = new TransportUpdateDTO.Lookup("PURCHASE", null, null);
+        // 区分管理端与开放代办。
+        try (var auth = mockStatic(StpAdminUtil.class); var current = mockStatic(RequestUtil.class)) {
+            // 使用管理端授权执行真实来源投影。
+            auth.when(() -> StpAdminUtil.hasPermission("stock:transport:query")).thenReturn(true);
+            adminRequest(current);
+            // 检查所有候选，包括未授权和错误的原单。
+            var choices = mapper.valueToTree(service.sources(input));
+            // 真实类型与主键对应，选择值仍为采购明细键。
+            assertEquals("32", choices.get(0).path("value").textValue());
+            assertEquals("81", choices.get(0).path("sourceParentId").textValue());
+            assertEquals("fabricPurchase", choices.get(0).path("sourceParentKind").textValue());
+            assertEquals("accessoryPurchase", choices.get(1).path("sourceParentKind").textValue());
+            assertFalse(choices.get(0).has("skuId"));
+            assertFalse(choices.get(2).has("sourceParentId"));
+            assertFalse(choices.get(3).has("sourceParentKind"));
+            assertFalse(choices.get(4).has("sourceParentId"));
+            // 持久化父单和原采购行都一致时才能读取引用。
+            var item = mapper.valueToTree(service.detail(5L, false)).path("lines").get(0);
+            // 明细主键、采购行和父单互不替换。
+            assertEquals("6", item.path("id").textValue());
+            assertEquals("32", item.path("sourceId").textValue());
+            assertEquals("81", item.path("sourceParentId").textValue());
+            assertEquals("fabricPurchase", item.path("sourceParentKind").textValue());
+            // 历史归属变化时不能把原单动态值引到新单。
+            row.setSourceParentId(82L);
+            assertFalse(mapper.valueToTree(service.detail(5L, false)).path("lines").get(0).has("sourceParentId"));
+            // 代办应用即使持有查询权也不新增来源键。
+            row.setSourceParentId(81L);
+            current.when(RequestUtil::getOpenAccount).thenReturn(7L);
+            assertFalse(mapper.valueToTree(service.sources(input)).get(0).has("sourceParentKind"));
+            // 仅有管理端入口、无登录人时，不能从已授权的采购行附带取得父单引用。
+            current.when(RequestUtil::getOpenAccount).thenReturn(null);
+            current.when(RequestUtil::getRequestUser).thenReturn(null);
+            assertFalse(mapper.valueToTree(service.sources(input)).get(0).has("sourceParentId"));
+            // 恢复有效管理端身份，单独检验目标字段撤权。
+            adminRequest(current);
+            // 无数量权时采购标签及其父单键一起裁剪。
+            when(fields.canView("stockTransport", "quantity")).thenReturn(false);
+            var hidden = mapper.valueToTree(service.detail(5L, false)).path("lines").get(0);
+            // 采购行标签带有数量，不能通过附带引用取得可见值。
+            assertFalse(hidden.has("sourceLabel") || hidden.has("sourceParentId") || hidden.has("sourceParentKind"));
+            assertThrows(BusinessException.class, () -> service.sources(input));
+            verify(supply, times(3)).transportPurchases(32L, null, false, false);
+        }
+    }
+
+    /** 预约批次候选和票据复用真实成品键 -> 仅有款号时不猜规格 -> 仓库、来源与开放入口分别裁剪。 */
+    @Test
+    void lotReferencesKeepBatchIdentityAndReadOncePerDocument() {
+        // 已审预约任务允许预览票据。
+        var doc = new Transport();
+        // 批次按原仓库 41 核对。
+        doc.setId(5L);
+        doc.setKind(Kind.BOOKING.name());
+        doc.setStatus(State.APPROVED.name());
+        doc.setWarehouseId(41L);
+        // 同批查询两行，第二行没有历史规格。
+        var first = source("LOT", 31L);
+        // 原行键独立于批次键。
+        first.setId(7L);
+        first.setTransportId(5L);
+        // 历史只有款号的批次不应借用同款其他行的 SKU。
+        var second = source("LOT", 32L);
+        // 同仓同款仍分别定位来源。
+        second.setId(8L);
+        second.setTransportId(5L);
+        doc.setLines(List.of(first, second));
+        // 原预约及来源字段均已授权。
+        var fields = mock(FieldAccess.class);
+        // 后续单独撤销仓库字段。
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        // 配货选批需原业务可见字段及标签。
+        var stock = mock(StockService.class);
+        // 第二条选项缺少规格标签，第三条缺少款号标签。
+        when(stock.authorized(eq(StockKind.allocate), anyString())).thenReturn(true);
+        when(stock.options(StockKind.allocate, "lotId", null, null, 41L)).thenReturn(List.of(
+                Map.of("value", "31", "label", "批次一", "available", "5", "styleId", "81", "styleName", "款号",
+                        "skuId", "91", "skuName", "蓝色"),
+                Map.of("value", "32", "label", "批次二", "available", "2", "styleId", "81", "styleName", "款号", "skuId", "92"),
+                Map.of("value", "33", "label", "批次三", "available", "1", "styleId", "82", "skuId", "93", "skuName", "红色")));
+        // 历史回显的批次与档案均通过来源范围复核。
+        var references = mock(StockReferences.class);
+        // 单头仓库和历史标签按原业务检查。
+        when(references.canSeeWarehouse(41L)).thenReturn(true);
+        when(references.label(StockKind.allocate, "warehouseId", 41L)).thenReturn("成品仓");
+        when(references.label(eq(StockKind.allocate), eq("lotId"), anyLong())).thenReturn("原批次");
+        // 同仓批次仅通过集合入口获取真实成品归属。
+        when(references.transportLotReferences(41L, Set.of(31L, 32L))).thenReturn(
+                Map.of(31L, Map.of("itemId", "81", "skuId", "91"), 32L, Map.of("itemId", "81")));
+        // 复用实际候选与票据逻辑。
+        var service = referenceService(List.of(doc), fields, stock, references, null);
+        // 批次查询只能指定已获授权的仓库。
+        var input = new TransportUpdateDTO.Lookup("LOT", null, 41L);
+        // 序列化后检查无权键完全省略。
+        var mapper = new ObjectMapper();
+        // 只有管理端票据与详情可增加展示字段。
+        try (var auth = mockStatic(StpAdminUtil.class); var current = mockStatic(RequestUtil.class)) {
+            // 原菜单及预约票动作都已通过。
+            auth.when(() -> StpAdminUtil.hasPermission(anyString())).thenReturn(true);
+            adminRequest(current);
+            // 候选必须保留批次选择值和同条标签。
+            var choices = mapper.valueToTree(service.sources(input));
+            // 无规格标签及无款号标签均不返回相应主键。
+            assertEquals("31", choices.get(0).path("value").textValue());
+            assertEquals("81", choices.get(0).path("itemId").textValue());
+            assertEquals("91", choices.get(0).path("skuId").textValue());
+            assertFalse(choices.get(1).has("skuId"));
+            assertFalse(choices.get(2).has("itemId") || choices.get(2).has("skuId"));
+            // 票据回显只采用已保存的同仓批次关联。
+            var lines = mapper.valueToTree(service.detail(5L, true)).path("lines");
+            // 历史无规格的行仍显示有权款号。
+            assertEquals("31", lines.get(0).path("sourceId").textValue());
+            assertEquals("91", lines.get(0).path("skuId").textValue());
+            assertEquals("81", lines.get(1).path("itemId").textValue());
+            assertFalse(lines.get(1).has("skuId"));
+            // 单独撤销规格权不会影响有权限的款号。
+            when(stock.authorized(StockKind.allocate, "skuId")).thenReturn(false);
+            assertFalse(mapper.valueToTree(service.sources(input)).get(0).has("skuId"));
+            // 开放入口仍按原响应返回批次。
+            current.when(RequestUtil::getInterfaceEntry).thenReturn(ApiEntryEnum.OPEN_API);
+            assertFalse(mapper.valueToTree(service.sources(input)).get(0).has("itemId"));
+            assertFalse(mapper.valueToTree(service.detail(5L, false)).path("lines").get(0).has("itemId"));
+            // 原仓库字段撤权后不再加载档案键。
+            current.when(RequestUtil::getInterfaceEntry).thenReturn(ApiEntryEnum.ADMIN);
+            when(fields.canView("stockTransport", "warehouseId")).thenReturn(false);
+            assertFalse(mapper.valueToTree(service.detail(5L, false)).path("lines").get(0).has("itemId"));
+            verify(references).transportLotReferences(41L, Set.of(31L, 32L));
+        }
+    }
+
     /**
      * 组装已绑定的表头字段和值 -> 供分页请求验证显示值与权限。
      * @param field 单头页面列

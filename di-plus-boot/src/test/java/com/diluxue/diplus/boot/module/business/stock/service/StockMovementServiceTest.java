@@ -8,6 +8,7 @@ import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -68,6 +69,114 @@ class StockMovementServiceTest {
         assertFalse(rows.getFirst().containsKey("amount"));
         assertFalse(rows.getFirst().containsKey("warehouseId"));
         assertFalse(rows.getFirst().containsKey("styleId"));
+    }
+
+    /** 执行流程：模拟已核权调拨行 -> 检查各模式的唯一引用 -> 撤回两端授权并核对开放和导出隔离。 */
+    @Test
+    void referencesFollowVisibleDimensionsAndNeverReachExportsOrOpenApi() {
+        // 使用真实入口和查询投影，只替换底层数据及角色目录。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        var source = mock(StockService.class);
+        var access = mock(FieldAccess.class);
+        var design = mock(PageDesignService.class);
+        var service = new StockMovementService(source, mock(PackingService.class), access, design);
+        // 两次汇总都保留仓库，只有商品汇总保留款号，货品规格和库位限明细。
+        var line = Map.ofEntries(Map.entry("id", "17"), Map.entry("quantity", "2"), Map.entry("unit", "件"),
+                Map.entry("styleId", "9007199254740993"), Map.entry("styleName", "甲款"),
+                Map.entry("skuId", "4"), Map.entry("skuName", "甲款·蓝"),
+                Map.entry("binId", "5"), Map.entry("binName", "货架"),
+                Map.entry("targetBinId", "6"), Map.entry("targetBinName", "货架"),
+                Map.entry("lotId", "7"), Map.entry("lotName", "原批"),
+                Map.entry("rowExtensions", Map.of("ext_91", List.of("9007199254740995"))));
+        // 同名仓库和库位不能按名称合并或互换。
+        var doc = new StockVO(Map.of("id", "11", "number", "T1", "status", "POSTED", "warehouseName", "同名仓",
+                "warehouseId", "1", "targetWarehouseName", "同名仓", "targetWarehouseId", "2", "lines", List.of(line),
+                "extensions", Map.of("ext_92", List.of("#原样"))));
+        // 明细模式分别取单头文本和已失效的行字典选项，汇总模式不能任取一行的来源值。
+        var category = new PageDesignService.Visible(new PageDesignService.Field("ext_91", "分类", PageDesignService.Kind.SINGLE,
+                "category", "rows.lines", true, true, true, false, true), false, false, List.of());
+        var note = new PageDesignService.Visible(new PageDesignService.Field("ext_92", "标注", PageDesignService.Kind.TEXT,
+                null, "record", true, true, true, false, true), false, false, List.of());
+        // 模拟原单按批次读取和公司授权设计。
+        when(source.movementPage(eq(StockKind.transfer), any())).thenReturn(new StockVO.Listing(1, List.of(doc)));
+        when(source.authorized(eq(StockKind.transfer), anyString())).thenReturn(true);
+        when(access.canView(anyString(), anyString())).thenReturn(true);
+        when(design.schema(StockKind.transfer.resource)).thenReturn(new PageDesignService.Schema(1, List.of(category, note), List.of(), null));
+        // 先核对管理端三种维度的主键及记录身份。
+        RequestUtil.setRequestUser(user);
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        try {
+            query.setKind(StockKind.transfer);
+            query.setPageNum(1L);
+            query.setPageSize(20L);
+            for (var mode : List.of("detail", "document", "item")) {
+                // 各模式沿用原列目录，关联键不进入表头。
+                query.setMode(mode);
+                var page = service.page(query);
+                var row = page.list().getFirst().fields();
+                assertEquals("1", row.get("warehouseId"));
+                assertEquals("2", row.get("targetWarehouseId"));
+                assertEquals("document".equals(mode) ? null : "9007199254740993", row.get("styleId"));
+                assertEquals("detail".equals(mode) ? "17" : "g0", row.get("id"));
+                assertEquals("detail".equals(mode) ? "4" : null, row.get("skuId"));
+                assertEquals("detail".equals(mode) ? "5" : null, row.get("binId"));
+                assertEquals("detail".equals(mode) ? "6" : null, row.get("targetBinId"));
+                assertEquals("detail".equals(mode) ? "已停用" : null, row.get("transfer_ext_91"));
+                assertEquals("detail".equals(mode) ? "#原样" : null, row.get("transfer_ext_92"));
+                assertFalse(row.containsKey("lotId"));
+                assertTrue(page.columns().stream().noneMatch(column -> column.key().endsWith("Id")));
+            }
+            // 报表名称权或库存原单键撤销任一，均须省略对应关联。
+            query.setMode("detail");
+            when(access.canView("stockMovement", "skuName")).thenReturn(false);
+            when(source.authorized(StockKind.transfer, "styleId")).thenReturn(false);
+            var restricted = service.page(query).list().getFirst().fields();
+            assertFalse(restricted.containsKey("skuId"));
+            assertFalse(restricted.containsKey("styleId"));
+            // 即使管理员导出或被开放应用代办，原返回均不得新增引用键。
+            var exported = service.export(query).rows().getFirst();
+            assertTrue(exported.keySet().stream().noneMatch(key -> key.endsWith("Id")));
+            assertEquals("已停用", exported.get("transfer_ext_91"));
+            assertEquals("#原样", exported.get("transfer_ext_92"));
+            RequestUtil.setOpenAccount(3L);
+            assertFalse(service.page(query).list().getFirst().fields().containsKey("warehouseId"));
+            RequestUtil.setOpenAccount(null);
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+            assertFalse(service.page(query).list().getFirst().fields().containsKey("warehouseId"));
+        } finally {
+            // 清理线程入口，避免其他测试误用后台授权。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 执行流程：按原单投影配对 -> 识别两类物料 -> 缺失类别、空标签、错层主键和来源行不回显。 */
+    @Test
+    void materialReferencesRequireExplicitArchiveAndPairedVisibleLabels() {
+        // 单头、明细分别提供真实键，另放一个错层键以验证不会串用。
+        Map<String, Object> head = Map.of("customerId", "1", "customerName", "客商", "factoryId", "2",
+                "factoryName", "工厂", "binId", "3", "binName", "库位");
+        // 报工单使用单头键，来源行即使有标签也不能当作原单键。
+        var line = new HashMap<>(Map.of("materialName", "布料", "materialId", "4", "progressName", "报工",
+                "progressId", "5", "sourceLineId", "6", "sourceLineName", "来源行", "skuName", " ", "skuId", "7"));
+        for (var type : List.of("fabric", "accessory", "unknown", "")) {
+            // 缺少有效分类时保持原有物料名称，不能猜测所属档案。
+            if (type.isEmpty()) line.remove("materialType");
+            else line.put("materialType", type);
+            var cells = StockMovementService.project(head, line, Set.of("customerName", "factoryName", "materialName",
+                    "binName", "progressName", "sourceLineName", "skuName"));
+            StockMovementService.appendReferences(cells, head, line);
+            // 验证业务分类和主键总是成对出现，其他独立引用不受影响。
+            boolean known = "fabric".equals(type) || "accessory".equals(type);
+            assertEquals(known ? "4" : null, cells.get("materialId"));
+            assertEquals(known ? type : null, cells.get("materialType"));
+            assertEquals("1", cells.get("customerId"));
+            assertEquals("2", cells.get("factoryId"));
+            assertEquals("5", cells.get("progressId"));
+            assertFalse(cells.containsKey("binId"));
+            assertFalse(cells.containsKey("skuId"));
+            assertFalse(cells.containsKey("sourceLineId"));
+        }
     }
 
     @Test

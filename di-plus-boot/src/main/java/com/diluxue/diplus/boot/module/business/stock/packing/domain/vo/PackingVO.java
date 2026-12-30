@@ -3,8 +3,13 @@ package com.diluxue.diplus.boot.module.business.stock.packing.domain.vo;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.system.design.DetailColumn;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -40,6 +45,13 @@ public class PackingVO implements PageDesignService.Row {
     /** 库存单号。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "库存单号", order = 40)
     public String documentNumber;
+    /** 仅管理端按可见来源类型和库存单号定位原单，不作创建或更新依据。 */
+    @Schema(hidden = true)
+    @SerializeAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "documentNumber")
+    public Long documentId;
     /** 每箱上限。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "每箱上限", order = 50)
     public Integer capacity;
@@ -71,6 +83,11 @@ public class PackingVO implements PageDesignService.Row {
         @SerializeAsString
         @FieldProperty(kind = FieldProperty.Kind.PLAIN)
         public Long id;
+        /** 托盘验箱通过后供服务内部核对的所属计划，单独检查单号字段后方可用于托盘引用。 */
+        @JsonIgnore
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+        public Long planId;
         /** 箱码。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "箱码", order = 100)
         public String boxCode;
@@ -109,6 +126,20 @@ public class PackingVO implements PageDesignService.Row {
         /** 货品规格。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品规格", order = 160)
         public String sku;
+        /** 管理端已授权库存明细实际关联的款号，按货品规格展示权同步裁剪。 */
+        @Schema(hidden = true)
+        @SerializeAsString
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @FieldProperty(kind = FieldProperty.Kind.MAP, value = "sku")
+        public Long itemId;
+        /** 管理端同一库存明细的真实配码，不能使用装箱单件主键代替。 */
+        @Schema(hidden = true)
+        @SerializeAsString
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @FieldProperty(kind = FieldProperty.Kind.MAP, value = "sku")
+        public Long skuId;
         /** 已装箱。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "已装箱", order = 170)
         public Boolean packed;
