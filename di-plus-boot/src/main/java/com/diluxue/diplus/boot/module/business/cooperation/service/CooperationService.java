@@ -509,6 +509,11 @@ public class CooperationService {
                     + " AND l.deleted=0 AND l.style_id={0}",styleId);
         }
         filterProcess(k, q, input.requiredProcess());
+        // 套用工价时按已授权的外发工序精确匹配，同名工序不得混入总数或候选页。
+        if (input.processId() != null) {
+            filter(k, "processId", input.processId());
+            q.eq(CooperationDocument::getProcessId, input.processId());
+        }
         if (input.mpsNo()!=null && !input.mpsNo().isBlank()) {
             require(k==process && authorized(k,"mpsId"));
             var ids=references.mpsIds(input.mpsNo());

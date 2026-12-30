@@ -188,6 +188,19 @@ class CooperationExcelTest {
         verifyNoInteractions(writer);
     }
 
+    /** 重新分批导出时仍同时保留工序类型和精确工序，避免导出同厂其他加工单。 */
+    @Test
+    void exportRetainsExactProcessAndType() {
+        var kind = CooperationKind.process;
+        var input = new Query(3, 20, null, "APPROVED", null, null, null, 19L, null,
+                null, null, null, null, null, "ANY", 27L);
+        when(service.exportPage(eq(kind), any())).thenReturn(new CooperationVO.Listing(1,
+                List.of(new CooperationVO(Map.of("id", "5", "number", "WX-5")))));
+        new CooperationExcelService(service, design).export(kind, input);
+        verify(service).exportPage(kind, new Query(1, 500, null, "APPROVED", null, null, null, 19L, null,
+                null, null, null, null, null, "ANY", 27L));
+    }
+
     /** 执行流程：跨页导出 -> 保留原筛选 -> 禁止隐藏明细及人员主键进入工作簿。 */
     @Test
     void exportAllFilteredPagesWithLabelsOnly() {

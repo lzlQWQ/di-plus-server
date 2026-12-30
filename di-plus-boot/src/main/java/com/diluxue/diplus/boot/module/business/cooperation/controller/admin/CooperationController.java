@@ -106,20 +106,20 @@ public class CooperationController {
         return ResponseDTO.ok(service.transition(kind,transition,input));
     }
 
-    /** 单号、状态、授权动态列以及来源、人员、往来单位及日期的精确筛选。 */
+    /** 单号、状态、授权动态列以及来源、人员、往来单位、外发工序及日期的精确筛选。 */
     public record Query(@Min(1) @Max(1000000) int pageNum, @Min(1) @Max(500) int pageSize,
             @Size(max=100) String keyword, @Size(max=20) String status, String extensionFilter,
             @Positive Long sourceId, @Positive Long employeeId, @Positive Long factoryId, @Positive Long supplierId,
             LocalDate startDate, LocalDate endDate, @Size(max=100) String mpsNo,
             @AuditField(policy = AuditFieldPolicy.IGNORE) @Valid @Size(max=64)
             List<@NotNull HeaderFilter> headerFilters, @Valid PageParam.HeaderSort headerSort,
-            @Pattern(regexp = "ANY|EMBROIDERY") String requiredProcess) {
+            @Pattern(regexp = "ANY|EMBROIDERY") String requiredProcess, @Positive Long processId) {
         /** 原列表调用保持既有查询行为，不筛选外协工序。 */
         public Query(int pageNum, int pageSize, String keyword, String status, String extensionFilter, Long sourceId,
                      Long employeeId, Long factoryId, Long supplierId, LocalDate startDate, LocalDate endDate, String mpsNo,
                      List<HeaderFilter> headerFilters, PageParam.HeaderSort headerSort) {
             this(pageNum, pageSize, keyword, status, extensionFilter, sourceId, employeeId, factoryId, supplierId,
-                    startDate, endDate, mpsNo, headerFilters, headerSort, null);
+                    startDate, endDate, mpsNo, headerFilters, headerSort, null, null);
         }
 
         /** 内部使用记录沿用默认排序，不附加表头。 */

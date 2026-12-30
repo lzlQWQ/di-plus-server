@@ -68,7 +68,8 @@ public class CooperationExcelService {
             // 替换分页，不丢失动态筛选、人员和业务日期等已执行条件。
             var current = service.exportPage(kind, new Query(page, PAGE_SIZE, query.keyword(), query.status(),
                     query.extensionFilter(), query.sourceId(), query.employeeId(), query.factoryId(), query.supplierId(),
-                    query.startDate(), query.endDate(), query.mpsNo(), query.headerFilters(), query.headerSort(), query.requiredProcess()));
+                    query.startDate(), query.endDate(), query.mpsNo(), query.headerFilters(), query.headerSort(),
+                    query.requiredProcess(), query.processId()));
             if (page == 1) expected = current.total();
             if (expected != current.total() || expected > records.size() && current.list().isEmpty()) {
                 throw new BusinessException(UserErrorCode.PARAM_ERROR, "筛选结果已变化，请刷新后重新导出");
