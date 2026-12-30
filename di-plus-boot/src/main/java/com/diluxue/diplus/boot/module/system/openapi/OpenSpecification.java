@@ -2240,6 +2240,9 @@ public class OpenSpecification {
                     case "/openapi/srm/bid/proofs" -> "另授 POST /openapi/srm/bid/quote。用询价与分派主键上传报价凭证，仅限小于 10 MiB 的 JPG、JPEG、PNG、WebP 或 PDF，"
                             + "媒体类型须与扩展名一致。返回的 id 填入报价的 proofId。";
                     case "/openapi/srm/bid/{id}/files/{fileId}" -> "另授 GET /openapi/srm/bid/{id}。仅下载当前可见且已绑定的文件。";
+                    // 转价资格按报价授权，换标审批的拟中标供方可以不同于原供方。
+                    case "/openapi/srm/bid/{id}" -> "仅 quotes[].canTransferPricing 为 true 的供应商报价可作为采购价来源，"
+                            + "换标审批核对拟中标报价。仍须核实定标状态及应用授权。加工厂中标只可关联同厂已审外协单，绣花需求仅限绣花工序。";
                     case "/openapi/srm/bid/files/{fileId}" -> "仅回收本应用当前执行人上传且未绑定的文件，须保留相应业务权限。";
                     case "/openapi/srm/bid" -> "绣花图稿使用 POST /openapi/srm/bid/artworks 上传，返回的 id 填入 lines[].artworkId。";
                     case "/openapi/srm/bid/quote" -> "凭证使用 POST /openapi/srm/bid/proofs 上传，返回的 id 填入 proofId。"

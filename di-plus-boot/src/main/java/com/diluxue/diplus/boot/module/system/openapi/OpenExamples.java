@@ -2418,11 +2418,15 @@ final class OpenExamples {
                     Map.of("data", Map.of("list", List.of(Map.of("id", "10001", "version", 1, "status", "OPEN",
                         "deadline", "2027-01-05 18:00:00", "sampleId", "201", "teamName", "样品组", "processNo", "01")),
                         "total", 1, "pages", 1, "pageNum", 1, "pageSize", 20, "emptyFlag", false));
+            // 示例按需求行关联有效报价，展示可作为采购价来源的供应商报价。
             case "GET /openapi/srm/bid/{id}" ->
                     Map.of("data", Map.of("id", "10001", "version", 1, "status", "OPEN", "deadline",
                         "2027-01-05 18:00:00", "sampleId", "201", "teamName", "样品组", "processNo", "01", "lines",
                         List.of(Map.of("kind", "METAL", "categoryId", "31", "quantity", "100", "unitName", "件", "spec",
-                        "12mm", "material", "铜", "mold", "通用", "id", "61", "roundNo", 1, "lineStatus", "OPEN"))));
+                        "12mm", "material", "铜", "mold", "通用", "id", "61", "roundNo", 1, "lineStatus", "QUOTED")),
+                        "quotes", List.of(Map.of("id", "81", "lineId", "61", "archiveId", "21", "assignmentId", "71",
+                        "price", "1.50", "quantity", "100", "total", "150.00", "roundNo", 1, "current", true,
+                        "canTransferPricing", true))));
             case "POST /openapi/srm/bid" ->
                     Map.of("body", Map.of("sampleId", "201", "teamName", "样品组", "processNo", "01", "designerId", "81",
                         "needSample", false, "deadline", "2027-01-05 18:00:00", "lines", List.of(Map.of("kind", "METAL",
