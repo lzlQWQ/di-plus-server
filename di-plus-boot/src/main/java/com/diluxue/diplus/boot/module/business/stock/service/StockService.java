@@ -261,11 +261,14 @@ public class StockService {
         var grouped = items.stream().collect(Collectors.groupingBy(StockLine::getDocumentId));
         // 来源单据仅供装箱服务内核验，不得在控制器中直接返回库存实体。
         var result = new ArrayList<StockDocument>();
+        // 非锁定只读批读在本次来源核验内复用交接核验标签（含空结果），锁定写入路径仍逐行独立核验。
+        Map<Long, Optional<String>> dispatchLabels = kind == selfin && !lock ? new HashMap<>() : null;
         for (var doc : docs) {
             // 同一来源流程内锁定仓库并复核权限。
             if (lock) warehouses(doc);
             doc.lines = grouped.getOrDefault(doc.id, List.of());
-            if (singleUnit(doc.lines) && doc.lines.stream().allMatch(row -> row.skuId != null && sourceVisible(kind, row)
+            if (singleUnit(doc.lines) && doc.lines.stream().allMatch(row -> row.skuId != null
+                    && sourceVisible(kind, row, dispatchLabels)
                     && references.canSeeDimension(kind, row, "unit")
                     && references.canSeeDimension(kind, row, "skuId"))) result.add(doc);
         }
