@@ -17,6 +17,8 @@ import com.diluxue.diplus.boot.module.business.notice.service.NoticeService;
 import com.diluxue.diplus.boot.module.business.workday.service.WorkdayService;
 import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.databind.annotation.JsonSerialize;
+import com.fasterxml.jackson.databind.ser.std.ToStringSerializer;
 import com.diluxue.diplus.boot.module.business.supply.service.*;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import lombok.Data;
@@ -58,6 +60,8 @@ public class PageRecords {
 
     @Data
     public static class Entry implements Row {
+        /** 旧单号段也使用字符串主键，便于与原单详情及动态字段映射严格匹配。 */
+        @JsonSerialize(using = ToStringSerializer.class)
         private Long id;
         /** 仅用于 SKU 读取来源款号动态值，不将内部关联键带到响应或操作日志。 */
         @JsonIgnore
