@@ -277,7 +277,7 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
      * 编辑当前分类身份下的既有节点属性，编码变更保持原主键及上级。
      *
      * <p>执行流程：步骤一 -> 校验身份、动作允许字段（拒绝夹带上级或调序参数） ->
-     * 步骤二 -> 按可信身份锁定目标节点并校验版本号与外部来源保护 ->
+     * 步骤二 -> 按可信身份锁定目标节点并校验版本号与开放应用来源限制 ->
      * 步骤三 -> 构造同运行时类型的原值 DTO 并调用 FieldAccess.merge 合并校验 ->
      * 步骤四 -> 规范化变更字段并核对同树编码唯一性和多语言开关，无变化返回，有变化带旧版本更新。</p>
      *
@@ -296,9 +296,9 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
         }
         log.info("往来单位分类 - 编辑分类, categoryId: {}", input.getId());
 
-        // 锁定同身份有效分类行并核对版本号与来源企业保护
+        // 锁定同身份有效分类行并核对版本号，本地按原有权限编辑，开放应用不得接管下发分类。
         PartnerCategoryEntity current = lockSingleNode(type, input.getId(), input.getVersion(), "update");
-        rejectIfExternalSource(current, "update");
+        checkOpenWrite(current, "update");
 
         // 构造与入参同运行时类型的原值更新对象，交由 FieldAccess.merge 按各自字段资源合并与校验
         PartnerCategoryUpdateDTO original = buildOriginalUpdateDto(type, input, current);
@@ -460,7 +460,8 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
             throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "分类已变更，请刷新后重试",
                     "move", String.valueOf(input.getId()));
         }
-        rejectIfExternalSource(current, "move");
+        // 本地移动保留原来源，开放应用不能改写下发分类的父级。
+        checkOpenWrite(current, "move");
 
         // 目标上级与当前上级一致时无需写库或推进版本
         if (Objects.equals(current.getParentId(), targetParentId)) {
@@ -501,7 +502,7 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
      * 在同身份、同上级下与指定相邻分类交换顺序；存在并列同序号时先按当前显示顺序排开再交换相邻项。
      *
      * <p>执行流程：步骤一 -> 校验动作允许字段、方向、精准方向操作权及 sortOrder 字段修改权 ->
-     * 步骤二 -> 按主键升序锁定当前项与相邻项，校验存在、版本、同父级及非外部来源 ->
+     * 步骤二 -> 按主键升序锁定当前项与相邻项，校验存在、版本、同父级及开放应用来源限制 ->
      * 步骤三 -> 锁定同级全部有效节点并核实相邻位置与边界条件 ->
      * 步骤四 -> 无并列直接交换两项序号，有并列时局部排开冲突区间再交换相邻项 ->
      * 步骤五 -> 复核会话并逐个按旧版本持久化发生变化的节点。</p>
@@ -553,9 +554,9 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
             throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "两项不属于同一上级分类，请刷新后重试",
                     "changeOrder", String.valueOf(input.getId()));
         }
-        // 交换两项均不得为外部下发分类
-        rejectIfExternalSource(current, "changeOrder");
-        rejectIfExternalSource(adjacent, "changeOrder");
+        // 开放应用不得通过与本地节点交换顺序间接改写其他来源的分类。
+        checkOpenWrite(current, "changeOrder");
+        checkOpenWrite(adjacent, "changeOrder");
 
         // 按当前真实展示顺序锁定同级全部有效分类
         List<PartnerCategoryEntity> siblings = super.baseMapper.lockSiblings(type.getValue(), current.getParentId());
@@ -585,11 +586,11 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
         int second = first + 1;
         Map<Long, Integer> targetSortOrders = computeSwappedSortOrders(siblings, first, second, current.getId());
 
-        // 写库前先校验受影响节点中无外部下发节点被动改序
+        // 同序号排开时可能影响第三项，在首次写入前逐项复核开放应用来源限制。
         for (PartnerCategoryEntity sibling : siblings) {
             Integer nextOrder = targetSortOrders.get(sibling.getId());
             if (nextOrder != null && !Objects.equals(sibling.getSortOrder(), nextOrder)) {
-                rejectIfExternalSource(sibling, "changeOrder");
+                checkOpenWrite(sibling, "changeOrder");
             }
         }
 
@@ -628,7 +629,8 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
 
         // 锁定同身份有效节点并与挂靠分类/新建下级并发串行
         PartnerCategoryEntity current = lockSingleNode(type, input.getId(), input.getVersion(), "delete");
-        rejectIfExternalSource(current, "delete");
+        // 本地仍须核验下级和引用，开放应用不得删除下发分类。
+        checkOpenWrite(current, "delete");
 
         // 存在任一有效下级分类时拒绝删除，禁止级联删子树
         if (super.baseMapper.hasChildren(type.getValue(), current.getId())) {
@@ -1125,17 +1127,19 @@ public class PartnerCategoryServiceImpl extends ServiceImpl<PartnerCategoryDao, 
     }
 
     /**
-     * 检查节点是否为外部企业下发分类，命中时拒绝本地维护。
+     * 控制开放应用对下发分类的写入，管理端沿用分类操作、字段及版本校验。
      *
-     * <p>执行流程：步骤一 -> 检查 sourceTenantId 或 sourceId 任一非空白 ->
-     * 步骤二 -> 命中外部来源时抛出 NO_PERMISSION 异常。</p>
+     * <p>执行流程：读取锁定行的来源 -> 开放应用改写下发分类时拒绝，其他情况继续原动作。</p>
      *
      * @param entity 目标分类实体
      * @param action 操作标识
+     * @throws BusinessException 开放应用试图改写下发分类时拒绝
      */
-    private void rejectIfExternalSource(PartnerCategoryEntity entity, String action) {
-        if (StringUtils.isNotBlank(entity.getSourceTenantId()) || StringUtils.isNotBlank(entity.getSourceId())) {
-            throw businessError(UserErrorCode.NO_PERMISSION, "外部企业下发的分类不允许本地维护",
+    private void checkOpenWrite(PartnerCategoryEntity entity, String action) {
+        // 即使下发记录仅保留一个来源标识，也按往来单位统一规则核验调用身份。
+        if (PartnerArchiveService.blocksOpenWrite(entity.getSourceTenantId(), entity.getSourceId())) {
+            // 拒绝时仅以分类主键定位，不输出来源值。
+            throw businessError(UserErrorCode.NO_PERMISSION, "开放应用不能修改外部下发的分类",
                     action, String.valueOf(entity.getId()));
         }
     }

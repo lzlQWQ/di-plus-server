@@ -56,7 +56,7 @@ public interface PartnerCategoryService extends IService<PartnerCategoryEntity> 
     Long create(PartnerArchiveEnum type, PartnerCategoryAddDTO input);
 
     /**
-     * 编辑当前分类身份下的既有节点属性，禁止修改类型、上级与外部下发节点。
+     * 编辑当前分类身份下的既有节点属性，本地按权限维护下发分类，禁止改写类型、上级与来源标识。
      *
      * @param type  可信往来单位身份枚举
      * @param input 经过字段权限过滤的编辑请求参数（仅接收定位与允许编辑字段）

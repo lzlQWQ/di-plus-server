@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.partner.category;
 
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.RequestUser;
@@ -308,15 +309,68 @@ class PartnerCategoryTest {
     }
 
     /**
-     * 验证编辑不改上级、显式清空可空字段、无变化零写库、外部来源保护及过期版本冲突。
+     * 下发分类按本地授权编辑，来源标识不随主档更新。
+     * 执行流程：只读用户尝试改名 -> 授予名称修改权并夹带编码 -> 仅修改名称并保留旧版本条件。
+     */
+    @Test
+    void localUserCanEditOnlyGrantedFieldsOnSuppliedCategory() {
+        // 同时具有来源企业和分类标识的供应商分类，验证来源键不会进入变更列。
+        var row = entity(SUPPLIER_NODE_A, PartnerArchiveEnum.SUPPLIER, null, "EXT1", "原分类", 0, 3);
+        // 锁定数据保留两个原始来源标识。
+        row.setSourceTenantId("tenant-ext");
+        row.setSourceId("upstream");
+        // 两次提交读取同一版本，第一次无权输入不得写库。
+        when(partnerCategoryDao.lockNodes(PartnerArchiveEnum.SUPPLIER.getValue(), List.of(SUPPLIER_NODE_A)))
+                .thenReturn(List.of(row));
+        // 本地用户仅能改名，编码变更用于验证合并范围。
+        var input = new PartnerSupplierCategoryUpdateDTO();
+        // 保留原主键、版本并显式提交两个业务字段。
+        input.setId(SUPPLIER_NODE_A);
+        input.setVersion(3);
+        input.setName("新分类");
+        input.setCode("CHANGED");
+        // 用户尚无任何字段修改权，验证服务端按权限忽略两项变更。
+        setUser(false, List.of("partner:supplierCategory:update"),
+                List.of(grant("partnerSupplierCategory", "name", true, false)));
+        RequestUtil.recordSubmittedProperties(input, Set.of("id", "version", "name", "code"));
+        service.update(PartnerArchiveEnum.SUPPLIER, input);
+        verify(partnerCategoryDao, never()).update(any(), any());
+        // 仅授予名称修改权，编码与来源均不能回写。
+        setUser(false, List.of("partner:supplierCategory:update"),
+                List.of(grant("partnerSupplierCategory", "name", true, true)));
+        RequestUtil.recordSubmittedProperties(input, Set.of("id", "version", "name", "code"));
+        // 验证更新实体仅持有期望版本，差异集合仅包含已授权列。
+        when(partnerCategoryDao.update(any(PartnerCategoryEntity.class), any())).thenAnswer(call -> {
+            // 实体中的非空值会随差异集合一起写库，因此来源字段必须缺省。
+            PartnerCategoryEntity patch = call.getArgument(0);
+            // 检查版本和来源列均未被本地客户端篡改。
+            assertEquals(3, patch.getVersion());
+            assertNull(patch.getSourceTenantId());
+            assertNull(patch.getSourceId());
+            // 当前已授权的唯一变化是分类名称。
+            LambdaUpdateWrapper<?> changes = call.getArgument(1);
+            // 来源和编码不得出现在更新列中。
+            assertTrue(changes.getSqlSet().startsWith("name="));
+            assertFalse(changes.getSqlSet().contains(","));
+            assertTrue(changes.getParamNameValuePairs().containsValue("新分类"));
+            return 1;
+        });
+        // 本地用户可正常维护外部下发记录，不依赖其来源字段查看权限。
+        service.update(PartnerArchiveEnum.SUPPLIER, input);
+        verify(partnerCategoryDao).update(any(PartnerCategoryEntity.class), any());
+    }
+
+    /**
+     * 验证编辑不改上级、显式清空可空字段、无变化零写库、开放应用来源保护及过期版本冲突。
      *
-     * <p>执行流程：步骤一 -> 外部下发分类拒改 ->
+     * <p>执行流程：步骤一 -> 开放应用改写外部下发分类时拒绝 ->
      * 步骤二 -> 编辑夹带 parentId 拒绝；过期版本报 30038 ->
      * 步骤三 -> 无变化更新零写库；合法修改名称并显式清空 ERP 映射成功更新。</p>
      */
     @Test
     void guardsExternalSourceExplicitClearNoOpAndStaleVersionOnUpdate() {
-        // 外部来源分类禁止本地编辑
+        // 开放应用不能通过普通编辑接口改写已下发的分类。
+        RequestUtil.setOpenAccount(OPERATOR_ID);
         PartnerCategoryEntity external = entity(FACTORY_NODE_A, PartnerArchiveEnum.FACTORY, null, "EXT1", "外来分类", 0, 2);
         external.setSourceTenantId("tenant-ext");
         when(partnerCategoryDao.lockNodes(PartnerArchiveEnum.FACTORY.getValue(), List.of(FACTORY_NODE_A)))
@@ -330,6 +384,8 @@ class PartnerCategoryTest {
         BusinessException extError = assertThrows(BusinessException.class,
                 () -> service.update(PartnerArchiveEnum.FACTORY, extInput));
         assertEquals(UserErrorCode.NO_PERMISSION, extError.getErrorCode());
+        // 以下改为本地权限上下文，继续验证特定操作的字段白名单。
+        RequestUtil.setOpenAccount(null);
 
         // 夹带 parentId 触发动作允许字段拦截
         PartnerFactoryCategoryUpdateDTO badInput = new PartnerFactoryCategoryUpdateDTO();
@@ -432,6 +488,8 @@ class PartnerCategoryTest {
         setUser(true, List.of(), List.of());
         PartnerCategoryEntity parent = entity(FACTORY_NODE_A, PartnerArchiveEnum.FACTORY, null, "A", "大类", 0, 1);
         PartnerCategoryEntity child = entity(FACTORY_NODE_B, PartnerArchiveEnum.FACTORY, FACTORY_NODE_A, "B", "小类", 0, 1);
+        // 下发节点与本地节点一样可凭移动权限改换上级。
+        child.setSourceTenantId("tenant-ext");
         when(partnerCategoryDao.lockNodes(PartnerArchiveEnum.FACTORY.getValue(), List.of(FACTORY_NODE_A, FACTORY_NODE_B)))
                 .thenReturn(List.of(parent, child));
         when(partnerCategoryDao.selectDescendantIds(PartnerArchiveEnum.FACTORY.getValue(), FACTORY_NODE_A))
@@ -489,6 +547,8 @@ class PartnerCategoryTest {
         PartnerCategoryEntity nodeA = entity(FACTORY_NODE_A, PartnerArchiveEnum.FACTORY, null, "A", "甲", 0, 1);
         PartnerCategoryEntity nodeB = entity(FACTORY_NODE_B, PartnerArchiveEnum.FACTORY, null, "B", "乙", 0, 1);
         PartnerCategoryEntity nodeC = entity(FACTORY_NODE_C, PartnerArchiveEnum.FACTORY, null, "C", "丙", 0, 1);
+        // 调序涉及同序号被动移位的第三项，不得借此绕过开放应用的来源限制。
+        nodeC.setSourceId("sibling-ext");
 
         when(partnerCategoryDao.lockNodes(PartnerArchiveEnum.FACTORY.getValue(), List.of(FACTORY_NODE_A, FACTORY_NODE_B)))
                 .thenReturn(List.of(nodeA, nodeB));
@@ -503,6 +563,14 @@ class PartnerCategoryTest {
         moveUp.setAdjacentVersion(1);
         moveUp.setDirection(PartnerCategoryService.DIRECTION_UP);
         RequestUtil.recordSubmittedProperties(moveUp, Set.of("id", "version", "adjacentId", "adjacentVersion", "direction"));
+        // 应用交换两个本地节点时也须先核验所有受影响项，拒绝后没有部分写入。
+        RequestUtil.setOpenAccount(OPERATOR_ID);
+        assertEquals(UserErrorCode.NO_PERMISSION,
+                assertThrows(BusinessException.class, () -> service.changeOrder(PartnerArchiveEnum.FACTORY, moveUp)).getErrorCode());
+        verify(partnerCategoryDao, never()).update(any(), any());
+        // 管理端可以在同级交换下发分类并排开其他同序项。
+        RequestUtil.setOpenAccount(null);
+        nodeA.setSourceTenantId("tenant-ext");
         service.changeOrder(PartnerArchiveEnum.FACTORY, moveUp);
         // 排开后 [0, 1, 2] 交换 A/B -> B=0(未变), A=1(更新), C=2(更新)，共写库 2 次
         verify(partnerCategoryDao, times(2)).update(any(PartnerCategoryEntity.class), any());
@@ -531,6 +599,8 @@ class PartnerCategoryTest {
     @Test
     void blocksDeleteWhenChildrenOrArchiveReferencesExist() {
         PartnerCategoryEntity node = entity(SUPPLIER_NODE_A, PartnerArchiveEnum.SUPPLIER, null, "S1", "面料", 0, 4);
+        // 即使只有来源分类标识，删除也须保留引用校验。
+        node.setSourceId("upstream");
         when(partnerCategoryDao.lockNodes(PartnerArchiveEnum.SUPPLIER.getValue(), List.of(SUPPLIER_NODE_A)))
                 .thenReturn(List.of(node));
 
@@ -538,6 +608,13 @@ class PartnerCategoryTest {
         deleteInput.setId(SUPPLIER_NODE_A);
         deleteInput.setVersion(4);
         RequestUtil.recordSubmittedProperties(deleteInput, Set.of("id", "version"));
+
+        // 开放应用仍不能删除其他来源的节点。
+        RequestUtil.setOpenAccount(OPERATOR_ID);
+        assertEquals(UserErrorCode.NO_PERMISSION,
+                assertThrows(BusinessException.class, () -> service.delete(PartnerArchiveEnum.SUPPLIER, deleteInput)).getErrorCode());
+        // 本地删除与来源无关，仍只允许叶子且无引用。
+        RequestUtil.setOpenAccount(null);
 
         // 有下级分类拒删
         when(partnerCategoryDao.hasChildren(PartnerArchiveEnum.SUPPLIER.getValue(), SUPPLIER_NODE_A)).thenReturn(true);

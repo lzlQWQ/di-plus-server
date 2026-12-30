@@ -73,7 +73,7 @@ public class PartnerCategoryEntity extends BaseEntity {
     /** 备注。 */
     private String remark;
 
-    /** 来源企业标识；非空表示外部企业下发分类，禁止本地维护。 */
+    /** 来源企业标识，与来源分类标识共同记录下发关系，本地维护时不得改写。 */
     private String sourceTenantId;
 
     /** 来源分类标识；非空表示外部企业下发分类。 */
