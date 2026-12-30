@@ -39,12 +39,15 @@ import com.diluxue.diplus.boot.module.business.project.service.ProjectKind;
 import java.lang.reflect.Parameter;
 import java.lang.reflect.Type;
 import java.util.*;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /** 每次只解析选中的处理方法，按真实的参数绑定位置、DTO 和返回泛型生成可独立导入的文档。 */
 @Service
 @RequiredArgsConstructor
 public class OpenSpecification {
+    private static final Pattern REPEATED_PERIODS = Pattern.compile("。{2,}");
+
     /** 四种入库共用 StockSkuCatalog，只有明细可选规格才发布此说明。 */
     private static final String RECEIPT_SKU_OPTIONS = "skuId 的 parent 传款号主键，缺少款号时返回空列表。"
             + "需有本单明细、款号、颜色、尺码及规格查看权、product:item:query 和 product:barcode:query，并可查看款号、款名、款色、款码、货品规格及条码档案的款号和色码关联字段。"
@@ -808,10 +811,10 @@ public class OpenSpecification {
                         + "extensions 使用该报表专属备注资源的可写列，逐项传字符串数组。");
             }
             if (path.startsWith("/openapi/pageFields/") && path.endsWith("/references")) {
-                op.put("description", op.get("description") + "此路径须独立授权，按原档案操作、数据范围、字段权限和应用字段白名单的交集返回只读文本。"
+                op.put("description", op.get("description") + "引用读取与字段定义查询 /extensions 各自独立授权。按原档案操作、数据范围、字段权限和应用字段白名单的交集返回只读文本。"
                         + "省略 ids 仅取列。填入时，含重复项最多 100 个正整数主键，按首次出现的顺序去重。无可见值或不在原业务可见范围的记录不返回行。"
                         + "view 默认 list，按来源列表及公司隐藏列筛选。detail 使用来源详情布局。均仅返回有查看权的主表字段。"
-                        + "使用 columns 的 code 对应 rows[].values。显示文本不可作为扩展值或原始选项回写。"
+                        + "用 columns[].code 从 rows[].values 读取对应文本。显示文本不可作为扩展值或原始选项回写。"
                         + "人员列需 system:user:query 与 systemUser.realName 查看权。多选人员或字典值中有任一项不可见或已失效时隐藏整格。"
                         + referenceKeyNote() + referenceAccessNote());
             }
@@ -869,6 +872,8 @@ public class OpenSpecification {
             if (!query.isEmpty()) request.put("query",query);
             op.put("x-request-example",request);
             response(method.getGenericReturnType());
+            // 通用授权、业务约束和参数说明可能各带句号。只整理最终操作说明，保留示例和协议字段原文。
+            op.put("description", REPEATED_PERIODS.matcher(op.get("description").toString()).replaceAll("。"));
             return Map.of("openapi","3.0.3","info",Map.of("title",title,"version","1.0"),
                     "paths",Map.of(path,Map.of(verb.toLowerCase(Locale.ROOT),op)),
                     "components",Map.of("schemas",models,"securitySchemes",Map.of(

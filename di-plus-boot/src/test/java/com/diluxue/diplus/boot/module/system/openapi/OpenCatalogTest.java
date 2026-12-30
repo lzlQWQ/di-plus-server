@@ -77,6 +77,10 @@ class OpenCatalogTest {
                     String[] parts = key.split(" ");
                     assertEquals(Set.of(parts[1]),paths.keySet());
                     Map<?,?> op = (Map<?,?>) ((Map<?,?>)paths.get(parts[1])).get(parts[0].toLowerCase(Locale.ROOT));
+                    // 每个入口只保留一个句号分隔相邻说明，专用档案同步与普通代办仍分别说明。
+                    String description = op.get("description").toString();
+                    assertFalse(description.contains("。。"), key);
+                    assertTrue(description.contains(row.isArchiveSync() ? "仅限绑定的档案同步应用，禁止代办。" : "403 DELEGATE_DENIED。"), key);
                     Map<?,?> request = (Map<?,?>)op.get("x-request-example");
                     assertFalse(request.get("url").toString().contains("{"),key);
                     if (op.containsKey("requestBody")) assertNotEquals(Map.of(),request.get("body"),key);
@@ -645,7 +649,8 @@ class OpenCatalogTest {
             assertFalse(data.toString().contains("extensions"), key);
             // 每份授权说明须能单独核对人员权限和额外来源。
             String text = definition.get("description").asText();
-            assertTrue(text.contains("独立授权") && text.contains("system:user:query") && text.contains("systemUser.realName"), key);
+            assertTrue(text.contains("独立授权") && text.contains("/extensions"), key);
+            assertTrue(text.contains("system:user:query") && text.contains("systemUser.realName"), key);
             assertTrue(text.contains("含重复项") && text.contains("list") && text.contains("detail") && text.contains("主表字段"), key);
             if (module.stock() != null) assertTrue(text.contains("basicWarehouse.name"), key);
             // 确认依赖的真实字段和独立接口出现在对应文档中。
