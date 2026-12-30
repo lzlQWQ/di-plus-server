@@ -70,9 +70,11 @@ public class TradeFeeController {
     @Operation(summary="查询待开票货品及进口费用来源")
     @SaCheckPermission(value={"finance:tradefee:query","finance:tradefee:source"}, type="admin")
     public ResponseDTO<List<TradeFeeVO.Source>> querySources(@RequestParam @NotBlank @Size(max=10) String kind,
-            @RequestParam(required=false) @Size(max=100) String keyword) {
-        // 单号包含、货品或库存批次匹配。
-        return ResponseDTO.ok(service.sources(kind, keyword));
+            @RequestParam(required=false) @Size(max=100) String keyword,
+            @RequestParam(defaultValue="false") boolean itemized,
+            @RequestParam(required=false) @Size(min=1, max=50) List<@NotNull @Positive Long> sourceLineIds) {
+        // 已选分行可按键复核，仍需与常规候选相同的查看权和占用检查。
+        return ResponseDTO.ok(service.sources(kind, keyword, itemized, sourceLineIds));
     }
 
     /** 读取财务单 -> 复核来源后显示详情。 */

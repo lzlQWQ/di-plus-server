@@ -6,12 +6,50 @@
         INSERT INTO finance_trade_fee_claim (id, trade_fee_id, create_by, create_time, update_by, update_time)
         SELECT l.id, f.id, f.create_by, f.create_time, f.update_by, f.update_time
         FROM finance_trade_fee f
-        JOIN stock_line l ON l.document_id = f.source_id AND l.deleted = 0
-        WHERE f.id = #{id} AND f.deleted = 0 AND f.kind = '出口发票' AND f.claim_key IS NOT NULL
-          AND l.id IN
+        JOIN stock_line l ON l.deleted = 0 AND l.id IN
         <foreach collection="lineIds" item="lineId" open="(" separator="," close=")">#{lineId}</foreach>
+        LEFT JOIN JSON_TABLE(COALESCE(f.invoice_items, JSON_ARRAY()), '$[*]' COLUMNS (
+            source_id BIGINT UNSIGNED PATH '$.sourceId' ERROR ON EMPTY ERROR ON ERROR,
+            line_id BIGINT UNSIGNED PATH '$.sourceLineId' ERROR ON EMPTY ERROR ON ERROR
+        )) AS item ON item.source_id = l.document_id AND item.line_id = l.id
+        WHERE f.id = #{id} AND f.deleted = 0 AND f.kind = '出口发票' AND f.claim_key IS NOT NULL
+          AND ((f.invoice_items IS NULL AND l.document_id = f.source_id) OR item.line_id IS NOT NULL)
         ORDER BY l.id
     </insert>
+    <!-- 各计价方式共用同一份逐行占用，不依赖首张出库单或调用人的发票查看范围。 -->
+    <select id="claimedInvoiceLines" resultType="long" useCache="false">
+        SELECT c.id FROM finance_trade_fee_claim c WHERE c.id IN
+        <foreach collection="lineIds" item="lineId" open="(" separator="," close=")">#{lineId}</foreach>
+        <if test="exceptId != null">AND c.trade_fee_id != #{exceptId}</if>
+    </select>
+    <select id="hasInvoiceClaim" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS (
+            SELECT 1 FROM stock_line l
+            JOIN finance_trade_fee_claim c ON c.id = l.id
+            WHERE l.document_id = #{sourceId} AND l.deleted = 0
+            FOR SHARE
+        )
+    </select>
+    <!-- 反向检查要求读取已提交的最新引用。限定出口发票索引，遇正在办理的发票立即退出，不能持币种锁反等主单。
+         invoice_items 对应 TradeFeeEntity.InvoiceItem，仅投影历史币种 ID 与出库日。回查作废票时同样需要原币种。 -->
+    <select id="blocksCurrencyChange" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1 FROM finance_trade_fee f FORCE INDEX (idx_trade_fee_source)
+            WHERE f.kind = '出口发票' AND f.deleted = 0 AND f.invoice_items IS NOT NULL
+              AND EXISTS(
+                SELECT 1 FROM JSON_TABLE(COALESCE(f.invoice_items, JSON_ARRAY()), '$[*]' COLUMNS (
+                    currency_id BIGINT UNSIGNED PATH '$.currencyId' ERROR ON EMPTY ERROR ON ERROR,
+                    source_day DATE PATH '$.sourceDate' NULL ON EMPTY NULL ON ERROR
+                )) item
+                WHERE item.currency_id = #{currencyId}
+                <if test="beginDate != null or endDate != null">
+                    AND (item.source_day IS NULL
+                    <if test="beginDate != null">OR item.source_day &lt; #{beginDate}</if>
+                    <if test="endDate != null">OR item.source_day &gt; #{endDate}</if>)
+                </if>
+            ) FOR SHARE NOWAIT
+        )
+    </select>
     <select id="lockInvoiceLines" resultType="long" flushCache="true" useCache="false">
         SELECT c.id FROM finance_trade_fee_claim c
         WHERE c.trade_fee_id = #{id} ORDER BY c.id FOR UPDATE

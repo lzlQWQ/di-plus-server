@@ -916,7 +916,7 @@ public class OpenSpecification {
         private void accountingTypes(String name, ObjectNode properties) {
             // 只处理这些财务单据，避免同名的来源、明细和批次模型影响其他资源。
             if (!(path.startsWith("/openapi/finance/month-cost/") && Set.of("Price", "Adjustment", "Query", "MonthCostVO", "Period").contains(name)
-                    || path.startsWith("/openapi/finance/tradefee") && Set.of("TradeFeeUpdateDTO", "TradeFeeVO", "Allocation", "Source").contains(name)
+                    || path.startsWith("/openapi/finance/tradefee") && Set.of("TradeFeeUpdateDTO", "TradeFeeVO", "Allocation", "InvoiceItem", "Source").contains(name)
                     || path.startsWith("/openapi/accounting/voucher") && name.equals("Line")
                     || path.startsWith("/openapi/finance/settlement/") && name.equals("SettlementUpdateDTO")
                     || path.startsWith("/openapi/finance/") && path.endsWith("/invoice") && Set.of("Invoice", "InvoicePart").contains(name)
@@ -1042,6 +1042,26 @@ public class OpenSpecification {
                     }
                     accountingTypes(name, properties);
                     businessNumberTypes(name, properties);
+                    // 出口分行票只在新建时接收来源快照键，编辑时只能按原票行号改价、填写事由。
+                    if (path.equals("/openapi/finance/tradefee") && name.equals("InvoiceItem")) {
+                        boolean create = verb.equals("POST");
+                        var item = (ObjectNode) model;
+                        item.put("additionalProperties", false);
+                        item.set("required", Json.mapper().valueToTree(create
+                                ? List.of("sourceId", "sourceLineId", "sourceVersion", "currencyCode") : List.of("sourceLineId")));
+                        if (!create) {
+                            properties.remove(List.of("sourceId", "sourceVersion", "currencyCode"));
+                            item.set("anyOf", Json.mapper().valueToTree(List.of(Map.of("required", List.of("declarePrice")),
+                                    Map.of("required", List.of("remark")))));
+                        }
+                        properties.putObject("declarePrice").put("type", "string")
+                                .put("description", "正数，整数最多 12 位、小数最多 6 位。省略时新建沿用原价，修改保留原申报价");
+                    }
+                    if (path.equals("/openapi/finance/tradefee") && name.equals("TradeFeeUpdateDTO")) {
+                        var items = (ObjectNode) properties.path("invoiceItems");
+                        items.put("minItems", verb.equals("POST") ? 2 : 1).put("maxItems", 50);
+                        items.set("example", Json.mapper().valueToTree(OpenExamples.invoiceItems(verb.equals("POST"))));
+                    }
                     // 复制沿用新增权限，但只能指定新名称和整树主键、版本，编辑不支持复制。
                     if (path.equals("/openapi/quality/criterion") && name.equals("QualityCriterionDTO")) {
                         if (verb.equals("POST")) {
@@ -2910,6 +2930,12 @@ public class OpenSpecification {
                 type = Json.mapper().valueToTree(Map.of("type", "string", "pattern", "^[1-9][0-9]{0,18}$"));
                 example = example.toString();
             }
+            // 来源复核按重复的查询参数逐行传主键，不允许 JavaScript 数值截断长主键。
+            if (path.equals("/openapi/finance/tradefee/sources") && name.equals("sourceLineIds")) {
+                type = Json.mapper().valueToTree(Map.of("type", "array", "minItems", 1, "maxItems", 50, "uniqueItems", true,
+                        "items", Map.of("type", "string", "pattern", "^[1-9][0-9]{0,18}$")));
+                example = List.of("52", "54");
+            }
             parameters.add(Map.of("in",pathValue ? "path" : "query","name",name,
                     "schema",type,"required",required,"example",example));
             if (pathValue) url = url.replace("{"+name+"}",example.toString());
@@ -3432,12 +3458,24 @@ public class OpenSpecification {
                 case "POST /openapi/finance/settlement/coop/paySettlement",
                      "POST /openapi/finance/settlement/coop/reversePayment" ->
                         "仅登记内部支付或冲销，不对外付款。登记要求每行净额为正，冲销限已登记行。";
+                case "GET /openapi/finance/tradefee/sources" ->
+                        "查询出口分行票传 kind=出口发票 和 itemized=true。另授 GET /openapi/stock/sale/{id}、GET /openapi/basic/currency/page 及对应查询和字段权限。"
+                        + "可重复传 sourceLineIds 复核 1 至 50 个不同货品行。按行号核对返回值，缺行时重新选择。未传 itemized 时沿用普通来源。";
+                case "GET /openapi/finance/tradefee/page", "GET /openapi/finance/tradefee/{id}" ->
+                        "同价合票查看 invoiceLines。itemized=true 时只按 invoiceItems 核对各出库行及金额，"
+                        + "任一来源或本位币无法核对时不展示整票明细与合计。详情另按授权返回附件。";
                 case "POST /openapi/finance/tradefee" ->
                         "单笔沿用 sourceId 和 sourceVersion。出口合票以 sourceLineIds 替代 sourceLineId，限同出库单、同单位、同价的 2 至 50 行。"
+                        + "跨单或不同单价时传 kind=出口发票 和 invoiceItems，限同客户、同本位币、同单位的 2 至 50 条不同出库行。"
+                        + "各行必传 sourceId、sourceLineId、sourceVersion、currencyCode，按授权可填 declarePrice 和 remark。"
+                        + "另授来源查询、GET /openapi/stock/sale/{id} 和 GET /openapi/basic/currency/page。"
+                        + "不得混传表头来源、统一申报价或分摊。每行申报金额先四舍五入到分再合计。"
                         + "进口分摊另授港口及入库来源，传航次、起讫港口和 2 至 50 条 allocations。"
                         + "按各批方数分摊，不能同时提交单笔来源或附件。整批成功返回首张主键。";
                 case "PUT /openapi/finance/tradefee" ->
-                        "用原单 id 和 version 编辑。attachments 为最多 10 个文件主键的字符串数组，省略保留，空数组清空。";
+                        "用原单 id 和 version 编辑。分行计价只提交有变动的 invoiceItems，每行传 sourceLineId 和 declarePrice 或 remark。"
+                        + "修改申报价另需 finance:tradefee:refresh，不得改绑来源或切换计价方式。"
+                        + "attachments 为最多 10 个文件主键的字符串数组，省略保留，空数组清空。";
                 case "POST /openapi/finance/tradefee/attachments/uploads" ->
                         "上传小于 10 MiB 的 JPEG、PNG 或 WebP 图片。新建省略 documentId，修改传原单主键。"
                         + "另验新增或修改权和凭据字段，保存时将 data.id 放入 attachments，最多 10 个。";

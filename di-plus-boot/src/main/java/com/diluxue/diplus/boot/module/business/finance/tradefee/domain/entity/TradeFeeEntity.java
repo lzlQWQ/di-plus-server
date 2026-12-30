@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.finance.tradefee.domain.entity;
 
 import com.baomidou.mybatisplus.annotation.*;
 import com.diluxue.diplus.base.common.domain.BaseEntity;
+import com.fasterxml.jackson.annotation.JsonFormat;
 import lombok.Getter;
 import lombok.Setter;
 import java.math.BigDecimal;
@@ -9,7 +10,7 @@ import java.util.List;
 import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
 
 /**
- * 一行出货货品、一笔入库费用或一份申请构成一个独立审核单元。
+ * 一组出货货品、一笔入库费用或一份申请构成一个独立审核单元。
  * @author DiPlus
  * @since 2026/12/29
  */
@@ -40,6 +41,18 @@ public class TradeFeeEntity extends BaseEntity {
     /** 多行合票包含第一行，历史单行保持空值。 */
     @TableField(typeHandler = JacksonTypeHandler.class)
     public List<Long> invoiceLineIds;
+    /** 分行计价的完整来源与申报快照。历史统一单价票保留空值。 */
+    @TableField(typeHandler = JacksonTypeHandler.class)
+    public List<InvoiceItem> invoiceItems;
+
+    /** 货币和数量用十进制字符串保存，避免数据库 JSON 浮点转换破坏核价精度。 */
+    public record InvoiceItem(Long sourceId, Long sourceLineId, Integer sourceVersion, String sourceDate,
+                              Long customerId, Long currencyId, String currencyCode, String unit,
+                              @JsonFormat(shape = JsonFormat.Shape.STRING) BigDecimal quantity,
+                              @JsonFormat(shape = JsonFormat.Shape.STRING) BigDecimal price,
+                              @JsonFormat(shape = JsonFormat.Shape.STRING) BigDecimal declarePrice,
+                              @JsonFormat(shape = JsonFormat.Shape.STRING) BigDecimal amount, String remark) {}
+
     /** 来源数量。 */
     public BigDecimal quantity;
     /** 出库价。 */

@@ -5,6 +5,8 @@ import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Getter;
 import lombok.Setter;
 import java.math.BigDecimal;
@@ -55,6 +57,12 @@ public class TradeFeeVO implements PageDesignService.Row {
     /** 逐行重新核对仓库、来源及字段后提供明细。 */
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "sourceLineId")
     public List<Source> invoiceLines;
+    /** 计价方式随业务类型展示，来源无权时也不能将分行票误作统一单价票。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "kind")
+    public Boolean itemized;
+    /** 分行计价先整票复核所有来源、币种及金额权限，再按行控制事由。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "sourceLineId")
+    public List<Source> invoiceItems;
     /** 货品或批次。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "货品或批次", editable = false, order = 7)
     public String goods;
@@ -190,7 +198,21 @@ public class TradeFeeVO implements PageDesignService.Row {
 
     /** 只读来源，版本用于转入时复核。 */
     public record Source(String sourceId, String sourceLineId, Integer sourceVersion, String sourceNumber,
-                         String goods, BigDecimal quantity, BigDecimal price, String unit) {}
+                         String goods, BigDecimal quantity, BigDecimal price, String unit,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) String customerId,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) String customerName,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) String currencyCode,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal declarePrice,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) BigDecimal amount,
+                         @JsonInclude(JsonInclude.Include.NON_NULL) String remark,
+                         @JsonIgnore Long currencyId, @JsonIgnore String sourceDate) {
+        /** 保持单行、统一价及进货批次的旧投影。 */
+        public Source(String sourceId, String sourceLineId, Integer sourceVersion, String sourceNumber,
+                      String goods, BigDecimal quantity, BigDecimal price, String unit) {
+            this(sourceId, sourceLineId, sourceVersion, sourceNumber, goods, quantity, price, unit,
+                    null, null, null, null, null, null, null, null);
+        }
+    }
 
     /** 操作时间与脱敏摘要。 */
     public record History(LocalDateTime occurTime, String operation) {}

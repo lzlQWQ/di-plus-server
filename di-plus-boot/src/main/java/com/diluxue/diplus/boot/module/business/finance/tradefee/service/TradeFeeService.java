@@ -18,6 +18,8 @@ import com.diluxue.diplus.base.module.support.datachangelog.constant.*;
 import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
+import com.diluxue.diplus.boot.module.business.basic.currency.domain.entity.BasicCurrencyEntity;
+import com.diluxue.diplus.boot.module.business.basic.currency.service.BasicCurrencyService;
 import com.diluxue.diplus.boot.module.business.basic.trade.service.BasicTradeService;
 import com.diluxue.diplus.boot.module.business.basic.trade.dao.BasicTradeDao;
 import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
@@ -29,6 +31,7 @@ import com.diluxue.diplus.boot.module.business.finance.tradefee.dao.TradeFeeDao;
 import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.dto.TradeFeeQueryDTO;
 import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.dto.TradeFeeUpdateDTO;
 import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.entity.TradeFeeEntity;
+import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.entity.TradeFeeEntity.InvoiceItem;
 import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.vo.TradeFeeVO;
 import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.vo.TradeFeeVO.Source;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
@@ -60,12 +63,16 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.sql.SQLException;
+import java.time.LocalDate;
 import java.util.*;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.BeanUtils;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.beans.BeanWrapperImpl;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
@@ -141,6 +148,7 @@ public class TradeFeeService {
     private final FileService files;
     private final SecurityFileService security;
     private final ObjectProvider<FinanceExpenseFiles> expenseFiles;
+    private final BasicCurrencyService currencies;
     /** 与通用财务凭据相同的容量限制，文件夹按业务类型隔离。 */
     private static final long FILE_LIMIT = 10L * 1024 * 1024;
     /** 航次和港口只能在创建分摊单据时录入。 */
@@ -340,41 +348,126 @@ public class TradeFeeService {
                 && List.of("number","status","quantity","batch").stream().allMatch(key -> fields.canView(Inbound.resource,key));
     }
 
+    /** 分行模式额外使用原单日期、单位与币种档案，金额与单价缺权时不提供可反推的行数据。 */
+    private boolean canItemize() {
+        return view("declarePrice","amount") && inventory.getObject().authorized(sale,"date")
+                && inventory.getObject().authorized(sale,"unit") && granted("basic:currency:query")
+                && List.of("code","name","baseFlag","standardId","beginDate","endDate").stream()
+                .allMatch(key -> fields.canView("basicCurrency",key));
+    }
+
+    /** 应用依赖路由会继续收窄字段。可选投影只隐藏无权来源，选单或写入时明确拒绝。 */
+    boolean sourceAccess(boolean outbound, boolean itemized, boolean optional) {
+        if (!canSource(outbound) || itemized && !canItemize()) return false;
+        try {
+            RequestUtil.requireOpenRoute(outbound ? "GET /openapi/stock/sale/{id}" : "GET /openapi/supply/Inbound/{id}");
+            if (itemized) RequestUtil.requireOpenRoute("GET /openapi/basic/currency/page");
+        } catch (BusinessException denied) {
+            if (!optional || RequestUtil.getOpenAccount() == null || denied.getErrorCode() != UserErrorCode.NO_PERMISSION) throw denied;
+            // 仅可裁剪缺少关联路由的显示值，已失效会话仍须中止。
+            RequestUtil.verifyCurrentSession();
+            return false;
+        }
+        boolean allowed = canSource(outbound) && (!itemized || canItemize());
+        if (!optional) permit(allowed);
+        return allowed;
+    }
+
+    /** 按出库业务日唯一匹配本位币 -> 缺失、日期重叠或资料不完整均不能合票。 */
+    static BasicCurrencyEntity baseCurrency(LocalDate date, List<BasicCurrencyEntity> records) {
+        if (date == null) return null;
+        BasicCurrencyEntity result = null;
+        for (var row : records) {
+            // 销售出库沿用财务对账的本位币口径，既不套默认币种，也不反算汇率。
+            if (!Boolean.TRUE.equals(row.getBaseFlag()) || row.getBeginDate() != null && date.isBefore(row.getBeginDate())
+                    || row.getEndDate() != null && date.isAfter(row.getEndDate())) continue;
+            if (result != null || row.getId() == null || row.getStandardId() != null
+                    || StringUtils.isAnyBlank(row.getCode(),row.getName())) return null;
+            result = row;
+        }
+        return result;
+    }
+
+    /** 按出库日期范围批量读取本位币 -> 写入时共享锁复核 -> 同一日期只计算一次。 */
+    private Map<LocalDate,BasicCurrencyEntity> baseCurrencies(List<StockDocument> docs, boolean lock) {
+        var dates = docs.stream().map(StockDocument::getDate).filter(Objects::nonNull).collect(Collectors.toCollection(TreeSet::new));
+        var codes = new HashMap<LocalDate,BasicCurrencyEntity>();
+        if (dates.isEmpty()) return codes;
+        var query = Wrappers.lambdaQuery(BasicCurrencyEntity.class)
+                .select(BasicCurrencyEntity::getId,BasicCurrencyEntity::getCode,BasicCurrencyEntity::getName,BasicCurrencyEntity::getBaseFlag,
+                        BasicCurrencyEntity::getStandardId,BasicCurrencyEntity::getBeginDate,BasicCurrencyEntity::getEndDate)
+                .eq(BasicCurrencyEntity::getBaseFlag,true)
+                .and(it -> it.isNull(BasicCurrencyEntity::getBeginDate).or().le(BasicCurrencyEntity::getBeginDate,dates.last()))
+                .and(it -> it.isNull(BasicCurrencyEntity::getEndDate).or().ge(BasicCurrencyEntity::getEndDate,dates.first()))
+                .orderByAsc(BasicCurrencyEntity::getId);
+        // 档案维护先持币种锁再回查已用期间，分行票已持票锁时不能反向等待。
+        if (lock) query.last("FOR SHARE NOWAIT");
+        List<BasicCurrencyEntity> records;
+        try {
+            records = currencies.list(query);
+        } catch (DataAccessException ex) {
+            if (lock && (ex instanceof PessimisticLockingFailureException
+                    || ex.getMostSpecificCause() instanceof SQLException sql && sql.getErrorCode() == 3572)) {
+                throw new BusinessException(UserErrorCode.PARAM_ERROR,"币种档案正在更新，请稍后重试");
+            }
+            throw ex;
+        }
+        dates.forEach(date -> codes.put(date,baseCurrency(date,records)));
+        return codes;
+    }
+
     /** 原单头范围 -> 当前操作仓库 -> 货品行与 SKU、库存标签，锁定时读取最新状态。 */
-    private List<Source> sales(Collection<Long> ids, boolean lock, int page) {
-        if (ids != null && ids.isEmpty() || !canSource(true)) return List.of();
-        RequestUtil.requireOpenRoute("GET /openapi/stock/sale/{id}");
-        // 只接受已过账销售出库，严禁库存余额直接产生发票。
+    private List<Source> sales(Collection<Long> ids, boolean lock, int page, boolean itemized,
+                               Collection<Long> selected, boolean voidHistory) {
+        if (ids != null && ids.isEmpty() || !sourceAccess(true,itemized,ids != null && !lock)) return List.of();
+        if (ids == null && selected != null) {
+            // 只为已选复核定位原单，随后仍通过相同的范围、字段和引用过滤，禁止按行号直接回显。
+            ids = lines.selectList(Wrappers.lambdaQuery(StockLine.class).select(StockLine::getDocumentId)
+                    .in(StockLine::getId,selected)).stream().map(StockLine::getDocumentId).distinct().toList();
+            if (ids.isEmpty()) return List.of();
+        }
+        // 仅已作废票据的历史只读回查可以看到冲销后退回已审核的出库。候选和写入均限已过账。
         var q = Wrappers.lambdaQuery(StockDocument.class).eq(StockDocument::getKind,sale.name())
-                .eq(StockDocument::getStatus,"POSTED").in(ids != null,StockDocument::getId,ids)
-                .orderByDesc(StockDocument::getId);
+                .in(ids != null,StockDocument::getId,ids);
+        if (voidHistory && itemized && !lock && ids != null && selected != null) q.in(StockDocument::getStatus,"POSTED","APPROVED");
+        else q.eq(StockDocument::getStatus,"POSTED");
         scopes.query(q,sale.scope,StockDocument::getDepartmentId);
-        if (lock) q.last("FOR UPDATE");
+        // 写入沿用库存批量审价、财审和收货的出库主键升序，候选仍按新单优先。
+        if (lock) q.orderByAsc(StockDocument::getId).last("FOR UPDATE");
+        else q.orderByDesc(StockDocument::getId);
         // 候选批量加载，固定来源查询不截断单据。
         var docs = ids == null ? stock.selectPage(new Page<>(page,60,false),q).getRecords() : stock.selectList(q);
         if (docs.isEmpty()) return List.of();
         // 根据已经授权的单头加载全部行后再判定明细引用。
         var headers = docs.stream().collect(Collectors.toMap(StockDocument::getId,x->x));
         var rows = lines.selectList(Wrappers.lambdaQuery(StockLine.class).in(StockLine::getDocumentId,headers.keySet())
+                .in(selected != null,StockLine::getId,selected)
                 .orderByDesc(StockLine::getDocumentId).orderByAsc(StockLine::getSequence));
         var refs = references.getObject();
         refs.preload(sale, docs, rows);
         var out = new ArrayList<Source>();
         boolean showUnit = inventory.getObject().authorized(sale,"unit");
+        var byDate = itemized ? baseCurrencies(docs,lock) : Collections.<LocalDate,BasicCurrencyEntity>emptyMap();
         for (var line : rows) {
             // 同时复核配货行、销售行及源客户。
             var doc = headers.get(line.documentId);
+            var customer = refs.label(sale,"customerId",doc.customerId);
             if (!refs.canSeeWarehouse(doc.warehouseId) || lock && !warehouse(doc.warehouseId)
-                    || refs.label(sale,"customerId",doc.customerId) == null || !refs.canSeeLot(line.lotId)
+                    || doc.customerId == null || StringUtils.isBlank(customer) || !refs.canSeeLot(line.lotId)
                     || line.sourceLineId != null && refs.label(sale,"sourceLineId",line.sourceLineId) == null
                     || line.salesLineId != null && refs.label(sale,"salesLineId",line.salesLineId) == null) continue;
             // 货品识别只使用原授权名称，不将 ID 拼成标签。
             String sku = refs.label(sale,"skuId",line.skuId);
             String lot = refs.label(sale,"lotId",line.lotId);
             String style = refs.label(sale,"styleId",line.styleId);
-            if (style == null || lot == null || line.skuId != null && sku == null) continue;
+            if (style == null || lot == null || line.skuId != null && (sku == null || !refs.canSeeDimension(sale,line,"skuId"))) continue;
+            String unit = showUnit && refs.canSeeDimension(sale,line,"unit") ? line.unit : null;
+            var currency = byDate.get(doc.date);
             out.add(new Source(doc.id.toString(),line.id.toString(),doc.version,doc.number+"#"+line.sequence,
-                    String.join(" · ",style,sku == null ? "未分码" : sku,lot),line.quantity,line.price,showUnit ? line.unit : null));
+                    String.join(" · ",style,sku == null ? "未分码" : sku,lot),line.quantity,line.price,unit,
+                    itemized ? doc.customerId.toString() : null,itemized ? customer : null,
+                    currency == null ? null : currency.getCode(),null,null,null,
+                    currency == null ? null : currency.getId(),itemized ? Objects.toString(doc.date,null) : null));
         }
         return out;
     }
@@ -388,8 +481,7 @@ public class TradeFeeService {
 
     /** 入库单头范围 -> 库存批次与仓库实权 -> 只取有权的批次和数量。 */
     private List<Source> imports(Collection<Long> ids, boolean lock, int page) {
-        if (ids != null && ids.isEmpty() || !canSource(false)) return List.of();
-        RequestUtil.requireOpenRoute("GET /openapi/supply/Inbound/{id}");
+        if (ids != null && ids.isEmpty() || !sourceAccess(false,false,ids != null && !lock)) return List.of();
         // 锁定同一原单，使冲销和转费用串行。
         var q = Wrappers.lambdaQuery(SupplyRecord.class).eq(SupplyRecord::getKind,Inbound.name())
                 .eq(SupplyRecord::getStatus,"POSTED").in(ids != null,SupplyRecord::getId,ids)
@@ -403,19 +495,22 @@ public class TradeFeeService {
     }
 
     /** 候选先做来源权限投影 -> 按单号、货品或批次检索 -> 排除已占用销售行。 */
-    public List<Source> sources(String kind, String keyword) {
+    public List<Source> sources(String kind, String keyword, boolean itemized, List<Long> selected) {
         require("source");
         boolean export = "出口发票".equals(kind);
         permit((export || "进口费用".equals(kind)) && canSource(export));
+        permit(!itemized || export && canItemize());
+        check(selected == null || itemized && !selected.isEmpty() && selected.size() <= 50
+                && selected.stream().allMatch(id -> id != null && id > 0) && new HashSet<>(selected).size() == selected.size(),
+                "分行复核请选择不重复的 1 至 50 条出库行");
         // 仅返回当前用户可读的前 100 条候选。
         var result = new ArrayList<Source>();
-        long count = sourceCount(export);
+        long count = selected == null ? sourceCount(export) : 0;
         for (int i=1; result.size()<100; i++) {
-            var rows = export ? sales(null,false,i) : imports(null,false,i);
+            var rows = export ? sales(null,false,i,itemized,selected,false) : imports(null,false,i);
             // 授权裁剪后可能为空，不能据此判定已无后续单据。
             if (!rows.isEmpty()) {
-                var keys = rows.stream().map(r -> Long.valueOf(r.sourceId())).distinct().toList();
-                var used = export ? claimed(keys,null) : Set.<Long>of();
+                var used = export ? claimed(rows.stream().map(r -> Long.valueOf(r.sourceLineId())).toList(),null) : Set.<Long>of();
                 // 防止通过搜索无权字段探测来源。
                 for (var r : rows) {
                     if (export && used.contains(Long.valueOf(r.sourceLineId()))) continue;
@@ -436,13 +531,13 @@ public class TradeFeeService {
                 .eq(SupplyRecord::getKind,Inbound.name()).eq(SupplyRecord::getStatus,"POSTED"),Inbound.scope,SupplyRecord::getDepartmentId));
     }
 
-    /** 只读取已选出库单的有效占用，跨部门不披露发票明细。 */
-    private Set<Long> claimed(Collection<Long> sourceIds, Long exceptId) {
-        var active = dao.selectList(Wrappers.lambdaQuery(TradeFeeEntity.class)
-                .select(TradeFeeEntity::getSourceLineId,TradeFeeEntity::getInvoiceLineIds)
-                .eq(TradeFeeEntity::getKind,"出口发票").isNotNull(TradeFeeEntity::getClaimKey)
-                .in(TradeFeeEntity::getSourceId,sourceIds).ne(exceptId != null,TradeFeeEntity::getId,exceptId));
-        return active.stream().flatMap(doc -> invoiceIds(doc).stream()).collect(Collectors.toSet());
+    /** 按货品行批量查询全部开票方式的有效占用，跨部门不披露发票明细。 */
+    private Set<Long> claimed(List<Long> lineIds, Long exceptId) {
+        var occupied = new HashSet<Long>();
+        for (int i = 0; i < lineIds.size(); i += 500) {
+            occupied.addAll(dao.claimedInvoiceLines(lineIds.subList(i,Math.min(i + 500,lineIds.size())),exceptId));
+        }
+        return occupied;
     }
 
     /** 单张发票的全部销售行，兼容升级前的单行发票。 */
@@ -463,18 +558,166 @@ public class TradeFeeService {
                     || item.quantity() == null || item.quantity().signum() <= 0) return null;
             quantity = quantity.add(item.quantity());
         }
-        check(quantity.precision() - quantity.scale() <= 14,"合票数量超出范围，请拆分开票");
         return new Source(first.sourceId(),first.sourceLineId(),first.sourceVersion(),
                 StringUtils.substringBeforeLast(first.sourceNumber(),"#"),first.goods()+" 等 "+items.size()+" 行",
                 quantity,first.price(),first.unit());
+    }
+
+    /** 同一张票整组使用一个计价方式，创建后来源和计价方式均不可替换。 */
+    static void checkMode(TradeFeeEntity doc, TradeFeeUpdateDTO input, boolean add) {
+        if (doc.invoiceItems == null && input.getInvoiceItems() == null) return;
+        check("出口发票".equals(doc.kind) && (add || doc.invoiceItems != null)
+                && input.getSourceVersion() == null && input.getSourceLineIds() == null && input.getAllocations() == null
+                && Collections.disjoint(input.getValues().keySet(),Set.of("sourceId","sourceLineId","declarePrice")),
+                "分行计价与统一单价不能混用，保存后不可切换计价方式");
+    }
+
+    /** 逐行检查实际提交项 -> 仅新建可选择来源 -> 修改只接受本票行号及价差补丁。 */
+    void authorizeItems(List<TradeFeeUpdateDTO.InvoiceItem> items, boolean add) {
+        check(items.size() >= (add ? 2 : 1) && items.size() <= 50,"新增分行票请选择 2 至 50 条不同货品行");
+        String target = add ? R+"Create" : R;
+        if (add) {
+            require("source");
+            permit(fields.canEdit(target,"sourceId") && fields.canEdit(target,"sourceLineId"));
+        }
+        var ids = new HashSet<Long>();
+        for (var item : items) {
+            check(item != null && item.sourceLineId() != null && item.sourceLineId() > 0 && ids.add(item.sourceLineId()),
+                    "出库货品行无效或重复");
+            if (add) {
+                check(item.sourceId() != null && item.sourceId() > 0 && item.sourceVersion() != null
+                        && item.sourceVersion() >= 0 && StringUtils.isNotBlank(item.currencyCode()),"请选择已确认币种和版本的出库行");
+            } else {
+                check(item.sourceId() == null && item.sourceVersion() == null && item.currencyCode() == null
+                        && (item.declarePrice() != null || item.remark() != null),"修改时只能提交原票行号和变更的申报价或事由");
+            }
+            if (item.declarePrice() != null) {
+                permit(view("declarePrice") && fields.canEdit(target,"declarePrice"));
+                if (!add) require("refresh");
+                check(item.declarePrice().signum() > 0 && fits(item.declarePrice(),12,6),"人工申报价须为正数，整数最多 12 位，小数最多 6 位");
+            }
+            if (item.remark() != null) permit(view("remark") && fields.canEdit(target,"remark"));
+        }
+    }
+
+    /** 所有计价来源均为有效出库行，不按客户名称、缺省单位或默认币种合并。 */
+    private static boolean validItem(Source row) {
+        return row != null && row.sourceVersion() != null && row.currencyId() != null
+                && StringUtils.isNoneBlank(row.sourceDate(),row.customerId(),row.customerName(),row.currencyCode(),row.unit())
+                && row.quantity() != null && row.quantity().signum() > 0 && row.price() != null && row.price().signum() > 0;
+    }
+
+    /** 锁定原单 -> 对照所选行与币种 -> 冻结可信来源，按货品行主键排序便于全票占用核查。 */
+    static void createItems(TradeFeeEntity doc, List<TradeFeeUpdateDTO.InvoiceItem> items, Map<String,Source> sources) {
+        var result = new ArrayList<InvoiceItem>();
+        for (var selected : items) {
+            var row = sources.get(selected.sourceLineId().toString());
+            check(validItem(row) && selected.sourceId().toString().equals(row.sourceId())
+                    && selected.sourceVersion().equals(row.sourceVersion()) && selected.currencyCode().equals(row.currencyCode()),
+                    "出库行、版本或币种已变化，或缺少有效单价、数量、单位及引用权限，请重新选择");
+            // 计算使用原单数量，客户端只能提供经授权的申报价和事由。
+            var price = selected.declarePrice() == null ? row.price() : selected.declarePrice();
+            result.add(new InvoiceItem(selected.sourceId(),selected.sourceLineId(),row.sourceVersion(),row.sourceDate(),
+                    Long.valueOf(row.customerId()),row.currencyId(),row.currencyCode(),row.unit(),row.quantity(),row.price(),
+                    price,lineAmount(row.quantity(),price),StringUtils.trimToNull(selected.remark())));
+        }
+        result.sort(Comparator.comparing(InvoiceItem::sourceLineId));
+        var first = result.getFirst();
+        doc.sourceId = first.sourceId();
+        doc.sourceLineId = first.sourceLineId();
+        doc.sourceVersion = first.sourceVersion();
+        doc.invoiceLineIds = result.stream().map(InvoiceItem::sourceLineId).toList();
+        doc.invoiceItems = List.copyOf(result);
+    }
+
+    /** 每一行均先四舍五入到分，不能用合计数量乘均价代替。 */
+    private static BigDecimal lineAmount(BigDecimal quantity, BigDecimal price) {
+        check(price != null && price.signum() > 0,"请填写正数申报价");
+        var amount = quantity.multiply(price).setScale(2,RoundingMode.HALF_UP);
+        check(amount.signum() > 0 && amount.precision() <= 22,"每行申报金额须至少为一分且在有效范围内");
+        return amount;
+    }
+
+    /** 修改只覆盖指定行实际提交的值，刷新则逐行恢复原价，整票重新核价。 */
+    static void updateItems(TradeFeeEntity doc, List<TradeFeeUpdateDTO.InvoiceItem> changes, boolean refresh) {
+        var byId = changes.stream().collect(Collectors.toMap(TradeFeeUpdateDTO.InvoiceItem::sourceLineId,it -> it));
+        check(doc.invoiceLineIds.containsAll(byId.keySet()),"只能更改当前发票已有的货品行");
+        var result = new ArrayList<InvoiceItem>();
+        for (var row : doc.invoiceItems) {
+            var patch = byId.get(row.sourceLineId());
+            var price = refresh ? row.price() : patch == null || patch.declarePrice() == null ? row.declarePrice() : patch.declarePrice();
+            String remark = patch == null || patch.remark() == null ? row.remark() : StringUtils.trimToNull(patch.remark());
+            if (refresh || price.compareTo(row.declarePrice()) != 0 || !Objects.equals(remark,row.remark())) doc.verified = false;
+            result.add(new InvoiceItem(row.sourceId(),row.sourceLineId(),row.sourceVersion(),row.sourceDate(),row.customerId(),
+                    row.currencyId(),row.currencyCode(),row.unit(),row.quantity(),row.price(),price,lineAmount(row.quantity(),price),remark));
+        }
+        doc.invoiceItems = List.copyOf(result);
+    }
+
+    /** 核对整票来源和行金额 -> 任一行失权或变化不展示部分明细、合计，也不能继续审批。 */
+    static List<Source> itemDetails(TradeFeeEntity doc, Map<String,Source> live, boolean remarks) {
+        if (doc.invoiceItems.size() < 2 || doc.invoiceItems.size() > 50 || doc.invoiceLineIds == null
+                || doc.invoiceLineIds.size() != doc.invoiceItems.size() || doc.price != null || doc.declarePrice != null
+                || doc.quantity == null || doc.amount == null) return List.of();
+        var first = doc.invoiceItems.getFirst();
+        if (first == null || !Objects.equals(doc.sourceId,first.sourceId()) || !Objects.equals(doc.sourceLineId,first.sourceLineId())
+                || !Objects.equals(doc.sourceVersion,first.sourceVersion())) return List.of();
+        var result = new ArrayList<Source>();
+        BigDecimal quantity = BigDecimal.ZERO;
+        BigDecimal amount = BigDecimal.ZERO;
+        long previous = 0;
+        for (var row : doc.invoiceItems) {
+            if (row == null || row.sourceLineId() == null || row.sourceLineId() <= previous
+                    || !row.sourceLineId().equals(doc.invoiceLineIds.get(result.size()))) return List.of();
+            previous = row.sourceLineId();
+            var current = live.get(row.sourceLineId().toString());
+            // 已过账出库仍可收货、财审或审价。允许版本前进，所有经济值和原始关联必须保持不变。
+            if (!validItem(current) || !current.sourceId().equals(Objects.toString(row.sourceId(),null))
+                    || !row.sourceLineId().toString().equals(current.sourceLineId()) || row.sourceVersion() == null
+                    || current.sourceVersion() < row.sourceVersion() || !current.sourceDate().equals(row.sourceDate())
+                    || !current.customerId().equals(Objects.toString(row.customerId(),null))
+                    || !current.currencyId().equals(row.currencyId()) || !current.currencyCode().equals(row.currencyCode())
+                    || !current.unit().equals(row.unit()) || !sameGroup(first,row) || row.quantity() == null || row.price() == null
+                    || row.quantity().compareTo(current.quantity()) != 0 || row.price().compareTo(current.price()) != 0
+                    || row.declarePrice() == null || row.declarePrice().signum() <= 0 || row.amount() == null || row.amount().signum() <= 0
+                    || row.amount().compareTo(row.quantity().multiply(row.declarePrice()).setScale(2,RoundingMode.HALF_UP)) != 0) {
+                return List.of();
+            }
+            quantity = quantity.add(row.quantity());
+            amount = amount.add(row.amount());
+            result.add(new Source(current.sourceId(),current.sourceLineId(),row.sourceVersion(),current.sourceNumber(),
+                    current.goods(),row.quantity(),row.price(),row.unit(),current.customerId(),current.customerName(),
+                    row.currencyCode(),row.declarePrice(),row.amount(),remarks ? row.remark() : null,null,null));
+        }
+        return quantity.compareTo(doc.quantity) == 0 && amount.compareTo(doc.amount) == 0 ? result : List.of();
+    }
+
+    /** 同客户、同业务币种及同单位。相邻期间可使用同编码的不同档案，各自保留引用。 */
+    private static boolean sameGroup(InvoiceItem first, InvoiceItem row) {
+        return Objects.equals(first.customerId(),row.customerId()) && Objects.equals(first.currencyCode(),row.currencyCode())
+                && Objects.equals(first.unit(),row.unit());
+    }
+
+    /** 有效票与作废票分开回查，禁止同页历史出库扩展有效票的可用范围。 */
+    private Map<String,Source> itemSources(List<TradeFeeEntity> docs, boolean voidHistory) {
+        var selected = docs.stream().filter(d -> "出口发票".equals(d.kind) && d.invoiceItems != null
+                        && voidHistory == "已作废".equals(d.status))
+                .flatMap(d -> d.invoiceItems.stream()).filter(Objects::nonNull).toList();
+        return sales(selected.stream().map(InvoiceItem::sourceId).distinct().toList(),false,1,true,
+                selected.stream().map(InvoiceItem::sourceLineId).distinct().toList(),voidHistory)
+                .stream().collect(Collectors.toMap(Source::sourceLineId,x -> x));
     }
 
     /** 只为已授权原单生成标签 -> 不可见时一并清掉来源数值。 */
     private List<TradeFeeVO> project(List<TradeFeeEntity> docs) {
         if (docs.isEmpty()) return List.of();
         // 原单使用独立业务范围，关联人员只读权不扩展到其他业务。
-        var sales = sales(docs.stream().filter(d->"出口发票".equals(d.kind)).map(d->d.sourceId).toList(),false,1)
+        var sales = sales(docs.stream().filter(d->"出口发票".equals(d.kind) && d.invoiceItems == null)
+                .map(d->d.sourceId).distinct().toList(),false,1,false,null,false)
                 .stream().collect(Collectors.toMap(Source::sourceLineId,x->x));
+        // 只为实际新模式的票据核对日期和币种，旧票不依赖新增的来源权限。
+        var itemized = itemSources(docs,false);
+        var history = itemSources(docs,true);
         var inbound = imports(docs.stream().filter(d->"进口费用".equals(d.kind)).map(d->d.sourceId).toList(),false,1)
                 .stream().collect(Collectors.toMap(Source::sourceId,x->x));
         var fees = docs.stream().flatMap(doc -> java.util.stream.Stream.of(doc.feeId,
@@ -504,6 +747,15 @@ public class TradeFeeService {
             documents.selectList(scopes.query(q,payableexpense.scope,FinanceDocument::getDepartmentId))
                     .forEach(d->links.put(d.id,d.number));
         }
+        // 混合分页中后加载的应用依赖仍可收窄前面已读的来源，最终投影前重新裁剪。
+        if (RequestUtil.getOpenAccount() != null) {
+            if (!sales.isEmpty() && !canSource(true)) sales.clear();
+            if ((!itemized.isEmpty() || !history.isEmpty()) && (!canSource(true) || !canItemize())) {
+                itemized.clear();
+                history.clear();
+            }
+            if (!inbound.isEmpty() && !canSource(false)) inbound.clear();
+        }
         // 按当前身份逐字段投影，授权变更不沿用旧标签。
         var result = new ArrayList<TradeFeeVO>();
         for (var d : docs) {
@@ -520,9 +772,24 @@ public class TradeFeeService {
             if (view("updateTime")) v.updateTime = d.getUpdateTime();
             var origin = d.sourceLineId != null ? sales.get(d.sourceLineId.toString())
                     : !"进口费用".equals(d.kind) || d.sourceId == null ? null : inbound.get(d.sourceId.toString());
-            if (d.invoiceLineIds != null) {
+            if (d.invoiceItems != null) {
+                if (view("kind")) v.itemized = true;
+                var details = itemDetails(d,"已作废".equals(d.status) ? history : itemized,view("remark"));
+                // 不回落到首行和旧统一价逻辑。任一明细不可见时隐藏整票来源与合计。
+                origin = null;
+                if (!details.isEmpty()) {
+                    v.invoiceItems = details;
+                    v.sourceNumber = details.stream().map(it -> StringUtils.substringBeforeLast(it.sourceNumber(),"#"))
+                            .distinct().collect(Collectors.joining("、"));
+                    v.goods = details.getFirst().goods()+" 等 "+details.size()+" 行";
+                    v.quantity = d.quantity;
+                    v.amount = d.amount;
+                    if (view("verified")) v.verified = d.verified;
+                }
+            } else if (d.invoiceLineIds != null) {
                 var items = d.invoiceLineIds.stream().map(id -> sales.get(id.toString())).toList();
-                origin = mergeInvoice(d,items);
+                // 币种等后续依赖也可以收窄旧合票依赖的单位字段。
+                origin = !sales.isEmpty() && inventory.getObject().authorized(sale,"unit") ? mergeInvoice(d,items) : null;
                 if (origin != null) {
                     v.sourceLineIds = items.stream().map(Source::sourceLineId).toList();
                     v.invoiceLines = items;
@@ -582,7 +849,22 @@ public class TradeFeeService {
     }
 
     /** 正向引用 -> 锁原单后复核来源行、版本、数量和单价。 */
-    private void origin(TradeFeeEntity d, boolean creating) {
+    private void origin(TradeFeeEntity d, boolean creating, List<TradeFeeUpdateDTO.InvoiceItem> submitted, boolean reversing) {
+        if (d.invoiceItems != null || submitted != null) {
+            // 所有编辑和流转均先按原票全部来源锁单，不能只核对改价行或表头首行。
+            permit("出口发票".equals(d.kind) && canSource(true) && canItemize());
+            if (submitted != null) authorizeItems(submitted,creating);
+            var ids = creating ? submitted.stream().map(TradeFeeUpdateDTO.InvoiceItem::sourceId).distinct().toList()
+                    : d.invoiceItems.stream().map(InvoiceItem::sourceId).distinct().toList();
+            var selected = creating ? submitted.stream().map(TradeFeeUpdateDTO.InvoiceItem::sourceLineId).toList() : d.invoiceLineIds;
+            var sources = sales(ids,true,1,true,selected,false).stream().collect(Collectors.toMap(Source::sourceLineId,it -> it));
+            if (creating) createItems(d,submitted,sources);
+            else {
+                check(!itemDetails(d,sources,false).isEmpty(),"部分来源、版本、币种、价格或权限已变化，请核对整张发票");
+                if (submitted != null) updateItems(d,submitted,false);
+            }
+            return;
+        }
         if ("费用申请".equals(d.kind)) {
             check(d.sourceLineId == null && (d.sourceId != null)==(d.sourceVersion != null),"请核对车间检验任务与版本");
             if (d.sourceId == null) return;
@@ -592,6 +874,10 @@ public class TradeFeeService {
             var task = workshops.getObject().expenseSource(d.sourceId,true).fields();
             var count = new BigDecimal(task.get("inspectionQty").toString());
             int version = Integer.parseInt(task.get("version").toString());
+            if (reversing) {
+                check(legacyValue(count,d.quantity),"请核对原检验任务数量");
+                return;
+            }
             check(Objects.equals(d.sourceVersion,version) || !creating && count.compareTo(d.quantity)==0,"检验任务已变更，请重新选择");
             d.sourceVersion = version;
             d.quantity = count;
@@ -601,7 +887,7 @@ public class TradeFeeService {
         boolean export = "出口发票".equals(d.kind);
         check((export || "进口费用".equals(d.kind)) && d.sourceId != null && (d.sourceLineId != null)==export,"请选择正确的来源");
         // 按真实单头重新读取行，不信任客户端提供的单价和数量。
-        var rows = export ? sales(List.of(d.sourceId),true,1) : imports(List.of(d.sourceId),true,1);
+        var rows = export ? sales(List.of(d.sourceId),true,1,false,invoiceIds(d),false) : imports(List.of(d.sourceId),true,1);
         var row = rows.stream().filter(r->Objects.equals(r.sourceLineId(),Objects.toString(d.sourceLineId,null))).findFirst().orElse(null);
         if (d.invoiceLineIds != null) {
             var byLine = rows.stream().collect(Collectors.toMap(Source::sourceLineId,item -> item));
@@ -609,12 +895,42 @@ public class TradeFeeService {
             check(row != null,"请选择有权查看、同一出库单、同单位和同价的有效货品行");
         }
         permit(row != null);
+        if (reversing) {
+            // 旧版统一价票、入库费用可能已在主表舍入，只准匹配原有表头后逆向退出，不重算或改写原值。
+            check(row.sourceVersion() != null && (d.sourceVersion == null || row.sourceVersion() >= d.sourceVersion)
+                    && legacyValue(row.quantity(),d.quantity) && (!export || legacyValue(row.price(),d.price)),
+                    "原单量价已变化，请核对原始记录");
+            return;
+        }
         check(Objects.equals(row.sourceVersion(),d.sourceVersion) || !creating && row.quantity().compareTo(d.quantity)==0
-                && (!export || Objects.equals(row.price(),d.price)),"来源已变化，请重新选单");
+                && (!export || row.price() != null && d.price != null && row.price().compareTo(d.price)==0),"来源已变化，请重新选单");
         d.sourceVersion = row.sourceVersion();
         d.quantity = row.quantity();
         d.price = row.price();
         check(d.quantity != null && d.quantity.signum()>0,"来源数量须大于零");
+        if (creating && export) check(d.price != null && d.price.signum() > 0,"出库原价须大于零，请重新选择货品行");
+    }
+
+    /** 仅供旧票逆向核对，按原 DECIMAL(20,6) 存储精度比较，不能用于新增、改价或正向审核。 */
+    static boolean legacyValue(BigDecimal original, BigDecimal stored) {
+        if (original == null || stored == null) return original == stored;
+        return original.setScale(6,RoundingMode.HALF_UP).compareTo(stored) == 0;
+    }
+
+    /** 只忽略无意义的尾零，禁止通过舍入让原单量价符合票头精度。 */
+    private static boolean fits(BigDecimal value, int integer, int fraction) {
+        return value.precision() - value.scale() <= integer && value.stripTrailingZeros().scale() <= fraction;
+    }
+
+    /** 库存量价可达十位小数，主单不接受存储时会丢失有效位的数量、统一单价和金额。 */
+    private static void headerPrecision(TradeFeeEntity doc) {
+        check(doc.quantity == null || fits(doc.quantity,14,6),
+                "来源合计数量整数最多 14 位、小数最多 6 位，请重新选择可精确开单的来源组合");
+        check(doc.price == null || fits(doc.price,14,6),
+                "统一计价的出库原价整数最多 14 位、小数最多 6 位，多行可改用分行计价");
+        check(doc.declarePrice == null || fits(doc.declarePrice,14,6),"统一申报价整数最多 14 位、小数最多 6 位");
+        check(doc.amount == null || doc.amount.signum() > 0 && fits(doc.amount,20,2),
+                "开票金额至少一分，整数最多 20 位，请核对价格或拆分开票");
     }
 
     /** 计算有效占用与申报总额 -> 明确开票精度。 */
@@ -623,14 +939,28 @@ public class TradeFeeService {
         check((d.feeId == null) == (d.feeAmount == null) && (invoice || d.feeId != null),"费用项目和费用金额须同时填写");
         check(d.feeAmount == null || d.feeAmount.signum() > 0,"费用金额须大于零");
         if (invoice) {
-            check(d.declarePrice != null && d.declarePrice.signum() > 0,"请填写正数申报价");
-            d.amount = d.quantity.multiply(d.declarePrice).setScale(2,RoundingMode.HALF_UP);
-            check(d.amount.signum()>0 && d.amount.precision()<=22,"开票金额超出有效范围");
+            if (d.invoiceItems == null) {
+                // 统一单价票保留旧算法，合计数量后只舍入一次。
+                check(d.declarePrice != null && d.declarePrice.signum() > 0,"请填写正数申报价");
+                d.amount = d.quantity.multiply(d.declarePrice).setScale(2,RoundingMode.HALF_UP);
+            } else {
+                check(d.invoiceItems.size() >= 2 && d.invoiceItems.size() <= 50 && d.price == null && d.declarePrice == null,
+                        "请核对分行计价明细与单价");
+                var first = d.invoiceItems.getFirst();
+                d.quantity = BigDecimal.ZERO;
+                d.amount = BigDecimal.ZERO;
+                for (var row : d.invoiceItems) {
+                    check(sameGroup(first,row),"仅同一客户、币种和计量单位的货品行可合票");
+                    d.quantity = d.quantity.add(row.quantity());
+                    d.amount = d.amount.add(row.amount());
+                }
+            }
             d.claimKey = "S:"+d.sourceLineId;
         } else {
             check(d.declarePrice == null,"此类单据不能填写申报价");
             d.claimKey = d.sourceId == null ? null : ("进口费用".equals(d.kind) ? "I:" : "Q:")+d.sourceId+":"+d.feeId;
         }
+        headerPrecision(d);
     }
 
     /** 受控数值输入 -> 禁止指数和超精度 -> 为数据库提供无损十进制。 */
@@ -642,6 +972,15 @@ public class TradeFeeService {
 
     /** 校验已锁定的出库价与申报价 -> 差异时验证事由查看权和非空说明。 */
     static void checkPrice(TradeFeeEntity d, boolean canReadReason) {
+        if (d.invoiceItems != null) {
+            // 不能用主单事由抵消缺失的逐行价差说明。
+            for (var row : d.invoiceItems) {
+                if (row.price().compareTo(row.declarePrice()) == 0) continue;
+                permit(canReadReason);
+                check(StringUtils.isNotBlank(row.remark()),"存在申报价与出库价不同的货品行，请逐行填写差异说明");
+            }
+            return;
+        }
         check(d.price != null && d.price.signum()>0,"缺少有效出货单价");
         check(d.declarePrice != null && d.declarePrice.signum()>0,"请填写正数申报价");
         if (d.price.compareTo(d.declarePrice)!=0) {
@@ -765,6 +1104,26 @@ public class TradeFeeService {
         return first.toString();
     }
 
+    /** 依赖路由可以继续限制主票资源，在写入前按最终交集重验已提交字段和动作。 */
+    private void recheckOpenInvoice(TradeFeeEntity doc, TradeFeeUpdateDTO input, boolean add, String action) {
+        if (RequestUtil.getOpenAccount() == null || !"出口发票".equals(doc.kind)) return;
+        permit(view("kind","status") && canSource(true) && (doc.invoiceItems == null || canItemize()));
+        if (doc.invoiceLineIds != null) permit(inventory.getObject().authorized(sale,"unit"));
+        if (doc.feeId != null) permit(canFee() && view("feeAmount"));
+        if (input != null) {
+            String target = add ? R+"Create" : R;
+            for (var key : input.getValues().keySet()) permit(view(key) && fields.canEdit(target,key));
+            if (input.getSourceLineIds() != null) permit(fields.canEdit(target,"sourceLineId"));
+            if (input.getAttachments() != null) permit(view("attachments") && fields.canEdit(target,"attachments"));
+            if (input.getInvoiceItems() != null) authorizeItems(input.getInvoiceItems(),add);
+            return;
+        }
+        permit(view("declarePrice","amount","verified"));
+        if ("refresh".equals(action)) permit(fields.canEdit(R,"declarePrice"));
+        if ("reject".equals(action)) permit(view("reason") && fields.canEdit(R,"reason"));
+        if (Set.of("verify","submit","approve").contains(action)) checkPrice(doc,view("remark"));
+    }
+
     /** 校验建档范围或锁原单版本 -> 复核原始业务 -> 生成单号并保存扩展和审计。 */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String save(TradeFeeUpdateDTO input, boolean add) {
@@ -792,6 +1151,7 @@ public class TradeFeeService {
             check(Collections.disjoint(input.getValues().keySet(),Set.of("feeId","feeAmount")),"分摊后的项目和金额不可直接更改");
         }
         patch(d,input.getValues(),add);
+        checkMode(d,input,add);
         if (input.getSourceLineIds() != null) {
             check(add && "出口发票".equals(d.kind) && d.sourceLineId == null && d.sourceId != null,
                     "合票仅限新增出口发票，不能与单行同时提交");
@@ -811,14 +1171,15 @@ public class TradeFeeService {
             check(new HashSet<>(input.getAttachments()).size() == input.getAttachments().size(),"请勿重复上传同一凭据");
             d.attachmentIds = List.copyOf(input.getAttachments());
         }
-        origin(d,add);
+        origin(d,add,input.getInvoiceItems(),false);
         if (!add && "出口发票".equals(d.kind) && !Objects.equals(old.remark,d.remark)
                 && d.price != null && d.declarePrice != null && d.price.compareTo(d.declarePrice)!=0) {
             d.verified = false;
         }
-        if (add && "出口发票".equals(d.kind) && !input.getValues().containsKey("declarePrice")) d.declarePrice = d.price;
+        if (add && "出口发票".equals(d.kind) && d.invoiceItems == null && !input.getValues().containsKey("declarePrice")) d.declarePrice = d.price;
         calculate(d);
         reference(d);
+        recheckOpenInvoice(d,input,add,null);
         design.validateRequired(R,d,old);
         if (add) d.number = numbers.generateOrderNo(BizOrderTypeEnum.FINANCE_TRADE_FEE);
         persist(d,add ? null : old.status);
@@ -833,7 +1194,7 @@ public class TradeFeeService {
         RequestUtil.verifyCurrentSession();
         if (d.claimKey != null && "出口发票".equals(d.kind)) {
             // 所有开票路径在 origin 中已锁住同一出库单。按实际有效行检查单开与合开的交叉占用。
-            check(Collections.disjoint(invoiceIds(d),claimed(List.of(d.sourceId),d.id)),"所选货品行已开票，请刷新后重选");
+            check(claimed(invoiceIds(d),d.id).isEmpty(),"所选货品行已开票，请刷新后重选");
         } else if (d.claimKey != null) {
             check(!dao.exists(Wrappers.lambdaQuery(TradeFeeEntity.class).eq(TradeFeeEntity::getClaimKey,d.claimKey)
                     .ne(d.id!=null, TradeFeeEntity::getId,d.id)),"货品已开票或此入库费用已申请");
@@ -902,7 +1263,8 @@ public class TradeFeeService {
         check(Objects.equals(d.version,input.version()),"单据已变化，请刷新");
         String previous = d.status;
         String target = next(d.kind,previous,action);
-        origin(d,false);
+        origin(d,false,null,Set.of("void","withdraw","reject","unapprove","unfinance","unconfirm").contains(action));
+        headerPrecision(d);
         boolean invoice = "出口发票".equals(d.kind);
         if (invoice) permit(view("declarePrice","amount","verified"));
         // 可兼容已核价但历史说明失效的旧单，提交及审核均重验当前内容。
@@ -915,7 +1277,8 @@ public class TradeFeeService {
         switch (action) {
             case "refresh" -> {
                 permit(fields.canEdit(R,"declarePrice"));
-                d.declarePrice = d.price;
+                if (d.invoiceItems != null) updateItems(d,List.of(),true);
+                else d.declarePrice = d.price;
                 d.verified = false;
                 calculate(d);
             }
@@ -948,6 +1311,7 @@ public class TradeFeeService {
             case "void" -> d.claimKey = null;
             default -> { /* 撤回、财审仅变更状态。 */ }
         }
+        recheckOpenInvoice(d,null,false,action);
         d.status = target;
         persist(d,previous);
         audit(d,action,previous);
@@ -1033,6 +1397,24 @@ public class TradeFeeService {
         });
     }
 
+    /** 逐行导出已授权的申报信息，价差说明另列，避免暴露内部主键及超长单元格。 */
+    static String itemText(List<Source> items, boolean remarks) {
+        if (items == null) return "";
+        var lines = new StringJoiner("\n");
+        for (int i = 0; i < items.size(); i++) {
+            var row = items.get(i);
+            String prefix = (i + 1)+" · ";
+            if (remarks) {
+                if (StringUtils.isNotBlank(row.remark())) lines.add(prefix+row.remark());
+            } else {
+                lines.add(prefix+row.sourceNumber()+" "+row.quantity().toPlainString()+row.unit()+" "+row.currencyCode()
+                        +" 原价 "+row.price().toPlainString()+" 申报价 "+row.declarePrice().toPlainString()
+                        +" 金额 "+row.amount().toPlainString());
+            }
+        }
+        return lines.toString();
+    }
+
     /** 按完整条件分批查询 -> 合并静态与公司动态列 -> 由统一组件导出。 */
     public FinanceExcelVO export(TradeFeeQueryDTO query) {
         require("export");
@@ -1047,6 +1429,10 @@ public class TradeFeeService {
         if (view("price")) titles.put("price","出库价");
         if (view("declarePrice")) titles.put("declarePrice","申报价");
         if (view("amount")) titles.put("amount","开票金额");
+        if (view("sourceLineId") && canSource(true) && canItemize()) {
+            titles.put("invoiceItems","分行计价明细");
+            if (view("remark")) titles.put("itemRemarks","逐行差异说明");
+        }
         if (view("verified")) titles.put("verified","已核价");
         if (view("feeName")) titles.put("feeName","费用名称");
         if (view("feeAmount")) titles.put("feeAmount","费用金额");
@@ -1076,6 +1462,10 @@ public class TradeFeeService {
                 var bean = new BeanWrapperImpl(v);
                 for (String key : titles.keySet()) {
                     if (key.startsWith("ext:")) continue;
+                    if ("invoiceItems".equals(key) || "itemRemarks".equals(key)) {
+                        cells.put(key,itemText(v.invoiceItems,"itemRemarks".equals(key)));
+                        continue;
+                    }
                     var value = bean.getPropertyValue(key);
                     cells.put(key,value instanceof Boolean b ? b ? "是":"否" : Objects.toString(value,""));
                 }

@@ -1011,6 +1011,37 @@ class OpenCatalogTest {
         var trade = stockRequest(docs, "/openapi/finance/tradefee");
         assertFalse(trade.containsKey("sourceId") || trade.containsKey("sourceVersion") || trade.containsKey("attachments"));
         assertEquals(2, ((List<?>) trade.get("allocations")).size());
+        // 来源主键在查询和正文均使用字符串。建票携带出库版本，编辑不能通过回填来源改绑。
+        var sources = operation(docs, "GET /openapi/finance/tradefee/sources");
+        var sourceQuery = schemaMapper.valueToTree(sources.get("x-request-example")).path("query");
+        assertTrue(sourceQuery.path("itemized").asBoolean());
+        assertEquals("54", sourceQuery.at("/sourceLineIds/1").textValue());
+        var keys = schemaMapper.valueToTree(sources.get("parameters")).findParents("name").stream()
+                .filter(node -> node.path("name").asText().equals("sourceLineIds")).findFirst().orElseThrow();
+        assertFalse(keys.path("required").asBoolean());
+        assertEquals("string", keys.at("/schema/items/type").asText());
+        assertEquals(50, keys.at("/schema/maxItems").asInt());
+        assertTrue(sources.get("description").toString().contains("GET /openapi/basic/currency/page"));
+        var createTrade = schemaMapper.valueToTree(docs.document("POST /openapi/finance/tradefee")).at("/components/schemas");
+        var editTrade = schemaMapper.valueToTree(docs.document("PUT /openapi/finance/tradefee")).at("/components/schemas");
+        var createdItems = createTrade.at("/TradeFeeUpdateDTO/properties/invoiceItems");
+        var editedItems = editTrade.at("/TradeFeeUpdateDTO/properties/invoiceItems");
+        assertEquals(2, createdItems.path("minItems").asInt());
+        assertEquals(1, editedItems.path("minItems").asInt());
+        assertEquals(50, editedItems.path("maxItems").asInt());
+        assertEquals("54", createdItems.at("/example/1/sourceLineId").textValue());
+        assertEquals("54", editedItems.at("/example/0/sourceLineId").textValue());
+        assertEquals(4, createTrade.at("/InvoiceItem/required").size());
+        assertEquals("string", createTrade.at("/InvoiceItem/properties/sourceId/type").asText());
+        assertEquals("string", editTrade.at("/InvoiceItem/properties/declarePrice/type").asText());
+        assertEquals("sourceLineId", editTrade.at("/InvoiceItem/required/0").asText());
+        assertEquals(2, editTrade.at("/InvoiceItem/anyOf").size());
+        assertFalse(editTrade.at("/InvoiceItem/additionalProperties").asBoolean(true));
+        for (String key : List.of("sourceId", "sourceVersion", "currencyCode")) {
+            assertTrue(createTrade.at("/InvoiceItem/properties").has(key));
+            assertFalse(editTrade.at("/InvoiceItem/properties").has(key));
+            assertFalse(editedItems.at("/example/0").has(key));
+        }
         // 合票按原出库单的多条货品行返回，附件只随详情回显。
         var detail = operation(docs, "GET /openapi/finance/tradefee/{id}");
         // 列表与详情都提供合票行号，详情另外附带已授权的文件元数据。

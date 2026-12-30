@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.time.YearMonth;
 import java.time.LocalDate;
 import java.math.BigDecimal;
+import java.sql.SQLException;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogActionEnum;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
 import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeAudit;
@@ -37,13 +38,16 @@ import com.diluxue.diplus.boot.module.business.basic.currency.domain.dto.BasicCu
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.dto.query.BasicCurrencyQueryDTO;
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.entity.BasicCurrencyEntity;
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.vo.BasicCurrencyVO;
+import com.diluxue.diplus.boot.module.business.finance.tradefee.dao.TradeFeeDao;
 import com.diluxue.diplus.boot.module.business.product.route.dao.ProductItemRouteDao;
 import java.util.List;
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -57,6 +61,12 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class BasicCurrencyServiceImpl extends ServiceImpl<BasicCurrencyDao, BasicCurrencyEntity> implements BasicCurrencyService {
+    /** MySQL 非阻塞锁冲突，驱动可能只携带错误号。 */
+    private static final int ER_LOCK_NOWAIT = 3572;
+
+    @Resource
+    private TradeFeeDao tradeFeeDao;
+
     @jakarta.annotation.Resource
     private com.diluxue.diplus.boot.module.system.design.PageDesignService pageFields;
 
@@ -225,6 +235,8 @@ public class BasicCurrencyServiceImpl extends ServiceImpl<BasicCurrencyDao, Basi
         // 删除与停用复用相同的引用校验。
         log.info("币种档案 - 删除, id: {}", input.getId());
         var row = lock(input.getId(), input.getVersion());
+        // 先复核跨出库单发票的所有历史行，避免删除仍在使用的本位币。
+        preserveInvoiceCurrency(row, null);
         check(!super.baseMapper.usedByOrder(row.getId()), "已有单据引用，不能删除");
         requireUnused(row);
         persist(row, new BasicCurrencyEntity(), Wrappers.lambdaUpdate(BasicCurrencyEntity.class).eq(BasicCurrencyEntity::getId, row.getId())
@@ -279,13 +291,15 @@ public class BasicCurrencyServiceImpl extends ServiceImpl<BasicCurrencyDao, Basi
         var begin = row.getBeginDate();
         var end = row.getEndDate();
         check(begin == null || end == null || !begin.isAfter(end), "截止日期不能早于生效日期");
+        // 只检查合并授权字段后的实际变化，普通字段编辑不读取发票。
+        if (old != null) preserveInvoiceCurrency(old, row);
         check(!baseMapper.overlaps(row), "该币种在此期间已有汇率，请调整生效日期或截止日期");
         if (Boolean.TRUE.equals(row.getBaseFlag())) {
             check(!baseMapper.otherBase(row), "已有其他本位币，请先取消原本位币");
         }
         if (old != null && (!Objects.equals(row.getCode(), old.getCode())
                 || !Objects.equals(row.getStandardId(), old.getStandardId())
-                || old.getBaseFlag() && !row.getBaseFlag())) requireUnused(old);
+                || Boolean.TRUE.equals(old.getBaseFlag()) && !row.getBaseFlag())) requireUnused(old);
         if (row.getStandardId() != null) {
             check(!row.getBaseFlag() && !row.getStandardId().equals(row.getId()), "本位币不能挂靠本位币");
             if (old == null || !Objects.equals(old.getStandardId(), row.getStandardId())) {
@@ -302,6 +316,43 @@ public class BasicCurrencyServiceImpl extends ServiceImpl<BasicCurrencyDao, Basi
                 fields.requireEdit("basicCurrency", "defaultFlag");
                 self.getObject().unsetDefault(previous);
             }
+        }
+    }
+
+    /**
+     * 复核分行出口票使用的本位币。确定旧身份 -> 删除或身份变更检查全部引用，否则只查超出新期间的明细
+     * -> 已引用时拒绝，遇锁竞争立即退出，避免持币种行锁等待发票。
+     *
+     * @param old 已锁定的原档案
+     * @param row 按权限合并并规范化的新资料，删除时为空
+     * @throws BusinessException 已用日期或币种身份会失效，或引用正在变更
+     */
+    private void preserveInvoiceCurrency(BasicCurrencyEntity old, BasicCurrencyEntity row) {
+        // 新分行票按出库日匹配本位币，不以默认标记、买卖汇率或币种符号核价。
+        if (!Boolean.TRUE.equals(old.getBaseFlag())) return;
+        // 更换编码、撤销本位币、改归属或清空名称会导致原票无法复核。
+        boolean identityChanged = row == null || !Boolean.TRUE.equals(row.getBaseFlag())
+                || !Objects.equals(old.getCode(), row.getCode())
+                || !Objects.equals(old.getStandardId(), row.getStandardId()) || StringUtils.isBlank(row.getName());
+        // 生效日后移才可能排除旧单，空下界表示不限。
+        LocalDate begin = !identityChanged && row.getBeginDate() != null
+                && (old.getBeginDate() == null || row.getBeginDate().isAfter(old.getBeginDate())) ? row.getBeginDate() : null;
+        // 截止日提前才可能排除旧单，空上界表示不限。两个边界都包含当天。
+        LocalDate end = !identityChanged && row.getEndDate() != null
+                && (old.getEndDate() == null || row.getEndDate().isBefore(old.getEndDate())) ? row.getEndDate() : null;
+        if (!identityChanged && begin == null && end == null) return;
+        try {
+            // 不按当前人财务可见范围缩小保护范围，只取布尔结果，禁止带出单号和明细。
+            check(!tradeFeeDao.blocksCurrencyChange(old.getId(), begin, end),
+                    "币种已被引用，不能删除、变更本位币身份或排除已使用的日期");
+        } catch (DataAccessException ex) {
+            // 只翻译已知的锁冲突，语法、连接等其他数据库故障仍按原异常回滚。
+            if (!(ex instanceof PessimisticLockingFailureException)
+                    && !(ex.getMostSpecificCause() instanceof SQLException sql && sql.getErrorCode() == ER_LOCK_NOWAIT)) {
+                throw ex;
+            }
+            // 不在响应中展示锁持有人、财务单号或数据库原文。
+            throw failure(UserErrorCode.AUTHORIZATION_CONFLICT, "币种关联资料正在办理，请刷新后重试", old.getId());
         }
     }
 

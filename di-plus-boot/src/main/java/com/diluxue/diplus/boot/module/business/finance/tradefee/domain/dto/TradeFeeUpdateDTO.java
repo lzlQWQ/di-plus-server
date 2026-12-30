@@ -38,6 +38,26 @@ public class TradeFeeUpdateDTO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @SerializeElementsAsString
     private List<@NotNull @Positive Long> sourceLineIds;
+    /** 新建提交全部来源，编辑只提交有改动的行。与单行、同价合票、进口费用分摊互斥。 */
+    @Size(min = 1, max = 50)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<@Valid @NotNull InvoiceItem> invoiceItems;
+
+    /** 来源单、版本和币种只在新建时复核。数量、单价、客户和行金额始终由服务端确定。 */
+    public record InvoiceItem(@SerializeAsString @Positive Long sourceId,
+                              @SerializeAsString @NotNull @Positive Long sourceLineId,
+                              @PositiveOrZero Integer sourceVersion, @Size(max = 48) String currencyCode,
+                              @AuditField(policy = AuditFieldPolicy.IGNORE)
+                              @Positive @Digits(integer = 12, fraction = 6) BigDecimal declarePrice,
+                              @AuditField(policy = AuditFieldPolicy.IGNORE) @Size(max = 500) String remark) {
+        /** 明细拒绝非白名单字段，即使客户端回传的计算结果恰好正确。 */
+        @JsonAnySetter
+        public void reject(String key, Object value) {
+            // 异常中不回显客户端内容。
+            throw new IllegalArgumentException("分行开票包含不可提交字段");
+        }
+    }
+
     /** 缺省保留，空数组移除全部凭据。 */
     @Size(max = 10)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

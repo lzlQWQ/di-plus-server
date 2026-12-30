@@ -15,6 +15,18 @@ final class OpenExamples {
     }
 
     /**
+     * 构造两张销售出库单的分行计价样例。创建携带来源版本，编辑只提交发生变更的行。
+     * @param create 是否展示建票参数
+     * @return 脱敏的分行请求样例
+     */
+    static List<Map<String, Object>> invoiceItems(boolean create) {
+        if (!create) return List.of(Map.of("sourceLineId", "54", "declarePrice", "29.50", "remark", "按确认单调整"));
+        return List.of(Map.of("sourceId", "31", "sourceLineId", "52", "sourceVersion", 1, "currencyCode", "CNY"),
+                Map.of("sourceId", "32", "sourceLineId", "54", "sourceVersion", 2, "currencyCode", "CNY",
+                        "declarePrice", "29.00", "remark", "按合同申报"));
+    }
+
+    /**
      * 执行流程：按已注册路径定位业务域 -> 精确匹配 HTTP 方法和路径 -> 返回该操作的示例字段。
      * @param key 已验证的完整开放接口键
      * @return 请求体、查询或成功数据中的指定字段，未定制的操作继续使用模型示例
@@ -721,8 +733,12 @@ final class OpenExamples {
                     "kind", "出口发票", "remark", "发货", "sourceId", "31", "sourceLineId", "52", "version", 0)), "pageNum",
                     1, "pageSize", 20, "pages", 1, "total", 1), "query", Map.of("pageNum", 1, "pageSize", 20));
             case "GET /openapi/finance/tradefee/sources" ->
-                    Map.of("data", List.of(Map.of("sourceId", "31", "sourceLineId", "52", "sourceVersion",
-                    1)), "query", Map.of("kind", "出口发票"));
+                    Map.of("data", List.of(
+                            Map.of("sourceId", "31", "sourceLineId", "52", "sourceVersion", 1, "customerId", "11",
+                                    "customerName", "示例客户", "currencyCode", "CNY", "unit", "件", "quantity", "5", "price", "26"),
+                            Map.of("sourceId", "32", "sourceLineId", "54", "sourceVersion", 2, "customerId", "11",
+                                    "customerName", "示例客户", "currencyCode", "CNY", "unit", "件", "quantity", "3", "price", "30")),
+                            "query", Map.of("kind", "出口发票", "itemized", true, "sourceLineIds", List.of("52", "54")));
             case "GET /openapi/finance/tradefee/{id}" ->
                     Map.of("data", Map.of("id", "10001", "kind", "出口发票", "remark", "发货", "sourceId",
                     "31", "sourceLineIds", List.of("52", "53"), "invoiceLines", List.of(

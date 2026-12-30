@@ -1,17 +1,31 @@
 package com.diluxue.diplus.boot.module.business.finance.tradefee.service;
 
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
+import com.diluxue.diplus.boot.module.business.basic.currency.domain.entity.BasicCurrencyEntity;
+import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.dto.TradeFeeUpdateDTO;
+import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.dto.TradeFeeUpdateDTO.InvoiceItem;
+import com.diluxue.diplus.boot.module.business.stock.service.StockService;
+import org.springframework.beans.factory.ObjectProvider;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.diluxue.diplus.boot.module.business.finance.tradefee.dao.TradeFeeDao;
 import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.dto.TradeFeeQueryDTO;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import java.util.List;
+import java.util.Map;
+import java.util.HashSet;
+import java.time.LocalDate;
 import static org.mockito.Mockito.*;
 import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.entity.TradeFeeEntity;
 import java.math.BigDecimal;
@@ -26,11 +40,320 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 进出口单据的审批边界、占用与计算。 */
 class TradeFeeServiceTest {
+    /** 两张出库单跨币种期间，档案编号不同，币种编码相同。 */
+    private static Source firstRow() {
+        return new Source("10","81",3,"SO10#1","面料 A",BigDecimal.ONE,new BigDecimal("0.005"),"件",
+                "31","客户甲","CNY",null,null,null,101L,"2026-12-30");
+    }
+
+    private static Source secondRow(String customer, String currency, String unit, int version) {
+        return new Source("20","82",version,"SO20#1","面料 B",BigDecimal.ONE,new BigDecimal("0.015"),unit,
+                customer,"客户乙",currency,null,null,null,102L,"2027-01-01");
+    }
+
+    private static Map<String,Source> liveRows() {
+        return Map.of("81",firstRow(),"82",secondRow("31","CNY","件",4));
+    }
+
+    private static TradeFeeEntity itemized(Source second) {
+        return itemized(firstRow(),second);
+    }
+
+    private static TradeFeeEntity itemized(Source first, Source second) {
+        var invoice = new TradeFeeEntity();
+        invoice.kind = "出口发票";
+        var selection = List.of(new InvoiceItem(20L,82L,4,second.currencyCode(),null,null),
+                new InvoiceItem(10L,81L,3,"CNY",null,null));
+        TradeFeeService.createItems(invoice,selection,Map.of("81",first,"82",second));
+        TradeFeeService.calculate(invoice);
+        return invoice;
+    }
+
+    @Test void itemizedTotalsRoundEachLineAndKeepUniformInvoiceSemantics() {
+        var invoice = itemized(liveRows().get("82"));
+        assertEquals(List.of(81L,82L),invoice.invoiceLineIds);
+        assertEquals(10L,invoice.sourceId);
+        assertEquals("S:81",invoice.claimKey);
+        assertNull(invoice.price);
+        assertNull(invoice.declarePrice);
+        assertEquals(new BigDecimal("0.01"),invoice.invoiceItems.getFirst().amount());
+        assertEquals(new BigDecimal("0.02"),invoice.invoiceItems.getLast().amount());
+        assertEquals(new BigDecimal("0.03"),invoice.amount);
+        var old = new TradeFeeEntity();
+        old.kind = "出口发票";
+        old.sourceLineId = 81L;
+        old.invoiceLineIds = List.of(81L,82L);
+        old.quantity = BigDecimal.valueOf(2);
+        old.declarePrice = new BigDecimal("0.005");
+        TradeFeeService.calculate(old);
+        assertEquals(new BigDecimal("0.01"),old.amount);
+    }
+
+    @Test void itemizedSelectionRejectsMixedDimensionsStaleVersionOrInvalidPrice() {
+        assertThrows(BusinessException.class,() -> itemized(secondRow("32","CNY","件",4)));
+        assertThrows(BusinessException.class,() -> itemized(secondRow("31","USD","件",4)));
+        assertThrows(BusinessException.class,() -> itemized(secondRow("31",null,"件",4)));
+        assertThrows(BusinessException.class,() -> itemized(secondRow("31","CNY","箱",4)));
+        assertThrows(BusinessException.class,() -> itemized(secondRow("31","CNY"," ",4)));
+        assertThrows(BusinessException.class,() -> itemized(secondRow("31","CNY","件",5)));
+        var invoice = itemized(liveRows().get("82"));
+        assertThrows(BusinessException.class,() -> TradeFeeService.updateItems(invoice,
+                List.of(new InvoiceItem(null,82L,null,null,new BigDecimal("0.004"),null)),false));
+    }
+
+    @Test void missingOrChangedNonFirstSourceSuppressesWholeInvoiceIncludingExport() {
+        var invoice = itemized(liveRows().get("82"));
+        assertTrue(TradeFeeService.itemDetails(invoice,Map.of("81",firstRow()),true).isEmpty());
+        assertTrue(TradeFeeService.itemDetails(invoice,Map.of("81",firstRow(),"82",secondRow("31","CNY","件",3)),true).isEmpty());
+        assertTrue(TradeFeeService.itemDetails(invoice,Map.of("81",firstRow(),"82",secondRow("32","CNY","件",5)),true).isEmpty());
+        var newer = TradeFeeService.itemDetails(invoice,Map.of("81",firstRow(),"82",secondRow("31","CNY","件",5)),true);
+        assertEquals(2,newer.size());
+        assertEquals(4,newer.getLast().sourceVersion());
+        assertEquals(4,invoice.invoiceItems.getLast().sourceVersion());
+        var all = TradeFeeService.itemDetails(invoice,liveRows(),true);
+        assertEquals(2,all.size());
+        String exported = TradeFeeService.itemText(all,false);
+        assertTrue(exported.contains("SO10#1") && exported.contains("SO20#1") && exported.contains("0.02"));
+        assertFalse(exported.contains("sourceId"));
+        invoice.amount = BigDecimal.TEN;
+        assertTrue(TradeFeeService.itemDetails(invoice,liveRows(),true).isEmpty());
+    }
+
+    @Test void voidHistoryStillRequiresAllSourcesAndCurrentCurrencyAssignment() {
+        var invoice = itemized(liveRows().get("82"));
+        invoice.status = "已作废";
+        invoice.claimKey = null;
+        var latest = secondRow("31","CNY","件",7);
+        var visible = Map.of("81",firstRow(),"82",latest);
+        assertEquals(2,TradeFeeService.itemDetails(invoice,visible,false).size());
+        assertTrue(TradeFeeService.itemDetails(invoice,Map.of("81",firstRow()),true).isEmpty());
+        var altered = new Source(latest.sourceId(),latest.sourceLineId(),latest.sourceVersion(),latest.sourceNumber(),
+                latest.goods(),latest.quantity(),latest.price(),latest.unit(),latest.customerId(),latest.customerName(),
+                latest.currencyCode(),null,null,null,103L,latest.sourceDate());
+        assertTrue(TradeFeeService.itemDetails(invoice,Map.of("81",firstRow(),"82",altered),true).isEmpty());
+    }
+
+    private static Source valued(Source source, String quantity, String price) {
+        return new Source(source.sourceId(),source.sourceLineId(),source.sourceVersion(),source.sourceNumber(),source.goods(),
+                new BigDecimal(quantity),new BigDecimal(price),source.unit(),source.customerId(),source.customerName(),
+                source.currencyCode(),null,null,null,source.currencyId(),source.sourceDate());
+    }
+
+    @Test void itemizedQuantityMustFitHeaderExactlyButRawPriceAndRowsKeepStockPrecision() {
+        var first = valued(firstRow(),"1.0000001000","123456789012345.1234567890");
+        var second = liveRows().get("82");
+        assertThrows(BusinessException.class,() -> itemized(first,second));
+        var offset = valued(second,"0.9999999000","1.1234567890");
+        var doc = itemized(first,offset);
+        assertEquals(0,BigDecimal.valueOf(2).compareTo(doc.quantity));
+        assertEquals(first.price(),doc.invoiceItems.getFirst().declarePrice());
+        assertEquals(offset.price(),doc.invoiceItems.getLast().declarePrice());
+        doc.quantity = doc.quantity.setScale(6);
+        assertEquals(2,TradeFeeService.itemDetails(doc,Map.of("81",first,"82",offset),true).size());
+        assertTrue(TradeFeeService.itemDetails(doc,Map.of("81",first,"82",valued(offset,"1","1.1234567890")),true).isEmpty());
+        assertTrue(TradeFeeService.itemDetails(doc,Map.of("81",first,"82",valued(offset,"0.9999999000","1.1234567891")),true).isEmpty());
+    }
+
+    @Test void uniformHeaderRejectsLossOfQuantityOrEitherPriceBeforeClaiming() {
+        var doc = new TradeFeeEntity();
+        doc.kind = "出口发票";
+        doc.sourceLineId = 81L;
+        doc.quantity = new BigDecimal("1.0000000000");
+        doc.price = new BigDecimal("99999999999999.1234560000");
+        doc.declarePrice = doc.price;
+        TradeFeeService.calculate(doc);
+        assertEquals(new BigDecimal("99999999999999.12"),doc.amount);
+        for (var raw : List.of("1.0000001","100000000000000")) {
+            doc.quantity = new BigDecimal(raw);
+            assertThrows(BusinessException.class,() -> TradeFeeService.calculate(doc));
+            doc.quantity = BigDecimal.ONE;
+            doc.price = new BigDecimal(raw);
+            assertThrows(BusinessException.class,() -> TradeFeeService.calculate(doc));
+            doc.price = BigDecimal.ONE;
+            doc.declarePrice = new BigDecimal(raw);
+            assertThrows(BusinessException.class,() -> TradeFeeService.calculate(doc));
+            doc.declarePrice = BigDecimal.ONE;
+        }
+    }
+
+    @Test void invoiceAmountChecksLineAndSumIndependently() {
+        String half = "50000000000000000000";
+        var one = valued(firstRow(),"1",half);
+        var two = valued(liveRows().get("82"),"1",half);
+        assertThrows(BusinessException.class,() -> itemized(one,two));
+        assertThrows(BusinessException.class,() -> itemized(valued(one,"2",half),liveRows().get("82")));
+        var doc = new TradeFeeEntity();
+        doc.kind = "出口发票";
+        doc.sourceLineId = 81L;
+        doc.quantity = new BigDecimal("99999999999999");
+        doc.declarePrice = new BigDecimal("10000000");
+        assertThrows(BusinessException.class,() -> TradeFeeService.calculate(doc));
+    }
+
+    @Test void onlyMatchingLegacyHeaderCanBeReleasedAfterPriorDatabaseRounding() {
+        assertTrue(TradeFeeService.legacyValue(new BigDecimal("1.0000001"),new BigDecimal("1.000000")));
+        assertTrue(TradeFeeService.legacyValue(new BigDecimal("1.0000005"),new BigDecimal("1.000001")));
+        assertFalse(TradeFeeService.legacyValue(new BigDecimal("1.0000005"),new BigDecimal("1.000000")));
+        assertFalse(TradeFeeService.legacyValue(new BigDecimal("1.000001"),new BigDecimal("1.000000")));
+        assertFalse(TradeFeeService.legacyValue(BigDecimal.ONE,null));
+    }
+
+    @Test @SuppressWarnings("unchecked")
+    void optionalProjectionHidesUnavailableRoutesAndRechecksFieldsAfterEachDependency() {
+        var denied = new HashSet<String>();
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(),anyString())).thenAnswer(call -> !denied.contains(call.getArgument(0)+"."+call.getArgument(1)));
+        var stock = mock(StockService.class);
+        when(stock.authorized(any(),anyString())).thenAnswer(call -> !denied.contains("stockSale."+call.getArgument(1)));
+        ObjectProvider<StockService> provider = mock(ObjectProvider.class);
+        when(provider.getObject()).thenReturn(stock);
+        var service = new TradeFeeService(null,null,null,provider,null,null,null,null,null,null,null,null,
+                null,null,fields,null,null,null,null,null,null,null,null,null);
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        RequestUtil.setOpenAccount(45L);
+        try {
+            RequestUtil.setOpenRouteVerifier(key -> {
+                if (key.contains("/currency/")) throw new BusinessException(UserErrorCode.NO_PERMISSION);
+            });
+            assertTrue(service.sourceAccess(true,false,true));
+            assertFalse(service.sourceAccess(true,true,true));
+            assertThrows(BusinessException.class,() -> service.sourceAccess(true,true,false));
+            RequestUtil.setOpenRouteVerifier(key -> {
+                if (key.contains("/currency/")) denied.add("basicCurrency.code");
+            });
+            assertFalse(service.sourceAccess(true,true,true));
+            denied.clear();
+            assertThrows(BusinessException.class,() -> service.sourceAccess(true,true,false));
+            denied.clear();
+            RequestUtil.setOpenRouteVerifier(key -> denied.add("stockSale.price"));
+            assertFalse(service.sourceAccess(true,false,true));
+            denied.clear();
+            assertThrows(BusinessException.class,() -> service.sourceAccess(true,true,false));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    @Test void lineChangesKeepUntouchedRowsRequireOwnReasonsAndInvalidateVerification() {
+        var invoice = itemized(liveRows().get("82"));
+        invoice.verified = true;
+        invoice.remark = "主单备注不能代替差异说明";
+        TradeFeeService.updateItems(invoice,List.of(new InvoiceItem(null,82L,null,null,BigDecimal.TEN,null)),false);
+        TradeFeeService.calculate(invoice);
+        assertFalse(invoice.verified);
+        assertEquals(new BigDecimal("10.01"),invoice.amount);
+        assertThrows(BusinessException.class,() -> TradeFeeService.checkPrice(invoice,true));
+        invoice.verified = true;
+        var reason = new InvoiceItem(null,82L,null,null,null,"补差");
+        TradeFeeService.updateItems(invoice,List.of(reason),false);
+        assertFalse(invoice.verified);
+        assertThrows(BusinessException.class,() -> TradeFeeService.checkPrice(invoice,false));
+        TradeFeeService.checkPrice(invoice,true);
+        assertNull(TradeFeeService.itemDetails(invoice,liveRows(),false).getLast().remark());
+        assertEquals("补差",TradeFeeService.itemDetails(invoice,liveRows(),true).getLast().remark());
+        invoice.verified = true;
+        TradeFeeService.updateItems(invoice,List.of(reason),false);
+        assertTrue(invoice.verified);
+        assertThrows(BusinessException.class,() -> TradeFeeService.updateItems(invoice,
+                List.of(new InvoiceItem(null,83L,null,null,null,"其他票")),false));
+        TradeFeeService.updateItems(invoice,List.of(),true);
+        TradeFeeService.calculate(invoice);
+        assertFalse(invoice.verified);
+        assertEquals(new BigDecimal("0.03"),invoice.amount);
+        assertEquals("补差",invoice.invoiceItems.getLast().remark());
+    }
+
+    @Test void itemizedRouteCannotReplaceAnExistingSourceOrInjectComputedFields() throws Exception {
+        var mapper = new ObjectMapper().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
+        var update = mapper.readValue("""
+                {"id":"1","version":4,"invoiceItems":[{"sourceLineId":"82","declarePrice":"1.123456"}]}
+                """,TradeFeeUpdateDTO.class);
+        var invoice = itemized(liveRows().get("82"));
+        TradeFeeService.checkMode(invoice,update,false);
+        var legacy = new TradeFeeEntity();
+        legacy.kind = "出口发票";
+        assertThrows(BusinessException.class,() -> TradeFeeService.checkMode(legacy,update,false));
+        update.put("declarePrice","2");
+        assertThrows(BusinessException.class,() -> TradeFeeService.checkMode(invoice,update,false));
+        assertThrows(JsonProcessingException.class,() -> mapper.readValue("""
+                {"invoiceItems":[{"sourceLineId":"82","amount":123}]}
+                """,TradeFeeUpdateDTO.class));
+        var node = mapper.valueToTree(firstRow());
+        assertFalse(node.has("currencyId") || node.has("sourceDate") || node.has("remark"));
+    }
+
+    @Test void jsonMappingRetainsDecimalTextAndTypedLineObjects() throws Exception {
+        var invoice = itemized(liveRows().get("82"));
+        var field = TradeFeeEntity.class.getField("invoiceItems");
+        var handler = new JacksonTypeHandler(field.getType(),field);
+        var json = handler.toJson(invoice.invoiceItems);
+        assertTrue(new ObjectMapper().readTree(json).get(0).get("price").isTextual());
+        assertEquals(invoice.invoiceItems,handler.parse(json));
+    }
+
+    @Test void businessDateRequiresExactlyOneValidBaseCurrencyIncludingPeriodBoundaries() {
+        var date = LocalDate.of(2026,12,30);
+        var row = new BasicCurrencyEntity();
+        row.setId(101L);
+        row.setCode("CNY");
+        row.setName("人民币");
+        row.setBeginDate(date);
+        row.setEndDate(date);
+        row.setBaseFlag(true);
+        assertSame(row,TradeFeeService.baseCurrency(date,List.of(row)));
+        assertNull(TradeFeeService.baseCurrency(null,List.of(row)));
+        assertNull(TradeFeeService.baseCurrency(date.minusDays(1),List.of(row)));
+        assertNull(TradeFeeService.baseCurrency(date.plusDays(1),List.of(row)));
+        assertNull(TradeFeeService.baseCurrency(date,List.of(row,row)));
+        row.setStandardId(55L);
+        assertNull(TradeFeeService.baseCurrency(date,List.of(row)));
+        row.setStandardId(null);
+        row.setBaseFlag(false);
+        row.setDefaultFlag(true);
+        assertNull(TradeFeeService.baseCurrency(date,List.of(row)));
+    }
+
+    @Test void nonHeaderDocumentClaimBlocksReversalBeforeHeaderFallback() {
+        var dao = mock(TradeFeeDao.class);
+        doCallRealMethod().when(dao).occupied("出口发票",20L);
+        when(dao.hasInvoiceClaim(20L)).thenReturn(true);
+        assertTrue(dao.occupied("出口发票",20L));
+        verify(dao,never()).exists(any());
+    }
+
+    @Test void itemAuthorizationRequiresEachEditableFieldAndRefreshForManualPriceUpdates() {
+        var fields = mock(FieldAccess.class);
+        var service = new TradeFeeService(null,null,null,null,null,null,null,null,null,null,null,null,
+                null,null,fields,null,null,null,null,null,null,null,null,null);
+        var auth = mock(UserPermission.class);
+        when(auth.getPermissionList()).thenReturn(List.of("finance:tradefee:query","finance:tradefee:update"));
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> auth);
+        try {
+            var remark = new InvoiceItem(null,82L,null,null,null,"补差");
+            var price = new InvoiceItem(null,82L,null,null,BigDecimal.TEN,null);
+            when(fields.canView(eq("financeTradeFee"),anyString())).thenReturn(true);
+            assertThrows(BusinessException.class,() -> service.authorizeItems(List.of(remark),false));
+            when(fields.canEdit(eq("financeTradeFee"),anyString())).thenReturn(true);
+            service.authorizeItems(List.of(remark),false);
+            assertThrows(BusinessException.class,() -> service.authorizeItems(List.of(remark,remark),false));
+            assertThrows(BusinessException.class,() -> service.authorizeItems(List.of(price),false));
+            when(auth.getPermissionList()).thenReturn(List.of("finance:tradefee:query","finance:tradefee:update","finance:tradefee:refresh"));
+            service.authorizeItems(List.of(price),false);
+            assertThrows(BusinessException.class,() -> service.authorizeItems(
+                    List.of(new InvoiceItem(20L,82L,4,"CNY",BigDecimal.TEN,null)),false));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
     /** 发票共享出库单，重复占用任意一行或少认领一行都必须整体失败。 */
     @Test void reserveInvoiceLinesChecksEveryLineAndTheAffectedCount() {
         var dao = mock(TradeFeeDao.class);
         var service = new TradeFeeService(dao,null,null,null,null,null,null,null,null,null,null,null,
-                null,null,null,null,null,null,null,null,null,null,null);
+                null,null,null,null,null,null,null,null,null,null,null,null);
         var invoice = new TradeFeeEntity();
         invoice.kind = "出口发票";
         invoice.id = 27L;
@@ -50,7 +373,7 @@ class TradeFeeServiceTest {
     @Test void editsRequireExactClaimSetAndVoidingReleasesAllRows() {
         var dao = mock(TradeFeeDao.class);
         var service = new TradeFeeService(dao,null,null,null,null,null,null,null,null,null,null,null,
-                null,null,null,null,null,null,null,null,null,null,null);
+                null,null,null,null,null,null,null,null,null,null,null,null);
         var invoice = new TradeFeeEntity();
         invoice.kind = "进口费用";
         service.syncInvoiceClaims(invoice,true);
@@ -156,7 +479,7 @@ class TradeFeeServiceTest {
         when(design.schema("financeTradeFee")).thenReturn(new PageDesignService.Schema(0,List.of(),List.of(),null));
         when(dao.selectPage(any(Page.class),any())).thenReturn(new Page<TradeFeeEntity>());
         var service = new TradeFeeService(dao,null,null,null,null,null,null,null,null,null,null,null,
-                scopes,null,fields,design,null,null,null,null,null,null,null);
+                scopes,null,fields,design,null,null,null,null,null,null,null,null);
         var query = new TradeFeeQueryDTO();
         query.setPageNum(1L);
         query.setPageSize(10L);
