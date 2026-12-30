@@ -38,17 +38,23 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import java.math.BigDecimal;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -367,6 +373,179 @@ class WorkpayReferencesTest {
         dispatchRow.setReceiverId(8L);
         when(fields.canView("qualityWorkshop", "repairedQty")).thenReturn(false);
         assertTrue(payroll.wageNumbers(snapshots).isEmpty());
+        verify(resolver, never()).read(any());
+    }
+
+    /** 按已登记的业务分支仅授予核实这五张工资所需的字段，不授工资单价、明细金额或编辑。 */
+    private static final Set<String> CHECK_FIELDS = Set.of(
+            "workpaySheet.number", "workpaySheet.status", "workpaySheet.employeeId", "workpaySheet.amount",
+            "workpaySheet.month", "workpaySheet.reward", "personnelEmployee.name",
+            "performanceAccount.status", "performanceAccount.employeeId", "performanceAccount.period", "performanceAccount.actualAmount",
+            "cuttingPlan.mpsLineId", "cuttingPlan.tickets", "cuttingPlan.ticketNo", "cuttingPlan.ticketQty",
+            "cuttingPlan.ticketStatus", "cuttingPlan.status", "cuttingPlan.scheduleId",
+            "supplySchedule.number", "supplySchedule.mpsLineId", "supplySchedule.productionId",
+            "supplySchedule.status", "supplySchedule.quantity", "supplySchedule.bizDate",
+            "mpsOrder.number", "mpsOrder.status", "mpsOrder.productionId", "mpsOrder.lines",
+            "mpsOrder.productionLineId", "mpsOrder.quantity", "productionOrder.orderNo", "productionOrder.status",
+            "productionOrder.adjustmentStatus", "productionOrder.lines", "productionOrderLine.itemId",
+            "productionOrderLine.quantity", "productItem.code", "processOperation.name",
+            "dispatchJob.number", "dispatchJob.quantity", "dispatchJob.employeeId", "dispatchJob.processId",
+            "dispatchJob.ticketId", "dispatchJob.status", "qualityWorkshop.number", "qualityWorkshop.status",
+            "qualityWorkshop.inspectionQty", "qualityWorkshop.badQty", "qualityWorkshop.acceptedQty",
+            "qualityWorkshop.repairedQty", "qualityWorkshop.processName", "qualityWorkshop.mpsId");
+
+    /** 只按真实查询绑定返回合成记录，避免将已无权的工资行重新填给下游。 */
+    private static Collection<Object> keys(LambdaQueryWrapper<?> query) {
+        query.getSqlSegment();
+        return query.getParamNameValuePairs().values();
+    }
+
+    /** 组装不同员工的五张已过账单。仅 13 同时包含合并绩效、排产工票和派工。 */
+    private Map<Long, Wage> mixedSources() {
+        // 工资键和分摊键分开。所有记录均为本测试内存构造。
+        var docs = LongStream.rangeClosed(11, 15).mapToObj(WorkpayReferencesTest::posted).toList();
+        for (var doc : docs) {
+            doc.employeeId = 1000L + doc.id;
+            doc.includeReward = doc.id == 13L;
+        }
+        when(sheets.selectList(any())).thenReturn(docs);
+        when(staff.employeeNames(anyCollection(), eq(false))).thenAnswer(call -> {
+            Collection<Long> requested = call.getArgument(0);
+            return docs.stream().filter(doc -> requested.contains(doc.employeeId))
+                    .collect(Collectors.toMap(doc -> doc.employeeId, doc -> "DEMO-" + doc.id));
+        });
+        var reward = new PerformanceAccountEntity();
+        reward.setId(901L);
+        reward.setEmployeeId(1013L);
+        reward.setPeriod("2026-12");
+        when(accounts.selectList(any())).thenReturn(List.of(reward));
+        var pieces = List.of(piece(11L, WorkpayKind.TEMP, null, null, "手填"),
+                piece(12L, WorkpayKind.CUT, 101L, "TC1", "裁床计件"),
+                piece(13L, WorkpayKind.CUT, 102L, "TC2", "裁床计件"),
+                piece(13L, WorkpayKind.DISPATCH, 301L, "JOB301", "锁边"),
+                piece(14L, WorkpayKind.DISPATCH, 302L, "JOB302", "锁边"),
+                piece(15L, WorkpayKind.QUALITY, 401L, "QA", "锁边"));
+        when(lines.selectList(any())).thenAnswer(call -> {
+            var ids = keys(call.getArgument(0));
+            return pieces.stream().filter(row -> ids.contains(row.sheetId)).toList();
+        });
+        // 只有第二张裁床工票绑定排产。其他派工和质检沿用未绑定计划的独立工票。
+        var linked = plan(42L, 52L);
+        linked.setScheduleId(61L);
+        var sourcePlans = List.of(plan(41L, 51L), linked);
+        var sourceCards = List.of(card(101L, 41L, "TC1"), card(102L, 42L, "TC2"), card(103L, 41L, "TC3"),
+                card(104L, 41L, "TC4"), card(105L, 41L, "TC5"));
+        when(plans.selectList(any())).thenAnswer(call -> {
+            var ids = keys(call.getArgument(0));
+            return sourcePlans.stream().filter(row -> ids.contains(row.getId())).toList();
+        });
+        when(cards.selectList(any())).thenAnswer(call -> {
+            var ids = keys(call.getArgument(0));
+            return sourceCards.stream().filter(row -> ids.contains(row.getId())).toList();
+        });
+        var schedule = new SupplyRecord();
+        schedule.id = 61L;
+        schedule.mpsLineId = 52L;
+        when(schedules.selectList(any())).thenReturn(List.of(schedule));
+        var order = new MpsService.Source(70L, "DEMO-M", 90L, List.of());
+        when(mps.historyLines(anySet())).thenAnswer(call -> {
+            Set<Long> ids = call.getArgument(0);
+            return ids.stream().filter(Set.of(51L, 52L)::contains).collect(Collectors.toMap(id -> id, id -> order));
+        });
+        // 真实制单可见权负责向上核对生产订单、配码和款号。
+        ReflectionTestUtils.setField(mps, "fields", fields);
+        when(mps.authorized(anyString())).thenCallRealMethod();
+        var process = new ProcessOperationEntity();
+        process.setId(20L);
+        when(operations.selectList(any())).thenReturn(List.of(process));
+        var received = LongStream.rangeClosed(301, 303).mapToObj(id -> {
+            var job = new DispatchEntity();
+            job.setId(id);
+            job.setNumber("JOB" + id);
+            job.setTicketId(id - 198L);
+            job.setEmployeeId(id + 712L);
+            job.setProcessId(20L);
+            job.setProcessName("锁边");
+            job.setQuantity(BigDecimal.TEN);
+            return job;
+        }).toList();
+        when(jobs.selectList(any())).thenAnswer(call -> {
+            var ids = keys(call.getArgument(0));
+            return received.stream().filter(row -> ids.contains(row.getId())).toList();
+        });
+        var report = new Workshop();
+        report.id = 401L;
+        report.dispatchId = 303L;
+        report.mpsId = 70L;
+        report.number = "QA";
+        report.status = "RESULT";
+        report.badQty = report.repairedQty = BigDecimal.ONE;
+        report.acceptedQty = new BigDecimal("9");
+        when(quality.selectList(any())).thenAnswer(call -> {
+            LambdaQueryWrapper<?> query = call.getArgument(0);
+            var ids = keys(query);
+            // 即使不能查看质检结果，直接派工仍按全局有效占用判断。这里未占用 301 或 302。
+            if ("dispatch_id".equals(query.getSqlSelect())) {
+                assertTrue(ids.contains("VOID"));
+                return ids.contains(303L) ? List.of(report) : List.of();
+            }
+            assertTrue(query.getSqlSegment().contains("project_id IS NULL"));
+            return ids.contains(401L) ? List.of(report) : List.of();
+        });
+        return docs.stream().collect(Collectors.toMap(doc -> 2000L + doc.id, doc -> snapshot(doc.id)));
+    }
+
+    /** 每次只收回一个动作或字段。返回值按分摊单实际关联的工资键核对。 */
+    private static Stream<Arguments> withdrawals() {
+        var plain = Set.of(11L, 12L);
+        var noMixed = Set.of(11L, 12L, 14L, 15L);
+        return Stream.of(Arguments.of("personnelEmployee.name", Set.of()),
+                Arguments.of("workpay:sheet:query", Set.of()),
+                Arguments.of("performance:account:query", noMixed),
+                Arguments.of("workpaySheet.reward", noMixed),
+                Arguments.of("supplySchedule.bizDate", noMixed),
+                Arguments.of("dispatchJob.status", plain),
+                Arguments.of("process:operation:query", plain),
+                Arguments.of("qualityWorkshop.badQty", Set.of(11L, 12L, 13L, 14L)),
+                Arguments.of("cuttingPlan.ticketStatus", Set.of(11L)),
+                Arguments.of("productionOrderLine.quantity", Set.of(11L)));
+    }
+
+    /**
+     * 同一批五张工资核对完整身份、单项撤权及恢复，不能借用同单其他工票或上一轮的授权结果。
+     * @param removed 唯一撤回的授权
+     * @param retained 撤权后仍可保留的工资主键
+     */
+    @ParameterizedTest
+    @MethodSource("withdrawals")
+    void mixedWagesRespectSingleWithdrawal(String removed, Set<Long> retained) {
+        var snapshots = mixedSources();
+        var rights = RequestUtil.getUserPermission();
+        var commands = Stream.concat(rights.getPermissionList().stream(),
+                Stream.of("order:productionorder:query", "product:item:query")).toList();
+        rights.setPermissionList(commands);
+        var fieldsInForce = new HashSet<>(CHECK_FIELDS);
+        when(fields.canView(anyString(), anyString())).thenAnswer(call ->
+                fieldsInForce.contains(call.getArgument(0) + "." + call.getArgument(1)));
+        var full = snapshots.entrySet().stream().collect(Collectors.toMap(Map.Entry::getKey, e -> "DEMO-W" + e.getValue().id()));
+        assertEquals(full, payroll.wageNumbers(snapshots));
+        clearInvocations(sheets, lines, quality, cards, jobs, accounts, schedules, staff);
+        if (removed.contains(":")) {
+            assertTrue(commands.contains(removed));
+            rights.setPermissionList(commands.stream().filter(key -> !removed.equals(key)).toList());
+        } else {
+            assertTrue(fieldsInForce.remove(removed));
+        }
+        var expected = retained.stream().collect(Collectors.toMap(id -> 2000L + id, id -> "DEMO-W" + id));
+        assertEquals(expected, payroll.wageNumbers(snapshots));
+        if (retained.isEmpty()) verifyNoInteractions(sheets, lines, quality, cards, jobs, accounts, schedules, staff);
+        if ("supplySchedule.bizDate".equals(removed)) verifyNoInteractions(schedules);
+        if (Set.of("performance:account:query", "workpaySheet.reward").contains(removed)) verifyNoInteractions(accounts);
+        if ("qualityWorkshop.badQty".equals(removed)) verify(quality).selectList(any());
+        // 恢复同一项后才能重新展示先前被隐藏的工资单号。
+        rights.setPermissionList(commands);
+        fieldsInForce.addAll(CHECK_FIELDS);
+        assertEquals(full, payroll.wageNumbers(snapshots));
         verify(resolver, never()).read(any());
     }
 }
