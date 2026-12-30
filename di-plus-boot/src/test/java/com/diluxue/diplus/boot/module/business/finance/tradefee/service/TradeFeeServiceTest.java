@@ -3,13 +3,23 @@ package com.diluxue.diplus.boot.module.business.finance.tradefee.service;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
 import com.diluxue.diplus.boot.module.business.basic.currency.domain.entity.BasicCurrencyEntity;
+import com.diluxue.diplus.boot.module.business.basic.currency.service.BasicCurrencyService;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
+import com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao;
+import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
+import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockLine;
+import com.diluxue.diplus.boot.module.business.stock.service.StockReferences;
 import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.dto.TradeFeeUpdateDTO;
 import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.dto.TradeFeeUpdateDTO.InvoiceItem;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
@@ -21,8 +31,12 @@ import com.diluxue.diplus.boot.module.business.finance.tradefee.dao.TradeFeeDao;
 import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.dto.TradeFeeQueryDTO;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
 import java.util.List;
+import java.util.Set;
+import java.util.ArrayList;
 import java.util.Map;
 import java.util.HashSet;
 import java.time.LocalDate;
@@ -40,6 +54,272 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 进出口单据的审批边界、占用与计算。 */
 class TradeFeeServiceTest {
+    /**
+     * 验证发票与费用的只读来源。执行流程：拒绝错入口和无权账号 -> 空键只核对权限 ->
+     * 按部门批量查单头，撤销应用路由后不能再次查询。
+     */
+    @Test
+    void referencesKeepDocumentScopeAndDoNotExposeInvoiceSources() {
+        // 使用真实实体列和逻辑删除映射，无需数据库。
+        printMetadata(TradeFeeEntity.class);
+        assertTrue(TableInfoHelper.getTableInfo(TradeFeeEntity.class).isWithLogicDelete());
+        // 普通部门授权不扩张为关联人员查看。
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(DataScopeTypeEnum.FINANCE_TRADE_FEE)).thenReturn(
+                new ResolvedDataScope(ResolvedDataScope.Kind.DEPARTMENTS, 12L, List.of(41L)));
+        // 不提供出库、入库和关联单据服务，确保不展开静态来源。
+        var dao = mock(TradeFeeDao.class);
+        var service = new TradeFeeService(dao, null, null, null, null, null, null, null, null, null, null, null,
+                new DataScopeOperations(resolver), null, null, null, null, null, null, null, null, null, null, null);
+        // 返回一个实际有权的费用单头，其他申请键视为已删除或越界。
+        var row = new TradeFeeEntity();
+        row.id = 101L;
+        when(dao.selectList(any())).thenAnswer(call -> {
+            // 只取主键，不因额外字段权限缺失读取或推断发票金额。
+            LambdaQueryWrapper<TradeFeeEntity> query = call.getArgument(0);
+            var sql = query.getSqlSegment();
+            assertEquals("id", query.getSqlSelect());
+            assertTrue(sql.contains("id IN") && sql.contains("department_id IN"), sql);
+            assertTrue(query.getParamNameValuePairs().values().containsAll(List.of(101L, 102L, 41L)));
+            return List.of(row);
+        });
+        // 当前用户最初只有其他财务操作点。
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of("finance:voucher:query"));
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> grants);
+        try {
+            // 展示字段之前也要求该费用模块的查询授权。
+            assertEquals(Set.of(PageModule.financeTradeFee), service.referenceModules());
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.financeTradeFee, List.of()));
+            grants.setPermissionList(List.of("finance:tradefee:query"));
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.financeBook, List.of(101L)));
+            assertTrue(service.referenceIds(PageModule.financeTradeFee, List.of()).isEmpty());
+            verifyNoInteractions(dao, resolver);
+            // 多条记录一次取数，独立的开放应用授权撤销后原业务查询权不能替代。
+            assertEquals(List.of(101L), service.referenceIds(PageModule.financeTradeFee, List.of(101L, 102L)));
+            RequestUtil.setOpenAccount(43L);
+            assertThrows(BusinessException.class, () -> service.referenceIds(PageModule.financeTradeFee, List.of(101L)));
+            verify(dao).selectList(any());
+            verify(resolver).resolve(DataScopeTypeEnum.FINANCE_TRADE_FEE);
+        } finally {
+            // 释放当前请求的用户与应用信息。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 建立测试映射 -> 仅由本地模拟 DAO 接收实际 Lambda 条件。 */
+    private static void printMetadata(Class<?> type) {
+        // 不需要创建数据库连接；已有映射继续沿用。
+        if (TableInfoHelper.getTableInfo(type) == null) {
+            TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(),type.getSimpleName()),type);
+        }
+    }
+
+    /** 单据原范围批量读取 -> 恢复请求顺序 -> 任一越界或路由撤权时拒绝。 */
+    @Test @SuppressWarnings("unchecked")
+    void printRequiresOriginalScopeAndCurrentApplicationDetailRights() {
+        // 只有单头三项授权也能阅读无前置任务的独立申请，私有凭证、金额不进入投影。
+        printMetadata(TradeFeeEntity.class);
+        var fields = mock(FieldAccess.class);
+        for (var key : List.of("number","kind","status")) when(fields.canView("financeTradeFee",key)).thenReturn(true);
+        var dao = mock(TradeFeeDao.class);
+        var scopes = mock(DataScopeOperations.class);
+        when(scopes.query(any(LambdaQueryWrapper.class),eq(DataScopeTypeEnum.FINANCE_TRADE_FEE),any()))
+                .thenAnswer(call -> call.getArgument(0));
+        var service = new TradeFeeService(dao,null,null,null,null,null,null,null,null,null,null,null,
+                scopes,null,fields,mock(PageDesignService.class),null,null,null,null,null,null,null,null);
+        var first = new TradeFeeEntity();
+        first.id = 1L;
+        first.number = "A";
+        first.kind = "费用申请";
+        first.status = "草稿";
+        first.voucher = "SECRET";
+        first.feeAmount = BigDecimal.TEN;
+        first.feeId = 11L;
+        var second = new TradeFeeEntity();
+        second.id = 2L;
+        second.number = "B";
+        second.kind = "费用申请";
+        second.status = "已财审";
+        second.feeId = 11L;
+        second.feeAmount = BigDecimal.ONE;
+        // 原范围第二次读取时缺少一张，整批失败。
+        when(dao.selectList(any())).thenReturn(List.of(first,second)).thenReturn(List.of(first));
+        var auth = mock(UserPermission.class);
+        when(auth.getPermissionList()).thenReturn(List.of("finance:tradefee:query","finance:tradefee:export"));
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> auth);
+        var ids = List.of(2L,1L);
+        try {
+            // 有导出权不能代替打印，先拦截再读数据。
+            assertThrows(BusinessException.class,() -> service.print(ids));
+            verifyNoInteractions(dao,scopes);
+            when(auth.getPermissionList()).thenReturn(List.of("finance:tradefee:query","finance:tradefee:print"));
+            var result = service.print(ids);
+            assertEquals(List.of("B","A"),result.documents().stream().map(TradeFeeVO::getNumber).toList());
+            assertNull(result.documents().getLast().voucher);
+            assertNull(result.documents().getLast().feeAmount);
+            assertFalse(result.titles().containsKey("voucher"));
+            verify(scopes).query(any(LambdaQueryWrapper.class),eq(DataScopeTypeEnum.FINANCE_TRADE_FEE),any());
+            verifyNoMoreInteractions(scopes);
+            assertThrows(BusinessException.class,() -> service.print(ids));
+            // 开放应用只有预览路由不够，详情授予后也要遵守字段限制。
+            RequestUtil.setOpenAccount(45L);
+            RequestUtil.setOpenRouteVerifier(key -> {
+                assertEquals("GET /openapi/finance/tradefee/{id}",key);
+                throw new BusinessException(UserErrorCode.NO_PERMISSION);
+            });
+            assertThrows(BusinessException.class,() -> service.print(ids));
+            RequestUtil.setOpenRouteVerifier(key -> when(fields.canView("financeTradeFee","status")).thenReturn(false));
+            assertThrows(BusinessException.class,() -> service.print(ids));
+            verify(dao,times(2)).selectList(any());
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 相同编码跨两个汇率期间 -> 复核出库、币种和应用路由 -> 非首行撤权或来源变动时整批拦截。 */
+    @Test @SuppressWarnings("unchecked")
+    void printRequiresEveryPostedLineAndTheCurrentCurrency() {
+        // 加载单据投影所需的列映射，使测试实际生成来源查询。
+        for (var type : List.of(TradeFeeEntity.class,StockDocument.class,StockLine.class,BasicCurrencyEntity.class)) {
+            printMetadata(type);
+        }
+        var invoice = itemized(liveRows().get("82"));
+        invoice.id = 9L;
+        invoice.number = "EX-9";
+        invoice.status = "已审核";
+        var dao = mock(TradeFeeDao.class);
+        when(dao.selectList(any())).thenReturn(List.of(invoice));
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(),anyString())).thenReturn(true);
+        var scopes = mock(DataScopeOperations.class);
+        when(scopes.query(any(LambdaQueryWrapper.class),any(),any())).thenAnswer(call -> call.getArgument(0));
+        // 伪造最小的两张已过账销售单及其出库行，财务计算和权限裁剪均走实际代码。
+        var docs = new ArrayList<StockDocument>();
+        var rows = new ArrayList<StockLine>();
+        var currencies = new ArrayList<BasicCurrencyEntity>();
+        for (var source : List.of(firstRow(),liveRows().get("82"))) {
+            var doc = new StockDocument();
+            doc.id = Long.valueOf(source.sourceId());
+            doc.number = "SO" + doc.id;
+            doc.status = "POSTED";
+            doc.date = LocalDate.parse(source.sourceDate());
+            doc.version = source.sourceVersion();
+            doc.warehouseId = doc.id;
+            doc.customerId = 31L;
+            docs.add(doc);
+            var line = new StockLine();
+            line.documentId = doc.id;
+            line.id = Long.valueOf(source.sourceLineId());
+            line.lotId = line.id;
+            line.styleId = 99L;
+            line.unit = source.unit();
+            line.quantity = source.quantity();
+            line.price = source.price();
+            line.sequence = 1;
+            rows.add(line);
+            // 同编码、不同主键，各自覆盖对应出库日。
+            var currency = new BasicCurrencyEntity();
+            currency.setId(source.currencyId());
+            currency.setCode("CNY");
+            currency.setName("人民币");
+            currency.setBaseFlag(true);
+            currency.setBeginDate(doc.date);
+            currency.setEndDate(doc.date);
+            currencies.add(currency);
+        }
+        var stock = mock(StockDocumentDao.class);
+        var lines = mock(StockLineDao.class);
+        var currencyService = mock(BasicCurrencyService.class);
+        when(stock.selectList(any())).thenReturn(docs);
+        when(lines.selectList(any())).thenReturn(rows);
+        when(currencyService.list(any(LambdaQueryWrapper.class))).thenReturn(currencies);
+        ObjectProvider<StockService> inventory = mock(ObjectProvider.class);
+        var sales = mock(StockService.class);
+        when(inventory.getObject()).thenReturn(sales);
+        when(sales.authorized(any(),anyString())).thenReturn(true);
+        ObjectProvider<StockReferences> references = mock(ObjectProvider.class);
+        var refs = mock(StockReferences.class);
+        when(references.getObject()).thenReturn(refs);
+        when(refs.label(any(),anyString(),any())).thenReturn("可见名称");
+        when(refs.canSeeDimension(any(),any(),eq("unit"))).thenReturn(true);
+        when(refs.canSeeLot(anyLong())).thenReturn(true);
+        when(refs.canSeeWarehouse(anyLong())).thenReturn(true);
+        var service = new TradeFeeService(dao,stock,lines,inventory,references,null,null,null,null,null,null,null,
+                scopes,null,fields,mock(PageDesignService.class),null,null,null,null,null,null,null,currencyService);
+        // 以应用身份验证预览需取得的实际依赖，不能绕过来源路由字段限制。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        RequestUtil.setOpenAccount(45L);
+        var auth = new UserPermission();
+        auth.setFieldPermissions(List.of(new UserPermission.FieldGrant("stockSale","unit",true,false)));
+        RequestUtil.setPermissionSource(() -> auth);
+        var routes = new ArrayList<String>();
+        RequestUtil.setOpenRouteVerifier(routes::add);
+        try {
+            var ids = List.of(9L);
+            var result = service.print(ids).documents().getFirst();
+            assertEquals(2,result.invoiceItems.size());
+            assertEquals(new BigDecimal("0.03"),result.amount);
+            assertEquals(List.of("GET /openapi/finance/tradefee/{id}","GET /openapi/stock/sale/{id}",
+                    "GET /openapi/basic/currency/page"),routes);
+            // 第二张出库的仓库或币种发生变化时，不得仅预览第一张出库单。
+            when(refs.canSeeWarehouse(20L)).thenReturn(false);
+            assertThrows(BusinessException.class,() -> service.print(ids));
+            when(refs.canSeeWarehouse(20L)).thenReturn(true);
+            currencies.getLast().setCode("USD");
+            assertThrows(BusinessException.class,() -> service.print(ids));
+            currencies.getLast().setCode("CNY");
+            // 后置接口改变有效授权快照时重新核验前面读到的仓库，不能沿用第一次投影的名称。
+            when(refs.canSeeWarehouse(20L)).thenReturn(true,false);
+            RequestUtil.setOpenRouteVerifier(key -> {
+                if (key.contains("/currency/")) auth.setFieldPermissions(List.of());
+            });
+            assertThrows(BusinessException.class,() -> service.print(ids));
+            when(refs.canSeeWarehouse(20L)).thenReturn(true);
+            // 依赖路由隐藏金额后，不再允许读取已缓存的价格明细。
+            RequestUtil.setOpenRouteVerifier(key -> {
+                if (key.contains("/currency/")) when(fields.canView("financeTradeFee","amount")).thenReturn(false);
+            });
+            assertThrows(BusinessException.class,() -> service.print(ids));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 对比来源量价 -> 拒绝实际业务值变化 -> 允许未关联检验的独立费用申请。 */
+    @Test
+    void printRechecksLegacyPriceQuantityAndWorkshopSources() {
+        var doc = new TradeFeeEntity();
+        doc.kind = "出口发票";
+        doc.sourceId = 10L;
+        doc.sourceVersion = 3;
+        doc.quantity = BigDecimal.ONE;
+        doc.price = firstRow().price();
+        var visible = new TradeFeeVO();
+        visible.number = "T-1";
+        visible.kind = doc.kind;
+        visible.status = "草稿";
+        visible.sourceId = doc.sourceId;
+        visible.sourceNumber = "SO10";
+        TradeFeeService.verifyPrintSource(doc,visible,firstRow(),null);
+        doc.price = BigDecimal.TEN;
+        assertThrows(BusinessException.class,() -> TradeFeeService.verifyPrintSource(doc,visible,firstRow(),null));
+        doc.kind = visible.kind = "进口费用";
+        TradeFeeService.verifyPrintSource(doc,visible,firstRow(),null);
+        doc.quantity = BigDecimal.TEN;
+        assertThrows(BusinessException.class,() -> TradeFeeService.verifyPrintSource(doc,visible,firstRow(),null));
+        doc.kind = visible.kind = "费用申请";
+        TradeFeeService.verifyPrintSource(doc,visible,null,"10");
+        assertThrows(BusinessException.class,() -> TradeFeeService.verifyPrintSource(doc,visible,null,"11"));
+        assertThrows(BusinessException.class,() -> TradeFeeService.verifyPrintSource(doc,visible,null,null));
+        doc.sourceId = null;
+        TradeFeeService.verifyPrintSource(doc,visible,null,null);
+    }
+
     /** 两张出库单跨币种期间，档案编号不同，币种编码相同。 */
     private static Source firstRow() {
         return new Source("10","81",3,"SO10#1","面料 A",BigDecimal.ONE,new BigDecimal("0.005"),"件",
@@ -117,6 +397,18 @@ class TradeFeeServiceTest {
         assertFalse(exported.contains("sourceId"));
         invoice.amount = BigDecimal.TEN;
         assertTrue(TradeFeeService.itemDetails(invoice,liveRows(),true).isEmpty());
+    }
+
+    @Test void reversedSaleCanOnlyBeReadForTheExactLinesOfAVoidedInvoice() {
+        var docs = List.of(21L);
+        var lines = List.of(32L);
+        assertEquals(List.of("POSTED","APPROVED","DRAFT","VOID"), TradeFeeService.saleStates(true,true,false,docs,lines));
+        var posted = List.of("POSTED");
+        assertEquals(posted, TradeFeeService.saleStates(false,true,false,docs,lines));
+        assertEquals(posted, TradeFeeService.saleStates(true,true,true,docs,lines));
+        assertEquals(posted, TradeFeeService.saleStates(true,false,false,docs,lines));
+        assertEquals(posted, TradeFeeService.saleStates(true,true,false,null,lines));
+        assertEquals(posted, TradeFeeService.saleStates(true,true,false,docs,List.of()));
     }
 
     @Test void voidHistoryStillRequiresAllSourcesAndCurrentCurrencyAssignment() {

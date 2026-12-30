@@ -116,6 +116,7 @@ import com.diluxue.diplus.boot.module.business.quality.service.QualityCriterionS
 import com.diluxue.diplus.boot.module.business.quality.constant.CriterionKind;
 import com.diluxue.diplus.boot.module.business.quality.constant.PhysicalType;
 import com.diluxue.diplus.boot.module.business.quality.domain.vo.QualityCriterionVO;
+import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.vo.TradeFeeVO;
 import com.diluxue.diplus.boot.module.business.task.domain.vo.OrderTaskVO;
 import com.diluxue.diplus.boot.module.business.finished.domain.vo.FinishedInspectionFields;
 import com.diluxue.diplus.boot.module.business.material.pricing.domain.vo.MaterialPricingVO;
@@ -165,6 +166,8 @@ public class WebhookSources {
         if (module==PageModule.materialPricing) return MaterialPricingVO.class;
         if (module==PageModule.qualityPlan) return QualityPlanVO.class;
         if (module==PageModule.qualityCriterion) return QualityCriterionVO.class;
+        // 登记本地打印的授权显示模型。独立业务的通知目录和通用读取仍关闭。
+        if (module==PageModule.financeTradeFee) return TradeFeeVO.class;
         if (module==PageModule.mpsOrder) return MpsFields.Edit.class;
         if (module==PageModule.noticeFabric) return NoticeFields.Fabric.class;
         if (module==PageModule.noticeAccessory) return NoticeFields.Accessory.class;

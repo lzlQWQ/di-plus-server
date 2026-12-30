@@ -2,8 +2,10 @@ package com.diluxue.diplus.boot.module.system.design;
 
 import com.diluxue.diplus.boot.module.system.design.WebhookPayload.Node;
 import com.diluxue.diplus.boot.module.system.design.WebhookPayload.Source;
+import com.diluxue.diplus.boot.module.business.finance.tradefee.service.TradeFeeService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.ObjectProvider;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -12,6 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -137,6 +140,7 @@ public class PrintPreviewService {
             PageModule.financeReceivableadjust,
             PageModule.materialControl,
             PageModule.financeReceivableexpense,
+            PageModule.financeTradeFee,
             PageModule.stockFrame,
             PageModule.stockConsumecount,
             PageModule.stockConsumein,
@@ -160,6 +164,7 @@ public class PrintPreviewService {
     private final WebhookService sources;
     private final WebhookPayload payload;
     private final ObjectMapper json;
+    private final ObjectProvider<TradeFeeService> tradeFees;
 
     /** 跨单据的只读版式，仅承载授权后的文本，不返回主键、字段原值或模板配置。 */
     public record PrintPreviewVO(String title, List<Document> documents) {}
@@ -186,18 +191,21 @@ public class PrintPreviewService {
         // 对整个请求一次校验，拒绝重复选择影响数量判断。
         check(!ids.isEmpty() && ids.size() <= MAX_BATCH && ids.stream().allMatch(id -> id != null && id > 0)
                 && new HashSet<>(ids).size() == ids.size(), "请选择 1 至 20 条不同的已保存记录");
-        // 先对选单求交并核对原范围，避免误把本人关联查看当成批量输出权。
-        // 独立维护的检验项目没有通用记录入口，逐条调用原业务详情核实可见性。
-        var schema = module == PageModule.qualityCriterion ? records.schema(module) : records.printSchema(module, ids);
+        // 进出口票据按原始范围一次读取整批，先使全部依赖路由的授权生效，再查询动态列。
+        var invoices = module == PageModule.financeTradeFee ? tradeFees.getObject().print(ids) : null;
+        // 检验项目和进出口票据独立核实来源。其他模块与本人关联查看范围求交时禁用额外读取。
+        var schema = module == PageModule.qualityCriterion || invoices != null
+                ? records.schema(module) : records.printSchema(module, ids);
         // 仅使用来源字段目录，不接受浏览器提供的字段映射、内容或文件地址。
-        var catalog = payload.printCatalog(module, schema);
+        var catalog = invoices == null ? payload.printCatalog(module, schema) : tradeFeeCatalog(invoices,schema);
         // 动态列及明细沿用原资源目录，显示值由统一渲染器解析。
         var mapping = layout(module, catalog);
         require(!mapping.isEmpty());
         // 实际映射路径会交还给各原单服务逐项检查仓库、来源及价格权限。
         var paths = WebhookPayload.mappedPaths(mapping);
         // 同一只读事务内保持选择顺序，所有单据重新读取成功后才开始渲染。
-        var documents = ids.stream().map(id -> sources.loaded(module.name(), id, paths)).toList();
+        List<Object> documents = invoices == null ? ids.stream().map(id -> sources.loaded(module.name(), id, paths)).toList()
+                : new ArrayList<>(invoices.documents());
         // 只调用本地显示值转换，绝不调用通知发送、第三方文件和打印设备。
         var bytes = payload.render(mapping, documents, schema, null, "", "print");
         // 单条映射结果为对象，多条为数组，统一按请求顺序输出。
@@ -212,6 +220,71 @@ public class PrintPreviewService {
         }
         // 来源标题由登记的页面提供，不接受客户端覆盖。
         return new PrintPreviewVO(module.title, output);
+    }
+
+    /**
+     * 沿用财务导出字段权和标题 -> 把两类合票展开为真实明细 -> 保留授权且在表上显示的动态列。
+     * @param batch 经过原单范围、来源、字段及应用路由核验的选单
+     * @param schema 当前身份的字段配置
+     * @return 仅含本地预览路径的目录，不注册任何通知内容
+     */
+    private Map<String, Source> tradeFeeCatalog(TradeFeeService.PrintBatch batch, PageDesignService.Schema schema) {
+        // 标题顺序与财务报表保持一致，禁止把工作簿专用的拼接列当成主单原值。
+        var catalog = new LinkedHashMap<String,Source>();
+        batch.titles().forEach((key,label) -> {
+            if (!"invoiceItems".equals(key) && !"itemRemarks".equals(key)) catalog.put(key,new Source(key,label,"String"));
+        });
+        // 只对有权且有效的逐行来源提供明细，出库单号和货品不能回落到内部主键。
+        if (batch.documents().stream().anyMatch(row -> row.invoiceLines != null)) {
+            addInvoiceLines(catalog,"invoiceLines","统一单价明细",false,false);
+        }
+        if (batch.documents().stream().anyMatch(row -> row.invoiceItems != null)) {
+            // 分行票必须得到完整计价权限，逐行差异事由另受事由查看权约束。
+            require(batch.titles().containsKey("invoiceItems"));
+            addInvoiceLines(catalog,"invoiceItems","分行计价明细",true,batch.titles().containsKey("itemRemarks"));
+        }
+        // 工作台沿用报表的当前动态字段定义，排除已停用、隐藏及未上表字段。
+        for (var visible : PageWorkbook.reportColumns(schema)) {
+            // 动态字段沿用通用渲染器的字典和人员显示值，不下发原始配置。
+            var field = visible.field();
+            var path = "extensions." + field.code();
+            catalog.put(path,new Source(path,field.name() + " · 动态",field.kind().name()));
+        }
+        return catalog;
+    }
+
+    /**
+     * 检查共同列权限 -> 追加分行票特有客户、币种与价格 -> 仅加入当前预览允许的明细显示列。
+     * @param catalog 已登记的主单字段
+     * @param key 原业务已核对全部行的明细属性
+     * @param title 明细名称
+     * @param itemized 是否逐行核价
+     * @param remarks 是否可以查看差异说明
+     */
+    private void addInvoiceLines(Map<String,Source> catalog,String key,String title,boolean itemized,boolean remarks) {
+        // 基本价量与货品缺少任何一列都不能展示部分合票。
+        require(catalog.keySet().containsAll(List.of("sourceNumber","goods","quantity","price")));
+        var columns = new LinkedHashMap<String,String>();
+        columns.put("sourceNumber","出库单号及行");
+        if (itemized) columns.put("customerName","客户");
+        columns.put("goods","货品");
+        columns.put("unit","单位");
+        columns.put("quantity","数量");
+        columns.put("price","出库价");
+        if (itemized) {
+            // 分行票的金额与申报价同时授权，不允许缺少单价时通过行金额反推。
+            require(catalog.containsKey("declarePrice") && catalog.containsKey("amount"));
+            columns.put("currencyCode","币种");
+            columns.put("declarePrice","申报价");
+            columns.put("amount","开票金额");
+            if (remarks) columns.put("remark","差异说明");
+        }
+        // 批量渲染按持久化行序输出，组内同名字段由完整路径隔离。
+        catalog.put(key,new Source(key,title,"ARRAY"));
+        columns.forEach((name,label) -> {
+            var path = key + "." + name;
+            catalog.put(path,new Source(path,title + " / " + label,"String"));
+        });
     }
 
     /**

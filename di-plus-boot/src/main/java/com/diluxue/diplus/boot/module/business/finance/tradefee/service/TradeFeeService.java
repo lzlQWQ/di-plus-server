@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -48,6 +49,8 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
 import com.diluxue.diplus.base.module.support.file.domain.dto.FileUploadDTO;
@@ -68,6 +71,7 @@ import java.time.LocalDate;
 import java.util.*;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.BeanUtils;
 import org.springframework.dao.DataAccessException;
@@ -92,7 +96,8 @@ import static com.diluxue.diplus.boot.module.business.supply.service.SupplyKind.
  */
 @Service
 @RequiredArgsConstructor
-public class TradeFeeService {
+@Slf4j
+public class TradeFeeService implements PageRecords.ReferenceSource {
     /** 当前资源，创建授权使用同名 Create 目录。 */
     private static final String R = "financeTradeFee";
     /** 建档和操作范围。 */
@@ -125,6 +130,9 @@ public class TradeFeeService {
     private static final Set<String> EDIT = Set.of("declarePrice","feeId","feeAmount","voucher","remark");
     /** 可在草稿或退回后重新操作。 */
     private static final Set<String> OPEN = Set.of("草稿","已退回");
+    /** 预览不读取附件、占用、内部并发及人员主键，原单和行版本仅用于核对。 */
+    private static final Set<String> PRINT_PRIVATE = Set.of("attachmentIds","claimKey","departmentId","createBy",
+            "updateBy","deleted","version");
     private final TradeFeeDao dao;
     private final StockDocumentDao stock;
     private final StockLineDao lines;
@@ -194,6 +202,41 @@ public class TradeFeeService {
         permit(granted("finance:tradefee:query") && granted("finance:tradefee:" + key));
     }
 
+    /**
+     * 登记进出口费用主档。执行流程：固定原单资源 -> 返回唯一的动态字段来源。
+     * @return 费用申请与发票共用的主档资源
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 费用行、已占用出库行和附件均不是单头引用键。
+        return Set.of(PageModule.financeTradeFee);
+    }
+
+    /**
+     * 批量检查进出口费用主档。执行流程：核验原单查询和应用路由 -> 空集合跳过查询 ->
+     * 按原业务普通范围过滤本地单号键 -> 仅返回可见单据主键。
+     * @param module 进出口发票与费用申请页面
+     * @param ids 经统一入口校验的本地费用单据主键
+     * @return 有权读取的费用单据主键，不含出入库来源、费用分配和附件
+     * @throws BusinessException 来源、业务权限或开放应用原单权限不符
+     */
+    @Override
+    public Collection<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 仅记录请求规模，不输出单号和费用来源。
+        log.info("进出口费用 - 复核引用范围, size: {}", ids.size());
+        // 即使只取字段定义，仍需复核原单入口及开放应用路由。
+        permit(module == PageModule.financeTradeFee);
+        require("query");
+        RequestUtil.requireOpenRoute("GET /openapi/finance/tradefee/{id}");
+        if (ids.isEmpty()) return List.of();
+        // 仅以未删除的真实费用主键为准，不借用关联人员附加查看权。
+        var query = Wrappers.lambdaQuery(TradeFeeEntity.class)
+                .select(TradeFeeEntity::getId).in(TradeFeeEntity::getId, ids);
+        // 一次批查覆盖独立申请和关联发票。静态来源字段另有授权，不参与扩展取值。
+        return dao.selectList(scopes.query(query, SCOPE, TradeFeeEntity::getDepartmentId))
+                .stream().map(TradeFeeEntity::getId).toList();
+    }
+
     /** 查看范围或操作范围 -> 仅在写入时加锁。 */
     private TradeFeeEntity read(Long id, boolean lock) {
         // 定位单张单据后继续施加范围限制。
@@ -246,6 +289,64 @@ public class TradeFeeService {
                     .map(FinanceExpenseSources::metadata).toList();
         }
         return result;
+    }
+
+    /** 仅供统一预览渲染器使用。标题与明细均来自同一批单据最终生效的授权。 */
+    public record PrintBatch(List<TradeFeeVO> documents, Map<String,String> titles) {}
+
+    /**
+     * 验证独立授权及详情路由 -> 按原始范围批量读取 -> 逐票复核所有来源 -> 按选单顺序返回授权投影。
+     * @param ids 工作台已校验的 1 至 20 条不重复单据
+     * @return 不含凭据附件或任何外发指令的打印资料
+     * @throws BusinessException 无权、单据缺失或来源失效时整批拒绝
+     */
+    @Transactional(readOnly = true)
+    public PrintBatch print(List<Long> ids) {
+        // 查询与预览分别授权，应用另须具备实际财务资料的详情接口。
+        require("print");
+        RequestUtil.requireOpenRoute("GET /openapi/finance/tradefee/{id}");
+        // 工作台无法用内部主键代替单号、类型、状态，直接请求也执行同一约束。
+        permit(ids != null && !ids.isEmpty() && view("number","kind","status"));
+        // 打印不读取附件主键、占用、组织及审计人员资料。数据范围继续由 SQL 限定。
+        var query = Wrappers.lambdaQuery(TradeFeeEntity.class).in(TradeFeeEntity::getId,ids)
+                .select(TradeFeeEntity.class,field -> !PRINT_PRIVATE.contains(field.getProperty()));
+        // 不用本人关联只读范围。任一记录不可用，不返回部分选单。
+        var byId = dao.selectList(scopes.query(query,SCOPE,TradeFeeEntity::getDepartmentId)).stream()
+                .collect(Collectors.toMap(TradeFeeEntity::getId,row -> row));
+        permit(byId.size() == ids.size() && byId.keySet().containsAll(ids));
+        // 所有来源同批投影，避免逐张处理时后置的应用依赖权限未作用于前一张票。
+        var docs = ids.stream().map(byId::get).toList();
+        // 对历史统一价合票也要先检查头行、明细形状及重复行，避免空行或重复行影响合计。
+        for (var doc : docs) {
+            if (doc.invoiceLineIds == null) continue;
+            permit("出口发票".equals(doc.kind) && doc.invoiceLineIds.size() >= 2 && doc.invoiceLineIds.size() <= 50
+                    && Objects.equals(doc.sourceLineId,doc.invoiceLineIds.getFirst())
+                    && doc.invoiceLineIds.stream().allMatch(id -> id != null && id > 0)
+                    && doc.invoiceLineIds.stream().distinct().count() == doc.invoiceLineIds.size());
+        }
+        // 逐行比对位于原单业务投影内，工作台接触不到来源实体或附件。
+        var originalFields = printFieldGrants();
+        var rows = project(docs,true);
+        // 多种业务混选时，后置应用路由可能收窄前面预加载过的库存维度、人员或关联名称。
+        var finalFields = printFieldGrants();
+        if (!originalFields.equals(finalFields)) {
+            // 只在授权确实收窄时按最终权限重投影一次。继续变化时拒绝，不能返回中间值。
+            rows = project(docs,true);
+            permit(finalFields.equals(printFieldGrants()));
+        }
+        // 单头目录只能在全部来源路由裁剪完成后创建，且不能带出内部技术字段。
+        permit(view("number","kind","status"));
+        RequestUtil.verifyCurrentSession();
+        return new PrintBatch(rows,reportTitles());
+    }
+
+    /** 仅应用请求核对字段交集 -> 读取有效权限并冻结当前列表 -> 缺少权限资料时拒绝。 */
+    private List<UserPermission.FieldGrant> printFieldGrants() {
+        // 普通网页没有依赖接口的二次裁剪，避免复制全量权限。
+        if (RequestUtil.getOpenAccount() == null) return List.of();
+        var rights = RequestUtil.getUserPermission();
+        permit(rights != null && rights.getFieldPermissions() != null);
+        return List.copyOf(rights.getFieldPermissions());
     }
 
     /** 草稿专用目录，文件管理的通用直链入口禁止访问。 */
@@ -416,6 +517,14 @@ public class TradeFeeService {
         return codes;
     }
 
+    /** 仅原票已作废且固定单头和行号的只读核验允许追溯冲销之后的销售出库。 */
+    static List<String> saleStates(boolean voidHistory, boolean itemized, boolean lock,
+                                   Collection<Long> ids, Collection<Long> selected) {
+        // 打印、写入、候选和非分行历史仍须已过账。反审、作废也不能绕过逐行金额、货品与权限复核。
+        return voidHistory && itemized && !lock && ids != null && !ids.isEmpty() && selected != null && !selected.isEmpty()
+                ? List.of("POSTED", "APPROVED", "DRAFT", "VOID") : List.of("POSTED");
+    }
+
     /** 原单头范围 -> 当前操作仓库 -> 货品行与 SKU、库存标签，锁定时读取最新状态。 */
     private List<Source> sales(Collection<Long> ids, boolean lock, int page, boolean itemized,
                                Collection<Long> selected, boolean voidHistory) {
@@ -426,11 +535,10 @@ public class TradeFeeService {
                     .in(StockLine::getId,selected)).stream().map(StockLine::getDocumentId).distinct().toList();
             if (ids.isEmpty()) return List.of();
         }
-        // 仅已作废票据的历史只读回查可以看到冲销后退回已审核的出库。候选和写入均限已过账。
+        // 已作废的分行票据可能在出库冲销后再经历反审核和作废。
         var q = Wrappers.lambdaQuery(StockDocument.class).eq(StockDocument::getKind,sale.name())
-                .in(ids != null,StockDocument::getId,ids);
-        if (voidHistory && itemized && !lock && ids != null && selected != null) q.in(StockDocument::getStatus,"POSTED","APPROVED");
-        else q.eq(StockDocument::getStatus,"POSTED");
+                .in(ids != null,StockDocument::getId,ids)
+                .in(StockDocument::getStatus, saleStates(voidHistory, itemized, lock, ids, selected));
         scopes.query(q,sale.scope,StockDocument::getDepartmentId);
         // 写入沿用库存批量审价、财审和收货的出库主键升序，候选仍按新单优先。
         if (lock) q.orderByAsc(StockDocument::getId).last("FOR UPDATE");
@@ -699,25 +807,36 @@ public class TradeFeeService {
     }
 
     /** 有效票与作废票分开回查，禁止同页历史出库扩展有效票的可用范围。 */
-    private Map<String,Source> itemSources(List<TradeFeeEntity> docs, boolean voidHistory) {
+    private Map<String,Source> itemSources(List<TradeFeeEntity> docs, boolean voidHistory, boolean printing) {
         var selected = docs.stream().filter(d -> "出口发票".equals(d.kind) && d.invoiceItems != null
                         && voidHistory == "已作废".equals(d.status))
                 .flatMap(d -> d.invoiceItems.stream()).filter(Objects::nonNull).toList();
         return sales(selected.stream().map(InvoiceItem::sourceId).distinct().toList(),false,1,true,
-                selected.stream().map(InvoiceItem::sourceLineId).distinct().toList(),voidHistory)
+                selected.stream().map(InvoiceItem::sourceLineId).distinct().toList(),voidHistory && !printing)
                 .stream().collect(Collectors.toMap(Source::sourceLineId,x -> x));
     }
 
     /** 只为已授权原单生成标签 -> 不可见时一并清掉来源数值。 */
     private List<TradeFeeVO> project(List<TradeFeeEntity> docs) {
+        // 列表和详情保留原有授权裁剪及作废历史回查口径。
+        return project(docs,false);
+    }
+
+    /**
+     * 按类型批量加载原单 -> 复核应用路由叠加后的授权 -> 预览时逐行拒绝失效来源 -> 加入动态字段。
+     * @param docs 经过所属部门及人员范围核验的单据
+     * @param printing 打印只允许仍有效的出入库或检验来源
+     * @return 保持输入顺序的可见资料
+     */
+    private List<TradeFeeVO> project(List<TradeFeeEntity> docs, boolean printing) {
         if (docs.isEmpty()) return List.of();
         // 原单使用独立业务范围，关联人员只读权不扩展到其他业务。
         var sales = sales(docs.stream().filter(d->"出口发票".equals(d.kind) && d.invoiceItems == null)
                 .map(d->d.sourceId).distinct().toList(),false,1,false,null,false)
                 .stream().collect(Collectors.toMap(Source::sourceLineId,x->x));
         // 只为实际新模式的票据核对日期和币种，旧票不依赖新增的来源权限。
-        var itemized = itemSources(docs,false);
-        var history = itemSources(docs,true);
+        var itemized = itemSources(docs,false,printing);
+        var history = itemSources(docs,true,printing);
         var inbound = imports(docs.stream().filter(d->"进口费用".equals(d.kind)).map(d->d.sourceId).toList(),false,1)
                 .stream().collect(Collectors.toMap(Source::sourceId,x->x));
         var fees = docs.stream().flatMap(doc -> java.util.stream.Stream.of(doc.feeId,
@@ -728,9 +847,14 @@ public class TradeFeeService {
         var qualityIds = docs.stream().filter(d->"费用申请".equals(d.kind) && d.sourceId!=null)
                 .map(d->d.sourceId).distinct().toList();
         var quality = new HashMap<Long,String>();
+        // 车间检验受检量与已保存的费用申请逐张比对，防止用新任务覆盖旧单数量。
+        var inspectionCounts = new HashMap<Long,String>();
         if (!qualityIds.isEmpty() && granted("quality:workshop:query") && view("sourceId","sourceNumber","quantity")) {
-            workshops.getObject().expenseSources(qualityIds).forEach((id,row) ->
-                    quality.put(id,Objects.toString(row.fields().get("number"),null)));
+            // 原任务服务已核对任务状态、范围和上游可见性。
+            workshops.getObject().expenseSources(qualityIds).forEach((id,row) -> {
+                quality.put(id,Objects.toString(row.fields().get("number"),null));
+                if (printing) inspectionCounts.put(id,Objects.toString(row.fields().get("inspectionQty"),null));
+            });
         }
         if (!fees.isEmpty() && canFee()) {
             RequestUtil.requireOpenRoute("GET /openapi/basic/trade/{id}");
@@ -755,6 +879,12 @@ public class TradeFeeService {
                 history.clear();
             }
             if (!inbound.isEmpty() && !canSource(false)) inbound.clear();
+            // 叠加其他应用接口的字段限制后，仍须具有实际展示的费用、异常费用及车间来源权限。
+            if (printing && !names.isEmpty() && !canFee()) names.clear();
+            if (printing && !links.isEmpty() && (!view("expenseId","expenseNumber")
+                    || !finance.getObject().authorized(payableexpense,"number"))) links.clear();
+            if (printing && !quality.isEmpty()) permit(view("sourceId","sourceNumber","quantity")
+                    && List.of("number","status","inspectionQty").stream().allMatch(key -> fields.canView("qualityWorkshop",key)));
         }
         // 按当前身份逐字段投影，授权变更不沿用旧标签。
         var result = new ArrayList<TradeFeeVO>();
@@ -835,11 +965,45 @@ public class TradeFeeService {
                 v.expenseId = d.expenseId;
                 v.expenseNumber = links.get(d.expenseId);
             }
+            // 普通详情可以仅显示表头，预览不能将已失效或缺少授权的来源伪装成无来源单据。
+            if (printing) verifyPrintSource(d,v,origin,inspectionCounts.get(d.sourceId));
             result.add(v);
         }
         // 动态字段批量读取，复用字段目录。
         design.fill(R,result);
         return result;
+    }
+
+    /**
+     * 核对可识别的单头 -> 独立费用免来源，关联费用比对实检量，分行票匹配全部行，其余复核原单量价。
+     * @param doc 财务原单
+     * @param visible 当前权限下重新读取的资料
+     * @param origin 统一价发票或进口入库批次
+     * @param inspectionQty 已授权的车间检验实检量
+     * @throws BusinessException 关联不可用、量价变化或单头无权时中止本批
+     */
+    static void verifyPrintSource(TradeFeeEntity doc, TradeFeeVO visible, Source origin, String inspectionQty) {
+        // 来源是否存在以持久化原单为准，不能凭授权裁剪后的空值来判断。
+        permit(StringUtils.isNoneBlank(visible.number,visible.kind,visible.status));
+        if ("费用申请".equals(doc.kind)) {
+            // 独立费用没有前序任务。引用检验时需要实检数量与原申请一致。
+            permit(doc.sourceId == null || doc.sourceId.equals(visible.sourceId) && StringUtils.isNotBlank(visible.sourceNumber)
+                    && inspectionQty != null && legacyValue(new BigDecimal(inspectionQty),doc.quantity));
+            return;
+        }
+        // 分行票已经由 itemDetails 逐行复核来源状态、仓库、单位、币种、金额及授权。
+        boolean outbound = "出口发票".equals(doc.kind);
+        permit((outbound || "进口费用".equals(doc.kind)) && StringUtils.isNotBlank(visible.sourceNumber));
+        if (doc.invoiceItems != null) {
+            // 不能将分行票回落为仅显示首行、仅单头或部分行。
+            permit(outbound && visible.invoiceItems != null && visible.invoiceItems.size() == doc.invoiceItems.size());
+            return;
+        }
+        // 统一价合票使用 mergeInvoice 校验过的整组数量和单价，单行及进口票也要核对本次来源。
+        permit(origin != null && doc.sourceId != null && doc.sourceId.equals(visible.sourceId) && origin.sourceVersion() != null
+                && (doc.sourceVersion == null || origin.sourceVersion() >= doc.sourceVersion)
+                && doc.quantity != null && legacyValue(origin.quantity(),doc.quantity)
+                && (!outbound || doc.price != null && legacyValue(origin.price(),doc.price)));
     }
 
     /** 核对费用选择权限 -> 已停用档案仅可按历史名称显示。 */
@@ -911,7 +1075,7 @@ public class TradeFeeService {
         if (creating && export) check(d.price != null && d.price.signum() > 0,"出库原价须大于零，请重新选择货品行");
     }
 
-    /** 仅供旧票逆向核对，按原 DECIMAL(20,6) 存储精度比较，不能用于新增、改价或正向审核。 */
+    /** 旧票预览和逆向核对按原 DECIMAL(20,6) 存储精度比较，不能用于新增、改价或正向审核。 */
     static boolean legacyValue(BigDecimal original, BigDecimal stored) {
         if (original == null || stored == null) return original == stored;
         return original.setScale(6,RoundingMode.HALF_UP).compareTo(stored) == 0;
@@ -1415,9 +1579,8 @@ public class TradeFeeService {
         return lines.toString();
     }
 
-    /** 按完整条件分批查询 -> 合并静态与公司动态列 -> 由统一组件导出。 */
-    public FinanceExcelVO export(TradeFeeQueryDTO query) {
-        require("export");
+    /** 先按字段查看权建立单头目录 -> 逐行明细另行核实原单及币种授权 -> 返回有序的列名。 */
+    private LinkedHashMap<String,String> reportTitles() {
         // 不导出内部引用主键，名称继续按授权投影。
         var titles = new LinkedHashMap<String,String>();
         if (view("number")) titles.put("number","单号");
@@ -1449,6 +1612,14 @@ public class TradeFeeService {
         if (view("expenseNumber")) titles.put("expenseNumber","异常费用单号");
         if (view("createTime")) titles.put("createTime","创建时间");
         if (view("updateTime")) titles.put("updateTime","更新时间");
+        return titles;
+    }
+
+    /** 按完整条件分批查询 -> 合并静态与公司动态列 -> 由统一组件导出。 */
+    public FinanceExcelVO export(TradeFeeQueryDTO query) {
+        require("export");
+        // 导出与打印共用单头查看权和列名，两者操作权限独立。
+        var titles = reportTitles();
         // 单头只导出公司发布上表且当前有权查看的扩展列。
         var dynamic = PageWorkbook.reportColumns(design.schema(R));
         dynamic.forEach(v->titles.put("ext:"+v.field().code(),v.field().name()));

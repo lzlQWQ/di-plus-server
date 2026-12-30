@@ -16,13 +16,17 @@ import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemT
 import com.diluxue.diplus.boot.module.business.quality.domain.vo.QualityCriterionVO;
 import com.diluxue.diplus.boot.module.business.quality.service.QualityCriterionService;
 import com.diluxue.diplus.boot.module.business.design.controller.admin.PageRecordController;
+import com.diluxue.diplus.boot.module.business.finance.tradefee.domain.vo.TradeFeeVO;
+import com.diluxue.diplus.boot.module.business.finance.tradefee.service.TradeFeeService;
 import com.diluxue.diplus.boot.module.system.design.WebhookPayload.Source;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.BeanFactory;
+import org.springframework.beans.factory.ObjectProvider;
 
+import java.math.BigDecimal;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,11 +46,17 @@ class PrintPreviewServiceTest {
     private final WebhookPayload renderer = spy(new WebhookPayload(json, access, null, null, null, null, null, null, null, null, null, null));
     private final PageRecords records = mock(PageRecords.class);
     private final WebhookService sources = mock(WebhookService.class);
-    private final PrintPreviewService service = new PrintPreviewService(records, sources, renderer, json);
+    /** 财务预览独立走原单批量输出入口。 */
+    private final TradeFeeService invoices = mock(TradeFeeService.class);
+    /** 隔离原单事务和数据库，保留工作台的所有真实权限与版式转换逻辑。 */
+    @SuppressWarnings("unchecked")
+    private final ObjectProvider<TradeFeeService> tradeFees = mock(ObjectProvider.class);
+    private final PrintPreviewService service = new PrintPreviewService(records, sources, renderer, json, tradeFees);
     private final PageDesignService.Schema schema = new PageDesignService.Schema(1, List.of(), List.of(), null);
 
     @BeforeEach
     void identity() {
+        when(tradeFees.getObject()).thenReturn(invoices);
         var user = mock(RequestUser.class);
         when(user.getAdministratorFlag()).thenReturn(true);
         RequestUtil.setRequestUser(user);
@@ -87,6 +97,88 @@ class PrintPreviewServiceTest {
     private void view(String resource, String key, String label) {
         when(access.canView(resource, key)).thenReturn(true);
         when(access.definition(resource, key)).thenReturn(new FieldAccess.Definition(resource, resource, key, label, false));
+    }
+
+    /** 工作台只给查询、导出或只给打印 -> 拒绝进入业务层 -> 验证通知目录保持关闭。 */
+    @Test
+    void tradeFeePrintRequiresIndependentActionAndQuery() {
+        // 预览使用独立入口，没有工作台或导出的隐式授权。
+        var module = PageModule.financeTradeFee;
+        RequestUtil.remove();
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        var rights = mock(UserPermission.class);
+        RequestUtil.setPermissionSource(() -> rights);
+        // 两种不完整授权都不允许查询字段、来源和单据。
+        when(rights.getPermissionList()).thenReturn(List.of("finance:tradefee:query","finance:tradefee:export"));
+        assertThrows(BusinessException.class,() -> service.preview(module,List.of(7L)));
+        when(rights.getPermissionList()).thenReturn(List.of("finance:tradefee:print"));
+        assertThrows(BusinessException.class,() -> service.preview(module,List.of(7L)));
+        verifyNoInteractions(invoices,records,sources);
+        // 本地版式不会允许财务资料经公司按钮通知或通用读取外发。
+        assertTrue(renderer.catalog(module.name(),schema).isEmpty());
+        assertEquals(TradeFeeVO.class,WebhookSources.model(module));
+    }
+
+    /** 模拟完整授权的合票和统一价票 -> 实际版式渲染 -> 排除不可见列、附件、内部行键和未上表扩展。 */
+    @Test
+    void tradeFeePrintRendersAllSelectedRowsWithoutRawFields() throws Exception {
+        // 明细共用授权字段，订单内保留两行，单头事由和逐行说明有独立可见性验证。
+        var module = PageModule.financeTradeFee;
+        var itemized = new TradeFeeVO();
+        itemized.id = 123456L;
+        itemized.number = "EX-09";
+        itemized.kind = "出口发票";
+        itemized.status = "已审核";
+        itemized.remark = "SECRET_HEAD";
+        itemized.invoiceItems = List.of(
+                new TradeFeeVO.Source("987654","456789",3,"OUT-A#1","款一",BigDecimal.ONE,BigDecimal.ONE,"件",
+                        "654321","客户甲","CNY",BigDecimal.TEN,BigDecimal.TEN,"SECRET_ROW",765432L,"2026-12-31"),
+                new TradeFeeVO.Source("987655","456790",3,"OUT-B#2","款二",BigDecimal.TEN,BigDecimal.TEN,"件",
+                        "654321","客户甲","CNY",BigDecimal.ONE,BigDecimal.TEN,"SECRET_ROW",765433L,"2026-12-31"));
+        itemized.extensions = Map.of("ext_1",List.of("申报区域甲"),"ext_2",List.of("SECRET_EXT"));
+        // 第二张为统一价票，没有逐行申报价。
+        var uniform = new TradeFeeVO();
+        uniform.number = "EX-03";
+        uniform.kind = "出口发票";
+        uniform.status = "草稿";
+        uniform.invoiceLines = List.of(
+                new TradeFeeVO.Source("987656","456791",3,"OUT-C#1","款三",BigDecimal.ONE,BigDecimal.ONE,"件"),
+                new TradeFeeVO.Source("987656","456792",3,"OUT-C#2","款四",BigDecimal.ONE,BigDecimal.ONE,"件"));
+        // 只允许已上表的动态字段和授权财务列，未授权说明不得从行原值回流。
+        var visible = new PageDesignService.Field("ext_1","申报区域",PageDesignService.Kind.TEXT,null,"name",false,true,true,false,true);
+        var hidden = new PageDesignService.Field("ext_2","未上表",PageDesignService.Kind.TEXT,null,"name",false,false,true,false,true);
+        when(records.schema(module)).thenReturn(new PageDesignService.Schema(1,List.of(
+                new PageDesignService.Visible(visible,false,false,List.of()),
+                new PageDesignService.Visible(hidden,false,false,List.of())),List.of(),null));
+        var headers = new LinkedHashMap<>(Map.of("number","单号","kind","业务类型","status","状态",
+                "sourceNumber","来源单号","goods","货品或批次","quantity","来源数量","price","出库价",
+                "declarePrice","申报价","amount","开票金额","invoiceItems","分行计价明细"));
+        var ids = List.of(9L,3L);
+        when(invoices.print(ids)).thenReturn(new TradeFeeService.PrintBatch(List.of(itemized,uniform),headers));
+        // 真实投影保留选单顺序、每张票内行序和各自专属列。
+        var result = service.preview(module,ids);
+        assertEquals(2,result.documents().size());
+        var first = result.documents().getFirst();
+        assertTrue(first.fields().contains(new PrintPreviewService.Cell("单号","EX-09")));
+        var items = first.sections().getFirst();
+        assertEquals("分行计价明细",items.title());
+        assertEquals(List.of("OUT-A#1","OUT-B#2"),items.rows().stream().map(List::getFirst).toList());
+        assertTrue(items.columns().containsAll(List.of("客户","币种","开票金额")));
+        assertFalse(items.columns().contains("差异说明"));
+        var lines = result.documents().getLast().sections().getFirst();
+        assertEquals("统一单价明细",lines.title());
+        assertEquals(List.of("OUT-C#1","OUT-C#2"),lines.rows().stream().map(List::getFirst).toList());
+        assertFalse(lines.columns().contains("币种"));
+        // 授权动态列显示，技术主键、来源快照和其他隐藏内容均不在输出内。
+        assertTrue(result.toString().contains("申报区域甲"));
+        for (var privateValue : List.of("SECRET","123456","987654","456789","654321","765432","2026-12-31")) {
+            assertFalse(result.toString().contains(privateValue));
+        }
+        verify(records,never()).printSchema(any(),anyList());
+        verifyNoInteractions(sources);
+        // 重点字段被后置路由收窄时禁止仅用单头渲染合票。
+        headers.remove("amount");
+        assertThrows(BusinessException.class,() -> service.preview(module,ids));
     }
 
     @Test
