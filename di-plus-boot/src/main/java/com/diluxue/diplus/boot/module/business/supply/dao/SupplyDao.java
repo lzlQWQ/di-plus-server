@@ -21,6 +21,17 @@ import org.apache.ibatis.annotations.Param;
 @Mapper
 public interface SupplyDao extends BaseMapper<SupplyRecord> {
     /**
+     * 物测来源仅接受唯一定位且获授权的采购指定仓。执行流程：限定实际采购范围 -> 全部业务仓判歧义 -> 核对仓库查询范围。
+     * @param accessory 面料和辅料采购分别限定
+     * @param ids 原物测查询已核验且指定了非空仓库的采购单头
+     * @param purchase 原采购单数据范围
+     * @param warehouse 仓库查询范围
+     * @return 同时满足两项范围的采购单头主键，候选为空、范围无效或仓库重名时不命中
+     */
+    List<Long> physicalWarehouseOrders(@Param("accessory") boolean accessory, @Param("ids") Set<Long> ids,
+            @Param("purchase") ResolvedDataScope purchase, @Param("warehouse") ResolvedDataScope warehouse);
+
+    /**
      * 查询同类型且采购和物料同时有权的物测来源，返回前由服务复核采购指定仓。
      * @param accessory 是否为辅料采购
      * @param purchase 采购操作范围

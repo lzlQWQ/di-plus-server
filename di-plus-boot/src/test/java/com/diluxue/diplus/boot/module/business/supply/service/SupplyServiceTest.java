@@ -10,6 +10,12 @@ import com.diluxue.diplus.boot.module.business.partner.supplieraddress.dao.Partn
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.SupplyQueryDTO;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import com.diluxue.diplus.boot.module.business.schedule.domain.dto.ScheduleDTO;
+import com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields.Reference;
+import java.time.LocalDate;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import java.math.BigDecimal;
 import java.util.Locale;
@@ -89,15 +95,17 @@ class SupplyServiceTest {
             var service = new SupplyService(dao, null, fields, null, new DataScopeOperations(resolver), resolver,
                     null, null, null, null, null, null, null, null, null);
             // 同一响应涉及三处沿链读取，但每层只识别和校验一次。
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
             var detail = service.detail(SupplyKind.Inbound, 1L);
             assertEquals("QC-2", detail.get("sourceIdLabel"));
+            assertEquals(Map.of("sourceId", new Reference("supplyQuality", "2")), detail.get("referenceKeys"));
             assertEquals("1", detail.get("giftQuantity"));
             assertEquals("ROLL-77", detail.get("materialBarcode"));
             verify(dao, times(4)).selectPage(any(), any());
             verify(dao).selectById(2L);
             // 撤权后不沿用上次结果，缺失的质检单也不反复查找。
             var missing = service.detail(SupplyKind.Inbound, 1L);
-            for (var key : List.of("sourceId", "sourceIdLabel", "giftQuantity", "materialBarcode")) {
+            for (var key : List.of("sourceId", "sourceIdLabel", "giftQuantity", "materialBarcode", "referenceKeys")) {
                 assertFalse(missing.containsKey(key));
             }
             verify(dao, times(5)).selectPage(any(), any());
@@ -185,6 +193,7 @@ class SupplyServiceTest {
             var parties = mock(PartnerSupplierAddressDao.class);
             when(parties.suppliers(false, false, Set.of(400L))).thenReturn(List.of(new SelectOptionVO(400L, "供方甲")));
             // 经公开分页入口验证原有字段和读取次数。
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
             var service = new SupplyService(dao, parties, fields, null, new DataScopeOperations(resolver), resolver,
                     orders, lines, null, null, null, items, null, null, null);
             var query = new SupplyQueryDTO();
@@ -194,6 +203,10 @@ class SupplyServiceTest {
             assertEquals(3L, page.getTotal());
             for (var row : page.getList().subList(0, 2)) {
                 assertEquals("PO-01 · 第3行 · 梭织布 × 10", row.get("purchaseIdLabel"));
+                assertEquals("100", row.get("purchaseId"));
+                assertEquals(Map.of("purchaseId", new Reference("fabricPurchase", "99"),
+                        "materialId", new Reference("materialItem", "211"),
+                        "party", new Reference("partnerSupplier", "400")), row.get("referenceKeys"));
                 assertEquals("M01 · 梭织布", row.get("materialIdLabel"));
                 assertEquals("供方甲", row.get("party"));
                 assertEquals("人民币", row.get("currency"));
@@ -201,7 +214,7 @@ class SupplyServiceTest {
                 assertEquals(7, row.get("version"));
             }
             // 同页不相符的关联不回显，也不能借用单头快照。
-            for (var key : List.of("purchaseId", "purchaseIdLabel", "party", "currency", "unit", "materialId")) {
+            for (var key : List.of("purchaseId", "purchaseIdLabel", "party", "currency", "unit", "materialId", "referenceKeys")) {
                 assertFalse(page.getList().getLast().containsKey(key));
             }
             verify(orders).selectList(any());
@@ -216,11 +229,13 @@ class SupplyServiceTest {
             head.setOrderNo("PO-02");
             var detail = service.detail(SupplyKind.Receipt, 1L);
             assertEquals("PO-02 · 第3行 · 梭织布 × 10", detail.get("purchaseIdLabel"));
+            assertEquals(page.getList().getFirst().get("referenceKeys"), detail.get("referenceKeys"));
             assertFalse(detail.containsKey("unit"));
             // 采购行移除后不再以单头或其他采购行补回，独立物料标签依然可见。
             when(lines.selectList(any())).thenReturn(List.of());
             var missing = service.detail(SupplyKind.Receipt, 1L);
             assertEquals("M01 · 梭织布", missing.get("materialIdLabel"));
+            assertEquals(Map.of("materialId", new Reference("materialItem", "211")), missing.get("referenceKeys"));
             assertFalse(missing.containsKey("purchaseId"));
             assertFalse(missing.containsKey("party"));
             assertFalse(missing.containsKey("currency"));
@@ -232,6 +247,11 @@ class SupplyServiceTest {
             verify(parties, times(2)).suppliers(false, false, Set.of(400L));
             verify(orders, never()).selectById(anyLong());
             verify(lines, never()).selectById(anyLong());
+            // 来源单行可见也不能把未获授权的档案主键附给开放应用。
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+            var external = service.detail(SupplyKind.Receipt, 1L);
+            assertEquals("211", external.get("materialId"));
+            assertFalse(external.containsKey("referenceKeys"));
         } finally {
             // 避免测试身份污染相邻用例。
             RequestUtil.remove();
@@ -246,27 +266,104 @@ class SupplyServiceTest {
             var permissions = new UserPermission();
             permissions.setPermissionList(List.of("supply:inbound:inventory", "supply:inbound:query"));
             RequestUtil.setPermissionSource(() -> permissions);
-            var service = new SupplyService(mock(SupplyDao.class), null, mock(FieldAccess.class), null,
-                    null, null, null, null, null, null, null, null, null, null, null);
+            var service = spy(new SupplyService(mock(SupplyDao.class), null, mock(FieldAccess.class), null,
+                    null, null, null, null, null, null, null, null, null, null, null));
+            // 两笔采购只有一笔有原档范围，内部批次不进入原单核验。
+            doReturn(List.of(1L)).when(service).inventoryReferenceIds(List.of(1L, 4L));
             var rows = List.of(claim(1, "Inbound", "POSTED", 1),
                     claim(2, SupplyRecord.PROCESSED_LOT, "POSTED", 1),
-                    claim(3, SupplyRecord.STOCK_LOT, "POSTED", 1));
+                    claim(3, SupplyRecord.STOCK_LOT, "POSTED", 1),
+                    claim(4, "Inbound", "POSTED", 1));
             rows.forEach(row -> row.materialId = 10L);
             var materials = Map.of(10L, new MaterialItemEntity());
             List<Map<String,Object>> detail = ReflectionTestUtils.invokeMethod(service, "inventoryRows",
                     SupplyKind.Inbound, rows, materials, true);
             assertEquals(List.of(Map.of("id", "1", "canReadInboundExtensions", true),
-                    Map.of("id", "2"), Map.of("id", "3")), detail);
+                    Map.of("id", "2"), Map.of("id", "3"), Map.of("id", "4")), detail);
             List<Map<String,Object>> page = ReflectionTestUtils.invokeMethod(service, "inventoryRows",
                     SupplyKind.Inbound, rows, materials, false);
-            assertEquals(List.of(Map.of("id", "1"), Map.of("id", "2"), Map.of("id", "3")), page);
+            assertEquals(List.of(Map.of("id", "1"), Map.of("id", "2"), Map.of("id", "3"), Map.of("id", "4")), page);
             permissions.setPermissionList(List.of("supply:inbound:inventory"));
             List<Map<String,Object>> denied = ReflectionTestUtils.invokeMethod(service, "inventoryRows",
                     SupplyKind.Inbound, rows, materials, true);
             assertEquals(page, denied);
+            verify(service, times(1)).inventoryReferenceIds(List.of(1L, 4L));
         } finally {
             RequestUtil.remove();
         }
+    }
+
+    /** 台账查询的仓库范围与入库单范围相互独立，动态引用和筛选必须同时满足两者。 */
+    @Test
+    void inventoryAppliesInboundDepartmentBeforeReadingOrCountingExtensions() {
+        var builder = new MapperBuilderAssistant(new MybatisConfiguration(), "inventoryScope");
+        builder.setCurrentNamespace("inventoryScope");
+        TableInfoHelper.initTableInfo(builder, SupplyRecord.class);
+        TableInfoHelper.initTableInfo(builder, MaterialItemEntity.class);
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        try {
+            var permissions = new UserPermission();
+            permissions.setPermissionList(List.of("supply:inbound:inventory", "supply:inbound:query",
+                    "basic:warehouse:query", "material:item:query"));
+            RequestUtil.setPermissionSource(() -> permissions);
+            var fields = mock(FieldAccess.class);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            var resolver = mock(DataScopeResolver.class);
+            when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY)).thenReturn(
+                    new ResolvedDataScope(ResolvedDataScope.Kind.WAREHOUSES, 3L, List.of(), null, List.of(13L)));
+            when(resolver.resolve(DataScopeTypeEnum.SUPPLY_INBOUND)).thenReturn(
+                    new ResolvedDataScope(ResolvedDataScope.Kind.DEPARTMENTS, 3L, List.of(37L)));
+            when(resolver.resolve(DataScopeTypeEnum.MATERIAL_ITEM)).thenReturn(
+                    new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 3L, List.of()));
+            // 保留实际授权包装器，持久层在受限部门不可见时返回空结果。
+            var dao = mock(SupplyDao.class);
+            var items = mock(MaterialItemDao.class);
+            var material = new MaterialItemEntity();
+            material.setId(17L);
+            material.setAccessoryFlag(false);
+            when(items.selectList(any())).thenReturn(List.of(material));
+            var service = new SupplyService(dao, null, fields, null, new DataScopeOperations(resolver), resolver,
+                    null, null, null, null, null, items, null, null, null);
+            var design = mock(com.diluxue.diplus.boot.module.system.design.PageDesignService.class);
+            ReflectionTestUtils.setField(service, "pageFields", design);
+            when(dao.selectList(any())).thenAnswer(call -> {
+                assertInventoryScope(call.getArgument(0), true);
+                return List.of();
+            });
+            assertEquals(List.of(), service.inventoryReferenceIds(List.of(41L, 42L)));
+            verifyNoInteractions(items);
+            // 筛选必须在 SQL 分页前限权；清空筛选后依旧允许读取仓库里的其他库存。
+            when(dao.selectPage(any(Page.class), any())).thenAnswer(call -> {
+                assertInventoryScope(call.getArgument(1), true);
+                return call.getArgument(0);
+            }).thenAnswer(call -> {
+                assertInventoryScope(call.getArgument(1), false);
+                return call.getArgument(0);
+            });
+            String filter = "{\"note\":[\"visible\"]}";
+            service.inventory(SupplyKind.Inbound, null, null, null, 1, 20, filter);
+            service.inventory(SupplyKind.Inbound, null, null, null, 1, 20, "{}");
+            verify(design).restrict(any(), eq("supplyInbound"), eq(filter));
+            verify(dao, times(2)).selectPage(any(Page.class), any());
+            verify(resolver, times(2)).resolve(DataScopeTypeEnum.SUPPLY_INBOUND);
+            // 仅余台账权时，连空主键的来源列读取也不得放行。
+            permissions.setPermissionList(List.of("supply:inbound:inventory", "basic:warehouse:query", "material:item:query"));
+            assertThrows(BusinessException.class, () -> service.inventoryReferenceIds(List.of()));
+            assertThrows(BusinessException.class, () -> service.inventory(SupplyKind.Inbound, null, null, null, 1, 20, filter));
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 同时验证字段和绑定值，防止以仓库或物料范围代替入库原单范围。 */
+    private static void assertInventoryScope(
+            com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<SupplyRecord> query, boolean inbound) {
+        String sql = query.getSqlSegment().toLowerCase(Locale.ROOT).replace("`", "");
+        var values = query.getParamNameValuePairs().values();
+        assertTrue(sql.contains("warehouse_id") && values.contains(13L), sql);
+        assertTrue(values.contains("POSTED") && values.contains("Inbound"), sql);
+        assertEquals(inbound, sql.contains("department_id") && values.contains(37L), sql);
+        assertEquals(inbound, sql.contains("kind ="), sql);
     }
 
     /** 工作簿仅修改扩展字段，仍需拒绝已审单，草稿必须重新核对原采购行。 */
@@ -481,6 +578,111 @@ class SupplyServiceTest {
                 // 锁内重新读取时，原生产单不匹配必须拒绝释放。
                 doc.productionId = 13L;
                 assertThrows(BusinessException.class, () -> service.lockExecutionRelease(kind, row));
+            }
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 生产单来源按真实行键和已授权单头取值，候选、排产下钻和制单不得串键。 */
+    @Test
+    void productionReferencesKeepLineIdsAndVerifyHeaderOwnership() {
+        // 单测初始化真实的明细、款号和单头映射，后续只使用模拟 DAO。
+        var builder = new MapperBuilderAssistant(new MybatisConfiguration(), "productionReference");
+        builder.setCurrentNamespace("productionReference");
+        for (var type : List.of(SupplyRecord.class, ProductItemEntity.class, OrderLineEntity.class, TradeOrderEntity.class)) {
+            TableInfoHelper.initTableInfo(builder, type);
+        }
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        try {
+            // 可见生产明细 52、生产单 9007199254740993、制单行 56、制单 8 均有各自的归属。
+            var header = new TradeOrderEntity();
+            header.setId(9007199254740993L);
+            header.setOrderNo("PO-01");
+            header.setKind(OrderKind.PRODUCTION_ORDER.name());
+            var line = new OrderLineEntity();
+            line.setId(52L);
+            line.setOrderId(header.getId());
+            line.setPositionNo(1);
+            line.setQuantity(BigDecimal.TEN);
+            line.setItemId(3L);
+            line.setItemName("样衣");
+            var style = new ProductItemEntity();
+            style.setId(3L);
+            var fields = mock(FieldAccess.class);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            var resolver = mock(DataScopeResolver.class);
+            var all = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of());
+            when(resolver.resolve(any())).thenReturn(all);
+            when(resolver.read(any())).thenReturn(all);
+            var dao = mock(SupplyDao.class);
+            var lines = mock(OrderLineDao.class);
+            when(lines.selectList(any())).thenReturn(List.of(line));
+            var orders = mock(TradeOrderDao.class);
+            doReturn(new Page<TradeOrderEntity>(1, 1).setRecords(List.of(header))).when(orders).selectPage(any(), any());
+            when(orders.selectList(any())).thenReturn(List.of(header));
+            var styles = mock(ProductItemDao.class);
+            when(styles.selectList(any())).thenReturn(List.of(style));
+            var service = new SupplyService(dao, null, fields, null, new DataScopeOperations(resolver), resolver, orders,
+                    lines, null, styles, null, null, null, null, null);
+            // 候选仍选择明细键，不再为拼接每个单号单独读主单。
+            var option = service.options(SupplyKind.Outsource, "productionId", null, null).getFirst();
+            assertEquals("52", option.value());
+            assertEquals(Map.of("productionId", new Reference("productionOrder", "9007199254740993")), option.referenceKeys());
+            verify(orders, never()).selectById(anyLong());
+            // 同页两条排产指向同一明细，第二条历史单头不匹配。
+            var rows = List.of(claim(1, "Schedule", "DRAFT", 1), claim(2, "Schedule", "DRAFT", 2));
+            for (var row : rows) {
+                row.productionId = line.getId();
+                row.orderId = row.id == 1L ? header.getId() : 999L;
+                row.mpsLineId = 56L;
+            }
+            doReturn(new Page<SupplyRecord>(1, 2000).setTotal(2).setRecords(rows)).when(dao).selectPage(any(), any());
+            var day = LocalDate.of(2026, 12, 30);
+            var plans = service.visiblePlans(new ScheduleDTO.Calendar(1L, 2L, day, day));
+            assertEquals(option.referenceKeys(), plans.getFirst().referenceKeys());
+            assertNull(plans.getLast().referenceKeys());
+            // 制单按原生产单核对，不能只因明细键相同而暴露另一张单头。
+            var mps = mock(MpsService.class);
+            ReflectionTestUtils.setField(service, "mps", mps);
+            when(mps.historyLines(Set.of(56L))).thenReturn(Map.of(56L,
+                    new MpsService.Source(8L, "MPS-8", header.getId(), List.of())));
+            var output = rows.stream().map(row -> new java.util.LinkedHashMap<String, Object>()).toList();
+            ReflectionTestUtils.invokeMethod(service, "bindExecutions", SupplyKind.Schedule, rows, output);
+            assertEquals("56", output.getFirst().get("mpsLineId"));
+            assertEquals(Map.of("mpsLineId", new Reference("mpsOrder", "8")), output.getFirst().get("referenceKeys"));
+            assertTrue(output.getLast().isEmpty());
+            // 无权查询生产单号时原有候选及映射一起消失。
+            when(fields.canView("productionOrder", "orderNo")).thenReturn(false);
+            assertTrue(service.options(SupplyKind.Outsource, "productionId", null, null).isEmpty());
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 内部库存批次有自己的显示键，但不能当作采购入库单读取动态字段。 */
+    @Test
+    void internalLotKeepsLabelWithoutGeneratingInboundReference() {
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var items = mock(MaterialItemDao.class);
+        var service = spy(new SupplyService(null, null, fields, null, null, null, null, null, null, null,
+                null, items, null, null, null));
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        try {
+            for (var kind : List.of(SupplyRecord.STOCK_LOT, SupplyRecord.PROCESSED_LOT)) {
+                var source = claim(19, kind, "POSTED", 5);
+                source.batch = "B-1";
+                source.materialId = 9L;
+                doReturn(true).when(service).canUseLot(source, null, false);
+                var out = new java.util.LinkedHashMap<String, Object>();
+                ReflectionTestUtils.invokeMethod(service, "bindInternalLot", out, SupplyKind.Issue, source);
+                assertEquals("19", out.get("sourceId"));
+                assertEquals("B-1", out.get("sourceIdLabel"));
+                assertFalse(out.containsKey("referenceKeys"));
             }
         } finally {
             RequestUtil.remove();

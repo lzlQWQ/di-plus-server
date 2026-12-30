@@ -9,6 +9,13 @@ import com.diluxue.diplus.boot.module.business.supply.constant.InspectionSource;
 public final class SupplyFields {
     private SupplyFields() {}
 
+    /**
+     * 供货表单、选项和排产下钻共用的只读关联。原明细值仍是唯一的保存值。
+     * @param source 服务端按实际档案或业务单据核定的页面资源
+     * @param id 经数据范围校验的来源主表键，以十进制字符串保留精度
+     */
+    public record Reference(String source, String id) {}
+
     @FieldResource(value = "supplySubject", name = "凭证科目", purpose = FieldResource.Purpose.OUTPUT)
     public static class Subject {
         /** 已审核科目的层级调整单独授权。 */

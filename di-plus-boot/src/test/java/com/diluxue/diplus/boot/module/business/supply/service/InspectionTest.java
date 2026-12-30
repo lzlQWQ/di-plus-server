@@ -9,6 +9,7 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -375,6 +376,62 @@ class InspectionTest {
         }
     }
 
+    /** 采购检验保留行键，物料、采购和实际供货单据的主键按授权独立返回。 */
+    @Test
+    void inspectionChoicesResolveOnlyAuthorizedSourceHeaders() {
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        var dao = mock(SupplyDao.class);
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 1L, List.of()));
+        var service = new SupplyService(dao, null, fields, null, null, resolver, null, null, null, null, null, null, null, null, null);
+        var filter = new InspectionSearchDTO();
+        var source = claim(8, SupplyKind.Receipt, "12.50");
+        source.materialId = 9L;
+        source.purchaseOrderId = 9007199254740993L;
+        source.number = "P-8";
+        source.name = "辅料";
+        when(dao.inspectionSources(eq(true), anyMap(), eq(filter), anyBoolean())).thenReturn(List.of(source));
+        RequestUtil.setRequestUser(user);
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        try {
+            var kind = SupplyKind.AccessoryQuality;
+            filter.setSourceType(InspectionSource.PURCHASE);
+            var option = service.inspectionSources(kind, filter).getFirst();
+            assertEquals("8", option.value());
+            var order = new SupplyFields.Reference("accessoryPurchase", "9007199254740993");
+            var item = new SupplyFields.Reference("materialAccessory", "9");
+            assertEquals(Map.of("sourceId", order, "materialId", item), option.referenceKeys());
+            // 物料无权时不能从引用映射回填物料键。缺少采购头也不能把第 8 行当作第 8 张采购单。
+            when(fields.canView(kind.resource, "materialId")).thenReturn(false);
+            assertEquals(Map.of("sourceId", order), service.inspectionSources(kind, filter).getFirst().referenceKeys());
+            source.purchaseOrderId = null;
+            assertNull(service.inspectionSources(kind, filter).getFirst().referenceKeys());
+            when(fields.canView(kind.resource, "materialId")).thenReturn(true);
+            // 不同来源即使有相同主键也只能返回该分支中已校验的归属。
+            for (var branch : Map.of(InspectionSource.DELIVERY, "supplyAccessoryDelivery",
+                    InspectionSource.RECEIPT, "supplyReceipt", InspectionSource.INBOUND, "supplyInbound").entrySet()) {
+                filter.setSourceType(branch.getKey());
+                assertEquals(Map.of("sourceId", new SupplyFields.Reference(branch.getValue(), "8"), "materialId", item),
+                        service.inspectionSources(kind, filter).getFirst().referenceKeys());
+            }
+            filter.setSourceType(InspectionSource.MATERIAL);
+            source.id = source.materialId;
+            assertEquals(Map.of("sourceId", item, "materialId", item), service.inspectionSources(kind, filter).getFirst().referenceKeys());
+            // 默认收货可保留原标签，不能让未授权来源类型通过新增字段外泄。
+            filter.setSourceType(InspectionSource.RECEIPT);
+            when(fields.canView(kind.resource, "sourceType")).thenReturn(false);
+            assertEquals(Map.of("materialId", item), service.inspectionSources(kind, filter).getFirst().referenceKeys());
+            // 应用代办即使保留管理端标记也不得获取管理端引用。
+            RequestUtil.setOpenAccount(371L);
+            assertNull(service.inspectionSources(kind, filter).getFirst().referenceKeys());
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
     /** 模板、候选、批量建单及写入都必须校验采购行物流字段和供应商姓名。 */
     @Test
     void missingPurchaseLogisticsGrantsBlockTemplatesAndCandidates() {
@@ -445,6 +502,7 @@ class InspectionTest {
             // 物料始终有范围，只有实际采购相关来源需要采购范围。
             assertTrue(sql.contains("m.create_by = ?") && sql.contains("m.id=?"));
             assertEquals(type != InspectionSource.MATERIAL, sql.contains("p.create_by = ?"));
+            assertEquals(type == InspectionSource.PURCHASE, sql.contains("p.id AS purchase_order_id"));
             // 收货与复检分别只认已审收货和已过账入库。
             assertEquals(type == InspectionSource.RECEIPT, sql.contains("SUM(c.quantity)"));
             assertEquals(type == InspectionSource.INBOUND, sql.contains("r.status='POSTED'"));
