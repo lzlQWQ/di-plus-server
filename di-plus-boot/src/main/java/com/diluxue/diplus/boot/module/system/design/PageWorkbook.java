@@ -209,7 +209,7 @@ public class PageWorkbook {
             check(r.getHeader()!=null && (!writing || Integer.valueOf(0).equals(r.getHeader().getCheckState())),
                     "尚未保存或已审核的路线不允许导入");
         }
-        // 客户的状态是启停标志。可编辑性由客户接口按审核状态和外部下发标志复核。
+        // 客户的状态仅代表启停。客户接口独立核验审核状态、字段权限和开放应用的来源范围。
         if (writing && !module.extensionOnly() && module != PageModule.customer && bean.isReadableProperty("status")) {
             // 调整组仅能填入已审单的待提交申请，不开放已审原单普通明细。
             boolean adjustment = (module == PageModule.cooperationProcess || module == PageModule.cooperationMaterial)

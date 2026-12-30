@@ -80,6 +80,7 @@ import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveS
 import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerArchiveEnum;
 import com.diluxue.diplus.boot.module.business.partner.archive.dao.PartnerArchiveDao;
 import com.diluxue.diplus.boot.module.business.partner.archive.domain.entity.PartnerArchiveEntity;
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import com.diluxue.diplus.boot.module.business.product.brand.dao.ProductBrandDao;
 import com.diluxue.diplus.boot.module.business.product.brand.domain.entity.ProductBrandEntity;
 import com.diluxue.diplus.boot.module.system.department.service.DepartmentService;
@@ -311,13 +312,25 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         return vo;
     }
 
+    /**
+     * 明细导入预检。读取客户详情 -> 验证开放应用的来源限制 -> 核对业务审核状态和地址修改权。
+     * @param id 原客户主键
+     * @return 可维护明细的客户
+     * @throws BusinessException 来源、状态或字段权限不满足时拒绝导入
+     */
     @Override
     public CustomerArchiveVO editableDetail(Long id) {
+        // 来源标识取自服务端原档，不依赖调用人能否查看这两个字段。
         var detail = queryDetail(id);
-        if (StringUtils.isNotBlank(detail.getSourceTenantId()) || StringUtils.isNotBlank(detail.getSourceId())
-                || !Objects.equals(detail.getCheckState(), CustomerAuditStateEnum.UNCHECKED.getValue())) {
-            throw new BusinessException(UserErrorCode.PARAM_ERROR, "外部下发或已审核客户不能导入明细");
+        // 工作簿预览与实际保存都保留应用隔离，本地用户和普通客户共用权限。
+        if (PartnerArchiveService.blocksOpenWrite(detail.getSourceTenantId(), detail.getSourceId())) {
+            throw businessError(UserErrorCode.NO_PERMISSION, "开放应用不能导入外部客户明细", "客户明细导入", String.valueOf(id));
         }
+        // 业务审核后仍需撤审方能变更收货明细。
+        if (!Objects.equals(detail.getCheckState(), CustomerAuditStateEnum.UNCHECKED.getValue())) {
+            throw businessError(UserErrorCode.PARAM_ERROR, "已审核客户不能导入明细", "客户明细导入", String.valueOf(id));
+        }
+        // 主档的地址组授权与各动态字段权限独立。
         fieldAccess.requireEdit("customer", "addresses");
         return detail;
     }
@@ -556,7 +569,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
      * 编辑客户档案。
      *
      * <p>执行流程：步骤一 -> 涉及仓库时先锁根，再按主键升序锁定客户和候选母公司 ->
-     * 步骤二 -> 核验版本一致、非外部下发、未业务审核（checkState = 0） ->
+     * 步骤二 -> 核验版本一致、开放应用来源限制、未业务审核（checkState = 0） ->
      * 步骤三 -> 构造原值 DTO 并经 fieldAccess.merge 仅合并本次提交且有权修改的列 ->
      * 步骤四 -> 校验编码唯一性、加工厂生成锁、母子公司两级防成环、取消母公司无下属引用、新选业务员/团队/品牌/图片 ->
      * 步骤五 -> 仅有差异才更新主表和品牌，再独立处理自动建仓。</p>
@@ -740,7 +753,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
      * 批量启用或停用客户档案（启停互斥，单端点二次精确鉴权并校验 {@code customer.status} 修改权）。
      *
      * <p>执行流程：步骤一 -> 校验动作载荷白名单（仅允许 status，拒绝 approved）与精确启停操作权及 status 修改权 ->
-     * 步骤二 -> 按主键升序批量锁定目标客户，核验版本、非外部下发与对立前置状态 ->
+     * 步骤二 -> 按主键升序批量锁定目标客户，核验版本、开放应用来源限制与对立前置状态 ->
      * 步骤三 -> 复核会话并逐条执行条件更新检查影响行数，投递提交后审计事件。</p>
      *
      * @param input 启停动作请求参数
@@ -767,9 +780,6 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         List<CustomerArchiveEntity> lockedRows = lockTargetsInOrder(sortedTargets, "启停客户");
         int expectedStatus = enable ? CustomerStatusEnum.DISABLED.getValue() : CustomerStatusEnum.ENABLED.getValue();
         for (CustomerArchiveEntity row : lockedRows) {
-            if (hasExternalSource(row)) {
-                throw businessError(UserErrorCode.PARAM_ERROR, "外部下发客户不允许启停操作", "启停客户", String.valueOf(row.getId()));
-            }
             if (!Objects.equals(row.getStatus(), expectedStatus)) {
                 throw businessError(UserErrorCode.PARAM_ERROR,
                         enable ? "存在已启用客户，不能重复启用" : "存在已停用客户，不能重复停用",
@@ -803,7 +813,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
      * 批量办理业务审核或撤销业务审核（0/0 ↔ 1/0，单端点二次精确鉴权）。
      *
      * <p>执行流程：步骤一 -> 校验审核专属载荷（拒绝 status）并按 approved 二次精确鉴权 ->
-     * 步骤二 -> 按主键升序锁定目标行，核验版本、非外部下发及前置两级审核状态 ->
+     * 步骤二 -> 按主键升序锁定目标行，核验版本、开放应用来源限制及前置两级审核状态 ->
      * 步骤三 -> 执行带前置状态与版本的条件更新，写/清审核人及时间，逐档投递提交后审计事件。</p>
      *
      * @param input 业务审核动作请求参数
@@ -824,9 +834,6 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         int expectedCheck = approve ? CustomerAuditStateEnum.UNCHECKED.getValue() : CustomerAuditStateEnum.CHECKED.getValue();
         int targetCheck = approve ? CustomerAuditStateEnum.CHECKED.getValue() : CustomerAuditStateEnum.UNCHECKED.getValue();
         for (CustomerArchiveEntity row : lockedRows) {
-            if (hasExternalSource(row)) {
-                throw businessError(UserErrorCode.PARAM_ERROR, "外部下发客户不允许审核或撤审", "业务审核", String.valueOf(row.getId()));
-            }
             if (Objects.equals(row.getFinanceState(), CustomerAuditStateEnum.CHECKED.getValue())) {
                 throw businessError(UserErrorCode.PARAM_ERROR, "客户已财务审核，请先撤销财务审核", "业务审核", String.valueOf(row.getId()));
             }
@@ -870,7 +877,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
      * 批量办理财务审核或撤销财务审核（1/0 ↔ 1/1，单端点二次精确鉴权）。
      *
      * <p>执行流程：步骤一 -> 校验财审专属载荷（拒绝 status）并按 approved 二次精确鉴权 ->
-     * 步骤二 -> 按主键升序锁定目标行，核验版本、非外部下发及前置状态（必须已业务审核） ->
+     * 步骤二 -> 按主键升序锁定目标行，核验版本、开放应用来源限制及前置状态（必须已业务审核） ->
      * 步骤三 -> 执行带前置状态与版本的条件更新，写/清财审人、财审姓名与时间，逐档投递提交后审计事件。</p>
      *
      * @param input 财务审核动作请求参数
@@ -891,9 +898,6 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         int expectedFinance = approve ? CustomerAuditStateEnum.UNCHECKED.getValue() : CustomerAuditStateEnum.CHECKED.getValue();
         int targetFinance = approve ? CustomerAuditStateEnum.CHECKED.getValue() : CustomerAuditStateEnum.UNCHECKED.getValue();
         for (CustomerArchiveEntity row : lockedRows) {
-            if (hasExternalSource(row)) {
-                throw businessError(UserErrorCode.PARAM_ERROR, "外部下发客户不允许财务审核或撤审", "财务审核", String.valueOf(row.getId()));
-            }
             if (!Objects.equals(row.getCheckState(), CustomerAuditStateEnum.CHECKED.getValue())) {
                 throw businessError(UserErrorCode.PARAM_ERROR, "客户未通过业务审核，不允许财务审核", "财务审核", String.valueOf(row.getId()));
             }
@@ -936,12 +940,12 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
     }
 
     /**
-     * 列表上下移调整客户排序序号（仅默认排序下开放，锁后复核本页相邻性，保护已审核与外部下发行）。
+     * 列表上下移调整客户排序序号（仅默认排序下开放，锁后复核本页相邻性，保护已审核行，复核开放应用来源限制）。
      *
      * <p>执行流程：步骤一 -> 校验方向合法性、二次方向鉴权、sortOrder 修改权与禁止表头排序 ->
      * 步骤二 -> 核验两目标主键不同并按提交 query 重查本页验证相邻性 ->
-     * 步骤三 -> 按主键升序锁定两行并核验版本/未审/非外发，锁后再次复核本页相邻性 ->
-     * 步骤四 -> 若两行序号不同且交换后不与周边同号撞车则直接互换；否则扩展并锁定最小连续行段，核验段内全部未审非外发后连续重排 ->
+     * 步骤三 -> 按主键升序锁定两行并核验版本/未审/开放应用来源限制，锁后再次复核本页相邻性 ->
+     * 步骤四 -> 若两行序号不同且交换后不与周边同号撞车则直接互换；否则扩展并锁定最小连续行段，复核段内审核状态及开放应用来源限制后连续重排 ->
      * 步骤五 -> 带版本条件更新实际变动的行并逐档发布提交后审计事件。</p>
      *
      * @param input 调序请求参数
@@ -976,7 +980,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         CustomerArchiveQueryDTO safeQuery = prepareSafeQuery(query);
         verifyPageAdjacency(safeQuery, currentTarget.getId(), adjacentTarget.getId(), moveUp);
 
-        // 按主键升序先锁定两行核验版本、未业务审核与非外部下发
+        // 按主键升序先锁定两行核验版本、未业务审核与开放应用来源限制
         List<CustomerActionDTO.Target> pairTargets = sortAndValidateTargets(List.of(currentTarget, adjacentTarget), "调整排序");
         Map<Long, CustomerArchiveEntity> pairLocked = lockTargetsInOrder(pairTargets, "调整排序").stream()
                 .collect(Collectors.toMap(CustomerArchiveEntity::getId, Function.identity()));
@@ -1316,7 +1320,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
      *
      * <p>执行流程：步骤一 -> 校验多语言开关与会话，按行核验更新操作权与非空译名字段修改权 ->
      * 步骤二 -> 按主键升序锁定全部目标客户行 ->
-     * 步骤三 -> 逐行核验版本一致、编码与中文名称未变、未业务审核与非外部下发 ->
+     * 步骤三 -> 逐行核验版本一致、编码与中文名称未变、未业务审核与开放应用来源限制 ->
      * 步骤四 -> 仅覆盖非空译名列带版本更新，并逐档投递提交后审计事件。</p>
      *
      * @param prepared 预检通过后的多语言准备对象列表
@@ -1484,9 +1488,9 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
      * B02 跨模块协同：加工厂生成、同步或复用并绑定客户档案（在调用方同一本地事务内执行，绑定事实源归属 {@code partner_factory}）。
      *
      * <p>执行流程：步骤一 -> 校验参数非空并规范化编码与名称 ->
-     * 步骤二 -> 若 oldCustomerId 非空（已有绑定）：锁定原客户核验未审/非外发/未归属他厂/改码时核验客户编辑及编码字段权限，
+     * 步骤二 -> 若 oldCustomerId 非空（已有绑定）：锁定原客户核验未审/开放应用来源限制/未归属他厂/修改码名时核验客户编辑及相应字段权限，
      * 查重后更新编码名称（不动 historicalName），严禁静默换绑 ->
-     * 步骤三 -> 若 oldCustomerId 为空（首次绑定）：按同码同名锁查客户，命中且未审/非外发/未被他厂绑定则推进客户版本号并复用；
+     * 步骤三 -> 若 oldCustomerId 为空（首次绑定）：按同码同名锁查客户，命中且未审/开放应用来源限制/未被他厂绑定则推进客户版本号并复用；
      * 未命中则校验编码与名称唯一后新建客户（autoCode=0, historicalName=name） ->
      * 步骤四 -> 均在提交后发布客户侧审计事件并返回客户主键 ID。</p>
      *
@@ -1522,12 +1526,14 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
             if (!codeChanged && !nameChanged) {
                 return locked.getId();
             }
+            // 更改加工厂名称也会同步已有客户，不能用工厂修改权代替客户修改权。
+            requireOperationPermission(CustomerStatusEnum.PERM_UPDATE, "修改关联客户编码或名称需要客户档案编辑权限");
+            // 仅对实际变化的字段鉴权，未变的客户名称或编码可以保留。
             if (codeChanged) {
-                requireOperationPermission(CustomerStatusEnum.PERM_UPDATE, "修改关联客户编码需要客户档案编辑权限");
-                if (!fieldAccess.canEdit(CustomerStatusEnum.RESOURCE_CUSTOMER, "code")) {
-                    throw businessError(UserErrorCode.NO_PERMISSION, "缺少关联客户编码修改权限",
-                            "B02同步原客户", String.valueOf(oldCustomerId));
-                }
+                fieldAccess.requireEdit(CustomerStatusEnum.RESOURCE_CUSTOMER, "code");
+            }
+            if (nameChanged) {
+                fieldAccess.requireEdit(CustomerStatusEnum.RESOURCE_CUSTOMER, "name");
             }
             assertUniqueCodeAndName(normalizedCode, normalizedName, oldCustomerId);
 
@@ -1630,10 +1636,10 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
     }
 
     /**
-     * B02 跨模块协同：加工厂取消绑定客户档案（校验客户未审非外发、推进客户版本号并留存审计，保留客户不删除）。
+     * B02 跨模块协同：加工厂取消绑定客户档案（校验客户未审及开放应用来源限制、推进客户版本号并留存审计，保留客户不删除）。
      *
      * <p>执行流程：步骤一 -> 校验参数非空并锁定原客户行 ->
-     * 步骤二 -> 核验未审、非外部下发且未异常归属他厂 ->
+     * 步骤二 -> 核验未审、开放应用来源限制且未异常归属他厂 ->
      * 步骤三 -> 推进客户乐观锁版本号并投递提交后客户审计事件。</p>
      *
      * @param factoryId  当前加工厂主键 ID
@@ -2055,7 +2061,7 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
      * 计算并锁定上下移同序号或撞号场景所需的最小连续行段，生成严格递增且零撞车的新序号映射。
      *
      * <p>执行流程：步骤一 -> 从 upperSort 起循环扩展闭区间 [minSort, upperBound] 直至容纳全部关联同号行且不与区间外撞号 ->
-     * 步骤二 -> 按主键升序锁定该最小连续行段全部记录，复核每一行均未业务审核且非外部下发 ->
+     * 步骤二 -> 按主键升序锁定该最小连续行段全部记录，逐行核对业务审核与开放应用来源限制 ->
      * 步骤三 -> 按当前默认序排列段内行并将 upper 与 lower 反转相对位置 ->
      * 步骤四 -> 从 minSort 起依次赋予连续整数序号并返回锁定行列表。</p>
      *
@@ -2100,11 +2106,13 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
             throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "周边客户列表已变动，请刷新后重试", "调整排序", String.valueOf(upper.getId()));
         }
 
-        // 严禁改写段内任何已业务审核或外部下发客户
+        // 重排还会涉及目标相邻行之外的客户，逐行按同一来源策略和审核规则检查。
         for (CustomerArchiveEntity row : lockedSegment) {
-            if (hasExternalSource(row) || Objects.equals(row.getCheckState(), CustomerAuditStateEnum.CHECKED.getValue())) {
+            // 防止开放应用借由移动本地客户间接改动外部档案。
+            requireWriteOrigin(row, "调整排序");
+            if (Objects.equals(row.getCheckState(), CustomerAuditStateEnum.CHECKED.getValue())) {
                 throw businessError(UserErrorCode.PARAM_ERROR,
-                        "相邻同序号范围内存在已审核或外部下发客户，无法自动重排，请先撤审或手动调整序号",
+                        "相邻同序号范围内存在已审核客户，无法自动重排，请先撤审或手动调整序号",
                         "调整排序", String.valueOf(row.getId()));
             }
         }
@@ -2608,17 +2616,16 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
     }
 
     /**
-     * 断言目标客户处于允许编辑/调序/导入覆盖/B02 同步的状态（非外部下发且未业务审核）。
+     * 断言目标客户处于允许编辑/调序/导入覆盖/B02 同步的状态。
      *
-     * <p>执行流程：步骤一 -> 检查来源标识非空则拒绝 -> 步骤二 -> 检查业务已审核则拒绝。</p>
+     * <p>执行流程：步骤一 -> 复核开放应用来源限制 -> 步骤二 -> 检查业务已审核则拒绝。</p>
      *
      * @param row    已锁定客户实体
      * @param action 当前操作中文描述
      */
     private void assertEditableState(CustomerArchiveEntity row, String action) {
-        if (hasExternalSource(row)) {
-            throw businessError(UserErrorCode.PARAM_ERROR, "外部下发客户禁止本地修改", action, String.valueOf(row.getId()));
-        }
+        // 原档导入、直接编辑及跨档案联动都用锁定记录复核。
+        requireWriteOrigin(row, action);
         if (Objects.equals(row.getCheckState(), CustomerAuditStateEnum.CHECKED.getValue())) {
             throw businessError(UserErrorCode.PARAM_ERROR, "客户已通过业务审核，已锁定不允许修改，请先撤销审核", action, String.valueOf(row.getId()));
         }
@@ -2646,10 +2653,10 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
     }
 
     /**
-     * 按已排序目标列表批量锁定客户行并逐条校验存在性与乐观锁版本号。
+     * 按已排序目标列表批量锁定客户行并逐条校验来源写入范围、存在性与乐观锁版本号。
      *
      * <p>执行流程：步骤一 -> 批量 selectByIdsForUpdate 加行锁 ->
-     * 步骤二 -> 按目标列表逐一核对存在与 version 一致，缺失或冲突立即抛异常。</p>
+     * 步骤二 -> 按目标列表逐一核对存在性、版本及开放应用来源限制，任一行不满足则拒绝整批。</p>
      *
      * @param sortedTargets 已按主键升序排列的目标列表
      * @param action        当前动作名称
@@ -2668,6 +2675,8 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
             if (!Objects.equals(locked.getVersion(), target.getVersion())) {
                 throw businessError(UserErrorCode.AUTHORIZATION_CONFLICT, "客户数据已变更，请刷新后重试", action, String.valueOf(target.getId()));
             }
+            // 启停、两级审核和调序在写入任何一条记录前先完成整批核对。
+            requireWriteOrigin(locked, action);
             result.add(locked);
         }
         return result;
@@ -3699,9 +3708,17 @@ public class CustomerArchiveServiceImpl extends ServiceImpl<CustomerArchiveDao, 
         return StringUtils.trimToNull(user.getUserName());
     }
 
-    /** 判断客户记录是否为跨企业外部下发来源。 */
-    private static boolean hasExternalSource(CustomerArchiveEntity row) {
-        return StringUtils.isNotBlank(row.getSourceTenantId()) || StringUtils.isNotBlank(row.getSourceId());
+    /**
+     * 校验来源写入边界。读取锁内来源 -> 开放应用禁止经通用入口覆盖外部记录，本地人员沿用原权限。
+     * @param row 已锁定的客户
+     * @param action 当前业务动作
+     * @throws BusinessException 开放应用试图操作其他来源时拒绝
+     */
+    private static void requireWriteOrigin(CustomerArchiveEntity row, String action) {
+        // 兼容只保存来源企业或来源客户其中一项的历史记录。
+        if (PartnerArchiveService.blocksOpenWrite(row.getSourceTenantId(), row.getSourceId())) {
+            throw businessError(UserErrorCode.NO_PERMISSION, "开放应用不能经普通入口修改外部客户", action, String.valueOf(row.getId()));
+        }
     }
 
     /** 默认列序 -> 仓库来源授权 -> 由导出工具继续按客户权限裁剪。 */

@@ -17,6 +17,7 @@ import com.diluxue.diplus.boot.module.business.customer.dao.CustomerArchiveDao;
 import com.diluxue.diplus.boot.module.business.customer.domain.bo.CustomerPreparedBO;
 import com.diluxue.diplus.boot.module.business.customer.domain.dto.CustomerTranslationImportDTO;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import com.diluxue.diplus.boot.module.business.customer.domain.vo.CustomerConfigurationVO;
 import jakarta.validation.Validator;
 import lombok.extern.slf4j.Slf4j;
@@ -35,7 +36,7 @@ import java.util.Set;
  * 客户档案多语言 6 列 Excel 导入编排器。
  *
  * <p>受动态开关 {@code partner.use_intl} 控制；按编码定位既有有效客户并核对中文名称一致，
- * 仅覆盖非空译名列，校验未审、非外部下发及对应译名字段修改权，写入事务按预检版本复核。</p>
+ * 仅覆盖非空译名列，校验未审、开放应用来源限制及对应译名字段修改权，写入事务按预检版本复核。</p>
  *
  * @author lzl
  * @since 2026/12/23
@@ -134,7 +135,7 @@ public class CustomerTranslationImporter extends AbstractExcelImporter<CustomerT
     protected List<String> templateInstructions() {
         return List.of(
                 "仅按编码更新既有有效客户的四语译名，不新增客户、不修改中文名称。",
-                "空白或纯空格译名列保留原值不覆盖；已业务审核或外部下发客户禁止导入译名。",
+                "空白或纯空格译名列保留原值不覆盖；已业务审核客户禁止导入译名。",
                 "单次最多导入 1,000 行，超出请分批提交。"
         );
     }
@@ -157,11 +158,11 @@ public class CustomerTranslationImporter extends AbstractExcelImporter<CustomerT
     }
 
     /**
-     * 无写入地预检整批多语言导入行，校验权限、批内重复、既有客户匹配与审核/来源锁，并记录预检版本。
+     * 无写入地预检整批多语言导入行，校验权限、批内重复、既有客户匹配与审核状态与开放应用来源限制，并记录预检版本。
      *
      * <p>执行流程：步骤一 -> 收集本批非空译名字段并校验编辑操作权与对应译名字段修改权（缺权直抛 30005） ->
      * 步骤二 -> 标注批内重复编码 ->
-     * 步骤三 -> 批量只读查询目标客户并逐行核对存在性、中文名一致、未业务审核与非外部下发 ->
+     * 步骤三 -> 批量只读查询目标客户并逐行核对存在性、中文名一致、未业务审核与开放应用来源限制 ->
      * 步骤四 -> 构造携带目标 ID、预期版本号与非空译名的准备对象列表返回。</p>
      *
      * @param rows   全量原始输入行列表
@@ -274,8 +275,9 @@ public class CustomerTranslationImporter extends AbstractExcelImporter<CustomerT
                     if (name != null && !Objects.equals(name, existing.getName())) {
                         errors.add(rowNumber, "name", "名称与系统现有客户中文名称不一致");
                     }
-                    if (StringUtils.isNotBlank(existing.getSourceTenantId()) || StringUtils.isNotBlank(existing.getSourceId())) {
-                        errors.add(rowNumber, "code", "外部下发客户不允许修改多语言译名");
+                    // 本地人员按客户修改权限导入，开放应用不可借表格改写其他来源。
+                    if (PartnerArchiveService.blocksOpenWrite(existing.getSourceTenantId(), existing.getSourceId())) {
+                        errors.add(rowNumber, "code", "开放应用不能对外部客户修改多语言译名");
                     }
                     if (Objects.equals(existing.getCheckState(), CustomerAuditStateEnum.CHECKED.getValue())) {
                         errors.add(rowNumber, "code", "客户已通过业务审核，不允许修改多语言译名");

@@ -180,7 +180,7 @@ public interface CustomerArchiveDao extends BaseMapper<CustomerArchiveEntity> {
                      @Param("updateTime") LocalDateTime updateTime);
 
     /**
-     * 按前置状态、版本号与非外部下发条件原子更新客户启停状态。
+     * 按前置状态和版本号原子更新客户启停状态。
      *
      * @param id              客户主键 ID
      * @param targetStatus    目标启停状态
@@ -198,7 +198,7 @@ public interface CustomerArchiveDao extends BaseMapper<CustomerArchiveEntity> {
                      @Param("updateTime") LocalDateTime updateTime);
 
     /**
-     * 按前置两级审核状态、版本号与非外部下发条件原子更新业务审核状态及审核人/时间。
+     * 按前置两级审核状态和版本号原子更新业务审核状态及审核人/时间。
      *
      * @param patch           承载目标 {@code checkState}、{@code checkBy}、{@code checkTime}、更新人与时间的实体
      * @param expectedCheck   期望前置业务审核状态
@@ -212,7 +212,7 @@ public interface CustomerArchiveDao extends BaseMapper<CustomerArchiveEntity> {
                          @Param("expectedVersion") Integer expectedVersion);
 
     /**
-     * 按前置两级审核状态、版本号与非外部下发条件原子更新财务审核状态及财审人/姓名/时间。
+     * 按前置两级审核状态和版本号原子更新财务审核状态及财审人/姓名/时间。
      *
      * @param patch           承载目标 {@code financeState}、{@code financeBy}、{@code financeName}、{@code financeTime} 的实体
      * @param expectedCheck   期望前置业务审核状态（恒为 1）
@@ -226,7 +226,7 @@ public interface CustomerArchiveDao extends BaseMapper<CustomerArchiveEntity> {
                            @Param("expectedVersion") Integer expectedVersion);
 
     /**
-     * 按未业务审核、非外部下发与期望版本号条件原子更新客户排序序号并递增版本号。
+     * 按未业务审核与期望版本号条件原子更新客户排序序号并递增版本号。
      *
      * @param id              客户主键 ID
      * @param sortOrder       新排序序号

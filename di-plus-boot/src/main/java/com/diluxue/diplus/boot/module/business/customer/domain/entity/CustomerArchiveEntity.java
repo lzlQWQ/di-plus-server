@@ -444,7 +444,7 @@ public class CustomerArchiveEntity extends BaseEntity {
     @DataChangeLogFieldLabel("备注")
     private String remark;
 
-    /** 来源企业标识（跨企业下发预留，非空时本地禁止普通编辑/启停/调序/审核/导入/B02）。 */
+    /** 来源企业标识（跨企业下发的只读标识，本地写入沿用客户权限）。 */
     @DataChangeLogFieldLabel("来源企业")
     private String sourceTenantId;
 

@@ -57,7 +57,7 @@ public interface CustomerArchiveService extends IService<CustomerArchiveEntity> 
     /** 投递前复核映射选用的关联资料。 */
     CustomerArchiveVO queryWebhook(Long id, java.util.Set<String> paths);
 
-    /** 预览动态列导入时也必须校验审核与来源状态。 */
+    /** 预览动态列导入时也必须核验审核状态及开放应用来源范围。 */
     CustomerArchiveVO editableDetail(Long id);
 
     /**
@@ -87,7 +87,7 @@ public interface CustomerArchiveService extends IService<CustomerArchiveEntity> 
     Long create(CustomerArchiveAddDTO input);
 
     /**
-     * 编辑客户档案（按升序锁定目标行与母公司行，校验版本/未审/非外发/编码唯一性/加工厂生成锁，按字段权合并差异）。
+     * 编辑客户档案（按升序锁定目标行与母公司行，校验版本/未审/开放应用来源限制/编码唯一性/加工厂生成锁，按字段权合并差异）。
      *
      * @param input 客户档案编辑请求参数
      */
@@ -201,7 +201,7 @@ public interface CustomerArchiveService extends IService<CustomerArchiveEntity> 
     Long bindOrGenerateForFactory(Long factoryId, String code, String name, Long oldCustomerId);
 
     /**
-     * B02 跨模块协同：加工厂取消绑定客户档案（校验客户未审非外发、推进客户版本号并发布审计事件，保留客户不删除）。
+     * B02 跨模块协同：加工厂取消绑定客户档案（校验客户未审及开放应用来源限制、推进客户版本号并发布审计事件，保留客户不删除）。
      *
      * @param factoryId  当前加工厂主键 ID
      * @param customerId 原绑定客户档案主键 ID

@@ -197,7 +197,7 @@ public class CustomerArchiveController {
     @SaCheckPermission(value = CustomerStatusEnum.PERM_UPDATE, type = "admin")
     @Operation(summary = "编辑客户档案")
     public ResponseDTO<Void> update(@Valid @RequestBody CustomerArchiveUpdateDTO input) {
-        // 委托服务层按升序锁目标行与母公司行，校验审核锁、来源锁与受控字段差异
+        // 委托服务层按升序锁目标行与母公司行，校验审核锁、开放应用来源限制与受控字段差异
         customerArchiveService.update(input);
         return ResponseDTO.ok();
     }

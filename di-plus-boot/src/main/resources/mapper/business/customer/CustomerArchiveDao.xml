@@ -894,7 +894,7 @@
           AND version = #{expectedVersion}
     </update>
 
-    <!-- 条件更新启停状态（带前置对立状态、非外部下发与乐观锁版本） -->
+    <!-- 启停、审核及排序由服务层持行锁逐笔校验开放应用来源，更新仍要求前置状态及版本一致。 -->
     <update id="updateStatus">
         UPDATE customer_archive
         SET status = #{targetStatus},
@@ -904,8 +904,6 @@
         WHERE id = #{id}
           AND deleted = 0
           AND status = #{expectedStatus}
-          AND source_tenant_id IS NULL
-          AND source_id IS NULL
           AND version = #{expectedVersion}
     </update>
 
@@ -922,8 +920,6 @@
           AND deleted = 0
           AND check_state = #{expectedCheck}
           AND finance_state = #{expectedFinance}
-          AND source_tenant_id IS NULL
-          AND source_id IS NULL
           AND version = #{expectedVersion}
     </update>
 
@@ -941,12 +937,10 @@
           AND deleted = 0
           AND check_state = #{expectedCheck}
           AND finance_state = #{expectedFinance}
-          AND source_tenant_id IS NULL
-          AND source_id IS NULL
           AND version = #{expectedVersion}
     </update>
 
-    <!-- 条件更新排序序号（严格限定未业务审核、非外部下发及期望版本号） -->
+    <!-- 条件更新排序序号（严格限定未业务审核及期望版本号） -->
     <update id="updateSortOrder">
         UPDATE customer_archive
         SET sort_order = #{sortOrder},
@@ -956,8 +950,6 @@
         WHERE id = #{id}
           AND deleted = 0
           AND check_state = 0
-          AND source_tenant_id IS NULL
-          AND source_id IS NULL
           AND version = #{expectedVersion}
     </update>
 

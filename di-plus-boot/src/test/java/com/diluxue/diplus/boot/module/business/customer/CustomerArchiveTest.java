@@ -20,6 +20,7 @@ import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -580,6 +581,115 @@ class CustomerArchiveTest {
     }
 
     /**
+     * 核验外部客户在本地按权限维护。受限账号仅改备注 -> 不写来源 -> 拦截普通开放入口和代办应用 -> 拦截冲突版本。
+     */
+    @Test
+    void editsExternalCustomerLocallyWithoutOverwritingOriginOrAllowingOpenWriters() {
+        // 只给本地备注修改权，来源标识不需要向编辑人公开。
+        setRestrictedUser(OPERATOR_ID, Set.of(CustomerStatusEnum.PERM_UPDATE), List.of(
+                grant("customer", "remark", true, true)));
+        // 以版号 0 的未审核外部档案模拟锁内读取。
+        var before = baseCustomer(910L, "EXT-910", "外部客户");
+        before.setSourceTenantId("DEMO");
+        before.setSourceId("legacy-910");
+        when(customerArchiveDao.selectForUpdate(910L)).thenReturn(before);
+        when(customerArchiveDao.update(any(CustomerArchiveEntity.class), any(LambdaUpdateWrapper.class))).thenReturn(1);
+        // 编辑仅提交获权的备注和定位参数。
+        var request = new CustomerArchiveUpdateDTO();
+        request.setId(910L);
+        request.setVersion(0);
+        request.setRemark("本地核对");
+        RequestUtil.recordSubmittedProperties(request, Set.of("id", "version", "remark"));
+        service.update(request);
+        // 检查增量更新中不包含来源字段。
+        var patch = ArgumentCaptor.forClass(CustomerArchiveEntity.class);
+        verify(customerArchiveDao).update(patch.capture(), any(LambdaUpdateWrapper.class));
+        assertEquals("本地核对", patch.getValue().getRemark());
+        assertNull(patch.getValue().getSourceTenantId());
+        assertNull(patch.getValue().getSourceId());
+        // 仅绑定开放应用账号或仅处于开放入口的请求都不允许接管来源。
+        RequestUtil.setOpenAccount(9001L);
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class, () -> service.update(request)).getErrorCode());
+        RequestUtil.setOpenAccount(null);
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class, () -> service.update(request)).getErrorCode());
+        // 恢复本地入口，模拟来源同步已推进版本，阻止旧版本覆盖。
+        RequestUtil.setInterfaceEntry(null);
+        before.setVersion(1);
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT,
+                assertThrows(BusinessException.class, () -> service.update(request)).getErrorCode());
+        verify(customerArchiveDao, times(1)).update(any(CustomerArchiveEntity.class), any(LambdaUpdateWrapper.class));
+    }
+
+    /** 来源客户批量操作。核对外部应用整批拒绝 -> 本地停用 -> 已审核客户财审 -> 复核状态条件和版本。 */
+    @Test
+    void protectsEveryExternalCustomerInBatchButAllowsLocalStatusAndFinanceApproval() {
+        // 末行仅有外部来源标识，旧记录也要隔离。
+        var first = baseCustomer(911L, "C911", "本地客户");
+        var linked = baseCustomer(912L, "C912", "下发客户");
+        linked.setSourceId("legacy-912");
+        when(customerArchiveDao.selectByIdsForUpdate(List.of(911L, 912L))).thenReturn(List.of(first, linked));
+        // 开放调用遇到第二条外部客户时不修改第一条。
+        var action = new CustomerActionDTO();
+        action.setTargets(List.of(target(911L, 0), target(912L, 0)));
+        action.setStatus(CustomerStatusEnum.DISABLED.getValue());
+        RequestUtil.setOpenAccount(9001L);
+        assertEquals(UserErrorCode.NO_PERMISSION,
+                assertThrows(BusinessException.class, () -> service.changeStatus(action)).getErrorCode());
+        verify(customerArchiveDao, never()).updateStatus(anyLong(), anyInt(), anyInt(), anyInt(), any(), any());
+        // 本地启停不再因外部键被拦截。
+        RequestUtil.setOpenAccount(null);
+        when(customerArchiveDao.updateStatus(anyLong(), eq(0), eq(1), eq(0), any(), any())).thenReturn(1);
+        service.changeStatus(action);
+        verify(customerArchiveDao).updateStatus(eq(912L), eq(0), eq(1), eq(0), any(), any());
+        // 仅在客户已业务审核、未财审时允许财审。
+        linked.setCheckState(CustomerAuditStateEnum.CHECKED.getValue());
+        linked.setVersion(2);
+        when(customerArchiveDao.selectByIdsForUpdate(List.of(912L))).thenReturn(List.of(linked));
+        when(customerArchiveDao.updateFinanceState(any(), eq(1), eq(0), eq(2))).thenReturn(1);
+        action.setTargets(List.of(target(912L, 2)));
+        action.setStatus(null);
+        action.setApproved(true);
+        service.changeFinanceApproval(action);
+        verify(customerArchiveDao).updateFinanceState(any(), eq(1), eq(0), eq(2));
+    }
+
+    /** 旧企业键客户。普通导入改备注 -> 多语言导入改译名 -> 开放应用两个入口均拒绝。 */
+    @Test
+    void importsExternalCustomerAndTranslationsLocallyOnly() {
+        // 仅保存来源企业的客户也应按本地导入权限处理。
+        var linked = baseCustomer(913L, "C913", "导入客户");
+        linked.setSourceTenantId("DEMO");
+        when(customerArchiveDao.selectList(any())).thenReturn(List.of(linked));
+        when(customerArchiveDao.selectByIdsForUpdate(List.of(913L))).thenReturn(List.of(linked));
+        when(customerArchiveDao.update(any(CustomerArchiveEntity.class), any(LambdaUpdateWrapper.class))).thenReturn(1);
+        // 普通导入按原编码匹配未审客户，覆盖非空备注。
+        var row = new CustomerImportDTO();
+        row.setCode("C913");
+        row.setName("导入客户");
+        row.setRemark("核对备注");
+        var batch = new ExcelImportRequestDTO<CustomerImportDTO>();
+        batch.setRows(List.of(importRow(2, row)));
+        assertEquals(ExcelImportStatusEnum.SUCCESS, archiveImporter.importRows(batch).getStatus());
+        // 开启企业多语言配置，再次按编码和原名导入英文译名。
+        var intl = new ConfigVO();
+        intl.setConfigValue("1");
+        when(configService.getConfig(CustomerStatusEnum.CONFIG_KEY_USE_INTL)).thenReturn(intl);
+        var translation = new CustomerTranslationImportDTO();
+        translation.setCode("C913");
+        translation.setName("导入客户");
+        translation.setNameEn("Imported customer");
+        var names = new ExcelImportRequestDTO<CustomerTranslationImportDTO>();
+        names.setRows(List.of(importRow(2, translation)));
+        assertEquals(ExcelImportStatusEnum.SUCCESS, translationImporter.importRows(names).getStatus());
+        // 同样的受控数据从开放入口提交，两次都在预检阶段拒绝。
+        RequestUtil.setOpenAccount(9001L);
+        assertEquals(ExcelImportStatusEnum.VALIDATION_FAILED, archiveImporter.importRows(batch).getStatus());
+        assertEquals(ExcelImportStatusEnum.VALIDATION_FAILED, translationImporter.importRows(names).getStatus());
+        verify(customerArchiveDao, times(2)).update(any(CustomerArchiveEntity.class), any(LambdaUpdateWrapper.class));
+    }
+
+    /**
      * 验证启停与两级审核状态机、单端点正反动作二次精确鉴权及已业务审核锁定全部编辑入口。
      *
      * <p>执行流程：步骤一 -> 仅有 enable 权限却调用停用被二次鉴权拒绝；携带无关字段 approved 被拒绝 ->
@@ -608,6 +718,7 @@ class CustomerArchiveTest {
         // 切回管理员验证两级审核状态机
         setAdminUser(OPERATOR_ID);
         CustomerArchiveEntity unchecked = baseCustomer(101L, "CU101", "待审客户");
+        unchecked.setSourceId("legacy-101");
         when(customerArchiveDao.selectByIdsForUpdate(List.of(101L))).thenReturn(List.of(unchecked));
 
         // 未业务审核直接财审拒绝
@@ -699,6 +810,8 @@ class CustomerArchiveTest {
         verify(customerArchiveDao, never()).updateSortOrder(anyLong(), anyInt(), anyInt(), any(), any());
 
         // 3. 无撞号不同序号安全互换成功并发布 2 条审计事件
+        // 未审外部客户可以和本地相邻客户交换顺序。
+        r201.setSourceTenantId("DEMO");
         r201.setSortOrder(10);
         r202.setSortOrder(20);
         when(customerArchiveDao.countOtherBySortOrder(10, 201L)).thenReturn(0);
@@ -1052,6 +1165,7 @@ class CustomerArchiveTest {
 
         // 分支 1a：绑定原客户为自动编码时，同步改码仍须拥有客户的编码修改权限
         CustomerArchiveEntity boundAuto = baseCustomer(801L, "CU801", "原厂客户");
+        boundAuto.setSourceId("legacy-801");
         boundAuto.setAutoCode(1);
         when(customerArchiveDao.selectForUpdate(801L)).thenReturn(boundAuto);
         when(customerArchiveDao.selectActiveFactoryIdByCustomerIdForShare(801L)).thenReturn(factoryId);
@@ -1061,6 +1175,9 @@ class CustomerArchiveTest {
         assertEquals(UserErrorCode.NO_PERMISSION,
                 assertThrows(BusinessException.class,
                         () -> service.bindOrGenerateForFactory(factoryId, "PF-NEW", "原厂客户", 801L)).getErrorCode());
+        // 不能通过加工厂改名绕过已绑定客户名称的修改权限。
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class,
+                () -> service.bindOrGenerateForFactory(factoryId, "CU801", "未授权改名", 801L)).getErrorCode());
         setAdminUser(OPERATOR_ID);
 
         // 分支 1b：已有绑定改名优先同步原客户
@@ -1399,6 +1516,16 @@ class CustomerArchiveTest {
     @Test
     void validatesCustomerAndBrandMapperXmlMappingsAndReferenceCheck() throws Exception {
         Configuration customerConfig = parseMapperXml("mapper/business/customer/CustomerArchiveDao.xml");
+        // 本地动作由锁内校验来源，SQL 不再错误排除所有带来源的记录，保留版本与逻辑删除条件。
+        for (String operation : List.of("updateStatus", "updateCheckState", "updateFinanceState", "updateSortOrder")) {
+            // 核对实际映射结果，避免只改服务而数据库仍总是返回零行。
+            var sql = customerConfig.getMappedStatement(CustomerArchiveDao.class.getName() + "." + operation)
+                    .getBoundSql(Map.of()).getSql();
+            assertFalse(sql.contains("source_tenant_id"));
+            assertFalse(sql.contains("source_id"));
+            assertTrue(sql.contains("deleted = 0"));
+            assertTrue(sql.contains("AND version = ?"));
+        }
         // 已作废但未删除的销售单也要保留客户关联，不依赖操作人的销售单范围。
         String references = customerConfig.getMappedStatement(CustomerArchiveDao.class.getName() + ".hasBusinessLinks")
                 .getBoundSql(Map.of("customerId", 5L)).getSql();

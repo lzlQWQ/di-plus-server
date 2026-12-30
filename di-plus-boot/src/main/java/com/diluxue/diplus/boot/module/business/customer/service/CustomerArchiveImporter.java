@@ -34,6 +34,7 @@ import com.diluxue.diplus.boot.module.business.customer.dao.CustomerArchiveDao;
 import com.diluxue.diplus.boot.module.business.customer.domain.bo.CustomerPreparedBO;
 import com.diluxue.diplus.boot.module.business.customer.domain.dto.CustomerImportDTO;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
+import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
 import com.diluxue.diplus.boot.module.business.product.brand.dao.ProductBrandDao;
 import com.diluxue.diplus.boot.module.business.product.brand.domain.entity.ProductBrandEntity;
 import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
@@ -262,7 +263,7 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
     protected List<String> templateInstructions() {
         return List.of(
                 "「客户全称」为唯一必填项；「客户编号」留空时按新增在写入事务内自动生成 CU 编号，填写已存在编号时仅更新非空列，空白列保留原值。",
-                "已业务审核或外部下发客户禁止导入覆盖；加工厂生成的客户禁止通过导入修改客户全称；批内编码、名称均不得重复。",
+                "已业务审核客户禁止导入覆盖；加工厂生成的客户禁止通过导入修改客户全称；批内编码、名称均不得重复。",
                 "「业务员」与「品牌」仅能匹配当前账号可见数据范围内的启用记录；「总公司」须匹配启用且已标记为母公司的客户。",
                 "「收货地址明细」在同一单元格内换行，不允许空行或重复地址。有地址动态列数据时请在客户详情中逐行修改。",
                 "金额与比例按精确十进制校验，超精度或负数直接报错；仅「预收天数」允许负整数。"
@@ -452,8 +453,9 @@ public class CustomerArchiveImporter extends AbstractExcelImporter<CustomerImpor
             if (updateMode) {
                 bo.setTargetId(existing.getId());
                 bo.setExpectedVersion(existing.getVersion());
-                if (StringUtils.isNotBlank(existing.getSourceTenantId()) || StringUtils.isNotBlank(existing.getSourceId())) {
-                    errors.add(rowNumber, "code", "外部下发客户不允许导入覆盖");
+                // 本地人员按客户修改权限导入，开放应用不可借表格改写其他来源。
+                if (PartnerArchiveService.blocksOpenWrite(existing.getSourceTenantId(), existing.getSourceId())) {
+                    errors.add(rowNumber, "code", "开放应用不能对外部客户导入覆盖");
                 }
                 if (Objects.equals(existing.getCheckState(), CustomerAuditStateEnum.CHECKED.getValue())) {
                     errors.add(rowNumber, "code", "客户已通过业务审核，不允许导入覆盖");
