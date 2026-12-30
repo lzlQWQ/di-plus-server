@@ -1078,6 +1078,42 @@ class OpenCatalogTest {
         // 试算必须携带数量、日期和单位，不能把纯物料档案误当采购历史。
         var match = (Map<?, ?>) operation(docs, "GET /openapi/material/pricing/matches").get("x-request-example");
         assertTrue(((Map<?, ?>) match.get("query")).keySet().containsAll(Set.of("materialId", "supplierId", "unitName", "quantity", "date")));
+        String imports = "/openapi/material/pricing/purchase-imports";
+        verifyGrants(routes, "POST " + imports + "/preview", Set.of("material:pricing:query", "material:pricing:add", "material:pricing:importPrice"));
+        for (String suffix : List.of("", "/preview")) {
+            var route = imports + suffix;
+            assertEquals(List.of(Map.of("orderId", "10003", "lineId", "10004", "version", 1)), stockRequest(docs, route).get("rows"));
+            var schema = io.swagger.v3.core.util.Json.mapper().valueToTree(docs.document("POST " + route))
+                    .at("/components/schemas/MaterialPricingImportDTO");
+            assertEquals(!suffix.isEmpty(), schema.path("required").toString().contains("\"rows\""));
+            assertEquals(100, schema.at("/properties/rows/maxItems").asInt());
+            assertEquals("string", schema.at("/properties/rows/items/properties/lineId/type").asText());
+        }
+        var preview = operation(docs, "POST " + imports + "/preview");
+        assertEquals(List.of("ADD"), ((Map<?, ?>) preview.get("x-response-example")).get("data"));
+        // 汇总前的台账条件与汇总后的两层窗口查排分别绑定，不能互相覆盖。
+        for (String suffix : List.of("", "/lots")) {
+            // 只统计本操作的查询参数，排除通用请求头。
+            var op = operation(docs, "GET /openapi/stock/finished/skc" + suffix);
+            var params = ((List<?>) op.get("parameters")).stream().map(p -> (Map<?, ?>) p)
+                    .filter(p -> "query".equals(p.get("in"))).toList();
+            var names = params.stream().map(p -> p.get("name")).toList();
+            assertTrue(names.containsAll(Set.of("headerFilters[0].field", "headerSort.field", "viewFilters[0].field",
+                    "viewFilters[0].value", "viewSort.field", "viewSort.asc")), names::toString);
+            assertEquals(names.size(), new HashSet<>(names).size());
+            // 总表不接收分组键，批次必须指定分组。两个层级均要求分页，且都没有预警、收发存期间条件。
+            assertTrue(Collections.disjoint(names, Set.of("warningStatus", "dateStart", "dateEnd", "endTime")));
+            assertEquals(!suffix.isEmpty(), names.contains("groupKey"));
+            assertEquals(suffix.isEmpty() ? Set.of("pageNum", "pageSize") : Set.of("pageNum", "pageSize", "groupKey"),
+                    new HashSet<>(params.stream().filter(p -> Boolean.TRUE.equals(p.get("required"))).map(p -> p.get("name")).toList()));
+            // 两个控制器分别注册，均须给出可查的商品编码和真实合计列，不能退回默认的单号示例。
+            assertTrue(params.stream().anyMatch(p -> "headerFilters[0].field".equals(p.get("name")) && "itemCode".equals(p.get("example"))));
+            var request = (Map<?, ?>) ((Map<?, ?>) op.get("x-request-example")).get("query");
+            assertEquals("itemCode", request.get("viewFilters[0].field"));
+            assertEquals("K001", request.get("viewFilters[0].value"));
+            assertEquals("balance", request.get("viewSort.field"));
+            assertEquals(suffix.isEmpty() ? null : "10", request.get("groupKey"));
+        }
         var warning = Set.of("stock:warning:purchase", "stock:warning:query", "stock:safety:query",
                 "basic:warehouse:query", "supply:inbound:inventory");
         verifyGrants(routes, "GET /openapi/stock/warning/purchases/{id}", warning);
@@ -1595,6 +1631,19 @@ class OpenCatalogTest {
         verifyGrants(routes, "PUT /openapi/product/barcode/revocation", Set.of("product:item:query", "product:barcode:query", "product:barcode:revoke"));
         // 原款号入口同样复核条码启停权限，不能绕过独立条码管理授权。
         verifyGrants(routes, "PUT /openapi/product/item/sku/status", Set.of("product:item:status", "product:barcode:status"));
+        for (String action : List.of("POST /openapi/product/item/sku", "PUT /openapi/product/item/sku/price",
+                "PUT /openapi/product/item/sku/status")) {
+            var schema = io.swagger.v3.core.util.Json.mapper().valueToTree(docs.document(action))
+                    .at("/components/schemas/ProductItemActionDTO/properties");
+            var request = (Map<?, ?>) operation(docs, action).get("x-request-example");
+            var body = (Map<?, ?>) request.get("body");
+            assertEquals(action.endsWith("/sku"), schema.has("skuCombinations"));
+            assertEquals(action.endsWith("/price"), schema.has("priceTargets"));
+            assertEquals(schema.has("skuCombinations"), body.containsKey("skuCombinations"));
+            assertEquals(schema.has("priceTargets"), body.containsKey("priceTargets"));
+            if (action.endsWith("/sku")) assertEquals("string", schema.at("/skuCombinations/items/properties/itemColorId/type").asText());
+            if (action.endsWith("/price")) assertEquals("integer", schema.at("/priceTargets/items/properties/version/type").asText());
+        }
         verifyGrants(routes, "PUT /openapi/product/price/approval", Set.of("product:item:query", "product:price:query", "product:price:approve"));
         verifyGrants(routes, "PUT /openapi/product/price/revocation", Set.of("product:item:query", "product:price:query", "product:price:revoke"));
         assertTrue(stockRequest(docs, "/openapi/product/barcode").containsKey("itemVersion"));

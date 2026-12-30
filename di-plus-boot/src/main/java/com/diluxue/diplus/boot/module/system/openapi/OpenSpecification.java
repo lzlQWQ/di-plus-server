@@ -243,7 +243,13 @@ public class OpenSpecification {
             }
             if (path.equals("/openapi/product/item/sku")) {
                 op.put("description", op.get("description") + "。按款号和当前版本补齐缺失规格，rowExtensions 只给本次新建的规格赋初值。"
-                        + "分品牌时可用 itemBrandIds 选本款的品牌关系主键，省略按全部有效品牌生成，不接受空数组或重复键。");
+                        + "skuCombinations 可按本款的款色、款码关系主键逐行指定，分品牌时每行还要填品牌关系主键 itemBrandId。"
+                        + "省略组合时按款补齐，itemBrandIds 可进一步限定品牌范围，省略品牌范围按全部有效品牌。"
+                        + "各范围都拒绝显式 null、空数组和重复项，外码 barcodes 必须在所选组合内。");
+            }
+            if (path.equals("/openapi/product/item/sku/price")) {
+                op.put("description", op.get("description") + "。按款号默认价更新规格。priceTargets 传规格主键和各自的版本，"
+                        + "省略时按整款更新。显式 null、空数组、重复项及版本过期均拒绝。默认价缺失的字段保留原值。");
             }
             if (path.equals("/openapi/product/item/sku/mapping")) {
                 op.put("description", op.get("description") + "。按当前套装规格 skuId 提交全部保留的 mappings，已有行传行键和版本，动态列增量写入各行 rowExtensions。");
@@ -354,8 +360,14 @@ public class OpenSpecification {
                 op.put("description", op.get("description") + "。rows 提交待刷新颜色记录的主键及最新版本，复核修改和刷新颜色的独立权限。");
             } else if (pricing && path.contains("/reviews/")) {
                 op.put("description", op.get("description") + "。每个动作单独授权。rows 提交 1 至 100 条记录的主键和最新版本，按当前状态及公司启用的流程执行。");
-            } else if (pricing && path.endsWith("/purchase-imports")) {
-                op.put("description", op.get("description") + "。kind 指定已审生产订单、申购或采购，orderNos 传 1 至 20 个单号，合计最多 100 行。另验来源权限及范围，采购还需历史价查询。返回新增数量。");
+            } else if (pricing && (path.endsWith("/purchase-imports") || path.endsWith("/purchase-imports/preview"))) {
+                op.put("description", op.get("description") + "。kind 指定已审生产订单、申购或采购，orderNos 传 1 至 20 个单号。"
+                        + "rows 传 1 至 100 条原单主键、明细主键与原单版本。单号和明细不能重复，显式 null 或空数组拒绝。"
+                        + "须同时授权对应原单详情、POST /openapi/material/pricing，并校验来源权限和数据范围，采购另需历史价查询。"
+                        + (path.endsWith("/preview")
+                        ? "预览必传 rows，另需 POST /openapi/material/pricing/purchase-imports。按输入顺序返回 ADD 新增、MERGE 合并、"
+                          + "EXISTS 已有、CONFLICT 冲突、UNAVAILABLE 不可用或 INVALID 无效。预览不写入，提交时重新核对。"
+                        : "省略 rows 时按整单引价，合计最多 100 行。返回新增数量。"));
             } else if (pricing) {
                 op.put("description", op.get("description") + "。不传供应商时匹配损耗，启用区间损耗后可按分类 categoryId 和上下限匹配，试算固定损耗可传单耗 singleQty。传供应商时按单位及币种匹配采购价。"
                         + "按规格、色号、数量门槛及生效日选择已审规则。历史价取实际已审采购，规则换版不回写旧单。修改未发生变化时返回空值。");
@@ -556,6 +568,7 @@ public class OpenSpecification {
                 // 预览用于新建和编辑时，按实际业务行为区分上游授权。
                 op.put("description", op.get("description") + "。一张制单对应一个生产订单和一个款号。"
                         + (path.endsWith("/sources/{id}") ? "id 传生产订单主键。新建需制单新增及双方转单权，编辑传本单 excludeId 并复核修改权。"
+                        + "新建预览有批量和按色下达权且可查看款号、颜色及来源色号时返回 lines[].colorCode，无色号为空串，按 itemId、colorCode、color 组合分单。"
                         : path.endsWith("/executions") ? "仅列可用的已审制单。按生产订单 productionId 或生产行 productionLineId 查找。lines[].id 是制单行键，quantity 是下达量，剩余额度由下游复核。"
                         : path.endsWith("/operations") ? "须能新增或编辑制单，并有工序查询及关联字段查看权。工价与工时按授权返回。"
                         : path.contains("/transitions/") ? "传制单 id、最新 version。撤审不释放数量，草稿作废或删除释放。"
@@ -1241,11 +1254,35 @@ public class OpenSpecification {
                     var allowed = new HashSet<>(required);
                     if (!path.endsWith("/mapping")) allowed.add("ownerSetId");
                     if (path.endsWith("/sku")) {
-                        allowed.addAll(List.of("rowExtensions", "barcodes", "itemBrandIds"));
+                        allowed.addAll(List.of("rowExtensions", "barcodes", "itemBrandIds", "skuCombinations"));
                         fields.set("itemBrandIds", Json.mapper().valueToTree(Map.of("type", "array", "minItems", 1,
                                 "uniqueItems", true, "items", Map.of("type", "string"))));
+                        var key = Map.of("type", "string");
+                        fields.set("skuCombinations", Json.mapper().valueToTree(Map.of("type", "array", "minItems", 1,
+                                "uniqueItems", true, "items", Map.of("type", "object",
+                                        "required", List.of("itemColorId", "itemSizeId"),
+                                        "properties", Map.of("itemColorId", key, "itemSizeId", key, "itemBrandId", key)))));
+                    } else if (path.endsWith("/sku/price")) {
+                        allowed.add("priceTargets");
+                        fields.set("priceTargets", Json.mapper().valueToTree(Map.of("type", "array", "minItems", 1,
+                                "uniqueItems", true, "items", Map.of("type", "object", "required", List.of("id", "version"),
+                                        "properties", Map.of("id", Map.of("type", "string"),
+                                                "version", Map.of("type", "integer", "minimum", 0))))));
                     }
                     fields.retain(allowed);
+                }
+                if (pricing && (path.endsWith("/purchase-imports") || path.endsWith("/purchase-imports/preview"))) {
+                    // 两个入口共用 DTO，只有提交可省略选行，预览必须精确对应展示顺序。
+                    var model = (ObjectNode) deref(type);
+                    var required = new ArrayList<>(List.of("kind", "orderNos", "supplierId", "validFrom"));
+                    if (path.endsWith("/preview")) required.add("rows");
+                    model.set("required", Json.mapper().valueToTree(required));
+                    var fields = (ObjectNode) model.path("properties");
+                    var key = Map.of("type", "string");
+                    var source = Map.of("type", "object", "required", List.of("orderId", "lineId", "version"),
+                            "properties", Map.of("orderId", key, "lineId", key, "version", Map.of("type", "integer", "minimum", 0)));
+                    fields.set("rows", Json.mapper().valueToTree(Map.of("type", "array", "minItems", 1, "maxItems", 100,
+                            "uniqueItems", true, "items", source)));
                 }
                 // 加工入库沿用当前入库仓，其余单据和非审核操作不能捎带原料出库分配。
                 if (cooperation != null && path.contains("/transitions/")) {
@@ -1552,8 +1589,9 @@ public class OpenSpecification {
             if (pricing && (path.contains("/reviews/") || path.endsWith("/refresh-colors"))) {
                 return Map.of("rows", List.of(Map.of("id", "10001", "version", 1)));
             }
-            if (pricing && path.endsWith("/purchase-imports")) {
-                return Map.of("kind", "FABRIC_PURCHASE", "orderNos", List.of("DEMO-CG-01"), "supplierId", "10002", "validFrom", "2026-12-29");
+            if (pricing && (path.endsWith("/purchase-imports") || path.endsWith("/purchase-imports/preview"))) {
+                return Map.of("kind", "FABRIC_PURCHASE", "orderNos", List.of("DEMO-CG-01"), "supplierId", "10002", "validFrom", "2026-12-29",
+                        "rows", List.of(Map.of("orderId", "10003", "lineId", "10004", "version", 1)));
             }
             if (plan && path.endsWith("/copies")) {
                 return Map.of("rows", List.of(Map.of("id", "10001", "version", 1)), "customerId", "10002", "effectiveDate", "2027-01-01");
@@ -1793,8 +1831,11 @@ public class OpenSpecification {
                 return Map.of("id","10001","version",1,"skuId","10002",
                         path.endsWith("/status") ? "disabledFlag" : "priceApprovedFlag",true);
             }
-            if (path.endsWith("/product/item/sku") || path.endsWith("/product/item/sku/price")) {
-                return Map.of("id","10001","version",1);
+            if (path.endsWith("/product/item/sku")) {
+                return Map.of("id", "10001", "version", 1, "skuCombinations", List.of(Map.of("itemColorId", "10002", "itemSizeId", "10003")));
+            }
+            if (path.endsWith("/product/item/sku/price")) {
+                return Map.of("id", "10001", "version", 1, "priceTargets", List.of(Map.of("id", "10004", "version", 1)));
             }
             if (path.endsWith("/partner/supplier/order")) {
                 return Map.of("id","10001","version",1,"extensionVersion",1,"adjacentId","10002",
@@ -2296,6 +2337,13 @@ public class OpenSpecification {
                     && !Set.of("prepayment", "payout").contains(finance.name())) return;
             if (kind != null && name.equals("inboundMode") && kind != SupplyKind.Inbound) return;
             if ((task || plan || finished) && Set.of("pageNum", "pageSize").contains(name)) required = path.endsWith("/page");
+            // 款色窗口使用独立控制器，共用台账 DTO，但不接收预警或期间筛选。只有批次明细必须带分组键。
+            boolean skc = path.equals("/openapi/stock/finished/skc") || path.equals("/openapi/stock/finished/skc/lots");
+            if (skc) {
+                if (Set.of("dateStart", "dateEnd", "endTime", "warningStatus").contains(name)) return;
+                if (name.equals("groupKey") && !path.endsWith("/lots")) return;
+                if (Set.of("pageNum", "pageSize", "groupKey").contains(name)) required = true;
+            }
             Object example;
             if (!pathValue && "pageSize".equals(name)) {
                 // 分页策略可以调整，DTO 注解中的静态示例不能覆盖当前可用条数。
@@ -2398,23 +2446,26 @@ public class OpenSpecification {
             if ((sales || mps || sampleKind != null || notice != null || month || warehouse || location || materials || customerPrice || adjustmentHistory)
                     && Set.of("searchCount", "sortItemList").contains(name)) return;
             // GET 使用 Spring 索引属性绑定，不把复杂参数误示例为 JSON 字符串。
-            if (name.equals("headerFilters") || name.equals("headerSort")) {
-                boolean filters = name.equals("headerFilters");
-                String field = adjustmentHistory ? (filters ? "operation" : "positionNo")
+            boolean layer = skc && (name.equals("viewFilters") || name.equals("viewSort"));
+            if (layer || name.equals("headerFilters") || name.equals("headerSort")) {
+                boolean filters = name.equals("headerFilters") || name.equals("viewFilters");
+                String field = layer ? (filters ? "itemCode" : "balance")
+                        : adjustmentHistory ? (filters ? "operation" : "positionNo")
                         : outside ? (filters ? "factoryName" : "available") : path.endsWith("/inventory") ? "batch"
                         : warehouse ? "identity" : pieces ? "pieceCode" : materials ? "orderNo"
-                        : returns ? "variant" : report != null || month || customerPrice ? "itemCode"
+                        : returns ? "variant" : report != null || month || customerPrice || skc ? "itemCode"
                         : location || path.endsWith("/usage") || path.endsWith("/suppliers/page") || path.endsWith("/process/operation/page") ? "code" : headerExample(headers);
-                String prefix = filters ? "headerFilters[0]." : "headerSort.";
+                String prefix = name + (filters ? "[0]." : ".");
                 // 调整历史示例只使用两种变更都可见的操作和行号，避免依赖敏感列。
-                Object value = filters ? (adjustmentHistory ? (purchase ? "调价" : "申请调整") : outside ? "加工厂" : "DEMO") : !outside;
-                if (adjustmentHistory) {
+                Object value = filters ? (adjustmentHistory ? (purchase ? "调价" : "申请调整") : outside ? "加工厂" : skc ? "K001" : "DEMO") : !outside;
+                if (adjustmentHistory || layer) {
                     query.put(prefix + "field", field);
                     query.put(prefix + (filters ? "value" : "asc"), value);
                 }
                 parameters.add(Map.of("in", "query", "name", prefix + "field", "required", false, "example", field,
                         "schema", Map.of("type", "string", "maxLength", 64),
-                        "description", filters ? "按序递增下标，最多 64 个可见列，字段不可重复" : "可见列，同值保留默认次序"));
+                        "description", (layer ? "台账查询后仅作用于当前窗口。" : "")
+                                + (filters ? "按序递增下标，最多 64 个可见列，字段不可重复" : "可见列，同值保留默认次序")));
                 parameters.add(Map.of("in", "query", "name", prefix + (filters ? "value" : "asc"), "required", false,
                         "example", value, "schema", filters ? Map.of("type", "string", "maxLength", 120)
                                 : Map.of("type", "boolean"), "description", filters ? "字面包含，关联字段使用可见标签" : "升序为 true，降序为 false"));
@@ -2795,11 +2846,13 @@ public class OpenSpecification {
                 } else if (pathValue && name.equals("id")) example = "21";
                 else if (pathValue && name.equals("fileId")) example = "33";
             }
+            // 款色看板仅以成品批次作为来源。仓库和分组键均按十进制主键示例，避免前端丢失精度。
+            if (skc && name.equals("category")) example = "成品";
             if ((path.equals("/openapi/sample/schedule/orders/{id}/progress") && name.equals("id"))
                     || (path.startsWith("/openapi/order/production-order/snapshots") && name.equals("itemId"))
                     || (path.startsWith("/openapi/pieces/stock/") && name.equals("ticketId"))
                     || (path.startsWith("/openapi/product/item/{itemId}/tech/") && name.equals("sourceItemId"))
-                    || (path.equals("/openapi/stock/finished/skc/lots") && name.equals("groupKey"))
+                    || (skc && (name.equals("groupKey") || name.equals("warehouseId")))
                     || (path.equals("/openapi/stock/report/events") && name.equals("lotId"))
                     || (path.equals("/openapi/order/production-order/sample-transfers") && name.equals("sampleOrderId"))
                     || (path.startsWith("/openapi/finance/tradefee/attachments/") && Set.of("fileId", "documentId").contains(name))
@@ -4181,6 +4234,8 @@ public class OpenSpecification {
                 if (task || pricing || plan || finished) {
                     if (pricing && (path.contains("/reviews/") || path.endsWith("/refresh-colors"))) {
                         data = null;
+                    } else if (pricing && path.endsWith("/purchase-imports/preview")) {
+                        data = List.of("ADD");
                     } else if (pricing && path.endsWith("/purchase-imports")) {
                         data = 1;
                     } else if (plan && path.endsWith("/copies")) {
