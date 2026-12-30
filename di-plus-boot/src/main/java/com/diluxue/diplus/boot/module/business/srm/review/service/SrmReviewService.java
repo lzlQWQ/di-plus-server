@@ -180,7 +180,7 @@ public class SrmReviewService implements DataChangeLogSnapshotProvider {
                 && (input.getKind() == null || fields.canView(RESOURCE, "kind"))
                 && (input.getCenter() == null || fields.canView(RESOURCE, "center"))
                 && (input.getStatus() == null || fields.canView(RESOURCE, "status"))
-                && (input.getUnclaimed() == null || fields.canView(RESOURCE, "unclaimed"))
+                && (input.getUnclaimed() == null || fields.canView(RESOURCE, "unclaimed") && fields.canView(RESOURCE, "status"))
                 && (input.getNoticeFailed() == null || fields.canView(RESOURCE, "noticeFailed"))
                 && (input.getOverdue() == null || overdueVisible())
                 && (!header(input, "categoryPath") || categoryVisible()), "请检查评估筛选字段授权");
@@ -197,9 +197,14 @@ public class SrmReviewService implements DataChangeLogSnapshotProvider {
                 .eq(input.getKind() != null, SrmReviewEntity::getKind, input.getKind())
                 .eq(input.getCenter() != null, SrmReviewEntity::getCenter, input.getCenter())
                 .eq(input.getStatus() != null, SrmReviewEntity::getStatus, input.getStatus())
-                .eq(input.getNoticeFailed() != null, SrmReviewEntity::getNoticeFailed, input.getNoticeFailed())
-                .isNull(Boolean.TRUE.equals(input.getUnclaimed()), SrmReviewEntity::getReceiverId)
-                .isNotNull(Boolean.FALSE.equals(input.getUnclaimed()), SrmReviewEntity::getReceiverId);
+                .eq(input.getNoticeFailed() != null, SrmReviewEntity::getNoticeFailed, input.getNoticeFailed());
+        if (Boolean.TRUE.equals(input.getUnclaimed())) {
+            // 与异常中心一致，只有待评分且无人接收的任务才需要认领。
+            q.eq(SrmReviewEntity::getStatus, Status.PENDING.name()).isNull(SrmReviewEntity::getReceiverId);
+        } else if (Boolean.FALSE.equals(input.getUnclaimed())) {
+            // 反向筛选保留所有已结案、冻结及已有接收人的任务。
+            q.and(x -> x.ne(SrmReviewEntity::getStatus, Status.PENDING.name()).or().isNotNull(SrmReviewEntity::getReceiverId));
+        }
         if (Boolean.TRUE.equals(input.getOverdue())) {
             // 截止当日尚未逾期。
             q.eq(SrmReviewEntity::getStatus, Status.PENDING.name()).lt(SrmReviewEntity::getDueDate, DateUtil.today());
@@ -266,7 +271,10 @@ public class SrmReviewService implements DataChangeLogSnapshotProvider {
         boolean score = granted("srm:score:query") && granted("srm:score:submit") && fields.canView(RESOURCE, "relationId");
         boolean showPath = categoryVisible();
         boolean showDue = overdueVisible();
-        boolean showState = fields.canView(RESOURCE, "status") && fields.canView(RESOURCE, "inApproval")
+        // 待认领由任务状态派生，不通过该标志透露无权查看的状态。
+        boolean showStatus = fields.canView(RESOURCE, "status");
+        // 评分操作还要求查看在审状态和中心。
+        boolean showState = showStatus && fields.canView(RESOURCE, "inApproval")
                 && fields.canView(RESOURCE, "center");
         // 受控 VO 不携带业务流程内部标志与用户主键。
         List<SrmReviewVO> views = new ArrayList<>();
@@ -283,13 +291,14 @@ public class SrmReviewService implements DataChangeLogSnapshotProvider {
             // 同一任务所属和通知对象可不同。
             view.setOwnerName(row.getOwnerId() == null ? null : names.get(row.getOwnerId()));
             view.setReceiverName(row.getReceiverId() == null ? null : names.get(row.getReceiverId()));
-            view.setUnclaimed(row.getReceiverId() == null);
+            // 不把无人接收的历史凭据计入待办。
+            view.setUnclaimed(showStatus ? unclaimed(row) : null);
             view.setOverdue(showDue ? overdue(row, DateUtil.today()) : null);
             // 在审不可保持，授权中心和实际维护人分别校验。
             var state = progress.get(row.getId());
             view.setInApproval(state.getInApproval());
-            view.setFinished(fields.canView(RESOURCE, "status") ? state.getFinished() : null);
-            view.setPeerPending(fields.canView(RESOURCE, "status") && fields.canView(RESOURCE, "center") ? state.getPeerPending() : null);
+            view.setFinished(showStatus ? state.getFinished() : null);
+            view.setPeerPending(showStatus && fields.canView(RESOURCE, "center") ? state.getPeerPending() : null);
             boolean active = showState && Status.PENDING.equalsValue(row.getStatus())
                     && allowed.contains(row.getCenter()) && Boolean.FALSE.equals(state.getInApproval());
             view.setCanScore(active && score);
@@ -510,6 +519,12 @@ public class SrmReviewService implements DataChangeLogSnapshotProvider {
         };
         // 转正式所在期由首评负责。
         return start.isAfter(formal) ? start : null;
+    }
+
+    /** 仅未结且未冻结的无接收人任务可以认领。 */
+    static boolean unclaimed(SrmReviewEntity row) {
+        // 关闭时保留原接收人快照，快照为空不再表示有待办。
+        return Status.PENDING.equalsValue(row.getStatus()) && row.getReceiverId() == null;
     }
 
     /** 识别未结任务 -> 按截止日期判断，空配置不擅自设置逾期日。 */

@@ -220,6 +220,21 @@ class SrmReviewServiceTest {
         assertEquals(Status.CANCELLED, SrmReviewService.target(source, line));
     }
 
+    /** 无人接收仅在待评阶段属于待认领，完成、冻结和终止均不挂待办。 */
+    @Test
+    void onlyPendingWithoutReceiverIsUnclaimed() {
+        // 已指定接收人时不属于待认领。
+        var line = task("DEV");
+        assertFalse(SrmReviewService.unclaimed(line));
+        // 保留同一条无接收人任务，逐一核对各个业务状态。
+        line.setReceiverId(null);
+        for (var status : Status.values()) {
+            // 覆盖管理员代办后仍无接收人的已保持和已批准记录。
+            line.setStatus(status.name());
+            assertEquals(status == Status.PENDING, SrmReviewService.unclaimed(line), status.name());
+        }
+    }
+
     /** 接收人全部失效 -> 清空任务归属并进入待认领，不能冒用系统账号。 */
     @Test
     void invalidReceiverBecomesUnclaimed() {
