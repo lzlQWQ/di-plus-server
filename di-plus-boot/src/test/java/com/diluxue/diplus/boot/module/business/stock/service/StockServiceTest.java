@@ -908,6 +908,68 @@ class StockServiceTest {
         }
     }
 
+    /** 逆序勾选两张调拨单 -> 锁齐仓库并重读两个单头 -> 末单版本或状态冲突均不触达库存引擎。 */
+    @Test
+    void lastTransferConflictStopsWholeBatchBeforeStockOrAudit() {
+        var metadata = new MapperBuilderAssistant(new MybatisConfiguration(), "transfer-batch");
+        if (TableInfoHelper.getTableInfo(StockDocument.class) == null) {
+            TableInfoHelper.initTableInfo(metadata, StockDocument.class);
+        }
+        var grants = new UserPermission();
+        grants.setPermissionList(List.of(transfer.permission + "query", transfer.permission + "post",
+                transfer.permission + "fabric", transfer.permission + "accessory", "basic:warehouse:query"));
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> grants);
+        try {
+            // 按数据库主键返回，第二张与第一张的调出、调入仓顺序相反。
+            var first = new StockDocument();
+            first.id = 11L;
+            first.version = 1;
+            first.status = "APPROVED";
+            first.warehouseId = 17L;
+            first.targetWarehouseId = 7L;
+            var last = new StockDocument();
+            last.id = 22L;
+            last.version = 4;
+            last.status = "APPROVED";
+            last.warehouseId = 7L;
+            last.targetWarehouseId = 17L;
+            var documents = mock(StockDocumentDao.class);
+            when(documents.selectList(any())).thenReturn(List.of(first, last));
+            when(documents.lock(anyLong())).thenAnswer(call -> call.getArgument(0));
+            when(documents.selectOne(any())).thenReturn(first, last, first, last);
+            var fields = mock(FieldAccess.class);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            var resolver = mock(DataScopeResolver.class);
+            when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 9L, List.of()));
+            var refs = mock(StockReferences.class);
+            var lines = mock(StockLineDao.class);
+            var engine = mock(StockEngine.class);
+            var audit = mock(StockAudit.class);
+            var service = new StockService(documents, lines, fields, null, new DataScopeOperations(resolver), resolver,
+                    null, refs, engine, audit, null, null);
+            var batch = new StockUpdateDTO.TransferBatch(List.of(
+                    new StockUpdateDTO.Transition(22L, 3), new StockUpdateDTO.Transition(11L, 1)));
+            // 先模拟末单早已提版，再模拟刷新版本后该单未审。不能只办第一张。
+            assertThrows(BusinessException.class, () -> service.transitionTransfers("post", batch));
+            last.version = 3;
+            last.status = "DRAFT";
+            assertThrows(BusinessException.class, () -> service.transitionTransfers("post", batch));
+            var order = inOrder(refs, documents);
+            for (int round = 0; round < 2; round++) {
+                order.verify(refs).lockWarehouses(transfer, List.of(17L, 7L, 7L, 17L));
+                order.verify(documents).lock(11L);
+                order.verify(documents).selectOne(any());
+                order.verify(documents).lock(22L);
+                order.verify(documents).selectOne(any());
+            }
+            verifyNoInteractions(lines, engine, audit);
+            verify(documents, never()).update(any(StockDocument.class), any());
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
     /** 调拨换仓 -> 先锁旧仓和新仓再锁原单 -> 锁等待时版本变化则不触发任何库存动作。 */
     @Test
     void movingTransferLocksAllWarehousesBeforeDocumentAndRechecksVersion() {
