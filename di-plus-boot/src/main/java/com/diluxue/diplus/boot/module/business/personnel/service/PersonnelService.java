@@ -32,6 +32,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -41,10 +42,13 @@ import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import com.diluxue.diplus.boot.module.business.personnel.domain.dto.CapacityAddDTO;
+import com.diluxue.diplus.boot.module.business.personnel.domain.dto.CapacityPlanDTO;
 import com.diluxue.diplus.boot.module.business.personnel.domain.dto.CapacityUpdateDTO;
 import com.diluxue.diplus.boot.module.business.personnel.domain.dto.EmployeeAddDTO;
 import com.diluxue.diplus.boot.module.business.personnel.domain.dto.EmployeeUpdateDTO;
@@ -54,6 +58,7 @@ import com.diluxue.diplus.boot.module.business.personnel.domain.entity.CapacityE
 import com.diluxue.diplus.boot.module.business.personnel.domain.entity.EmployeeEntity;
 import com.diluxue.diplus.boot.module.business.personnel.domain.entity.TeamEntity;
 import com.diluxue.diplus.boot.module.business.personnel.domain.vo.CapacityVO;
+import com.diluxue.diplus.boot.module.business.personnel.domain.vo.CapacityPlanVO;
 import com.diluxue.diplus.boot.module.business.personnel.domain.vo.EmployeeVO;
 import com.diluxue.diplus.boot.module.business.personnel.domain.vo.TeamVO;
 import com.diluxue.diplus.boot.module.business.personnel.domain.dto.query.CapacityQueryDTO;
@@ -123,6 +128,48 @@ public class PersonnelService {
         var grants = RequestUtil.getUserPermission();
         return user != null && (Boolean.TRUE.equals(user.getAdministratorFlag())
                 || grants != null && grants.getPermissionList() != null && grants.getPermissionList().contains(permission));
+    }
+
+    /** 复核考勤及工资的员工来源。原档读取与使用员工姓名作为来源的权限分别判断。 */
+    public void requireEmployeeReference() {
+        require(canReference("personnel:employee:query", "personnelEmployee"));
+    }
+
+    /**
+     * 只读取本次引用范围内的业务员工主键，保留档案可见的离职历史。
+     * @param ids 业务员工主键，不接受账号、工号或姓名替代
+     * @return 当前身份可见的员工主键
+     */
+    public List<Long> referenceEmployeeIds(List<Long> ids) {
+        require(granted("personnel:employee:query"));
+        if (ids.isEmpty()) return List.of();
+        var query = Wrappers.lambdaQuery(EmployeeEntity.class).select(EmployeeEntity::getId).in(EmployeeEntity::getId, ids);
+        return employeeDao.selectList(scopes.query(query, DataScopeTypeEnum.PERSONNEL_EMPLOYEE,
+                EmployeeEntity::getDepartmentId)).stream().map(EmployeeEntity::getId).toList();
+    }
+
+    /** 按班组详情的本人及部门范围读取，不以当前是否排程或启用替代历史可见性。 */
+    List<Long> referenceTeamIds(List<Long> ids) {
+        require(granted("personnel:team:query"));
+        if (ids.isEmpty()) return List.of();
+        var query = Wrappers.lambdaQuery(TeamEntity.class).select(TeamEntity::getId).in(TeamEntity::getId, ids);
+        return teamDao.selectList(scopes.query(query, DataScopeTypeEnum.PERSONNEL_TEAM,
+                TeamEntity::getDepartmentId)).stream().map(TeamEntity::getId).toList();
+    }
+
+    /** 仅以真实班组外键求交，日人力和班组两个范围分别生效。 */
+    List<Long> referenceCapacityIds(List<Long> ids) {
+        require(granted("personnel:capacity:query") && fields.canView("personnelCapacity", "teamId")
+                && canReference("personnel:team:query", "personnelTeam"));
+        if (ids.isEmpty()) return List.of();
+        var query = Wrappers.lambdaQuery(CapacityEntity.class).select(CapacityEntity::getId, CapacityEntity::getTeamId)
+                .in(CapacityEntity::getId, ids);
+        var rows = capacityDao.selectList(scopes.query(query, DataScopeTypeEnum.PERSONNEL_CAPACITY,
+                CapacityEntity::getDepartmentId));
+        // 仅查询命中行关联的班组，不枚举其他部门或未引用的班组。
+        var teams = new HashSet<>(referenceTeamIds(rows.stream().map(CapacityEntity::getTeamId)
+                .filter(Objects::nonNull).distinct().toList()));
+        return rows.stream().filter(row -> teams.contains(row.getTeamId())).map(CapacityEntity::getId).toList();
     }
 
     /** 核验员工来源 -> 按本人及部门范围仅查主键，包含已离职历史。 */
@@ -683,6 +730,12 @@ public class PersonnelService {
         return rows;
     }
 
+    /** 仅工时字段的实际提交改变继承关系，历史记录不得靠数值相同推断。 */
+    static boolean inheritedHours(CapacityEntity old, boolean submitted, BigDecimal hours) {
+        // 新增时留空或用户主动清空时继承；未提交保持旧来源。
+        return old == null || submitted ? hours == null : Boolean.TRUE.equals(old.getInheritHours());
+    }
+
     /** 规范输入 -> 应用锁定的班组标准 -> 复核公司规则。 */
     private void normalize(CapacityEntity row, CapacityEntity old, TeamEntity source) {
         // 固定班组、日期作为日人力业务键，避免移动历史产能。
@@ -739,6 +792,8 @@ public class PersonnelService {
             row.setDepartmentId(departmentId);
             row.setWorkDate(day);
             row.setVersion(1);
+            // 在填充默认值前保存真实来源，明确填写相同数值也属于手工。
+            row.setInheritHours(inheritedHours(null, false, row.getHours()));
             // 逐日复核公司规则和单日工时上限，实际写入前校验当前会话。
             normalize(row, null, source);
             RequestUtil.verifyCurrentSession();
@@ -772,9 +827,17 @@ public class PersonnelService {
         check(old.getVersion().equals(input.getVersion()), "资料已变更，请刷新重试");
         var merged = fields.merge(BeanUtil.copy(old, CapacityUpdateDTO.class), input);
         var row = BeanUtil.copy(merged, CapacityEntity.class);
+        // 忽略无权字段时同样保持原工时来源，避免只改备注就解除继承。
+        boolean submitted = fields.submitted(input, "hours") && fields.canEdit("personnelCapacity", "hours");
+        row.setInheritHours(inheritedHours(old, submitted, row.getHours()));
         // 始终按锁定记录复核班组，换组请求由规范化校验拒绝。
         require(fields.canView("personnelCapacity", "teamId"));
         normalize(row, old, activeTeam(old.getTeamId()));
+        saveCapacity(old, row, input.getExtensions());
+    }
+
+    /** 锁内已校验的日人力 -> 只写差异 -> 统一按版本审计。 */
+    private void saveCapacity(CapacityEntity old, CapacityEntity row, Map<String, List<String>> extensions) {
         // 始终使用主键与范围双重限定，允许显式置空。
         var update = Wrappers.lambdaUpdate(CapacityEntity.class).eq(CapacityEntity::getId, old.getId());
         // 仅覆盖已改变的班组。
@@ -785,6 +848,8 @@ public class PersonnelService {
         update.set(!Objects.equals(old.getPeople(), row.getPeople()), CapacityEntity::getPeople, row.getPeople());
         // 仅覆盖已改变的每人工时。
         update.set(old.getHours().compareTo(row.getHours()) != 0, CapacityEntity::getHours, row.getHours());
+        // 即使时数相同，主动固定或重新继承都必须推进版本。
+        update.set(!Objects.equals(old.getInheritHours(), row.getInheritHours()), CapacityEntity::getInheritHours, row.getInheritHours());
         // 仅覆盖已改变的增员人数。
         update.set(!Objects.equals(old.getExtraPeople(), row.getExtraPeople()), CapacityEntity::getExtraPeople, row.getExtraPeople());
         // 仅覆盖已改变的每人加时。
@@ -797,7 +862,7 @@ public class PersonnelService {
         update.set(!Objects.equals(old.getRemark(), row.getRemark()), CapacityEntity::getRemark, row.getRemark());
         // 仅扩展变化同样推进版本。
         RequestUtil.verifyCurrentSession();
-        boolean extra = design.save("personnelCapacity", old.getId(), input.getExtensions(), false);
+        boolean extra = design.save("personnelCapacity", old.getId(), extensions, false);
         if (!extra && StringUtils.isBlank(update.getSqlSet())) return;
         // 由乐观锁插件推进版本。
         var patch = new CapacityEntity();
@@ -811,5 +876,112 @@ public class PersonnelService {
         }
         // 保留版本变化，不记录个人资料。
         audit(DataChangeLogBusinessTypeEnum.PERSONNEL_CAPACITY_VALUE, old.getId(), old.getVersion(), "班组日人力");
+    }
+
+    /** 同时核验班组及日人力来源；按工时刷新排程只需要来源读权。 */
+    private void authorizePlan(boolean schedule) {
+        // 开放应用不得借用批量操作访问未授权的上游档案。
+        RequestUtil.requireOpenRoute("GET /openapi/business/personnel/teams/{id}");
+        RequestUtil.requireOpenRoute("GET /openapi/business/personnel/capacities/page");
+        require(canReference("personnel:team:query", "personnelTeam") && granted("personnel:capacity:query"));
+        require(fields.canView("personnelTeam", "disabled"));
+        for (var key : List.of("teamId", "workDate", "people", "hours", "extraPeople", "extraHours", "personHours")) {
+            require(fields.canView("personnelCapacity", key));
+        }
+        if (schedule) {
+            // 只读取已保存的当日工时，不要求查看班组标准。
+            require(granted("supply:schedule:refreshTeam") && fields.canView("personnelTeam", "scheduled"));
+        } else {
+            // 专用批量操作与原单日修改权同时满足。
+            require(granted("personnel:capacity:applyStandards") && granted("personnel:capacity:update")
+                    && fields.canView("personnelTeam", "hours"));
+            fields.requireEdit("personnelCapacity", "hours");
+        }
+    }
+
+    /** 在来源范围内读取指定班组及已建档日期，查询绝不补写空缺或刷新工时。 */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<CapacityPlanVO> previewPlan(CapacityPlanDTO input, boolean schedule) {
+        // 统一限制单次跨度，再检查来源班组范围和状态。
+        authorizePlan(schedule);
+        capacityDates(input.startDate(), input.endDate(), null);
+        var filter = Wrappers.lambdaQuery(TeamEntity.class).eq(TeamEntity::getId, input.teamId());
+        var team = teamDao.selectOne(scopes.query(filter, DataScopeTypeEnum.PERSONNEL_TEAM, TeamEntity::getDepartmentId));
+        require(team != null && Boolean.FALSE.equals(team.getDisabled()));
+        check(!schedule || Boolean.TRUE.equals(team.getScheduled()), "该班组未参与排程");
+        // 每个自然日只有一条记录，缺少档案的日期不虚构出勤。
+        var days = Wrappers.lambdaQuery(CapacityEntity.class).eq(CapacityEntity::getTeamId, team.getId())
+                .between(CapacityEntity::getWorkDate, input.startDate(), input.endDate())
+                .orderByAsc(CapacityEntity::getWorkDate);
+        var records = capacityDao.selectList(scopes.query(days, DataScopeTypeEnum.PERSONNEL_CAPACITY, CapacityEntity::getDepartmentId));
+        return records.stream().map(row -> planDay(row, team, schedule)).toList();
+    }
+
+    /** 日人力只投影工时和并发控制字段，排产无需班组标准。 */
+    private static CapacityPlanVO planDay(CapacityEntity row, TeamEntity team, boolean schedule) {
+        // 产能一律使用当日保存值，避免套用其他日期的标准。
+        return new CapacityPlanVO(row.getId(), row.getVersion(), team.getVersion(), row.getWorkDate(),
+                row.getPeople(), row.getHours(), row.getInheritHours(), row.getExtraPeople(), row.getExtraHours(),
+                row.getPersonHours(), schedule ? null : team.getHours());
+    }
+
+    /** 同一事务已锁定的班组和日人力，不对外返回实体。 */
+    private record LockedPlan(TeamEntity team, List<CapacityEntity> rows) {}
+
+    /** 排除重复和跨组输入 -> 按日人力、班组的顺序加锁 -> 逐条复核版本和日期。 */
+    private LockedPlan lockPlan(CapacityPlanDTO.Apply input, boolean schedule) {
+        // 上游权限必须在锁前再次验证，不能信任旧预览。
+        authorizePlan(schedule);
+        check(!input.days().isEmpty() && input.days().size() <= MAX_CAPACITY_DAYS, "每次请选择1至31天");
+        var ids = input.days().stream().map(CapacityPlanDTO.Source::id).distinct().sorted().toList();
+        check(ids.size() == input.days().size(), "同一天不能重复选择");
+        var rows = capacityDao.lock(ids, resolver.resolve(DataScopeTypeEnum.PERSONNEL_CAPACITY));
+        require(rows.size() == ids.size() && rows.stream().allMatch(r -> input.teamId().equals(r.getTeamId())));
+        var team = activeTeam(input.teamId());
+        check(team.getVersion().equals(input.teamVersion()), "班组资料已变化，请重新预览");
+        check(!schedule || Boolean.TRUE.equals(team.getScheduled()), "该班组未参与排程");
+        // 版本和跨度均按锁定的记录核对，不能拼接多次预览绕过限制。
+        var versions = input.days().stream().collect(Collectors.toMap(CapacityPlanDTO.Source::id, CapacityPlanDTO.Source::version));
+        check(rows.stream().allMatch(r -> r.getVersion().equals(versions.get(r.getId()))), "日人力已变化，请重新预览");
+        var dates = rows.stream().map(CapacityEntity::getWorkDate).sorted().toList();
+        capacityDates(dates.getFirst(), dates.getLast(), null);
+        return new LockedPlan(team, rows);
+    }
+
+    /** 只允许继承行使用当前标准，保留当日增员、加班与其他字段。 */
+    static CapacityEntity inherit(CapacityEntity old, TeamEntity team) {
+        // 客户端无法通过提交日人力主键覆盖手工工时。
+        check(Boolean.TRUE.equals(old.getInheritHours()), "所选日期含手工工时，请重新预览");
+        var row = BeanUtil.copy(old, CapacityEntity.class);
+        row.setHours(team.getHours());
+        row.setPersonHours(personHours(row));
+        return row;
+    }
+
+    /** 对勾选的继承行重算总人时，任一日期冲突均回滚。 */
+    @Transactional(rollbackFor = Exception.class)
+    public int applyStandards(CapacityPlanDTO.Apply input) {
+        // 外部系统需要同时持有普通修改权。
+        RequestUtil.requireOpenRoute("PUT /openapi/business/personnel/capacities");
+        var locked = lockPlan(input, false);
+        int count = 0;
+        for (var old : locked.rows()) {
+            // 沿用公司必填、动态字段和原主档保存流程，未变化的工时不推进版本。
+            var row = inherit(old, locked.team());
+            if (row.getHours().compareTo(old.getHours()) == 0) continue;
+            normalize(row, old, locked.team());
+            saveCapacity(old, row, null);
+            count++;
+        }
+        log.info("班组日人力 - 应用标准工时, days: {}", count);
+        return count;
+    }
+
+    /** 排程事务使用锁内的授权投影，不能只凭前端传值写入工时。 */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public List<CapacityPlanVO> lockScheduleDays(CapacityPlanDTO.Apply input) {
+        // 同一事务内保持日人力和班组锁直至排程写入结束。
+        var plan = lockPlan(input, true);
+        return plan.rows().stream().map(row -> planDay(row, plan.team(), true)).toList();
     }
 }

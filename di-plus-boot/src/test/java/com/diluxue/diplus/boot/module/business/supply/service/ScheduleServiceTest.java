@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.supply.service;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.baomidou.mybatisplus.extension.conditions.query.LambdaQueryChainWrapper;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -14,6 +15,11 @@ import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.schedule.domain.bo.ScheduleLineBO;
 import com.diluxue.diplus.boot.module.business.schedule.domain.dto.ScheduleDTO;
+import com.diluxue.diplus.boot.module.business.schedule.domain.dto.ScheduleTeamDTO;
+import com.diluxue.diplus.boot.module.business.personnel.domain.dto.CapacityPlanDTO;
+import com.diluxue.diplus.boot.module.business.personnel.domain.vo.CapacityPlanVO;
+import com.diluxue.diplus.boot.module.business.personnel.service.PersonnelService;
+import com.diluxue.diplus.boot.module.business.workday.service.WorkdayService;
 import com.diluxue.diplus.boot.module.business.schedule.domain.entity.ScheduleCapacityEntity;
 import com.diluxue.diplus.boot.module.business.schedule.domain.vo.ScheduleCapacityVO;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
@@ -28,12 +34,119 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.test.util.ReflectionTestUtils;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 /** 生产排产试排、锁排和容量配置回归。 */
 class ScheduleServiceTest {
+    /** 验证有权来源走原产线锁及新增、更新入口，已排产时不能更新，独立修改解除来源。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void refreshTeamThroughOriginalWorkloadWriter() {
+        // 用真实排程业务逻辑，替代数据库、日历和落库代理。
+        var fields = mock(FieldAccess.class);
+        var supply = mock(SupplyService.class);
+        var records = mock(SupplyDao.class);
+        var personnel = mock(PersonnelService.class);
+        var calendar = mock(WorkdayService.class);
+        var proxy = mock(ScheduleService.class);
+        ObjectProvider<ScheduleService> provider = mock(ObjectProvider.class);
+        when(provider.getObject()).thenReturn(proxy);
+        var service = spy(new ScheduleService(supply, records, fields, calendar, null, null, provider, personnel));
+        LambdaQueryChainWrapper<ScheduleCapacityEntity> query = mock(LambdaQueryChainWrapper.class);
+        doReturn(query).when(query).eq(any(), any());
+        doReturn(query).when(query).between(any(), any(), any());
+        doReturn(query).when(service).lambdaQuery();
+        var day = new CapacityPlanVO(2L, 1, 4, START, 8, new BigDecimal("8"), false,
+                2, new BigDecimal("0.75"), new BigDecimal("87.50"), null);
+        var source = new CapacityPlanDTO.Source(2L, 1);
+        var apply = new CapacityPlanDTO.Apply(3L, 4, List.of(source));
+        when(personnel.lockScheduleDays(apply)).thenReturn(List.of(day));
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        try {
+            // 隐藏产线工时列时，不得读取日人力。
+            var add = new ScheduleTeamDTO.Refresh(3L, 4, 5L, 6L, BigDecimal.valueOf(12),
+                    List.of(new ScheduleTeamDTO.Target(source, null, null)));
+            assertThrows(BusinessException.class, () -> service.refreshTeam(add));
+            verifyNoInteractions(personnel);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            assertEquals(1, service.refreshTeam(add));
+            verify(supply).checkScheduleLine(5L, 6L, true);
+            verify(fields).requireEdit("supplyScheduleCreate", "minutesPerPiece");
+            var captured = ArgumentCaptor.forClass(ScheduleCapacityEntity.class);
+            verify(proxy).createDay(captured.capture());
+            var prior = captured.getValue();
+            assertEquals(new BigDecimal("437"), prior.getCapacity());
+            assertEquals(2L, prior.getSourceCapacityId());
+            assertEquals(0, prior.getVersion());
+            assertEquals(START, prior.getBizDate());
+            // 重复申请同一日须提供已保存的日容量版本。
+            prior.setId(11L);
+            when(query.list()).thenReturn(List.of(prior));
+            assertThrows(BusinessException.class, () -> service.refreshTeam(add));
+            var update = new ScheduleTeamDTO.Refresh(3L, 4, 5L, 6L, BigDecimal.valueOf(11),
+                    List.of(new ScheduleTeamDTO.Target(source, 11L, 0)));
+            var usage = new SupplyRecord();
+            usage.bizDate = START;
+            usage.capacity = prior.getCapacity();
+            usage.quantity = BigDecimal.ONE;
+            when(records.scheduleUsage(6L, START, START)).thenReturn(List.of(usage));
+            assertThrows(BusinessException.class, () -> service.refreshTeam(update));
+            verify(proxy, never()).updateDay(any());
+            when(records.scheduleUsage(6L, START, START)).thenReturn(List.of());
+            assertEquals(1, service.refreshTeam(update));
+            // 通过旧有按工时入口独立调整后，仍走原字段校验并解除继承关系。
+            var manual = new ScheduleDTO.Labor(11L, 0, START, 8, BigDecimal.valueOf(7), BigDecimal.TEN);
+            assertEquals(1, service.updateWorkloads(new ScheduleDTO.Workloads(5L, 6L, List.of(manual))));
+            var updates = ArgumentCaptor.forClass(ScheduleCapacityEntity.class);
+            verify(proxy, times(2)).updateDay(updates.capture());
+            assertEquals(2L, updates.getAllValues().getFirst().getSourceCapacityId());
+            assertNull(updates.getAllValues().getLast().getSourceCapacityId());
+            verify(fields, atLeastOnce()).requireEdit("supplySchedule", "capacity");
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 一条日人力只能用于空白或同一来源的产线，手工容量不允许覆盖。 */
+    @Test
+    void teamRefreshProtectsManualAndDifferentSources() {
+        // 无来源代表手工记录，不能仅通过产线权限修改其绑定。
+        var prior = new ScheduleCapacityEntity();
+        ScheduleService.verifyTeamSource(null, 2L);
+        assertThrows(BusinessException.class, () -> ScheduleService.verifyTeamSource(prior, 2L));
+        prior.setSourceCapacityId(1L);
+        assertThrows(BusinessException.class, () -> ScheduleService.verifyTeamSource(prior, 2L));
+        ScheduleService.verifyTeamSource(prior, 1L);
+        ScheduleService.verifyTeamSource(prior, null);
+    }
+
+    /** 复核人数上限与来源工时，先汇总正班加班，再一次向下取整。 */
+    @Test
+    void teamWorkloadUsesSavedHoursAndTargetVersion() {
+        // 十人工作八小时另加四十五分钟，每件十二分钟。
+        var day = new CapacityPlanVO(2L, 1, 4, START, 8, new BigDecimal("8"), false,
+                2, new BigDecimal("0.75"), new BigDecimal("87.50"), null);
+        var target = new ScheduleTeamDTO.Target(new CapacityPlanDTO.Source(2L, 1), 8L, 0);
+        var labor = ScheduleService.laborFromTeam(day, target, BigDecimal.valueOf(12));
+        assertEquals(8L, labor.id());
+        assertEquals(0, labor.version());
+        assertEquals(10, labor.workers());
+        assertEquals(new BigDecimal("8.75"), labor.shiftHours());
+        assertEquals(new BigDecimal("437"), ScheduleService.dailyLimit(labor));
+        var excessive = new CapacityPlanVO(2L, 1, 4, START, 99999, BigDecimal.ONE, false,
+                1, BigDecimal.ZERO, new BigDecimal("100000"), null);
+        var mismatch = new CapacityPlanVO(2L, 1, 4, START, 1, BigDecimal.ONE, false,
+                0, BigDecimal.ZERO, BigDecimal.TEN, null);
+        assertThrows(BusinessException.class, () -> ScheduleService.laborFromTeam(excessive, target, BigDecimal.ONE));
+        assertThrows(BusinessException.class, () -> ScheduleService.laborFromTeam(mismatch, target, BigDecimal.ONE));
+    }
+
     /** 固定试排首日。 */
     private static final LocalDate START = LocalDate.of(2027, 1, 1);
 
@@ -86,7 +199,7 @@ class ScheduleServiceTest {
     void macroPlansRejectDeniedFieldsAndInvalidDatesBeforeRead() {
         var fields = mock(FieldAccess.class);
         var supply = mock(SupplyService.class);
-        var service = new ScheduleService(supply, null, fields, null, null, null, null);
+        var service = new ScheduleService(supply, null, fields, null, null, null, null, null);
         var user = mock(RequestUser.class);
         when(user.getAdministratorFlag()).thenReturn(true);
         RequestUtil.setRequestUser(user);
@@ -142,7 +255,7 @@ class ScheduleServiceTest {
     void groupChecksPermissionsAndPropagatesFailure() {
         var fields = mock(FieldAccess.class);
         var supply = mock(SupplyService.class);
-        var service = new ScheduleService(supply, null, fields, null, null, null, null);
+        var service = new ScheduleService(supply, null, fields, null, null, null, null, null);
         var user = mock(RequestUser.class);
         when(user.getAdministratorFlag()).thenReturn(true);
         RequestUtil.setRequestUser(user);

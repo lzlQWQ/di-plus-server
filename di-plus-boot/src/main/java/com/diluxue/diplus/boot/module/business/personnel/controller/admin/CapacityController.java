@@ -6,13 +6,16 @@ import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.personnel.domain.dto.CapacityAddDTO;
+import com.diluxue.diplus.boot.module.business.personnel.domain.dto.CapacityPlanDTO;
 import com.diluxue.diplus.boot.module.business.personnel.domain.dto.CapacityUpdateDTO;
 import com.diluxue.diplus.boot.module.business.personnel.domain.dto.query.CapacityQueryDTO;
 import com.diluxue.diplus.boot.module.business.personnel.domain.vo.CapacityVO;
+import com.diluxue.diplus.boot.module.business.personnel.domain.vo.CapacityPlanVO;
 import com.diluxue.diplus.boot.module.business.personnel.service.PersonnelService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
@@ -31,6 +34,27 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/admin/business/personnel/capacities")
 public class CapacityController {
     private final PersonnelService service;
+
+    /** 读取当前班组标准与已有日期，只供勾选预览。 */
+    @GetMapping("/standards")
+    @SaCheckPermission(value = {"personnel:capacity:query", "personnel:capacity:update",
+            "personnel:capacity:applyStandards", "personnel:team:query"}, type = "admin")
+    @Operation(summary = "预览班组标准工时与日人力差异")
+    public ResponseDTO<List<CapacityPlanVO>> previewStandards(@Valid @ModelAttribute CapacityPlanDTO input) {
+        // 不触发实际写入。
+        return ResponseDTO.ok(service.previewPlan(input, false));
+    }
+
+    /** 按主键和版本校验所选日期并应用当前班组标准。 */
+    @PutMapping("/standards")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"personnel:capacity:query", "personnel:capacity:update",
+            "personnel:capacity:applyStandards", "personnel:team:query"}, type = "admin")
+    @Operation(summary = "应用所选日期的班组标准工时")
+    public ResponseDTO<Integer> executeApplyStandards(@Valid @RequestBody CapacityPlanDTO.Apply input) {
+        // 返回实际变更天数。
+        return ResponseDTO.ok(service.applyStandards(input));
+    }
 
     /** 分页条件校验 -> 应用字段和部门范围 -> 返回同条件总数。 */
     @GetMapping("/page")

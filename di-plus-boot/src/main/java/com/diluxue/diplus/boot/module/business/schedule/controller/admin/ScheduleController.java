@@ -8,7 +8,9 @@ import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.schedule.domain.dto.ScheduleDTO;
+import com.diluxue.diplus.boot.module.business.schedule.domain.dto.ScheduleTeamDTO;
 import com.diluxue.diplus.boot.module.business.schedule.domain.vo.ScheduleCapacityVO;
+import com.diluxue.diplus.boot.module.business.schedule.domain.vo.ScheduleTeamVO;
 import com.diluxue.diplus.boot.module.business.schedule.domain.vo.ScheduleExcelVO;
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.SupplyQueryDTO;
 import com.diluxue.diplus.boot.module.business.supply.service.ScheduleService;
@@ -33,6 +35,27 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class ScheduleController {
     private final ScheduleService service;
+
+    /** 读取班组及产线同日的授权数据，供用户核对后选择。 */
+    @GetMapping("/workloads/personnel")
+    @SaCheckPermission(value = {"supply:schedule:query", "supply:schedule:capacityQuery", "supply:schedule:workload",
+            "supply:schedule:refreshTeam", "personnel:team:query", "personnel:capacity:query"}, type = "admin")
+    @Operation(summary = "预览班组日人力与产线工时差异")
+    public ResponseDTO<List<ScheduleTeamVO>> previewTeam(@Valid @ModelAttribute ScheduleTeamDTO input) {
+        // 保持原日历及产线授权。
+        return ResponseDTO.ok(service.previewTeam(input));
+    }
+
+    /** 保存前锁内重读班组和既有日容量，任一冲突整批撤销。 */
+    @PutMapping("/workloads/personnel")
+    @RepeatSubmit
+    @SaCheckPermission(value = {"supply:schedule:query", "supply:schedule:capacityQuery", "supply:schedule:workload",
+            "supply:schedule:refreshTeam", "personnel:team:query", "personnel:capacity:query"}, type = "admin")
+    @Operation(summary = "按选定班组日人力刷新产线工时")
+    public ResponseDTO<Integer> executeRefreshTeam(@Valid @RequestBody ScheduleTeamDTO.Refresh input) {
+        // 仅返回实际变更的日期数。
+        return ResponseDTO.ok(service.refreshTeam(input));
+    }
 
     /** 核对入口及参数 -> 按最早完工和最少同日分单试排多条产线 -> 返回受控结果。 */
     @PostMapping("/cross/previews")

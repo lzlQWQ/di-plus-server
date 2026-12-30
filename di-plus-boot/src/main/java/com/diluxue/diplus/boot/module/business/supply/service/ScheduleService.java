@@ -10,10 +10,15 @@ import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.Dat
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.personnel.domain.dto.CapacityPlanDTO;
+import com.diluxue.diplus.boot.module.business.personnel.domain.vo.CapacityPlanVO;
+import com.diluxue.diplus.boot.module.business.personnel.service.PersonnelService;
 import com.diluxue.diplus.boot.module.business.schedule.dao.ScheduleCapacityDao;
 import com.diluxue.diplus.boot.module.business.schedule.domain.dto.ScheduleDTO;
+import com.diluxue.diplus.boot.module.business.schedule.domain.dto.ScheduleTeamDTO;
 import com.diluxue.diplus.boot.module.business.schedule.domain.entity.ScheduleCapacityEntity;
 import com.diluxue.diplus.boot.module.business.schedule.domain.vo.ScheduleCapacityVO;
+import com.diluxue.diplus.boot.module.business.schedule.domain.vo.ScheduleTeamVO;
 import com.diluxue.diplus.boot.module.business.schedule.domain.vo.ScheduleExcelVO;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.SupplyQueryDTO;
@@ -33,6 +38,7 @@ import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -60,6 +66,7 @@ public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCa
     private final PageDesignService design;
     private final DataChangeLogDao logs;
     private final ObjectProvider<ScheduleService> self;
+    private final PersonnelService personnel;
     /** 工时口径三项必须同时维护，防止通过单项重算推导受限配置。 */
     private static final List<String> LABOR_FIELDS = List.of("workers", "shiftHours", "minutesPerPiece");
     /** 小时换算为标准工时分钟。 */
@@ -147,6 +154,12 @@ public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCa
 
     /** 读取日历 -> 批量汇总有效占用 -> 合并按日配置和历史排产上的容量。 */
     private List<ScheduleCapacityVO> window(Long line, LocalDate start, int span) {
+        // 常规产能窗口不需要班组来源。
+        return window(line, start, span, null);
+    }
+
+    /** 日历、原产能及来源同批读取，来源主键只在服务内用于判断是否可刷新。 */
+    private List<ScheduleCapacityVO> window(Long line, LocalDate start, int span, Map<LocalDate, Long> sources) {
         // 只读调用日历，拒绝缺少来源查询或日期性质权限的用户。
         check(!start.isAfter(LAST), "排产日期无效");
         int count = (int) Math.min(span, ChronoUnit.DAYS.between(start, LAST) + 1);
@@ -160,6 +173,9 @@ public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCa
             // 历史未设置日期继续沿用当日排产容量。
             var date = start.plusDays(day);
             var setting = settings.get(date);
+            if (sources != null && setting != null && setting.getSourceCapacityId() != null) {
+                sources.put(date, setting.getSourceCapacityId());
+            }
             var current = used.get(date);
             var occupied = current == null ? BigDecimal.ZERO : current.quantity;
             var limit = setting != null ? setting.getCapacity() : current == null ? null : current.capacity;
@@ -194,7 +210,7 @@ public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCa
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public int updateCapacities(ScheduleDTO.Capacities input) {
         // 手工件数不允许覆盖按工时保存的配置。
-        return updateCapacities(input, Map.of());
+        return updateCapacities(input, Map.of(), Map.of());
     }
 
     /** 人数乘人均小时 -> 换算分钟 -> 向下取整，余下分钟不可拼成一件。 */
@@ -207,6 +223,75 @@ public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCa
     /** 复核工时设置权 -> 按日换算整件 -> 进入相同产线锁和原配置版本校验。 */
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public int updateWorkloads(ScheduleDTO.Workloads input) {
+        // 手工配置有实际改动时解除原班组来源。
+        return updateWorkloads(input, Map.of());
+    }
+
+    /** 审核工时读权与来源操作，预览和实际写入共用。 */
+    private void authorizeTeam() {
+        // 应用持有班组联动接口权时仍须有产能读取权。
+        RequestUtil.requireOpenRoute("GET /openapi/production/schedule/capacities");
+        authorize();
+        require(allowed(Schedule.permission + "refreshTeam"));
+        require(allowed(Schedule.permission + "workload") && LABOR_FIELDS.stream().allMatch(k -> fields.canView(Schedule.resource, k)));
+        require(allowed(Schedule.permission + "capacityAdd") || allowed(Schedule.permission + "capacityUpdate"));
+    }
+
+    /** 读取已获准的班组日人力及对应生产线当日设置，预览不写入任何数据。 */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<ScheduleTeamVO> previewTeam(ScheduleTeamDTO input) {
+        // 先校验产线和班组，两个来源均合法后才汇总占用。
+        authorizeTeam();
+        supply.checkScheduleLine(input.factoryId(), input.lineId(), false);
+        var range = new CapacityPlanDTO(input.teamId(), input.startDate(), input.endDate());
+        var days = personnel.previewPlan(range, true);
+        int span = (int) ChronoUnit.DAYS.between(input.startDate(), input.endDate()) + 1;
+        // 不向客户端暴露未选班组的来源标识。
+        var sources = new HashMap<LocalDate, Long>();
+        var target = window(input.lineId(), input.startDate(), span, sources).stream()
+                .collect(Collectors.toMap(ScheduleCapacityVO::bizDate, Function.identity()));
+        return days.stream().map(day -> new ScheduleTeamVO(day, target.get(day.workDate()),
+                day.id().equals(sources.get(day.workDate())))).toList();
+    }
+
+    /** 仅以保存的人力重算工时，复核产线人数上限及工时一致性。 */
+    static ScheduleDTO.Labor laborFromTeam(CapacityPlanVO source, ScheduleTeamDTO.Target target, BigDecimal minutes) {
+        // 合计人数不能超过既有产线工时口径，日人力的两个分项上限不能相加放宽。
+        int workers = source.people() + source.extraPeople();
+        check(workers >= 0 && workers <= 99999, "班组当日总人数超出产线设置范围");
+        var hours = source.hours().add(source.extraHours());
+        check(hours.signum() >= 0 && hours.compareTo(BigDecimal.valueOf(24)) <= 0
+                && hours.multiply(BigDecimal.valueOf(workers)).compareTo(source.personHours()) == 0,
+                "日人力工时与合计不一致，请核对后重新预览");
+        return new ScheduleDTO.Labor(target.id(), target.version(), source.workDate(), workers, hours, minutes);
+    }
+
+    /** 依据显式勾选的来源刷新日容量，锁与审计均复用既有按工时设置流程。 */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public int refreshTeam(ScheduleTeamDTO.Refresh input) {
+        // 不允许通过新入口绕过原产能、工时接口及字段授权。
+        authorizeTeam();
+        RequestUtil.requireOpenRoute("PUT /openapi/production/schedule/workloads");
+        supply.checkScheduleLine(input.factoryId(), input.lineId(), false);
+        var selection = new CapacityPlanDTO.Apply(input.teamId(), input.teamVersion(),
+                input.days().stream().map(ScheduleTeamDTO.Target::source).toList());
+        // 锁定日人力和班组后再锁生产线，日期完全取自来源。
+        var days = personnel.lockScheduleDays(selection);
+        var targets = input.days().stream().collect(Collectors.toMap(row -> row.source().id(), Function.identity()));
+        var sources = days.stream().collect(Collectors.toMap(CapacityPlanVO::workDate, CapacityPlanVO::id));
+        var labor = days.stream().map(day -> laborFromTeam(day, targets.get(day.id()), input.minutesPerPiece())).toList();
+        try {
+            // 任一来源已被占用时不得将同批次其他记录部分落库。
+            return updateWorkloads(new ScheduleDTO.Workloads(input.factoryId(), input.lineId(), labor), sources);
+        } catch (DuplicateKeyException conflict) {
+            // 不披露其他产线和班组详情。
+            check(false, "所选日期的日人力或日产能已被使用，请核对后重新预览");
+            throw conflict;
+        }
+    }
+
+    /** 从工时输入换算日容量，关联来源只允许由锁内计算产生。 */
+    private int updateWorkloads(ScheduleDTO.Workloads input, Map<LocalDate, Long> sources) {
         // 试图使用工时配置的用户必须可查看全部实参。
         require(allowed(Schedule.permission + "workload") && LABOR_FIELDS.stream().allMatch(k -> fields.canView(Schedule.resource, k)));
         // 每个日期只能提供一套算法输入。
@@ -220,11 +305,18 @@ public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCa
             days.add(new ScheduleDTO.Day(day.id(), day.version(), day.bizDate(), dailyLimit(day)));
         }
         // 只有本次工时设置动作可写入换算依据。
-        return updateCapacities(new ScheduleDTO.Capacities(input.factoryId(), input.lineId(), days), labor);
+        return updateCapacities(new ScheduleDTO.Capacities(input.factoryId(), input.lineId(), days), labor, sources);
+    }
+
+    /** 既有手工设置和其他来源都不能被批量刷新，手工编辑保持原有入口。 */
+    static void verifyTeamSource(ScheduleCapacityEntity prior, Long source) {
+        // 只允许同一条已绑定的日人力刷新。
+        check(source == null || prior == null || source.equals(prior.getSourceCapacityId()), "该日已有独立产能，请重新预览");
     }
 
     /** 锁定产线 -> 复核权限和占用 -> 逐日经审计代理写入，任一失败整批撤销。 */
-    private int updateCapacities(ScheduleDTO.Capacities input, Map<LocalDate, ScheduleDTO.Labor> labor) {
+    private int updateCapacities(ScheduleDTO.Capacities input, Map<LocalDate, ScheduleDTO.Labor> labor,
+                                 Map<LocalDate, Long> sources) {
         // 锁定与单张排产相同的生产线，避免刚排上之后下调上限。
         authorize();
         var dates = new TreeSet<LocalDate>();
@@ -252,6 +344,9 @@ public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCa
             }
             // 有占用时保持历史排产当天的同一容量约束。
             verifyCapacity(row, prior, usage.get(row.bizDate()));
+            // 即使前端禁用被绕过，仍按锁内读取的同日来源判断。
+            var source = sources.get(row.bizDate());
+            verifyTeamSource(prior, source);
             // 工时输入独立授权，直接改件数不能令已保存的工时依据失真。
             var hours = labor.get(row.bizDate());
             if (hours == null) {
@@ -268,6 +363,7 @@ public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCa
             // 只写入已校验的输入和服务端换算的容量。
             var change = new ScheduleCapacityEntity();
             change.setCapacity(row.capacity());
+            change.setSourceCapacityId(source);
             if (hours != null) {
                 // 三项一并保存，防止部分更新后展示混合口径。
                 change.setWorkers(hours.workers());
@@ -624,15 +720,20 @@ public class ScheduleService extends ServiceImpl<ScheduleCapacityDao, ScheduleCa
                 new Command(input.id(), input.version(), null, null));
     }
 
-    /** 按列表作用域读取 -> 仅导出可见来源文案 -> 对齐批量读取的动态列。 */
+    /**
+     * 按排产列表范围读取 -> 导出可见来源文案 -> 对齐批量读取的动态展示值。
+     * @param filter 生产排产的完整列表条件
+     * @return 与原单授权一致的排产固定列和动态列
+     */
     @Transactional(readOnly = true)
     public ExportData exportRows(SupplyQueryDTO filter) {
         require(allowed(Schedule.permission + "exportPlan"));
         var rows = supply.scheduleRows(filter).stream().map(ScheduleService::exportRow).toList();
         design.fill(Schedule.resource, rows);
+        // 完整排产导出的动态值只用于阅读，保留独立动态维护工作簿的规则。
         var columns = design.schema(Schedule.resource).fields().stream().filter(f -> !f.field().detail())
                 .map(f -> new ExcelUtil.DynamicColumn(f.field().name() + " [" + f.field().code() + "]",
-                        rows.stream().<Object>map(row -> PageWorkbook.display(f, row.getExtensions() == null
+                        rows.stream().<Object>map(row -> PageWorkbook.reportText(f, row.getExtensions() == null
                                 ? null : row.getExtensions().get(f.field().code()))).toList())).toList();
         return new ExportData(rows, columns);
     }

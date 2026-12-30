@@ -1,9 +1,13 @@
 package com.diluxue.diplus.boot.module.business.schedule.domain.entity;
 
+import com.baomidou.mybatisplus.annotation.FieldStrategy;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import com.baomidou.mybatisplus.annotation.Version;
 import com.diluxue.diplus.base.common.domain.BaseEntity;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import lombok.Data;
@@ -31,6 +35,10 @@ public class ScheduleCapacityEntity extends BaseEntity {
     private BigDecimal shiftHours;
     /** 产线采用的每件标准分钟数。 */
     private BigDecimal minutesPerPiece;
+    /** 仅绑定已复核的班组日人力。手工修改必须写回空值以解除来源。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long sourceCapacityId;
     /** 并发修改以客户端读到的版本作为前提。 */
     @Version
     private Integer version;

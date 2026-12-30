@@ -35,6 +35,9 @@ public class CapacityEntity extends BaseEntity {
     /** 每人工时。 */
     private BigDecimal hours;
 
+    /** 工时来源，只在建档、显式编辑每人工时或重新继承时改变。 */
+    private Boolean inheritHours;
+
     /** 增员人数。 */
     private Integer extraPeople;
 
