@@ -49,6 +49,18 @@ import static com.diluxue.diplus.boot.module.business.finance.voucher.service.Vo
 
 /** 纯业务测试，不访问服务和外部财务软件。 */
 class VoucherServiceTest {
+
+    /** 当前和历史占用均给出相同处理方式，号码文本中的索引名不会造成误报。 */
+    @Test void identifiesOnlyExternalNumberConflicts() {
+        for (String key : List.of("finance_voucher.uk_voucher_external", "uk_voucher_external",
+                "finance_voucher_external_claim.uk_voucher_external_owner", "uk_voucher_external_owner")) {
+            assertTrue(VoucherService.duplicateExternalNumber(new DuplicateKeyException("写入失败",
+                    new java.sql.SQLException("Duplicate entry 'A-1' for key '" + key + "'"))));
+        }
+        assertFalse(VoucherService.duplicateExternalNumber(new DuplicateKeyException(
+                "Duplicate entry 'uk_voucher_external_owner' for key 'finance_voucher.uk_voucher_number'")));
+        assertFalse(VoucherService.duplicateExternalNumber(new DuplicateKeyException(null)));
+    }
     /** 配置和模板锁按公司共享；凭证锁必须收敛创建人范围，缺失范围拒绝。 */
     @Test void voucherLockRespectsScope() throws IOException {
         var configuration = new Configuration();

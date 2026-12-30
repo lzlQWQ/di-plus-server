@@ -801,8 +801,28 @@ public class VoucherService {
             }
         } catch (DuplicateKeyException e) {
             log.error("记账凭证 - 编号或有效来源重复, 入口: {}",k);
+            // 仅翻译已确认的两种占用冲突。无外来号查看权时不揭示凭证来源。
+            if (k == voucher && d.externalNo != null && duplicateExternalNumber(e)
+                    && (previous == null || view(k,"externalNo"))) {
+                throw new BusinessException(UserErrorCode.PARAM_ERROR,
+                        "本账套的外来凭证号已被占用，请核对原凭证。换账套后，原账套会保留同号占用直至凭证作废。");
+            }
             throw new BusinessException(UserErrorCode.PARAM_ERROR,"名称、单号或本账套有效来源重复");
         }
+    }
+
+    /**
+     * 核对驱动错误末尾的完整约束名，避免把号码文本或其他唯一键误判成外来号重复。
+     * @param error 本次事务中的唯一约束异常
+     * @return 当前或历史账套的有效外来号已被占用
+     */
+    static boolean duplicateExternalNumber(DuplicateKeyException error) {
+        // 不回显原始号码、内码、表名和索引名。
+        String reason = error.getMostSpecificCause().getMessage();
+        return reason != null && (reason.endsWith("for key 'finance_voucher.uk_voucher_external'")
+                || reason.endsWith("for key 'uk_voucher_external'")
+                || reason.endsWith("for key 'finance_voucher_external_claim.uk_voucher_external_owner'")
+                || reason.endsWith("for key 'uk_voucher_external_owner'"));
     }
 
     /**
