@@ -1577,11 +1577,22 @@ class PartnerSupplierTest {
         var linked = service.queryDetail(SUPPLIER_ID_1);
         assertEquals(Boolean.TRUE, linked.getAdmitted());
         assertEquals(Boolean.FALSE, linked.getSupplierTypeChangeAllowed());
+        assertEquals(Boolean.FALSE, linked.getCodeWritable());
         assertEquals(Boolean.FALSE, linked.getSupplierTypeWritable());
         assertEquals(Boolean.TRUE, linked.getBasicWritable());
-        assertEquals(Boolean.FALSE, service.queryDetail(SUPPLIER_ID_1).getAdmitted());
-        assertNull(service.queryDetail(SUPPLIER_ID_1).getAdmitted());
-        // 前两次已有投影，不为同一次详情发起重复准入查询。
+        var pending = service.queryDetail(SUPPLIER_ID_1);
+        assertEquals(Boolean.FALSE, pending.getAdmitted());
+        assertEquals(Boolean.TRUE, pending.getCodeWritable());
+        assertEquals(Boolean.TRUE, pending.getSupplierTypeWritable());
+        verify(profiles, times(2)).fillSupplierAdmission(any(PartnerSupplierVO.class));
+        verify(partnerArchiveService, never()).allowsIdentityEdit(SUPPLIER_ID_1);
+        // 状态不可见时改码与供货类型共用一次内部校验，结果不得反向回填。
+        when(partnerArchiveService.allowsIdentityEdit(SUPPLIER_ID_1)).thenReturn(true);
+        var hidden = service.queryDetail(SUPPLIER_ID_1);
+        assertNull(hidden.getAdmitted());
+        assertNull(hidden.getSupplierTypeChangeAllowed());
+        assertEquals(Boolean.TRUE, hidden.getCodeWritable());
+        assertEquals(Boolean.TRUE, hidden.getSupplierTypeWritable());
         verify(partnerArchiveService).allowsIdentityEdit(SUPPLIER_ID_1);
     }
 

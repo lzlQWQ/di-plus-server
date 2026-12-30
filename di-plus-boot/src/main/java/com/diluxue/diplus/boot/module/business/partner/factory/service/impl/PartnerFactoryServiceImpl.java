@@ -241,7 +241,8 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
      *
      * <p>执行流程：步骤一 -> 校验主键非空并复核当前请求会话 ->
      * 步骤二 -> 按固定加工厂身份读取有效主档，调用 assertSingleExtension 拒绝双重扩展脏数据，再读取工厂扩展 ->
-     * 步骤三 -> 合并构造 PartnerFactoryVO 并补齐关联名称、图片预览与受控其他联系人后返回。</p>
+     * 步骤三 -> 合并主档与扩展，管理端按权限取当前准入状态，复用已知状态计算编辑能力 ->
+     * 步骤四 -> 补齐关联名称、图片预览与受控其他联系人后返回。</p>
      *
      * @param id 加工厂档案主键 ID
      * @return 加工厂详情视图对象
@@ -271,7 +272,13 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         if (extension == null) {
             throw businessError(UserErrorCode.DATA_NOT_EXIST, "加工厂扩展资料不存在", "queryDetail", String.valueOf(id));
         }
+        // 从同一份主档及扩展生成详情，编辑能力仍按客户绑定和各字段权限独立判定。
         PartnerFactoryVO vo = assembleSingleFactoryVo(archive, extension);
+        // 开放应用及其代办均沿用原详情契约，不借加工厂详情读取准入状态。
+        if (!PartnerArchiveService.isOpenRequest()) {
+            // 仅查已核验的本档。共用服务复核两端查询权和准入字段，无权时不查库，缺失键保持未知。
+            vo.setAdmitted(partnerArchiveService.admissionStates(PartnerArchiveEnum.FACTORY, List.of(id)).get(id));
+        }
         fillEditCapabilities(vo, extension);
         // 详情场景完整补齐关联名称、图片预览及受控其他联系人
         enrichFactoryVos(List.of(vo), true);
@@ -297,7 +304,9 @@ public class PartnerFactoryServiceImpl extends ServiceImpl<PartnerFactoryDao, Pa
         boolean canSync = !independent && hasOperationPermission(CustomerStatusEnum.PERM_UPDATE);
         if (fieldAccess.canEdit(resource, "code")) {
             boolean allowed = independent || (canSync && fieldAccess.canEdit(CustomerStatusEnum.RESOURCE_CUSTOMER, "code"));
-            detail.setCodeWritable(allowed && partnerArchiveService.allowsIdentityEdit(detail.getId()));
+            // 准入与改码按同一次读取判定。状态不可见时仅内部核对，不回填准入字段。
+            detail.setCodeWritable(allowed && (detail.getAdmitted() == null
+                    ? partnerArchiveService.allowsIdentityEdit(detail.getId()) : !detail.getAdmitted()));
         }
         if (hasOperationPermission(PartnerFactoryEnum.PERM_RENAME) && fieldAccess.canEdit(resource, "name")) {
             detail.setNameWritable(independent || (canSync && fieldAccess.canEdit(CustomerStatusEnum.RESOURCE_CUSTOMER, "name")));

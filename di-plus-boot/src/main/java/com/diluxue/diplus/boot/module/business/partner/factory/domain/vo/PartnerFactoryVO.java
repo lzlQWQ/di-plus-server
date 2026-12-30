@@ -43,7 +43,7 @@ public class PartnerFactoryVO implements UserService.AuditRow, PartnerBasicRefer
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Long id;
 
-    /** 仅列表用，未获准入查看权时不披露状态。 */
+    /** 列表及管理端详情按权限返回当前准入状态。未获准入查看权时不披露。 */
     @Schema(description = "供方是否已准入")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, resource = "srmProfile")

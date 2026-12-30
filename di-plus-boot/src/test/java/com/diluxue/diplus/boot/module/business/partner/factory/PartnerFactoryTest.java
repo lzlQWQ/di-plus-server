@@ -14,6 +14,7 @@ import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.enumeration.DeletedEnum;
 import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -436,6 +437,8 @@ class PartnerFactoryTest {
         vo.setExtensionVersion(2);
         vo.setCode("PF2612230001");
         vo.setName("顺德制衣厂");
+        // 即使装配结果含准入信息，未授权 srmProfile.admitted 仍应在响应中裁剪。
+        vo.setAdmitted(true);
         vo.setTaxNumber("91440606MA000001");
         vo.setBankAccount1("6222021000000001");
 
@@ -443,6 +446,7 @@ class PartnerFactoryTest {
         assertEquals(String.valueOf(FACTORY_ID_1), tree.get("id").asText());
         assertEquals("PF2612230001", tree.get("code").asText());
         assertEquals("顺德制衣厂", tree.get("name").asText());
+        assertFalse(tree.has("admitted"));
         assertFalse(tree.has("taxNumber"));
         assertFalse(tree.has("bankAccount1"));
         assertFalse(tree.has("otherContactSlotPerm"));
@@ -1948,6 +1952,59 @@ class PartnerFactoryTest {
         verify(customerArchiveService, never()).lockByIds(List.of(driftedCustomerId));
     }
 
+    /**
+     * 管理端读取本档实时准入状态，授权不足时不推定未准入，开放详情维持原范围。
+     * 执行流程：限定有效加工厂及其扩展 -> 依次模拟未准入、已准入和不可见 ->
+     * 切换代办及开放入口，验证只作内部改码判断，不返回准入状态。
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void detailReadsCurrentAdmissionOnlyForTheVerifiedLocalFactory() {
+        // 固定加工厂主档与唯一同键扩展，所有查询只命中该档案。
+        var archive = buildArchive(FACTORY_ID_1, "PF01", "演示加工厂", 1, 2);
+        var extension = buildExtension(FACTORY_ID_1, 2, 3);
+        // 复用主档详情的身份限定查询，保持正常扩展装配逻辑。
+        LambdaQueryChainWrapper<PartnerArchiveEntity> query = mock(LambdaQueryChainWrapper.class);
+        when(partnerArchiveService.lambdaQuery()).thenReturn(query);
+        when(query.eq(any(SFunction.class), any())).thenReturn(query);
+        when(query.one()).thenReturn(archive);
+        when(partnerFactoryDao.selectOne(any())).thenReturn(extension);
+        when(partnerFactoryDao.selectOne(any(), anyBoolean())).thenReturn(extension);
+        // 共用服务在准入前、准入后、无查看权时依次返回 false、true 及空映射。
+        when(partnerArchiveService.admissionStates(PartnerArchiveEnum.FACTORY, List.of(FACTORY_ID_1)))
+                .thenReturn(Map.of(FACTORY_ID_1, false), Map.of(FACTORY_ID_1, true), Map.of());
+        when(partnerArchiveService.allowsIdentityEdit(FACTORY_ID_1)).thenReturn(true, false, true);
+        // 管理端两次打开各取一次实时准入状态，不能另取改码状态造成同一详情前后不一致。
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        var pending = factoryService.queryDetail(FACTORY_ID_1);
+        assertEquals(Boolean.FALSE, pending.getAdmitted());
+        assertEquals(Boolean.TRUE, pending.getCodeWritable());
+        verify(partnerArchiveService).admissionStates(PartnerArchiveEnum.FACTORY, List.of(FACTORY_ID_1));
+        var admitted = factoryService.queryDetail(FACTORY_ID_1);
+        assertEquals(Boolean.TRUE, admitted.getAdmitted());
+        assertEquals(Boolean.FALSE, admitted.getCodeWritable());
+        verify(partnerArchiveService, times(2)).admissionStates(PartnerArchiveEnum.FACTORY, List.of(FACTORY_ID_1));
+        verify(partnerArchiveService, never()).allowsIdentityEdit(FACTORY_ID_1);
+        // 不可见时内部核对改码资格，不将结果反推回准入字段。
+        var hidden = factoryService.queryDetail(FACTORY_ID_1);
+        assertNull(hidden.getAdmitted());
+        assertEquals(Boolean.TRUE, hidden.getCodeWritable());
+        verify(partnerArchiveService).allowsIdentityEdit(FACTORY_ID_1);
+        // 应用代办有管理端人员身份，仍须按应用入口裁剪。
+        RequestUtil.setOpenAccount(99L);
+        var delegated = factoryService.queryDetail(FACTORY_ID_1);
+        assertNull(delegated.getAdmitted());
+        assertEquals(Boolean.FALSE, delegated.getCodeWritable());
+        // 即使缺少已绑定的应用账号，开放入口也不能降级为管理端。
+        RequestUtil.setOpenAccount(null);
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+        var open = factoryService.queryDetail(FACTORY_ID_1);
+        assertNull(open.getAdmitted());
+        assertEquals(Boolean.TRUE, open.getCodeWritable());
+        verify(partnerArchiveService, times(3)).admissionStates(PartnerArchiveEnum.FACTORY, List.of(FACTORY_ID_1));
+        verify(partnerArchiveService, times(3)).allowsIdentityEdit(FACTORY_ID_1);
+    }
+
     /** 未授权查看准入及客户信息时，分别检查改码、改名，不额外读取客户资料。 */
     @Test
     @SuppressWarnings("unchecked")
@@ -1979,6 +2036,7 @@ class PartnerFactoryTest {
         assertNull(bound.getCustomerId());
         assertEquals(Boolean.FALSE, bound.getCodeWritable());
         assertEquals(Boolean.FALSE, bound.getNameWritable());
+        verify(partnerArchiveService, times(2)).allowsIdentityEdit(FACTORY_ID_1);
         verify(customerArchiveService, never()).queryBasicMapByIds(anyCollection());
     }
 
