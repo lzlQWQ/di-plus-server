@@ -31,6 +31,8 @@ import com.diluxue.diplus.boot.module.business.sales.packaging.domain.entity.Pac
 import com.diluxue.diplus.boot.module.business.sales.packaging.domain.vo.PackagingVO;
 import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
@@ -66,7 +68,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 @Service
 @Slf4j
 @RequiredArgsConstructor
-public class PackagingService extends ServiceImpl<PackagingDao, PackagingEntity> {
+public class PackagingService extends ServiceImpl<PackagingDao, PackagingEntity> implements PageRecords.ReferenceSource {
     /** 读和修改共用字段标识。 */
     private static final String RESOURCE = "salesPackaging";
     /** 只有新增和复制使用新增权限。 */
@@ -904,5 +906,35 @@ public class PackagingService extends ServiceImpl<PackagingDao, PackagingEntity>
                 publisher.publish(event);
             }
         });
+    }
+
+    /**
+     * 登记客户包装方案的只读扩展来源。
+     * 执行流程：选定本服务拥有的主档 -> 返回固定来源集合。
+     * @return 可复用现有范围校验的来源
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 仅声明业务归属，注册阶段不读取用户、设计或业务资料。
+        return Set.of(PageModule.salesPackaging);
+    }
+
+    /**
+     * 验证客户包装方案主键所属的可见记录。
+     * 执行流程：检查当前方案入口 -> 空请求只校验授权 -> 有键时批查未删除的主档，不从历史版本补值。
+     * @param module 固定的本地业务资源
+     * @param ids 公共入口已去重、限量的来源主键
+     * @return 授权范围内仍存在的本地记录键
+     * @throws BusinessException 入口不匹配或缺少原业务读取权限时拒绝
+     */
+    @Override
+    public Collection<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 方案主档共享，历史快照属于独立授权及键空间。
+        permit(module == PageModule.salesPackaging && allowed(module.queryPermission()));
+        if (ids.isEmpty()) return List.of();
+        // 沿用详情的逻辑删除规则，不查询快照、客户、供应商或用料。
+        return super.list(Wrappers.lambdaQuery(PackagingEntity.class)
+                        .select(PackagingEntity::getId).in(PackagingEntity::getId, ids))
+                .stream().map(PackagingEntity::getId).toList();
     }
 }

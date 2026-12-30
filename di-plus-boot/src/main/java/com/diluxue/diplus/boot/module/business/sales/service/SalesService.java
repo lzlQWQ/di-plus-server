@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -457,10 +458,29 @@ public class SalesService {
         check(page.getTotal()<=1000,"单次最多导出 1000 张销售订单，请缩小查询条件");
         return output(page.getRecords(),true);
     }
+    /**
+     * 加载销售详情。执行流程：核对可见单头与明细 -> 无组成权限时保持原投影，
+     * 否则按可见父行和规格补齐对应的套装信息 -> 返回当前授权内容。
+     * @param id 销售单主键
+     * @return 已按来源和销售订单授权裁剪的详情
+     * @throws BusinessException 缺少销售查询权或原单不在范围内
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Map<String,Object> detail(Long id) {
+        // 父行、组成及来源规格在同一快照内读取，避免修改期间拼入其他版本的来源。
         var data = output(List.of(get(id,false)),true).getFirst();
         if (authorized("subItems") && authorized("skuId") && data.get("lines") instanceof List<?> rows && !rows.isEmpty()) {
-            data.put("subItems", custom.getObject().parts(id));
+            // 仅把本次真实输出的父行与规格配对，历史子款不能借用另一可见行的规格。
+            Map<String, String> parents = new HashMap<>();
+            for (var row : rows) {
+                if (row instanceof Map<?, ?> line && line.get("id") instanceof String lineId
+                        && line.get("skuId") instanceof String skuId) {
+                    // 行与规格保持十进制字符串，后续不按款号、颜色或尺码重建关联。
+                    parents.put(lineId, skuId);
+                }
+            }
+            // 组成服务另核对数量、款号范围和映射权限。
+            data.put("subItems", custom.getObject().parts(id, parents));
         }
         return data;
     }
@@ -591,7 +611,13 @@ public class SalesService {
         return doc.id.toString();
     }
 
-    /** 每张标签只展示已授权的规格及来源行号，不返回来源主键或客户资料。 */
+    /**
+     * 件码预览。执行流程：验证独立预览权及销售状态 -> 批量读取授权规格 ->
+     * 跳过已领用的码，其余仅在管理端附可见规格键 -> 返回可领标签。
+     * @param id 销售单主键
+     * @return 有权查看的件码，不含销售行主键或客户资料
+     * @throws BusinessException 无预览权、未审核或来源不可用
+     */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public List<SalesVO.PieceCode> pieceCodes(Long id) {
         codeAccess("previewCodes");
@@ -602,10 +628,18 @@ public class SalesService {
         // 批量取已授权的规格文字，禁止从未裁剪对象拼接标签。
         var names = products(rows.stream().map(SalesLine::getSkuId).distinct().toList(), null, false, false, false)
                 .stream().collect(Collectors.toMap(ProductCustomerPriceVO::getSkuId, p -> identity(p).get("skuLabel").toString()));
+        // 开放调用或缺少入口身份时保留原件码响应，不能通过代办员工取得管理端附加键。
+        boolean admin = RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null;
+        // 保持原件码次序，同一规格的多张码不重复发起来源查询。
         var labels = new ArrayList<SalesVO.PieceCode>();
         for (var row : rows) {
             if (!pending(row)) continue;
-            for (String code : row.pendingPieceCodes) labels.add(new SalesVO.PieceCode(row.seq, names.get(row.skuId), code));
+            // 授权规格查询有对应结果才附键，不能从标签、行序或条码文本反查。
+            var name = names.get(row.skuId);
+            // 无可见规格名或来源丢失时不得补键。
+            var skuId = admin && name != null && !name.isBlank() ? row.skuId.toString() : null;
+            // 仅传输引用身份，动态值由独立授权的只读接口查询。
+            for (String code : row.pendingPieceCodes) labels.add(new SalesVO.PieceCode(row.seq, name, code, skuId));
         }
         return labels;
     }

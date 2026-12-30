@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.order.custom.service;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -57,6 +58,8 @@ import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnu
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import java.math.BigDecimal;
 import java.util.*;
@@ -79,7 +82,7 @@ import static com.diluxue.diplus.boot.module.system.datascope.constant.DataScope
 @Service
 @Slf4j
 @RequiredArgsConstructor
-public class CustomOrderService {
+public class CustomOrderService implements PageRecords.ReferenceSource {
     /** 对应主表与明细的字段资源。 */
     private static final String RESOURCE = "orderCustom";
     /** 状态在操作入口受控，禁止通过普通编辑修改。 */
@@ -274,19 +277,40 @@ public class CustomOrderService {
                 .collect(Collectors.joining(" · "));
     }
 
-    /** 销售页读取原单后按当前可见的父子规格返回换算件数。 */
-    public List<CustomOrderVO.Part> parts(Long salesId) {
+    /**
+     * 复核销售与款号字段权 -> 批量读取父子规格 -> 仅管理端按可见销售行配对附加规格键。
+     * @param salesId 已通过原单范围核验的销售单
+     * @param parents 销售详情本次已投影的明细主键与父规格主键
+     * @return 授权范围内的套装组成及换算件数，缺失匹配的历史行不补键
+     */
+    public List<CustomOrderVO.Part> parts(Long salesId, Map<String, String> parents) {
         // 不允许通过子款明细推断隐藏的订单数量或套装组成。
         if (!sales.authorized("subItems") || !sales.authorized("skuId") || !sales.authorized("quantity")
                 || !fields.canView("productItem","parts") || !fields.canView("productItem","mappings")) return List.of();
         // 销售单已在调用点执行原单查询，子行继承单头范围。
         var children = subItems.selectList(Wrappers.lambdaQuery(SalesSubItem.class).eq(SalesSubItem::getSalesId,salesId)
+                .select(SalesSubItem::getId, SalesSubItem::getSalesLineId, SalesSubItem::getParentSkuId,
+                        SalesSubItem::getSkuId, SalesSubItem::getQuantity)
                 .orderByDesc(SalesSubItem::getCreateTime,SalesSubItem::getId));
+        // 销售规格和组成规格有不同的归属规则，分别按真实外键一次取齐。
         var visible = products(children.stream().map(SalesSubItem::getParentSkuId).distinct().toList(),false);
         var childSkus = children(children.stream().map(SalesSubItem::getSkuId).distinct().toList(),false);
+        // 仅管理端详情需要读取动态字段。开放接口与未绑定入口沿用既有文本。
+        boolean admin = RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null;
+        // 不沿用无权档案的标签，更不能把其他行的规格键补到历史行。
         return children.stream().filter(c -> visible.containsKey(c.parentSkuId) && childSkus.containsKey(c.skuId))
-                .map(c -> new CustomOrderVO.Part(c.id.toString(),c.salesLineId.toString(),label(visible.get(c.parentSkuId)),
-                        label(childSkus.get(c.skuId)),c.quantity.toPlainString())).toList();
+                .map(c -> {
+                    // 先保留原有文本，只有存在可见文字的真实关联才可以显示扩展。
+                    String parent = label(visible.get(c.parentSkuId));
+                    String child = label(childSkus.get(c.skuId));
+                    // 同一父规格可重复下单，必须以本次可见的行键与父规格共同核对。
+                    String lineId = c.salesLineId.toString();
+                    boolean linked = admin && !parent.isBlank() && !child.isBlank()
+                            && c.parentSkuId.toString().equals(parents.get(lineId));
+                    // 附加键与历史文字分别输出，不改变件数及持久化的关联记录。
+                    return new CustomOrderVO.Part(c.id.toString(), lineId, parent, child, c.quantity.toPlainString(),
+                            linked ? c.parentSkuId.toString() : null, linked ? c.skuId.toString() : null);
+                }).toList();
     }
 
     /** 从已锁定销售行取得套装 -> 按真实的规格对照换算 -> 同一来源行及组成复用原主键。 */
@@ -1144,5 +1168,36 @@ public class CustomOrderService {
                 publisher.publish(event);
             }
         });
+    }
+
+    /**
+     * 登记定制单与生产通知的只读扩展来源。
+     * 执行流程：选定本服务拥有的主档 -> 返回固定来源集合。
+     * @return 可复用现有范围校验的来源
+     */
+    @Override
+    public Set<PageModule> referenceModules() {
+        // 仅声明业务归属，注册阶段不读取用户、设计或业务资料。
+        return Set.of(PageModule.orderCustom);
+    }
+
+    /**
+     * 验证定制单与生产通知主键所属的可见记录。
+     * 执行流程：复核定制入口及单头查看范围 -> 空请求只校验授权 -> 有键时只交付定制单键，不返回销售单和客户资料。
+     * @param module 固定的本地业务资源
+     * @param ids 公共入口已去重、限量的来源主键
+     * @return 授权范围内仍存在的本地记录键
+     * @throws BusinessException 入口不匹配或缺少原业务读取权限时拒绝
+     */
+    @Override
+    public Collection<Long> referenceIds(PageModule module, List<Long> ids) {
+        // 与定制单详情保持相同的查看权，销售原单及其明细扩展不在本入口读取。
+        permit(module == PageModule.orderCustom && granted(module.queryPermission()));
+        if (ids.isEmpty()) return List.of();
+        // 定制单、生产定制单和生产通知共用一份单头，不使用目标生产单主键。
+        var query = Wrappers.lambdaQuery(CustomOrder.class).select(CustomOrder::getId).in(CustomOrder::getId, ids);
+        // 仅复用原单详情允许的查看范围，包括明确授予的本人关联只读权。
+        return orders.selectList(scopes.read(query, ORDER_CUSTOM, CustomOrder::getDepartmentId))
+                .stream().map(CustomOrder::getId).toList();
     }
 }

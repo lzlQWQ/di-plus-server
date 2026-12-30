@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.sales.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BeanUtil;
@@ -408,6 +409,8 @@ public class SalesAutomation {
         // 一次最多取二十张可见单据进入原库存投影，避免按销售明细逐行查询。
         var result = new LinkedHashMap<Long, Long>();
         var ids = salesLines.deliveryDocuments(kind.name(), direct, sources.keySet());
+        // 仓库仅供管理端定位扩展；不得把管理员代办的开放请求视为管理端。
+        boolean admin = RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null;
         for (int from = 0; from < ids.size(); from += 20) {
             for (var doc : stock.salesTrace(kind, ids.subList(from, Math.min(from + 20, ids.size())))) {
                 var header = doc.fields();
@@ -428,6 +431,11 @@ public class SalesAutomation {
                     entry.put("documentId", header.get("id"));
                     entry.put("kind", kind.name());
                     entry.put("salesLineId", source.toString());
+                    // 只使用经库存单据范围、仓库范围和来源字段授权后的同一组键与名称。
+                    if (admin && header.get("warehouseName") instanceof String name && !name.isBlank()
+                            && header.get("warehouseId") instanceof String warehouseId && !warehouseId.isBlank()) {
+                        entry.put("warehouseId", warehouseId);
+                    }
                     entry.put("quantity", row.get("quantity"));
                     for (var key : List.of("number", "status", "warehouseName", "date")) {
                         if (header.containsKey(key)) entry.put(key, header.get(key));

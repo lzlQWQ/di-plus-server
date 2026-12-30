@@ -35,6 +35,7 @@ import com.diluxue.diplus.boot.module.business.stock.service.StockService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockVO;
 import com.diluxue.diplus.boot.module.business.sales.dao.SalesLineDao;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import java.math.BigDecimal;
 import java.util.List;
@@ -119,9 +120,10 @@ class SalesAutomationTest {
         when(stock.authorized(any(), anyString())).thenReturn(true);
         when(sources.deliveryDocuments(anyString(), anyCollection(), anyCollection())).thenReturn(List.of(11L));
         when(stock.salesTrace(eq(StockKind.allocate), anyCollection())).thenReturn(List.of(
-                new StockVO(Map.of("id", "11", "number", "A", "status", "POSTED", "warehouseName", "一仓", "lines",
+                new StockVO(Map.of("id", "11", "number", "A", "status", "POSTED",
+                        "warehouseId", "9223372036854775806", "warehouseName", "一仓", "lines",
                         List.of(Map.of("id", "51", "salesLineId", "41", "quantity", "5")))),
-                new StockVO(Map.of("id", "12", "number", "B", "status", "POSTED", "lines",
+                new StockVO(Map.of("id", "12", "number", "B", "status", "POSTED", "warehouseId", "92", "lines",
                         List.of(Map.of("id", "52", "salesLineId", "41", "quantity", "1"))))));
         when(stock.salesTrace(eq(StockKind.sale), anyCollection())).thenReturn(List.of(
                 new StockVO(Map.of("id", "13", "number", "C", "status", "POSTED", "warehouseName", "一仓", "lines",
@@ -133,10 +135,26 @@ class SalesAutomationTest {
                 new StockVO(Map.of("id", "14", "number", "D", "status", "POSTED", "warehouseName", "二仓", "lines",
                         List.of(Map.of("id", "71", "sourceLineId", "61", "quantity", "1"))))));
         try (var requests = mockStatic(RequestUtil.class)) {
+            // 真实的管理端未绑定开放账号。静态桩默认给 Long 返回 0，会被视作代办。
+            requests.when(RequestUtil::getOpenAccount).thenReturn(null);
             var rows = service.delivery(9L);
             assertEquals(List.of("51", "61", "63", "71"), rows.stream().map(row -> row.get("id")).toList());
             assertEquals(List.of("41", "41", "42", "41"), rows.stream().map(row -> row.get("salesLineId")).toList());
             requests.verify(() -> RequestUtil.requireOpenRoute("GET /openapi/stock/sale/{id}"));
+            // 未绑定入口、开放代办或只剩仓库名称时均不得补键。
+            assertTrue(rows.stream().noneMatch(row -> row.containsKey("warehouseId")));
+            requests.when(RequestUtil::getInterfaceEntry).thenReturn(ApiEntryEnum.ADMIN);
+            var admin = service.delivery(9L);
+            assertEquals(List.of("51", "61", "63", "71"), admin.stream().map(row -> row.get("id")).toList());
+            assertEquals("9223372036854775806", admin.getFirst().get("warehouseId"));
+            assertTrue(admin.stream().skip(1).noneMatch(row -> row.containsKey("warehouseId")));
+            requests.when(RequestUtil::getOpenAccount).thenReturn(99L);
+            assertTrue(service.delivery(9L).stream().noneMatch(row -> row.containsKey("warehouseId")));
+
+            // 撤销仓库字段权后整个交付阶段均不可见。
+            requests.when(RequestUtil::getOpenAccount).thenReturn(null);
+            when(stock.authorized(any(), eq("warehouseId"))).thenReturn(false);
+            assertTrue(service.delivery(9L).isEmpty());
         }
     }
 

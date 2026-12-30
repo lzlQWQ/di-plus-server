@@ -9,6 +9,7 @@ import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockLine;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -29,7 +30,13 @@ public class SalesBridge {
     private final SalesLineDao lines;
     private final SalesOrderDao orders;
 
-    public record Option(Long id,String label,Long skuId) {}
+    /** 单头键只用于库存管理端的授权引用，不参与通用选项序列化。 */
+    public record Option(Long id, String label, Long skuId, @JsonIgnore Long orderId) {
+        /** 保留原有三项构造方式，未核验单头时禁止补猜来源。 */
+        public Option(Long id, String label, Long skuId) {
+            this(id, label, skuId, null);
+        }
+    }
 
     /** 由库存候选和精确导入共同使用，行号区分同一店铺同规格的多行。 */
     public List<Option> options(Long customerId,Long skuId,String keyword,Long id) {
@@ -79,12 +86,24 @@ public class SalesBridge {
 
     /** 已停用订单仍可在权限内原样回显，返回不可用于绕过候选重新绑定。 */
     public Map<Long,String> labels(Collection<Long> ids) {
-        return labels(ids,true);
+        // 保持既有文本契约，只有库存管理端的行详情使用下方带主键的内部结果。
+        return historyOptions(ids).stream().collect(Collectors.toMap(Option::id, Option::label));
+    }
+
+    /**
+     * 库存历史行先核对销售单及客户、规格范围 -> 返回同一次核验的行键、主档和标签。
+     * @param ids 原库存行已保存的销售行键
+     * @return 无权或失效的记录不返回，不可据此执行转单
+     */
+    public List<Option> historyOptions(Collection<Long> ids) {
+        // 只读回显沿用原销售单查看范围。
+        return historyOptions(ids, true);
     }
 
     /** 转单与退货复核操作范围，不把人员关联的只读数据提升为可操作来源。 */
     public Map<Long,String> operationLabels(Collection<Long> ids) {
-        return labels(ids,false);
+        // 转单仍使用原操作范围，且只回传标签。
+        return historyOptions(ids, false).stream().collect(Collectors.toMap(Option::id, Option::label));
     }
 
     /** 按销售行读取已保存单价。复核销售操作范围、原规格和单价查看权，不按现行价档回刷。 */
@@ -109,16 +128,17 @@ public class SalesBridge {
         return result.stream().collect(Collectors.toMap(SalesLine::getId, SalesLine::getPrice));
     }
 
-    private Map<Long,String> labels(Collection<Long> ids,boolean read) {
+    /** 按读取或操作范围定位单头 -> 复核客户和规格 -> 保留通过授权的真实行与单头对应关系。 */
+    private List<Option> historyOptions(Collection<Long> ids, boolean read) {
         if (ids==null || ids.isEmpty() || !service.granted("sales:order:query")
-                || !List.of("customerId","skuId","number").stream().allMatch(service::authorized)) return Map.of();
+                || !List.of("customerId","skuId","number").stream().allMatch(service::authorized)) return List.of();
         var rows = lines.selectList(Wrappers.lambdaQuery(SalesLine.class).in(SalesLine::getId,ids));
-        if (rows.isEmpty()) return Map.of();
+        if (rows.isEmpty()) return List.of();
         var docs = orders.selectList(service.query(read).in(SalesOrder::getId,rows.stream().map(SalesLine::getOrderId).distinct().toList()));
         var allowed = service.clients(docs.stream().map(SalesOrder::getCustomerId).distinct().toList(),null,false,false,false);
         var clients = allowed.stream().map(c->c.getId()).collect(Collectors.toSet());
-        return render(docs.stream().filter(d->clients.contains(d.customerId)).toList(),rows,false).stream()
-                .collect(Collectors.toMap(Option::id,Option::label));
+        // 标签和单头由同一条已校验的销售行产生，不另行反查。
+        return render(docs.stream().filter(d->clients.contains(d.customerId)).toList(),rows,false);
     }
 
     private List<Option> render(List<SalesOrder> docs,List<SalesLine> rows,boolean active) {
@@ -133,7 +153,8 @@ public class SalesBridge {
             String label = head.number + " · 第" + row.seq + "行 · " + products.get(row.skuId)
                     + (service.authorized("shop") && head.shop!=null ? " · "+head.shop : "")
                     + (row.po==null ? "" : " · PO "+row.po);
-            out.add(new Option(row.id,label,row.skuId));
+            // 单头按该行已保存的 orderId 命中，不能按单号、店铺或规格反推。
+            out.add(new Option(row.id, label, row.skuId, head.id));
         }
         return out;
     }

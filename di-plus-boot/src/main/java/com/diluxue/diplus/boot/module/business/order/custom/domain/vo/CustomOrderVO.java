@@ -2,7 +2,10 @@ package com.diluxue.diplus.boot.module.business.order.custom.domain.vo;
 
 import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.permission.FieldResource;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonValue;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -76,6 +79,10 @@ public record CustomOrderVO(@JsonValue Map<String,Object> fields) {
     /** 预览按原行键索引，不直接持久化上传内容。 */
     public record RowPreview(@JsonValue Map<String,Map<String,List<String>>> patches) {}
 
-    /** 已授权销售子款及其所属来源行。 */
-    public record Part(String id, String salesLineId, String parent, String child, String quantity) {}
+    /** 已授权销售子款及所属行。父子规格键仅供管理端按原档权限展示关联字段。 */
+    public record Part(String id, String salesLineId, String parent, String child, String quantity,
+            @Schema(hidden = true) @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+            @JsonInclude(JsonInclude.Include.NON_NULL) String parentSkuId,
+            @Schema(hidden = true) @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+            @JsonInclude(JsonInclude.Include.NON_NULL) String childSkuId) {}
 }
