@@ -9,7 +9,10 @@ import com.diluxue.diplus.base.module.support.audit.event.DataChangeAuditEventCo
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.test.util.ReflectionTestUtils;
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
@@ -180,6 +183,9 @@ class SampleRepairTest {
 
     /** 同一订单的多次评审只展开一次条码，意见按授权表头顺序导出，不混用其他评审单的人员和结果。 */
     @Test void orderEvidenceMatchesRowsToScopedReviews() throws Exception {
+        // 单独运行评审意见导出也需要 Lambda 查询所用的实体元数据。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "sample-evidence"),
+                SampleDocument.class);
         // 使用真实导出，仅模拟样衣、款号和评审读取。
         var service=service();
         var styles=mock(ProductItemDao.class);
