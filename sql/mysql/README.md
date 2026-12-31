@@ -326,6 +326,38 @@
 | `20261231.06` | [文件行审核操作](migration/versions/V20261231.06__product_item_file_review_actions.sql) | 新增款图、技术附件各自的行审核和撤审，不写授权 |
 | `20261231.07` | [款号阶段权限](migration/versions/V20261231.07__product_item_stage_actions.sql) | 仅登记查询正式款、查询设计款、编辑正式款，先完成[预检与授权核对](#款号阶段权限升级) |
 | `20261231.08` | [货品条码长度](migration/versions/V20261231.08__product_barcode_length.sql) | 货品规格主条码、打印明细条码扩大至 150 字符，外部码扩大至 100 字符，见[升级与恢复](#货品条码长度升级) |
+| `20261231.09` | [生产明细订单规格](migration/versions/V20261231.09__production_order_sku.sql) | 订单明细增加规格主键、版本和原单条码，见[逐项核对](#生产订单明细规格升级) |
+
+### 生产订单明细规格升级
+
+1. 主线已到 `20261231.08` 且货品条码扩长已核验。确认目标实例、库名、版本记录和脚本摘要一致。核实 `trade_order_line` 与 `product_sku` 的定义、涉及订单的服务版本、任务、数据同步和导入窗口。暂停相关写入，核实元数据锁、表大小和磁盘余量。
+2. 备份原表定义、索引、完整明细和关联订单、款号、规格、字段权限、角色及个人授权。记录一致性备份位置及恢复验证结果，保留明细总数、主键、单号关联、版本和原业务列摘要。备份不得进入 Git 或测试报告。
+3. 运行下方只读核查。确认两表均为 InnoDB，明细已有 `size_name` 和 `unit_name`，三列均不存在，规格主键为无符号大整数、版本为无符号整数、主条码最长 150 字符。定义或分支有差异先核实。
+
+```sql
+SELECT DATABASE() AS target_schema;
+SELECT table_name, engine, table_collation, data_length, index_length
+FROM information_schema.tables
+WHERE table_schema = DATABASE() AND table_name IN ('trade_order_line', 'product_sku');
+SELECT table_name, column_name, ordinal_position, column_type, is_nullable, column_default
+FROM information_schema.columns
+WHERE table_schema = DATABASE()
+  AND ((table_name = 'trade_order_line' AND column_name IN ('size_name','sku_id','sku_version','sku_barcode','unit_name'))
+    OR (table_name = 'product_sku' AND column_name IN ('id','version','barcode')))
+ORDER BY table_name, ordinal_position;
+SELECT COUNT(*) AS total_rows FROM trade_order_line;
+```
+
+4. 已核实获批目标后只执行一次 [V20261231.09](migration/versions/V20261231.09__production_order_sku.sql)。脚本只有一条 `ALTER TABLE`，不加索引、外键和默认绑定。执行后重复步骤 3 的只读检查，三列紧跟尺码、均可空且默认空，原单条码为 `varchar(150)`，原主键、行数、版本和原业务列不变。恢复写入前下列只读结果应为 0。
+
+```sql
+SELECT COUNT(*) AS unexpected_bindings
+FROM trade_order_line
+WHERE sku_id IS NOT NULL OR sku_version IS NOT NULL OR sku_barcode IS NOT NULL;
+```
+
+5. 隔离库验证中，重复执行应因已存在的列被拒绝。业务库不得用重跑验证。核对完整 150 字符主条码、前导零、有权新选、未选、同码多规格、失效规格、只读字段、品牌及款号范围变化、订单明细与报表一致、旧行仅修改数量和交期。保留原有菜单与应用授权。
+6. DDL 会隐式提交。失败或中断后保持停写，复查三列和升级记录。全无才按批准流程续办，三列均已存在则只核对结果和记录，部分存在或定义不符先分析差异。尚未使用新字段可保留新增列并退回兼容应用。已经记录规格时先保全新数据，禁止直接删列、回填旧单或用旧备份覆盖新增业务，按核准的恢复方案处理。
 
 ### 款号下单许可升级
 
