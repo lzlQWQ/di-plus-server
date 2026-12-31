@@ -107,7 +107,8 @@ import static org.mockito.Mockito.when;
 class ProductItemAccessTest {
 
     /** 当前用户能访问的两个款号部门，品牌范围另行指定。 */
-    private final ResolvedDataScope scope = new ResolvedDataScope(ResolvedDataScope.Kind.DEPARTMENTS, 8L, List.of(6L, 9L));
+    private final ResolvedDataScope scope = new ResolvedDataScope(ResolvedDataScope.Kind.DEPARTMENTS, 8L, List.of(6L, 9L))
+            .withProductStage(ResolvedDataScope.ProductStage.BOTH);
     /** 模拟 SQL 对款号、子款及品牌范围的筛选结果。 */
     private final ProductItemDao dao = mock(ProductItemDao.class);
     /** 模拟款号客户关系写入层。 */
@@ -144,6 +145,7 @@ class ProductItemAccessTest {
         when(fields.canView("productItem", "skus")).thenReturn(true);
         // 构造父款、有效组成关系和同版本的操作。
         item.setId(7L);
+        item.setDesignFlag(true);
         item.setSetFlag(true);
         item.setVersion(0);
         part.setId(17L);
@@ -910,6 +912,95 @@ class ProductItemAccessTest {
         when(fields.canView("productItem", "designFlag")).thenReturn(true);
         assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "createAggregate", input));
         verifyNoInteractions(dao);
+    }
+
+    /** 单一设计权限不能用默认值建正式款，双权仍按原默认值建正式款，撤权后没有隐式授权。 */
+    @Test
+    void creationStageRequiresAnAuthorizedDefaultOrExplicitChoice() {
+        for (var stage : ResolvedDataScope.ProductStage.values()) {
+            when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(scope.withProductStage(stage));
+            if (stage == ResolvedDataScope.ProductStage.NONE || stage == ResolvedDataScope.ProductStage.UNRESOLVED) {
+                assertThrows(BusinessException.class,
+                        () -> ReflectionTestUtils.invokeMethod(service, "creationStage", (Object) null));
+            } else {
+                Boolean selected = ReflectionTestUtils.invokeMethod(service, "creationStage", (Object) null);
+                assertEquals(Boolean.valueOf(stage == ResolvedDataScope.ProductStage.DESIGN), selected);
+            }
+            for (Boolean requested : List.of(false, true)) {
+                if (stage.allows(requested)) {
+                    Boolean selected = ReflectionTestUtils.invokeMethod(service, "creationStage", requested);
+                    assertEquals(requested, selected);
+                } else {
+                    assertThrows(BusinessException.class,
+                            () -> ReflectionTestUtils.invokeMethod(service, "creationStage", requested));
+                }
+            }
+        }
+        verifyNoInteractions(dao);
+    }
+
+    /** 锁定实际正式款后，受限账号的扩展值、强改、同码恢复、同步、生成款色均应被拒绝。 */
+    @Test
+    void formalEditIsIndependentOfForceAndNormalUpdate() {
+        String query = "product:item:query";
+        String update = "product:item:update";
+        String extra = "product:item:editFormalItem";
+        var batch = orderSelection(query, update, "product:item:force", "product:item:queryFormalItem");
+        item.setDesignFlag(false);
+        when(fields.canView("productItem", "approvedFlag")).thenReturn(true);
+        when(dao.lockItems(Set.of(item.getId()), scope)).thenReturn(List.of(item));
+        var form = new ProductItemUpdateDTO();
+        form.setId(item.getId());
+        form.setVersion(item.getVersion());
+        form.setExtensions(Map.of("memo", List.of("更新")));
+        RequestUtil.recordSubmittedProperties(form, Set.of("id", "version", "extensions"));
+        var page = mock(PageDesignService.class);
+        ReflectionTestUtils.setField(service, "pageDesign", page);
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class, () -> service.update(form)).getErrorCode());
+        for (var flow : List.of(ProductItemFlowEnum.SYNC, ProductItemFlowEnum.COLORS)) {
+            assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class,
+                    () -> service.applyFlowRow(batch.getRows().getFirst(), batch, flow)).getErrorCode());
+        }
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class,
+                () -> ReflectionTestUtils.invokeMethod(service, "restore", item)).getErrorCode());
+        item.setApprovedFlag(true);
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class, () -> service.forceUpdate(form)).getErrorCode());
+        verifyNoInteractions(page);
+        // 恢复该权限才允许正式款维护，缺失可信阶段仍须拒绝。
+        var rights = new UserPermission();
+        rights.setPermissionList(List.of(query, update, extra, "product:item:force", "product:item:queryFormalItem"));
+        RequestUtil.setPermissionSource(() -> rights);
+        service.forceUpdate(form);
+        verify(page).save("productItem", item.getId(), form.getExtensions(), false);
+        assertThrows(BusinessException.class, () -> ProductItemService.requireFormalEdit(null));
+        rights.setPermissionList(List.of(query, update, "product:item:queryDesignItem"));
+        item.setDesignFlag(true);
+        item.setApprovedFlag(false);
+        service.update(form);
+        verify(page, times(2)).save("productItem", item.getId(), form.getExtensions(), false);
+    }
+
+    /** 仅可查看来源款类时转款不得写入，无权的原组成也不能随可见明细整组提交而被移除。 */
+    @Test
+    void conversionsAndMixedSetsCannotDropHiddenTargets() {
+        var batch = orderSelection("product:item:query", "product:item:queryDesignItem");
+        var onlyDesign = scope.withProductStage(ResolvedDataScope.ProductStage.DESIGN);
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(onlyDesign);
+        when(dao.lockItems(Set.of(item.getId()), onlyDesign)).thenReturn(List.of(item));
+        when(fields.canView("productItem", "designFlag")).thenReturn(true);
+        when(fields.canView("productItem", "approvedFlag")).thenReturn(true);
+        var row = batch.getRows().getFirst();
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class,
+                () -> service.applyFlowRow(row, batch, ProductItemFlowEnum.FORMALIZE)).getErrorCode());
+        when(dao.readParts(item.getId(), false, onlyDesign)).thenReturn(List.of(part));
+        when(dao.lockItems(Set.of(7L, 12L), onlyDesign)).thenReturn(List.of(item));
+        var form = new ProductItemUpdateDTO();
+        form.setId(item.getId());
+        form.setVersion(item.getVersion());
+        form.setParts(List.of());
+        assertEquals(UserErrorCode.DATA_NOT_EXIST, assertThrows(BusinessException.class,
+                () -> service.update(form)).getErrorCode());
+        verify(dao, never()).update(any(), any());
     }
 
     /** 执行流程：生产和销售启用许可，样单例外 -> 限制选择集合 -> 拒绝停用、无权和未知场景。 */

@@ -845,6 +845,7 @@ public class OpenSpecification {
                     && Set.of(CooperationKind.material, CooperationKind.fabricin, CooperationKind.accessoryin).contains(cooperation)) {
                 op.put("description", op.get("description") + "。预览有 inKind 或非空 raws 时，审核原样回传 planFingerprint。指纹缺失或过期返回 30038，须重新预览。");
             }
+            describeProductStage();
             op.put("x-open-grants",List.of(route));
             op.put("parameters",parameters);
             parameters.add(Map.of("in","header","name","X-Request-Id","required",true,"description","每次调用生成新值，应用内唯一",
@@ -879,6 +880,29 @@ public class OpenSpecification {
                     "components",Map.of("schemas",models,"securitySchemes",Map.of(
                             "AppId",header("X-App-Id"),"AppKey",header("X-App-Key"))),
                     "security",List.of(Map.of("AppId",List.of(),"AppKey",List.of())));
+        }
+
+        /** 只有访问真实款号时才按授权阶段收窄。两个查询权不能改成所有接口共同的必填权限。 */
+        private void describeProductStage() {
+            if (!path.startsWith("/openapi/product/") || !Set.of("item", "barcode", "price", "customer-price",
+                    "label", "image-search", "item-route", "pattern", "application").contains(path.split("/")[3])) return;
+            if (path.equals("/openapi/product/item/options") || path.endsWith("/webhook-events")) return;
+            String note = "。访问实时款号时，正式款须有 product:item:queryFormalItem，设计款须有 product:item:queryDesignItem。"
+                    + "仅在原操作、字段和记录范围内生效，代办取应用与经办人共同的款类。";
+            if (path.equals("/openapi/product/item") && verb.equals("POST")) {
+                note += "initialDesignFlag 仅用于建档，指定时须有 product:item:query 和 productItem.designFlag 查看权。"
+                        + "省略时仅有设计款权限则建设计款，有正式款权限则建正式款。同码恢复保留原阶段，恢复正式款另需 product:item:editFormalItem。";
+            } else if (path.equals("/openapi/product/item/page") || path.equals("/openapi/product/item/exports")) {
+                note += "筛选 designFlag 需有该字段查看权，传 false 查正式款，true 查设计款，省略时仍按授权款类限制。";
+            } else if (path.equals("/openapi/product/item/designs") || path.equals("/openapi/product/item/formalizations")) {
+                note += "转款同时要求来源和目标款类查看权及对应转款操作权。";
+            } else if (verb.equals("PUT") && Set.of("/openapi/product/item", "/openapi/product/item/corrections",
+                    "/openapi/product/item/material/sample", "/openapi/product/item/category", "/openapi/product/item/volumes",
+                    "/openapi/product/item/pictures", "/openapi/product/item/peers", "/openapi/product/item/generated-colors",
+                    "/openapi/product/item/{itemId}/tech/{group}").contains(path)) {
+                note += "修改正式款资料另需 product:item:editFormalItem。包含多款时逐款核验。";
+            }
+            op.put("description", op.get("description") + note);
         }
 
         /**

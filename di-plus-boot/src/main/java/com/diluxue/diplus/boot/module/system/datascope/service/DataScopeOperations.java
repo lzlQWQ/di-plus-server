@@ -12,6 +12,7 @@ import com.baomidou.mybatisplus.extension.conditions.update.LambdaUpdateChainWra
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -47,11 +48,12 @@ public class DataScopeOperations {
         var owner=resolveSelfGetter(entity,self);
         if(base.links()==null) {
             applyScope(wrapper,base,dept,owner);
+            applyProductStage(wrapper, type, base);
             return wrapper;
         }
         groupBusinessConditions(wrapper);
         Consumer<LambdaQueryWrapper<T>> normal=permissionConsumer(base,dept,owner);
-        return wrapper.and(group->{
+        wrapper.and(group->{
             normal.accept(group);
             for(String key:base.links().fields()) group.or().apply(personCondition(key,"{0}"),base.userId());
             var dynamic=base.links().dynamic();
@@ -63,6 +65,8 @@ public class DataScopeOperations {
                         +"AND pv.stored_value={1} AND pv.field_code IN ("+slots+"))",args.toArray());
             }
         });
+        applyProductStage(wrapper, type, base);
+        return wrapper;
     }
 
     /** 仅接受服务端登记的人员列，不允许来自请求的 SQL 标识符。 */
@@ -106,6 +110,7 @@ public class DataScopeOperations {
         validateCommon(wrapper, dataScopeType);
         ResolvedDataScope resolvedScope = resolveScope(dataScopeType);
         applyScope(wrapper, resolvedScope, departmentGetter, resolvedSelfGetter);
+        applyProductStage(wrapper, dataScopeType, resolvedScope);
         log.info("#数据权限包装器 - #查询条件组合完成, #dataScopeType: {}", dataScopeType);
         return wrapper;
     }
@@ -142,6 +147,7 @@ public class DataScopeOperations {
         validateCommon(wrapper, dataScopeType);
         ResolvedDataScope resolvedScope = resolveScope(dataScopeType);
         applyScope(wrapper, resolvedScope, departmentGetter, resolvedSelfGetter);
+        applyProductStage(wrapper, dataScopeType, resolvedScope);
         log.info("#数据权限包装器 - #更新条件组合完成, #dataScopeType: {}", dataScopeType);
         return wrapper;
     }
@@ -219,7 +225,22 @@ public class DataScopeOperations {
         if (entityClass == null) {
             throw invalid(dataScopeType, "普通数据权限 Wrapper 必须显式设置实体类型");
         }
+        if ((entityClass == ProductItemEntity.class) != (dataScopeType == DataScopeTypeEnum.PRODUCT_ITEM)) {
+            throw invalid(dataScopeType, "款号实体与范围类型不匹配");
+        }
         return entityClass;
+    }
+
+    /** 业务条件和归属或关联条件均已分组，款类始终在外层求交，ALL 也不例外。 */
+    private <T, W extends AbstractWrapper<T, SFunction<T, ?>, W>> void applyProductStage(
+            W wrapper, DataScopeTypeEnum type, ResolvedDataScope scope) {
+        if (type != DataScopeTypeEnum.PRODUCT_ITEM) return;
+        switch (scope.productStage()) {
+            case FORMAL -> wrapper.apply("design_flag = {0}", false);
+            case DESIGN -> wrapper.apply("design_flag = {0}", true);
+            case BOTH -> wrapper.apply("design_flag IN (0, 1)");
+            default -> wrapper.apply("1 = 0");
+        }
     }
 
     /**

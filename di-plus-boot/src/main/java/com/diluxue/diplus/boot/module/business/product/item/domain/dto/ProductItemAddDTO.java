@@ -34,7 +34,7 @@ public class ProductItemAddDTO {
     private Map<String,List<String>> extensions;
 
 
-    /** 建档时所选的入口，默认新建正式款。不得用同码恢复替代转款。 */
+    /** 建档时所选的入口。仅有设计款范围时默认设计款，具有正式款范围时默认正式款。同码恢复保持原阶段。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     private Boolean initialDesignFlag;
 

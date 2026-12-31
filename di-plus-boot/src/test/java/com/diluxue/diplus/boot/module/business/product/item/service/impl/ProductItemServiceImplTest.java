@@ -218,7 +218,8 @@ class ProductItemServiceImplTest {
             new XMLMapperBuilder(input, configuration, xml, configuration.getSqlFragments()).parse();
         }
         // 公共分页隐藏内建子款，部门与本人同时保留
-        ResolvedDataScope scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 8L, List.of(6L));
+        ResolvedDataScope scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 8L, List.of(6L))
+                .withProductStage(ResolvedDataScope.ProductStage.FORMAL);
         String namespace = ProductItemDao.class.getName() + ".";
         // 销售单保存规格主键，删除款号前按规格所属款号追溯到未删除的单头和行。
         String references = configuration.getMappedStatement(namespace + "usedByOrder")
@@ -229,6 +230,21 @@ class ProductItemServiceImplTest {
         String page = configuration.getMappedStatement(namespace + "queryPage")
                 .getBoundSql(Map.of("scope", scope, "q", new ProductItemQueryDTO(), "filters", List.of())).getSql();
         assertTrue(page.contains("owner_set_id IS NULL"));
+        assertTrue(page.contains("p.design_flag = 0"));
+        // 归属 ALL 同样收窄。旧构造没有款类信息，锁定和恢复都不能当作双权。
+        var full = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 8L, List.of());
+        for (String name : List.of("lockItems", "restore", "retireItem", "lockSkus")) {
+            var statement = configuration.getMappedStatement(namespace + name);
+            for (var stage : ResolvedDataScope.ProductStage.values()) {
+                var sql = statement.getBoundSql(Map.of("scope", full.withProductStage(stage), "ids", List.of(1L))).getSql();
+                switch (stage) {
+                    case UNRESOLVED, NONE -> assertTrue(sql.contains("AND 1 = 0"), name);
+                    case DESIGN -> assertTrue(sql.contains("p.design_flag = 1"), name);
+                    case FORMAL -> assertTrue(sql.contains("p.design_flag = 0"), name);
+                    case BOTH -> assertTrue(sql.contains("p.design_flag IN (0, 1)"), name);
+                }
+            }
+        }
         assertTrue(page.contains("p.department_id IN"));
         assertTrue(page.contains("OR p.create_by = ?"));
         assertFalse(page.contains("p.volume IS"));
@@ -251,6 +267,8 @@ class ProductItemServiceImplTest {
         var images = configuration.getMappedStatement(namespace+"imageAccess")
                 .getBoundSql(Map.of("scope",scope,"images",true,"parts",true,"colors",false,"attachments",true,"fileKey","demo.png")).getSql();
         assertTrue(images.contains("product_item_attachment"));
+        assertTrue(images.contains("owner.design_flag = 0"));
+        assertTrue(images.indexOf("p.design_flag = 0") > images.indexOf("LEFT JOIN product_item p"));
         // 读取正式行审核 SQL，验证款图/附件的身份键、版本、数据范围和撤审清空分支各自独立。
         for (boolean image : List.of(true, false)) {
             var relation = new ProductItemFileReviewDTO.FileReviewRow(image ? 11L : null, 31L, 2);
@@ -277,6 +295,8 @@ class ProductItemServiceImplTest {
         assertTrue(sources.contains("p.department_id IN") && sources.contains("p.disabled_flag=0") && sources.contains("FOR UPDATE"));
         var partVersions = configuration.getMappedStatement(namespace + "partRevisions")
                 .getBoundSql(Map.of("id", 1L, "scope", scope)).getSql();
+        assertFalse(sources.contains("design_flag"), sources);
+        assertTrue(partVersions.contains("child.design_flag = 0") && partVersions.contains("p.design_flag = 0"));
         assertTrue(partVersions.contains("child.department_id IN") && partVersions.contains("child.version"));
         assertTrue(images.contains("owner.department_id IN"));
         assertTrue(images.contains("p.department_id IN"));
@@ -287,6 +307,7 @@ class ProductItemServiceImplTest {
                 .getBoundSql(Map.of("scope",scope,"id",1L)).getSql();
         assertTrue(revisions.contains("SELECT m.id, m.version FROM product_set_sku"));
         assertTrue(revisions.contains("child.department_id IN"));
+        assertTrue(revisions.contains("child.design_flag = 0") && revisions.contains("p.design_flag = 0"));
         assertFalse(revisions.contains("child_sku_id"));
         // 分页图按当前页主键分组，复用范围和有效文件约束，避免一款多行。
         String covers = configuration.getMappedStatement(namespace + "pageImages")

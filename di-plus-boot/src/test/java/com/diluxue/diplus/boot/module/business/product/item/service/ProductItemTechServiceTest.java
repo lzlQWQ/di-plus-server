@@ -64,7 +64,22 @@ class ProductItemTechServiceTest {
         when(fields.canView("productItemTechFee", "name")).thenReturn(true);
         when(fields.canView("productItemTechFee", "approvedFlag")).thenReturn(true);
         when(items.canCopyMaterial(eq(15L), any())).thenReturn(true);
-        when(items.lockItems(eq(List.of(15L)), any())).thenReturn(List.of(new ProductItemEntity()));
+        var style = new ProductItemEntity();
+        style.setDesignFlag(true);
+        when(items.lockItems(eq(List.of(15L)), any())).thenReturn(List.of(style));
+    }
+
+    /** 仅有技术资料和修改权限也不能修改已锁定的正式款。 */
+    @Test
+    void formalStyleRequiresSeparateEditBeforeTechnicalVersionAdvances() {
+        allowTech();
+        var style = new ProductItemEntity();
+        style.setDesignFlag(false);
+        when(items.lockItems(eq(List.of(15L)), any())).thenReturn(List.of(style));
+        var denied = assertThrows(BusinessException.class,
+                () -> service.update(15L, "fee", new ProductItemTechUpdateDTO()));
+        assertEquals("没有该款号的资料修改权限", denied.getMessage());
+        verifyNoInteractions(versions, lines);
     }
 
     @Test
@@ -242,7 +257,9 @@ class ProductItemTechServiceTest {
         when(fields.canView("productItemTechCustomer", "sizeText")).thenReturn(true);
         when(items.lockItems(eq(List.of(15L)), any())).thenReturn(List.of());
         assertThrows(BusinessException.class, () -> service.review(15L, "customer", 1, true));
-        when(items.lockItems(eq(List.of(15L)), any())).thenReturn(List.of(new ProductItemEntity()));
+        var style = new ProductItemEntity();
+        style.setDesignFlag(true);
+        when(items.lockItems(eq(List.of(15L)), any())).thenReturn(List.of(style));
         assertTrue(service.review(15L, "customer", 1, true).getApprovedFlag());
         assertEquals(8L, current.getApproverId());
         assertThrows(BusinessException.class, () -> service.review(15L, "customer", 2, true));

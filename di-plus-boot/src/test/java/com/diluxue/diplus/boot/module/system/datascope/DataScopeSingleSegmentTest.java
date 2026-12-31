@@ -6,6 +6,13 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope.Kind;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope.ProductStage;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeViewTypeEnum;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
+import org.springframework.test.util.ReflectionTestUtils;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.boot.module.business.product.color.domain.dto.query.ProductColorQueryDTO;
@@ -112,6 +119,76 @@ class DataScopeSingleSegmentTest {
         assertEquals("((marker = ? OR marker = ?) AND (create_by = ?))", nested.getTargetSql());
         assertEquals("((marker = ?) AND (create_by = ?))", simple.getTargetSql());
         assertEquals(nested.getTargetSql(), update.getTargetSql());
+    }
+
+    /** 权限撤到空集合时归属仍为全部，却不再允许读取任一款类。 */
+    @Test
+    void productStageUsesEffectiveCodesEvenForAllOwnership() {
+        var type = DataScopeTypeEnum.PRODUCT_ITEM;
+        var actor = UserEntity.builder().id(11L).administratorFlag(false).build();
+        var rights = new UserPermission();
+        rights.setDataScopeItemList(List.of(new UserPermission.ScopeRule(type.getValue(),
+                DataScopeViewTypeEnum.ALL.getValue(), List.of())));
+        var service = new DataScopeResolver(null, null);
+        String formal = "product:item:queryFormalItem";
+        String design = "product:item:queryDesignItem";
+        var grants = Map.of(ProductStage.BOTH, List.of(formal, design), ProductStage.FORMAL, List.of(formal),
+                ProductStage.DESIGN, List.of(design), ProductStage.NONE, List.of("product:item:query", "product:item:editFormalItem"));
+        grants.forEach((expected, codes) -> {
+            rights.setPermissionList(codes);
+            var scope = service.resolveFor(actor, type, rights);
+            assertEquals(Kind.ALL, scope.kind());
+            assertEquals(expected, scope.productStage());
+            assertEquals(codes.contains(formal), scope.productStage().allows(false));
+            assertEquals(codes.contains(design), scope.productStage().allows(true));
+            assertFalse(scope.productStage().allows(null));
+            assertEquals(ProductStage.UNRESOLVED, service.resolveFor(actor, TYPE, rights).productStage());
+        });
+        rights.setPermissionList(List.of());
+        assertEquals(ProductStage.NONE, service.resolveFor(actor, type, rights).productStage());
+        actor.setAdministratorFlag(true);
+        assertEquals(ProductStage.BOTH, service.resolveFor(actor, type, null).productStage());
+    }
+
+    /** 本人固定或动态关联仅扩展可读归属，禁止绕开阶段，也不参与写入条件。 */
+    @Test
+    void productStageIsOutsideOwnershipAndBusinessAlternatives() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(configuration, ""), ProductItemEntity.class);
+        var type = DataScopeTypeEnum.PRODUCT_ITEM;
+        var base = new ResolvedDataScope(Kind.SELF, 19L, List.of()).withProductStage(ProductStage.DESIGN);
+        var service = spy(new DataScopeResolver(null, null));
+        doReturn(base).when(service).resolve(type);
+        var designs = mock(PageDesignService.class);
+        ReflectionTestUtils.setField(service, "designs", designs);
+        when(designs.readLinks(type)).thenReturn(new ResolvedDataScope.ReadLinks(
+                "productItem", List.of("technologistId"), List.of("ext_13")));
+        var guarded = new DataScopeOperations(service);
+        var read = Wrappers.lambdaQuery(ProductItemEntity.class).apply("id = {0} OR id = {1}", 1, 2);
+        String sql = guarded.read(read, type, ProductItemEntity::getDepartmentId).getTargetSql();
+        assertTrue(sql.contains("(id = ? OR id = ?) AND (") && sql.contains("OR technologist_id IN (?)"), sql);
+        assertTrue(sql.contains("support_page_value") && sql.contains(") AND design_flag = ?"), sql);
+        assertTrue(read.getParamNameValuePairs().containsValue(true));
+        var edit = Wrappers.lambdaUpdate(ProductItemEntity.class).apply("id = {0} OR id = {1}", 1, 2);
+        String changed = guarded.update(edit, type, ProductItemEntity::getDepartmentId).getTargetSql();
+        assertTrue(changed.contains("(id = ? OR id = ?) AND (create_by = ?) AND design_flag = ?"), changed);
+        assertFalse(changed.contains("support_page_value") || changed.contains("technologist_id"));
+        var all = new ResolvedDataScope(Kind.ALL, 19L, List.of());
+        for (var grant : ProductStage.values()) {
+            when(resolver.resolve(type)).thenReturn(all.withProductStage(grant));
+            var rows = Wrappers.lambdaQuery(ProductItemEntity.class).apply("id = {0} OR id = {1}", 1, 2);
+            String query = operations.query(rows, type, ProductItemEntity::getDepartmentId).getTargetSql();
+            assertTrue(query.contains("(id = ? OR id = ?) AND "), query);
+            switch (grant) {
+                case UNRESOLVED, NONE -> assertTrue(query.contains("1 = 0"), query);
+                case FORMAL, DESIGN -> assertTrue(query.contains("design_flag = ?")
+                        && rows.getParamNameValuePairs().containsValue(grant == ProductStage.DESIGN), query);
+                case BOTH -> assertTrue(query.contains("design_flag IN (0, 1)"), query);
+            }
+        }
+        assertThrows(BusinessException.class, () -> operations.query(Wrappers.lambdaQuery(Row.class),
+                type, Row::getReceiveMerchantId));
+        assertThrows(BusinessException.class, () -> operations.query(Wrappers.lambdaQuery(ProductItemEntity.class),
+                TYPE, ProductItemEntity::getDepartmentId));
     }
 
     /** 非法前缀、注释及尾缀在范围解析前就要拒绝。 */

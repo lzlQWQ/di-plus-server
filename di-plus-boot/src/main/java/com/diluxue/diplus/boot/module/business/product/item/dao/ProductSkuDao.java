@@ -79,8 +79,10 @@ public interface ProductSkuDao extends BaseMapper<ProductSkuEntity> {
      * @param bySku 客户价格或打印行以规格键定位，未发号候选以款内行键定位
      * @param ids 本次查询已经按目标页筛选过的非空唯一主键
      * @param scope 标准档案授权范围，缺失或未知时不返回任何记录
+     * @param itemScope 款号授权范围，仅对所属款号复核阶段
      * @return 已授权的真实关联；无来源、无权限、类别或归属不符时不返回对应行
      */
     List<ArchiveKey> archiveKeys(@Param("source") PageModule source, @Param("bySku") boolean bySku,
-                                 @Param("ids") List<Long> ids, @Param("scope") ResolvedDataScope scope);
+                                 @Param("ids") List<Long> ids, @Param("scope") ResolvedDataScope scope,
+                                 @Param("itemScope") ResolvedDataScope itemScope);
 }
