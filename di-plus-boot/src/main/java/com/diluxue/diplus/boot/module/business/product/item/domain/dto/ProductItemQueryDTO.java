@@ -63,6 +63,13 @@ public class ProductItemQueryDTO extends PageParam {
     /** 按当前是否允许下单筛选，不传则不限制。 */
     private Boolean orderAllowedFlag;
 
+    /** false 正式款，true 设计款。未指定时保留已有查询范围内的全部款号。 */
+    private Boolean designFlag;
+
+    /** 订单选择窗口的目标单据。保存仍须在原单事务重新校验。 */
+    @jakarta.validation.constraints.Pattern(regexp = "PRODUCTION|SAMPLE|SALES", message = "请选择有效的下单场景")
+    private String orderScene;
+
     /** 按套装标记筛选。 */
     private Boolean setFlag;
     /** 已填写含零体积，未填写仅匹配空值。 */

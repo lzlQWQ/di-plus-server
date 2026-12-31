@@ -89,6 +89,25 @@ class ProductItemPolicyServiceTest {
         }
     }
 
+    /** 执行流程：枚举主开关、样单和销售例外，验证三个场景选择与落单共用的判断。 */
+    @Test
+    void selectionPolicyUsesOnlyTheTargetSceneExemption() {
+        for (int flags = 0; flags < 8; flags++) {
+            // 每个开关独立，不能让样单和销售的豁免影响转生产或对方的下单行为。
+            boolean required = (flags & 1) != 0;
+            boolean sample = (flags & 2) != 0;
+            boolean sales = (flags & 4) != 0;
+            when(automation.get(ITEM_ORDERS)).thenReturn(required);
+            when(automation.get(APS_ORDERS)).thenReturn(sample);
+            when(automation.get(IMS_ORDERS)).thenReturn(sales);
+            // 选择器只读取配置，不应自行查询业务主键或扩大数据范围。
+            assertEquals(required, policy.requiresOrderAllowance(BizOrderTypeEnum.PRODUCTION_ORDER));
+            assertEquals(required && !sample, policy.requiresOrderAllowance(BizOrderTypeEnum.SAMPLE_ORDER));
+            assertEquals(required && !sales, policy.requiresOrderAllowance(BizOrderTypeEnum.SALES_ORDER));
+        }
+        verifyNoInteractions(items, resolver);
+    }
+
     /** 执行流程：关闭主开关 -> 开启各自例外 -> 核对历史单和豁免目标均无需额外读取档案。 */
     @Test
     void orderPermissionIsOptInAndSkipsEmptyReferences() {

@@ -474,6 +474,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
      * @param query 本次款号查询条件
      */
     private void checkOrderFilters(ProductItemQueryDTO query) {
+        // 阶段属于只读字段，列表、选择窗口和导出须同时禁止按不可见阶段探查。
+        if (query.getDesignFlag() != null) requireView(ITEM, "designFlag");
         // 不能只依赖表头自身的字段权限，时间列还依赖许可状态的查看权。
         Set<String> keys = new HashSet<>();
         if (query.getHeaderFilters() != null) {
@@ -485,6 +487,32 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         } else if (query.getOrderAllowedFlag() != null || keys.contains("orderAllowedFlag")) {
             requireView(ITEM, "orderAllowedFlag");
         }
+        // 窗口仅能缩小原有查询，显式传入未许可或停用不能覆盖公司规则。
+        if (query.getOrderScene() != null) restrictOrderSelection(query);
+    }
+
+    /**
+     * 在分页前筛选目标业务可以选择的款号。普通查款不带目标场景。
+     *
+     * 执行流程：步骤一 -> 校验目标类型 -> 步骤二 -> 读取公司下单规则及字段权限 -> 步骤三 -> 收窄可选集合。
+     *
+     * @param query 当前请求自己的查询对象
+     */
+    private void restrictOrderSelection(ProductItemQueryDTO query) {
+        // 只接受明确的业务场景，不从销售或样单来源推断生产单的下单规则。
+        BizOrderTypeEnum target = switch (query.getOrderScene()) {
+            case "PRODUCTION" -> BizOrderTypeEnum.PRODUCTION_ORDER;
+            case "SAMPLE" -> BizOrderTypeEnum.SAMPLE_ORDER;
+            case "SALES" -> BizOrderTypeEnum.SALES_ORDER;
+            default -> throw failure(UserErrorCode.PARAM_ERROR, "请选择有效的下单场景");
+        };
+        check(!Boolean.TRUE.equals(query.getDisabledFlag()), "下单时只能选择启用款号");
+        query.setDisabledFlag(false);
+        if (!itemPolicy.requiresOrderAllowance(target)) return;
+        // 授权不可见时不能把选择窗口当作隐式的许可筛选。
+        requireView(ITEM, "orderAllowedFlag");
+        check(!Boolean.FALSE.equals(query.getOrderAllowedFlag()), "当前下单场景只允许选择已允许下单的款号");
+        query.setOrderAllowedFlag(true);
     }
 
     /**
@@ -973,8 +1001,15 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
      * @return 款号主键
      */
     private String createAggregate(ProductItemAddDTO input) {
+        // 选择建档入口不能成为未授权阶段读取或已存款号转款的旁路。
+        Boolean initialStage = input.getInitialDesignFlag();
+        if (initialStage != null) {
+            requireAction("query");
+            requireView(ITEM, "designFlag");
+        }
         // 来自已校验的款号或本次合法创建输入。
         ProductItemEntity item = BeanUtil.copy(input, ProductItemEntity.class);
+        item.setDesignFlag(Boolean.TRUE.equals(initialStage));
         // 兼容有权录入的旧编码。只在新建且编码为空时申请通用单号。
         item.setAutoCode(StringUtils.isBlank(item.getCode()));
         if (item.getAutoCode()) item.setCode(numbers.generateOrderNo(BizOrderTypeEnum.PRODUCT_ITEM));
@@ -984,6 +1019,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 按唯一键查找可见的历史关系用于恢复。
         ProductItemEntity previous = item.getAutoCode() ? null : super.baseMapper.lockDeleted(item, scope());
         if (previous != null) {
+            // 同码恢复保持原阶段。不能按另一个入口恢复后误认为资料已经转款。
+            check(initialStage == null || Objects.equals(initialStage, previous.getDesignFlag()),
+                    "同码历史款号的阶段与当前入口不一致，请核实后从对应入口恢复");
             // 历史资料只覆盖本次合法提交的字段。
             ProductItemEntity restored = restore(previous);
             // 仅提交获准变更的字段和版本。

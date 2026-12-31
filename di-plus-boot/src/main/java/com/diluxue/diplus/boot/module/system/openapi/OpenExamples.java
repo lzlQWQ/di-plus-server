@@ -1552,10 +1552,19 @@ final class OpenExamples {
             case "GET /openapi/product/item/page", "GET /openapi/product/item/{id}" -> {
                 // 版本一对应允许下单成功后的档案，用于下一步取消下单。
                 var item = Map.of("id", "10001", "version", 1, "code", "DEMO-01", "name", "示例上装",
-                        "approvedFlag", false, "orderAllowedFlag", true, "orderAllowedTime", "2026-12-30 09:00:00");
+                        "approvedFlag", false, "orderAllowedFlag", true, "orderAllowedTime", "2026-12-30 09:00:00",
+                        "designFlag", false, "disabledFlag", false);
+                // 生产订单使用实际归属于本款的启用配码，示例中的规格主键与款色款码逐一对应。
+                var detail = new java.util.LinkedHashMap<String, Object>(item);
+                detail.put("colors", List.of(Map.of("id", "10002", "itemId", "10001", "code", "NV", "name", "藏青",
+                        "disabledFlag", false)));
+                detail.put("sizes", List.of(Map.of("id", "10003", "itemId", "10001", "code", "M", "name", "M",
+                        "disabledFlag", false)));
+                detail.put("skus", List.of(Map.of("id", "10004", "itemId", "10001", "itemColorId", "10002",
+                        "itemSizeId", "10003", "disabledFlag", false)));
                 // 分页保留分页结构，详情只返回本款，实际页容量由公司设置提供。
                 yield key.endsWith("/page") ? Map.of("data", Map.of("emptyFlag", false, "list", List.of(item),
-                        "pageNum", 1, "pageSize", 20, "pages", 1, "total", 1)) : Map.of("data", item);
+                        "pageNum", 1, "pageSize", 20, "pages", 1, "total", 1)) : Map.of("data", detail);
             }
             case "GET /openapi/product/price-ratio/page" ->
                     Map.of("data", Map.of("emptyFlag", false, "list", List.of(Map.ofEntries(Map.entry("categoryId",

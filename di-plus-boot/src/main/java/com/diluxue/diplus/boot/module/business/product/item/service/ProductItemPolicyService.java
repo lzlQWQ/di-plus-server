@@ -252,6 +252,22 @@ public class ProductItemPolicyService {
     }
 
     /**
+     * 选择窗口和最终保存使用同一份规则。转生产后依据目标单据重新判断。
+     *
+     * 执行流程：步骤一 -> 检查主开关 -> 步骤二 -> 按目标单据核对独立例外。
+     *
+     * @param target 本次选择或保存的目标单据
+     * @return 是否必须是已允许下单的款号
+     */
+    public boolean requiresOrderAllowance(BizOrderTypeEnum target) {
+        // 仅当公司启用了主开关，才读取对应例外。未识别的目标不得沿用来源例外。
+        if (!automation.get(ITEM_ORDERS)) return false;
+        if (target == BizOrderTypeEnum.SAMPLE_ORDER) return !automation.get(APS_ORDERS);
+        if (target == BizOrderTypeEnum.SALES_ORDER) return !automation.get(IMS_ORDERS);
+        return true;
+    }
+
+    /**
      * 仅在订单保存事务已经锁定来源后复核新增或替换的款号，不接收客户端提交的许可值。
      * 执行流程：无新款或公司未启用时返回 -> 仅样品、销售目标可按各自开关豁免 ->
      * 其余情况在原共享锁内按款号写入范围统计已许可主款，任一缺失则整单退回。
@@ -261,10 +277,7 @@ public class ProductItemPolicyService {
      */
     public void requireOrderable(BizOrderTypeEnum target, Set<Long> itemIds) {
         // 关闭主开关时保留原有下单条件，不额外查询档案或读取例外配置。
-        if (itemIds.isEmpty() || !automation.get(ITEM_ORDERS)) return;
-        // 例外只认目标单据。生产单不继承来源样单或销售单的例外。
-        if (target == BizOrderTypeEnum.SAMPLE_ORDER && automation.get(APS_ORDERS)
-                || target == BizOrderTypeEnum.SALES_ORDER && automation.get(IMS_ORDERS)) return;
+        if (itemIds.isEmpty() || !requiresOrderAllowance(target)) return;
         // 三个保存入口均已按来源取得共享锁，批量复核不升级排他锁。旧值为空不能视为允许。
         var allowed = Wrappers.lambdaQuery(ProductItemEntity.class)
                 .in(ProductItemEntity::getId, itemIds).isNull(ProductItemEntity::getOwnerSetId)

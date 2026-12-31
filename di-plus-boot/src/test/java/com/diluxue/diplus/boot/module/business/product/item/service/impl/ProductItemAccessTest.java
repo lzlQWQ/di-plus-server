@@ -17,7 +17,9 @@ import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
+import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemAddDTO;
 import com.diluxue.diplus.boot.config.MvcConfig;
 import com.diluxue.diplus.boot.module.business.customer.constant.CustomerStatusEnum;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
@@ -348,6 +350,67 @@ class ProductItemAccessTest {
             RequestUtil.setPermissionSource(() -> permission);
             assertEquals(visible, Boolean.TRUE.equals(ReflectionTestUtils.invokeMethod(provider, "canViewChange", "orderAllowedTime")));
         }
+    }
+
+    /** 执行流程：隐藏阶段 -> 拒绝查、导出及指定阶段创建 -> 仅开放阶段字段仍不能代替查询权限。 */
+    @Test
+    void stageFilterAndExplicitCreationCannotProbeHiddenStages() {
+        orderSelection("product:item:query", "product:item:add");
+        var query = new ProductItemQueryDTO();
+        var input = new ProductItemAddDTO();
+        // 两个入口都应保护，不能用正式款 false 绕过校验。
+        for (boolean stage : List.of(false, true)) {
+            query.setDesignFlag(stage);
+            input.setInitialDesignFlag(stage);
+            assertThrows(BusinessException.class, () -> service.queryPage(query));
+            assertThrows(BusinessException.class, () -> service.exportDetails(query));
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "createAggregate", input));
+        }
+        // 只有建档和阶段字段可见时，不能从指定阶段建档探知同码已删除历史。
+        orderSelection("product:item:add");
+        when(fields.canView("productItem", "designFlag")).thenReturn(true);
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "createAggregate", input));
+        verifyNoInteractions(dao);
+    }
+
+    /** 执行流程：生产和销售启用许可，样单例外 -> 限制选择集合 -> 拒绝停用、无权和未知场景。 */
+    @Test
+    void orderPickerAppliesCompanyPolicyBeforePagingAndRejectsContradictions() {
+        orderSelection("product:item:query");
+        var policy = mock(ProductItemPolicyService.class);
+        ReflectionTestUtils.setField(service, "itemPolicy", policy);
+        when(policy.requiresOrderAllowance(BizOrderTypeEnum.PRODUCTION_ORDER)).thenReturn(true);
+        when(policy.requiresOrderAllowance(BizOrderTypeEnum.SALES_ORDER)).thenReturn(true);
+        var q = new ProductItemQueryDTO();
+        // 无需许可的目标仅过滤停用款，不能自动追加许可或阶段条件。
+        q.setOrderScene("SAMPLE");
+        ReflectionTestUtils.invokeMethod(service, "checkOrderFilters", q);
+        assertEquals(false, q.getDisabledFlag());
+        assertNull(q.getDesignFlag());
+        assertNull(q.getOrderAllowedFlag());
+        // 场景需要许可时，隐藏字段不能用选择器侧推。
+        q.setOrderScene("PRODUCTION");
+        assertThrows(BusinessException.class, () -> service.queryPage(q));
+        assertThrows(BusinessException.class, () -> service.exportDetails(q));
+        when(fields.canView("productItem", "orderAllowedFlag")).thenReturn(true);
+        for (String scene : List.of("PRODUCTION", "SALES")) {
+            q.setOrderScene(scene);
+            q.setOrderAllowedFlag(null);
+            ReflectionTestUtils.invokeMethod(service, "checkOrderFilters", q);
+            assertEquals(true, q.getOrderAllowedFlag());
+            assertEquals(false, q.getDisabledFlag());
+            q.setOrderAllowedFlag(false);
+            assertThrows(BusinessException.class, () -> service.queryPage(q));
+        }
+        // 显式停用与下单选择矛盾。未知场景不能退回普通查询。
+        q.setOrderAllowedFlag(null);
+        q.setOrderScene("SAMPLE");
+        q.setDisabledFlag(true);
+        assertThrows(BusinessException.class, () -> service.queryPage(q));
+        q.setDisabledFlag(null);
+        q.setOrderScene("UNKNOWN");
+        assertThrows(BusinessException.class, () -> service.exportDetails(q));
+        verifyNoInteractions(dao);
     }
 
     /** 即使内部复制来源带有下单许可，实际建档也必须清空标记和时间。 */

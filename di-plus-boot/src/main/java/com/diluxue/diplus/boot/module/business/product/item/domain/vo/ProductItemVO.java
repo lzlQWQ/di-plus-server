@@ -447,7 +447,7 @@ public class ProductItemVO implements UserService.AuditRow, PageDesignService.Ro
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private List<FileVO> attachmentFiles;
 
-    /** 设计款由状态流转产生。 */
+    /** 建档时确定初始阶段，已存款号通过独立流转变更。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "设计款", editable = false, order = 124)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Boolean designFlag;

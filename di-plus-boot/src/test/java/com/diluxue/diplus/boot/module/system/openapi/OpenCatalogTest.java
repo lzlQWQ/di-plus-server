@@ -2307,6 +2307,17 @@ class OpenCatalogTest {
                             && Boolean.FALSE.equals(parameter.get("required"))
                             && "boolean".equals(mapper.valueToTree(parameter.get("schema")).path("type").asText())), suffix);
         }
+        // 选款条件使用同一查询协议。只在首次建档允许选择阶段，编辑与强改不能代替正式转款。
+        for (String suffix : List.of("page", "exports")) {
+            var parameters = (List<?>) operation(docs, "GET /openapi/product/item/" + suffix).get("parameters");
+            for (String name : List.of("designFlag", "orderScene")) {
+                assertTrue(parameters.stream().map(p -> (Map<?, ?>) p).anyMatch(p -> name.equals(p.get("name"))
+                        && "query".equals(p.get("in")) && Boolean.FALSE.equals(p.get("required"))), name);
+            }
+        }
+        verifyProperties(docs, "POST /openapi/product/item", "ProductItemAddDTO", "initialDesignFlag", "designFlag");
+        verifyProperties(docs, "PUT /openapi/product/item", "ProductItemUpdateDTO", "id", "initialDesignFlag", "designFlag");
+        verifyProperties(docs, "PUT /openapi/product/item/corrections", "ProductItemUpdateDTO", "id", "initialDesignFlag", "designFlag");
         // 新建、编辑与已审核更正均不能直接指定状态和时间。
         verifyProperties(docs, "POST /openapi/product/item", "ProductItemAddDTO", "name", "orderAllowedFlag", "orderAllowedTime");
         verifyProperties(docs, "PUT /openapi/product/item", "ProductItemUpdateDTO", "id", "orderAllowedFlag", "orderAllowedTime");

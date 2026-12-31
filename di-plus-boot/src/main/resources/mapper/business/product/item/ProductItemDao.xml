@@ -170,6 +170,8 @@
         <if test="q.sizeGroupId != null">AND p.size_group_id = #{q.sizeGroupId}</if>
         <if test="q.disabledFlag != null">AND p.disabled_flag = #{q.disabledFlag}</if>
         <if test="q.orderAllowedFlag != null">AND p.order_allowed_flag = #{q.orderAllowedFlag}</if>
+        <!-- 两种入口必须在分页和计数前分开，false 也是明确选择的正式款。 -->
+        <if test="q.designFlag != null">AND p.design_flag = #{q.designFlag}</if>
         <if test="q.setFlag != null">AND p.set_flag = #{q.setFlag}</if>
         <if test="q.hasVolume != null">
             AND p.volume IS <if test="q.hasVolume">NOT</if> NULL
