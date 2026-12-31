@@ -4,6 +4,7 @@ import com.diluxue.diplus.base.common.permission.FieldProperty;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -86,7 +87,9 @@ public class WorkpayVO {
     /** 工票投影按父级 items 和每列权限分别填充。 */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Item(@SerializeAsString Long id,String kind,@SerializeAsString Long sourceId,String sourceNumber,String processName,@SerializeAsString BigDecimal quantity,
-                       @SerializeAsString BigDecimal price,@SerializeAsString BigDecimal itemAmount,Map<String,List<String>> rowExtensions) {}
+                       @SerializeAsString BigDecimal price,@SerializeAsString BigDecimal itemAmount,Map<String,List<String>> rowExtensions,
+                       /** 管理端裁床计件的只读父计划键，由来源类型、工票列和裁剪计划编号权限共同控制。 */
+                       @Schema(hidden = true) @SerializeAsString Long cuttingPlanId) {}
 
     /** 变更前后工价和过账金额仅在金额及对应列可见时返回。 */
     @JsonInclude(JsonInclude.Include.NON_NULL)

@@ -7,6 +7,7 @@ import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
+import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.cutting.dao.CuttingDao;
@@ -37,6 +38,7 @@ import com.diluxue.diplus.boot.module.business.workpay.service.WorkpayService.Wa
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import java.math.BigDecimal;
 import java.util.Collection;
 import java.util.HashMap;
@@ -96,7 +98,7 @@ class WorkpayReferencesTest {
     private final PerformanceService performance = new PerformanceService(null, accounts, null, null, null, staff,
             null, null, scopes, resolver, fields, null, null, null, null);
     private final WorkpayService payroll = new WorkpayService(sheets, lines, null, null, provider(cutting), provider(workshop),
-            null, provider(performance), staff, fields, scopes, resolver, null, null, null);
+            null, provider(performance), staff, fields, scopes, resolver, null, mock(PageDesignService.class), null);
 
     /** 使用当前用例的业务服务构造延迟依赖，避免连接数据库或开启应用上下文。 */
     @SuppressWarnings("unchecked")
@@ -547,5 +549,90 @@ class WorkpayReferencesTest {
         fieldsInForce.addAll(CHECK_FIELDS);
         assertEquals(full, payroll.wageNumbers(snapshots));
         verify(resolver, never()).read(any());
+    }
+
+    /** 裁床工资详情。执行流程：指定两行相同票号 -> 反序返回父计划 -> 确认只按真实票键批读。 */
+    @Test
+    void detailUsesVerifiedParentKeysWithoutReadingEachTicket() {
+        // 工资明细号和裁剪工票号独立；相同可见票号不应使两行串用父键。
+        var first = piece(11L, WorkpayKind.CUT, 101L, "TC1", "裁床计件");
+        first.id = 301L;
+        var second = piece(11L, WorkpayKind.CUT, 102L, "TC1", "裁床计件");
+        second.id = 302L;
+        // 手填行的工序名不能成为裁床引用。
+        var manual = piece(11L, WorkpayKind.TEMP, null, null, "裁床计件");
+        manual.id = 303L;
+        when(sheets.selectOne(any())).thenReturn(posted(11L));
+        when(lines.selectList(any())).thenReturn(List.of(first, second, manual));
+        when(plans.selectList(any())).thenReturn(List.of(plan(42L, 52L), plan(41L, 51L)));
+        when(cards.selectList(any())).thenReturn(List.of(card(102L, 42L, "TC1"), card(101L, 41L, "TC1")));
+        // 两个计划使用同一制单的不同配码行。
+        var order = new MpsService.Source(70L, "DEMO-M", 90L, List.of());
+        when(mps.historyLines(Set.of(51L, 52L))).thenReturn(Map.of(51L, order, 52L, order));
+        // 同轮详情只查询一次裁剪工票及父计划。
+        var rows = payroll.detail(11L).items;
+        assertEquals(101L, rows.get(0).sourceId());
+        assertEquals(41L, rows.get(0).cuttingPlanId());
+        assertEquals(42L, rows.get(1).cuttingPlanId());
+        assertNull(rows.get(2).cuttingPlanId());
+        verify(cards).selectList(any());
+        verify(plans).selectList(any());
+        verify(cards, never()).selectOne(any());
+        verify(plans, never()).selectOne(any());
+    }
+
+    /** 逐项撤权。执行流程：保留工资工票 -> 隐藏来源或计划编号 -> 恢复后再查，作废后不再提供计划。 */
+    @Test
+    void detailParentRequiresEachFieldAndAnActiveClaim() {
+        // 来源指向独占的已审核计划工票。
+        var doc = posted(11L);
+        var row = piece(11L, WorkpayKind.CUT, 101L, "TC1", "裁床计件");
+        row.id = 301L;
+        when(sheets.selectOne(any())).thenReturn(doc);
+        when(lines.selectList(any())).thenReturn(List.of(row));
+        when(plans.selectList(any())).thenReturn(List.of(plan(41L, 51L)));
+        when(cards.selectList(any())).thenReturn(List.of(card(101L, 41L, "TC1")));
+        when(mps.historyLines(Set.of(51L))).thenReturn(Map.of(51L, new MpsService.Source(70L, "DEMO-M", 90L, List.of())));
+        // 来源字段隐藏后，计划键也必须消失；恢复不依赖上一次响应。
+        for (var key : List.of("kind", "sourceId")) {
+            when(fields.canView("workpaySheet", key)).thenReturn(false);
+            assertNull(payroll.detail(11L).items.getFirst().cuttingPlanId());
+            when(fields.canView("workpaySheet", key)).thenReturn(true);
+        }
+        when(fields.canView("cuttingPlan", "number")).thenReturn(false);
+        assertNull(payroll.detail(11L).items.getFirst().cuttingPlanId());
+        when(fields.canView("cuttingPlan", "number")).thenReturn(true);
+        assertEquals(41L, payroll.detail(11L).items.getFirst().cuttingPlanId());
+        when(fields.canView("cuttingPlan", "ticketNo")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> payroll.detail(11L));
+        when(fields.canView("cuttingPlan", "ticketNo")).thenReturn(true);
+        // 数量漂移、释放占用及整个明细组被撤回时均不得暴露父键。
+        row.quantity = BigDecimal.ONE;
+        assertThrows(BusinessException.class, () -> payroll.detail(11L));
+        row.quantity = BigDecimal.TEN;
+        row.activeSourceId = null;
+        assertThrows(BusinessException.class, () -> payroll.detail(11L));
+        doc.status = WorkpayStatus.VOID.name();
+        assertNull(payroll.detail(11L).items.getFirst().cuttingPlanId());
+        when(fields.canView("workpaySheet", "items")).thenReturn(false);
+        assertNull(payroll.detail(11L).items);
+    }
+
+    /** 入口边界。执行流程：非管理端逐笔取票 -> 不带父计划；开放入口无路由授权 -> 原样拒绝。 */
+    @Test
+    void detailDoesNotExposeAnAdminKeyToAnotherEntry() {
+        // 使用同一张已扫码工票；非管理端必须走原有逐笔校验。
+        var row = piece(11L, WorkpayKind.CUT, 101L, "TC1", "裁床计件");
+        row.id = 301L;
+        when(sheets.selectOne(any())).thenReturn(posted(11L));
+        when(lines.selectList(any())).thenReturn(List.of(row));
+        when(cards.selectOne(any())).thenReturn(card(101L, 41L, "TC1"));
+        when(plans.selectOne(any())).thenReturn(plan(41L, 51L));
+        when(mps.visibleOrderIds(false)).thenReturn(List.of(70L));
+        RequestUtil.setInterfaceEntry(null);
+        assertNull(payroll.detail(11L).items.getFirst().cuttingPlanId());
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+        assertThrows(BusinessException.class, () -> payroll.detail(11L));
+        verify(cards, never()).selectList(any());
     }
 }

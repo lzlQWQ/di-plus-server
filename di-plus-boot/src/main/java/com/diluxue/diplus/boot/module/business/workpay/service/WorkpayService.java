@@ -308,23 +308,65 @@ public class WorkpayService {
         }
     }
 
-    /** 查询详情 -> 复核所有关联工票 -> 按各列投影。 */
+    /**
+     * 读取工资详情。执行流程：核实单据与人员范围 -> 明细可见时复核来源和行扩展 -> 按授权投影。
+     * 已作废单据仅展示独立工资历史，不能恢复工票编号或来源。
+     * @param id 工资单主键
+     * @return 当前操作者可读的单头和工票
+     */
     public WorkpayVO detail(Long id) {
-        var doc=find(id,false);
-        var vo=headers(List.of(doc)).getFirst();
+        // 主表范围和工资归属必须同时命中。
+        var doc = find(id, false);
+        // 单头沿用列表的固定字段、员工与绩效裁剪。
+        var vo = headers(List.of(doc)).getFirst();
         if (!view(ITEMS)) return vo;
-        // 明细读取继承主表范围，禁止仅按行键读工票。
-        var lines=rows(id);
-        // 作废后来源可能已撤回，保留独立工资历史，不暴露不再有效的原单投影。
-        boolean live=!WorkpayStatus.VOID.name().equals(doc.status);
-        if (live) verify(doc,lines,false);
-        design.fillRows(RESOURCE,id,ITEMS,lines,WorkpayItemEntity::getId);
-        vo.items=lines.stream().map(row -> new WorkpayVO.Item(row.id,view("kind")?row.kind:null,
-                live && view("sourceId")?row.sourceId:null,live && view("sourceId")?row.sourceNumber:null,
-                (live || row.sourceId==null) && view("processName")?row.processName:null,
-                (live || row.sourceId==null) && view("quantity")?row.quantity:null,view("price")?row.price:null,
-                view("itemAmount")?row.itemAmount:null,row.rowExtensions)).toList();
+        // 只能从有权单据读取其全部行，不按用户提供的明细主键查询。
+        var lines = rows(id);
+        // 作废后原工票允许重新占用，禁止按当前来源回填旧工资。
+        boolean live = !WorkpayStatus.VOID.name().equals(doc.status);
+        // 复用同批核验的工票，候选和详情均以真实计划主键读取只读资料。
+        Map<Long, CuttingService.Ticket> cards = live ? detailTickets(doc, lines) : Map.of();
+        design.fillRows(RESOURCE, id, ITEMS, lines, WorkpayItemEntity::getId);
+        vo.items = lines.stream().map(row -> new WorkpayVO.Item(row.id, view("kind") ? row.kind : null,
+                live && view("sourceId") ? row.sourceId : null, live && view("sourceId") ? row.sourceNumber : null,
+                (live || row.sourceId == null) && view("processName") ? row.processName : null,
+                (live || row.sourceId == null) && view("quantity") ? row.quantity : null, view("price") ? row.price : null,
+                view("itemAmount") ? row.itemAmount : null, row.rowExtensions, cuttingPlanId(row, cards))).toList();
         return vo;
+    }
+
+    /**
+     * 复核工资来源。执行流程：开放及内部调用沿用逐笔路由校验 -> 管理端按全部行批读 -> 整单有效才返回裁床工票。
+     * @param doc 已核工资归属的单头
+     * @param lines 当前工资的全部行
+     * @return 管理端已授权的裁床计件来源，其他入口不附带计划主键
+     */
+    private Map<Long, CuttingService.Ticket> detailTickets(WorkpayEntity doc, List<WorkpayItemEntity> lines) {
+        if (RequestUtil.getInterfaceEntry() != ApiEntryEnum.ADMIN || RequestUtil.getOpenAccount() != null) {
+            verify(doc, lines, false);
+            return Map.of();
+        }
+        require(lines.stream().allMatch(row -> doc.id.equals(row.sheetId)));
+        // 工资详情与分摊引用共用整单核验，任一行失效都不能继续读取该单资料。
+        var visible = new HashMap<>(Map.of(doc.id, doc));
+        // 仅复用当前明细的批读结果，不能从扎号或其他行猜测计划。
+        var cards = retainVerifiedTickets(visible, lines);
+        require(visible.containsKey(doc.id));
+        return cards;
+    }
+
+    /**
+     * 读取裁床工票的计划键。执行流程：校验工资来源类型与列权 -> 核对真实工票 -> 返回来源服务已裁剪的主键。
+     * @param row 工资明细
+     * @param cards 本单复核通过的裁床工票
+     * @return 无权、作废或其他来源返回空值
+     */
+    private Long cuttingPlanId(WorkpayItemEntity row, Map<Long, CuttingService.Ticket> cards) {
+        if (!WorkpayKind.CUT.name().equals(row.kind) || row.sourceId == null || cards.isEmpty()
+                || !view("kind") || !view("sourceId") || !fields.canView("cuttingPlan", "number")) return null;
+        // 不同种类的明细可使用相同数值主键，只有裁床工票有权引用父计划。
+        var card = cards.get(row.sourceId);
+        return card != null && row.sourceId.equals(card.id()) ? card.planId() : null;
     }
 
     /** 动态列工作簿复核 -> 保留原始稳定键和版本，业务实体不直接回给请求方。 */
@@ -513,7 +555,17 @@ public class WorkpayService {
                         WorkpayItemEntity::getActiveSourceId, WorkpayItemEntity::getSourceNumber,
                         WorkpayItemEntity::getProcessName, WorkpayItemEntity::getQuantity)
                 .in(WorkpayItemEntity::getSheetId, docs.keySet()));
-        if (lines.isEmpty()) return;
+        retainVerifiedTickets(docs, lines);
+    }
+
+    /**
+     * 复核已装载的工资行。执行流程：按种类批查计件依据 -> 核对占用、人员及快照 -> 移除失效单据。
+     * @param docs 待复核工资，失效的工资会从集合中移除
+     * @param lines 对应单据的完整明细
+     * @return 本批查得的裁床工票，只可供通过整单复核的记录使用
+     */
+    private Map<Long, CuttingService.Ticket> retainVerifiedTickets(Map<Long, WorkpayEntity> docs, List<WorkpayItemEntity> lines) {
+        if (lines.isEmpty()) return Map.of();
         // 票号可能跨类型重复，按类型与实际来源主键共同定位。
         var cuts = sourceIds(lines, WorkpayKind.CUT);
         var jobs = sourceIds(lines, WorkpayKind.DISPATCH);
@@ -546,6 +598,7 @@ public class WorkpayService {
             // 任一来源失效，整张工资不再参与关联。
             if (!valid) docs.remove(line.sheetId);
         }
+        return cards;
     }
 
     /**
