@@ -47,6 +47,7 @@ import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBatchDTO.PeerField;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBatchDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductFormalizeDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductVolumeDTO;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemTechEntity;
@@ -496,6 +497,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             query.getHeaderFilters().stream().filter(Objects::nonNull).forEach(filter -> keys.add(filter.getField()));
         }
         if (query.getHeaderSort() != null) keys.add(query.getHeaderSort().getField());
+        if (keys.contains("formalTime")) requireView(ITEM, "designFlag", "formalTime");
         if (keys.contains("orderAllowedTime")) {
             requireView(ITEM, "orderAllowedFlag", "orderAllowedTime");
         } else if (query.getOrderAllowedFlag() != null || keys.contains("orderAllowedFlag")) {
@@ -574,6 +576,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
      */
     private void maskOrderAllowance(List<ProductItemVO> rows) {
         if (rows.isEmpty()) return;
+        // 直接导出和详情也不能通过时间推断隐藏的转款历史。
+        if (!fields.canView(ITEM, "designFlag") || !fields.canView(ITEM, "formalTime")) {
+            rows.forEach(row -> row.setFormalTime(null));
+        }
         // 仅有时间查看权时也不能通过有无时间推断是否允许下单。
         boolean visible = fields.canView(ITEM, "orderAllowedFlag");
         if (visible && fields.canView(ITEM, "orderAllowedTime")) return;
@@ -2780,6 +2786,16 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "按款号批量生成规格")
     public Integer generateSkus(ProductItemActionDTO input) {
         log.info("款号档案 - 生成规格, itemId: {}", input.getId());
+        requireSkuGeneration(input);
+        // 独立生成只在确实新增规格时推进一次主档版本。
+        ProductItemEntity item = current(input);
+        int generated = supplementSkus(item, input);
+        if (generated > 0) touch(item);
+        return generated;
+    }
+
+    /** 规格生成与转正时补规格共用字段、条码和指定组合的授权。 */
+    private void requireSkuGeneration(ProductItemActionDTO input) {
         // 防止误把调价选择发至补发入口后按默认范围执行。
         check(input.getPriceTargets() == null, "生成规格不能提交调价范围");
         fields.requireEdit(ITEM, "skus");
@@ -2796,8 +2812,18 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         }
         // 自动发号和手填条码都须取得规格首次填写权。
         requireBarcodeCreation();
-        // 来自已校验的款号或本次合法创建输入。
-        ProductItemEntity item = current(input);
+    }
+
+    /**
+     * 为锁定款号补齐缺失的原款规格，所属动作统一更新主档版本。
+     *
+     * 执行流程：核对当前款色、款码及品牌 -> 按真实组合去重 -> 写入新规格和动态值。
+     *
+     * @param item 锁内核准的目标款号，改号转正时使用同事务待提交的新号
+     * @param input 已核对授权的生成请求
+     * @return 本次新生成的规格数
+     */
+    private int supplementSkus(ProductItemEntity item, ProductItemActionDTO input) {
         // 规格以可用款号为来源，停用期间不得继续占用组合或分配条码。
         check(!item.getDisabledFlag(), "所属款号已停用");
         // 先保留父档状态校验，再阻止单行操作进入旧版整款补发分支。
@@ -2809,7 +2835,10 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 价格和组合以款内实际尺码为准。
         List<ProductItemSizeEntity> sizes = super.baseMapper.readSizes(item.getId(), false, scope()).stream()
                 .filter(s -> !s.getDisabledFlag()).toList();
-        check(!colors.isEmpty() && !sizes.isEmpty(), "请先维护启用的款色和款码");
+        // 不用虚拟色码填充设计稿，也不能因缺一项而伪造生成成功。
+        check(!colors.isEmpty() || !sizes.isEmpty(), "请先维护启用的款色和款码");
+        check(!colors.isEmpty(), "请先维护启用的款色");
+        check(!sizes.isEmpty(), "请先维护启用的款码");
         // 关联主键属于本款，名称仍按品牌自身范围过滤。
         List<Long> brands = availableBrands(item, true);
         if (item.getSplitBrandFlag()) {
@@ -2895,7 +2924,6 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 批次初始值只写本次补发的规格，按新增权限和必填规则逐行验证。
         pageDesign.saveRowChanges(ITEM,item.getId(),"skus",Collections.nCopies(drafts.size(),input),
                 Collections.nCopies(drafts.size(),null),drafts.stream().map(ProductSkuEntity::getId).toList(),Set.of());
-        touch(item);
         return drafts.size();
     }
 
@@ -5443,12 +5471,11 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         var ids=input.getRows().stream().map(ProductBatchDTO.Row::getId).collect(Collectors.toCollection(TreeSet::new));
         check(ids.size()==input.getRows().size(),"批次中存在重复款号");
         if (flow == ProductItemFlowEnum.ALLOW_ORDER || flow == ProductItemFlowEnum.CANCEL_ORDER) {
-            // 复用批量对象但只接受选中的主键和版本，拒绝夹带报价、同步、图片或分类参数。
             requireOrderAction(flow);
-            check(input.getCustomerId() == null && input.getSource() == null && input.getPeerFields() == null
-                    && input.getColorIds() == null && input.getCategoryId() == null
-                    && input.getRows().stream().allMatch(row -> row.getFileId() == null && row.getImageType() == null
-                    && row.getColorCode() == null), "下单许可操作只接受款号和版本");
+            check(onlyFlowTargets(input), "下单许可操作只接受款号和版本");
+        }
+        if (input instanceof ProductFormalizeDTO) {
+            check(flow == ProductItemFlowEnum.FORMALIZE && onlyFlowTargets(input), "转正只接受款号、版本及改号和补规格选项");
         }
         if (flow==ProductItemFlowEnum.SYNC) {
             // 同类同步必须另选来源，保证来源版本参与同一锁次序。
@@ -5492,6 +5519,87 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         requireView(CustomerStatusEnum.RESOURCE_CUSTOMER, "name");
         RequestUtil.requireOpenRoute("GET /openapi/customer/{id}");
         applyFlowRow(row, input, submit ? ProductItemFlowEnum.QUOTE : ProductItemFlowEnum.UNQUOTE, true);
+    }
+
+    /** 非资料类动作只提交本次选中的款号和版本，拒绝夹带同类同步、送审或图片参数。 */
+    private static boolean onlyFlowTargets(ProductBatchDTO input) {
+        return input.getCustomerId() == null && input.getSource() == null && input.getPeerFields() == null
+                && input.getColorIds() == null && input.getCategoryId() == null
+                && input.getRows().stream().allMatch(row -> row.getFileId() == null && row.getImageType() == null
+                && row.getColorCode() == null);
+    }
+
+    /**
+     * 改号保留当前记录身份和原有设计号。已被单据或规格使用的编号不能在转正时重发。
+     *
+     * 执行流程：核实权限和占用 -> 确定正式码 -> 必要时以原码补空设计号并查重。
+     *
+     * @param item 已锁定的设计款
+     * @param input 当前批次的显式改号选项
+     * @param patch 只接收已核准的变更
+     * @return 按本次真实款号生成条码的来源
+     */
+    private ProductItemEntity formalCode(ProductItemEntity item, ProductFormalizeDTO input, ProductItemEntity patch) {
+        boolean automatic = Boolean.TRUE.equals(input.getAutoGenerateItemCode());
+        if (!automatic && input.getItemCode() == null) return item;
+        // 禁止通过手填编码试探无权查看的原码。相同编码保留原有发号标记。
+        requireView(ITEM, "code");
+        String code = trim(input.getItemCode());
+        check(input.getItemCode() == null || !automatic && input.getRows().size() == 1
+                && code != null && code.length() <= 64, "请单选款号并填写有效新号，不能同时选择自动改号");
+        if (!automatic && Objects.equals(code, item.getCode())) return item;
+        // 改号属于正文变更，不能借转正绕过修改授权、下单锁或历史引用。
+        requireAction("update");
+        RequestUtil.requireOpenRoute("PUT /openapi/product/item");
+        fields.requireEdit(ITEM, "code");
+        requireView(ITEM, "designNo");
+        checkOrderEditable(item);
+        check(!super.baseMapper.usedByBusiness(item.getId())
+                && super.baseMapper.lockSkus(List.of(item.getId()), scope()).isEmpty()
+                && !skuDao.hasItemReferences(item.getId()), "款号已有业务引用或已生成规格，请保留原码转正");
+        // 编码唯一键最终由数据库裁决，任何冲突均不得改写同码历史档案。
+        ProductItemEntity target = BeanUtil.copy(item, ProductItemEntity.class);
+        if (StringUtils.isBlank(item.getDesignNo())) {
+            fields.requireEdit(ITEM, "designNo");
+            target.setDesignNo(item.getCode());
+            itemPolicy.validate(item, target);
+            patch.setDesignNo(target.getDesignNo());
+        }
+        if (automatic) {
+            code = numbers.generateOrderNo(BizOrderTypeEnum.PRODUCT_ITEM);
+            check(!Objects.equals(item.getCode(), code), "生成的正式款号与原号相同，请核对编号规则");
+        }
+        patch.setCode(code);
+        patch.setAutoCode(automatic);
+        target.setCode(code);
+        target.setAutoCode(automatic);
+        return target;
+    }
+
+    /**
+     * 转正落在原主键，原有调用只改变阶段并记录转正时间。
+     *
+     * 执行流程：核实可选生成操作 -> 确定正式码 -> 以新号补缺失原款规格 -> 由流转统一提交。
+     *
+     * @param item 已锁定的设计款
+     * @param input 转正请求或原有同步批次
+     * @param patch 本次流转的受控补丁
+     */
+    private void formalize(ProductItemEntity item, ProductBatchDTO input, ProductItemEntity patch) {
+        patch.setFormalTime(DateUtil.now());
+        if (!(input instanceof ProductFormalizeDTO options)) return;
+        boolean generate = Boolean.TRUE.equals(options.getGenerateSkus());
+        ProductItemActionDTO action = new ProductItemActionDTO();
+        if (generate) {
+            // 复用独立补发所需的权限和开放路由。转正不能代填外部条码或跳过必填动态列。
+            requireAction("generate");
+            RequestUtil.requireOpenRoute("POST /openapi/product/item/sku");
+            action.setId(item.getId());
+            action.setVersion(item.getVersion());
+            requireSkuGeneration(action);
+        }
+        ProductItemEntity target = formalCode(item, options, patch);
+        if (generate) supplementSkus(target, action);
     }
 
     /** 执行流程：重新读取目标版本 -> 按固定动作检查前置状态 -> 状态与版本一起保存。 */
@@ -5545,7 +5653,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 patch.setApprovedFlag(approve);
             }
             case DESIGN, FORMALIZE -> {
-                // 保持既有身份与编码，已占用的正式款禁止退回设计。
+                // 转款不新建档案。只有设计转正可显式申请新号，历史单据和规格按原键保留。
                 requireView(ITEM,"designFlag");
                 boolean design=flow==ProductItemFlowEnum.DESIGN;
                 if (scope().productStage() != ResolvedDataScope.ProductStage.BOTH) {
@@ -5559,9 +5667,12 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                             && !processCategoryDao.existsByItemId(item.getId())
                             && !productItemRouteDao.existsByItemIdOrSubItemId(item.getId()),
                             "套装组成、工序分类或工艺路线已引用，不能转回设计款");
-                    check(!super.baseMapper.usedByOrder(item.getId())
-                            && super.baseMapper.lockSkus(List.of(item.getId()),scope()).isEmpty(),
-                            "已有业务引用或规格，不能转回设计款");
+                    check(!super.baseMapper.usedByOrder(item.getId()), "已有业务引用或技术资料，不能转回设计款");
+                    // 保持主档、规格的锁顺序。单纯发号不构成投产，已使用或有客户定价的规格仍须保留正式阶段。
+                    super.baseMapper.lockSkus(List.of(item.getId()), scope());
+                    check(!skuDao.hasItemReferences(item.getId()), "已有规格业务引用，不能转回设计款");
+                } else {
+                    formalize(item, input, patch);
                 }
                 patch.setDesignFlag(design);
             }
@@ -5607,8 +5718,13 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             }
             default -> throw failure(UserErrorCode.PARAM_ERROR,"此操作不属于批量流转");
         }
-        // 任意目标的旧状态或版本冲突均回滚整个批次。
-        persist(item,patch,update);
+        // 任意目标的旧状态、版本或编号冲突均回滚整个批次，包含同批新增的规格。
+        try {
+            persist(item, patch, update);
+        } catch (DuplicateKeyException duplicate) {
+            if (patch.getCode() == null) throw duplicate;
+            throw failure(UserErrorCode.PARAM_ERROR, "正式款号已占用，请核对后重试");
+        }
         // 只按已锁定的目标检查反向关联。关闭开关后仍不得绕过已生成报价的撤回限制。
         boolean submit = flow == ProductItemFlowEnum.QUOTE;
         if (flow == ProductItemFlowEnum.UNQUOTE || submit && barcodeAutomation.get(ProductItemPolicies.QUOTATION)) {

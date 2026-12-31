@@ -195,8 +195,11 @@ public class ProductItemEntity extends BaseEntity {
     private Boolean craftsApprovedFlag;
     private Boolean partsApprovedFlag;
 
-    /** 初始阶段由新增入口决定，保存后只允许转设计和转正动作修改，保留款号主键和编码。 */
+    /** 初始阶段由新增入口决定，保存后只允许转设计和转正动作修改，保留款号主键。 */
     private Boolean designFlag;
+
+    /** 最近一次实际转正式款的时间，退回设计仍保留原记录。 */
+    private LocalDateTime formalTime;
 
     /** 款号主资料是否已经审核。 */
     private Boolean approvedFlag;

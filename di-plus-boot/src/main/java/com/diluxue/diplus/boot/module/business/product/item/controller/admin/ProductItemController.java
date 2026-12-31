@@ -7,6 +7,7 @@ import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemExcelVO;
 import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBatchDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductFormalizeDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductVolumeDTO;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemImporter;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemImportDTO;
@@ -658,11 +659,11 @@ public class ProductItemController {
 
     /** 执行流程：校验设计转正授权和输入 -> 事务执行 -> 返回空成功响应。 */
     @PutMapping("/formalizations")
-    @Operation(summary = "设计转正")
+    @Operation(summary = "设计转正", description = "默认保留原码。可按规则自动发号或为单款指定新号，并选择同时补齐原款规格。")
     @SaCheckPermission(value = {"product:item:query", "product:item:formalize"}, type = "admin")
     @RepeatSubmit
     @OperateLog(recordResponseData = false)
-    public ResponseDTO<Void> executeFormalize(@Valid @RequestBody ProductBatchDTO input) {
+    public ResponseDTO<Void> executeFormalize(@Valid @RequestBody ProductFormalizeDTO input) {
         // 版本与范围由款号服务逐一复核。
         service.applyFlow(input, ProductItemFlowEnum.FORMALIZE);
         return ResponseDTO.ok();

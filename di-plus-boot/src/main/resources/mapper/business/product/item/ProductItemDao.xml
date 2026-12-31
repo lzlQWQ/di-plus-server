@@ -205,6 +205,7 @@
             <when test="header.field == 'disabledFlag'">p.disabled_flag</when>
             <when test="header.field == 'orderAllowedFlag'">p.order_allowed_flag</when>
             <when test="header.field == 'orderAllowedTime'">p.order_allowed_time</when>
+            <when test="header.field == 'formalTime'">p.formal_time</when>
             <when test="header.field == 'createByName'">(SELECT u.real_name FROM `user` u WHERE u.id=p.create_by AND u.deleted=0)</when>
             <when test="header.field == 'updateByName'">(SELECT u.real_name FROM `user` u WHERE u.id=p.update_by AND u.deleted=0)</when>
             <when test="header.field == 'createTime'">p.create_time</when>
@@ -765,13 +766,14 @@
         WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.version = #{row.version}
         <include refid="itemScope"/>
     </update>
-    <!-- 删除校验只返回是否占用，覆盖所有未删除单据，不返回跨范围的单号。 -->
-    <select id="usedByOrder" resultType="boolean" flushCache="true" useCache="false">
-        SELECT EXISTS(SELECT 1 FROM sample_document WHERE deleted=0 AND style_id=#{id} FOR SHARE)
+    <!-- 主档锁内核对业务占用，含独立制单，只返回是否占用，不返回跨范围单号。 -->
+    <sql id="itemBusinessReferences">
+        EXISTS(SELECT 1 FROM sample_document WHERE deleted=0 AND style_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM order_project_line l JOIN order_project p ON p.id=l.document_id
                   WHERE l.style_id=#{id} AND l.deleted=0 AND p.deleted=0 AND p.status!='CANCELLED' FOR SHARE)
             OR EXISTS(SELECT 1 FROM material_item WHERE deleted=0 AND bind_item_id=#{id} FOR SHARE)
-            OR EXISTS(SELECT 1 FROM product_item_tech_line WHERE deleted=0 AND item_id=#{id} FOR SHARE)
+            OR EXISTS(SELECT 1 FROM mps_line l JOIN mps_order o ON o.id = l.order_id
+                  WHERE l.item_id = #{id} AND l.deleted = 0 AND o.deleted = 0 FOR SHARE)
             OR EXISTS(SELECT 1 FROM trade_order_line d JOIN trade_order h ON h.id = d.order_id
                   WHERE d.item_id = #{id} AND d.deleted = 0 AND h.deleted = 0 AND h.kind = 'PRODUCTION_ORDER' FOR SHARE)
             OR EXISTS(SELECT 1 FROM trade_order_bom d JOIN trade_order h ON h.id = d.order_id
@@ -787,5 +789,15 @@
             OR <include refid="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao.referencesStyle"/>
             OR EXISTS(SELECT 1 FROM product_sku s WHERE s.item_id = #{id}
                 AND <include refid="com.diluxue.diplus.boot.module.business.sales.dao.SalesReferences.referencesSku"/> FOR SHARE)
+    </sql>
+
+    <select id="usedByBusiness" resultType="boolean" flushCache="true" useCache="false">
+        SELECT <include refid="itemBusinessReferences"/>
+    </select>
+
+    <!-- 删除与退设计仍核对本款技术资料，改号不解除已有资料关联。 -->
+    <select id="usedByOrder" resultType="boolean" flushCache="true" useCache="false">
+        SELECT <include refid="itemBusinessReferences"/>
+            OR EXISTS(SELECT 1 FROM product_item_tech_line WHERE deleted=0 AND item_id=#{id} FOR SHARE)
     </select>
 </mapper>

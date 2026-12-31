@@ -505,4 +505,7 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
 
     /** 在档案行锁内核对未删除单据引用，含草稿和已结束单据。 */
     boolean usedByOrder(@Param("id") Long id);
+
+    /** 转正改号仅检查外部引用，本款自身的技术资料仍按原主键保留。 */
+    boolean usedByBusiness(@Param("id") Long id);
 }

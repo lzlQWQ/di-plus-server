@@ -148,6 +148,14 @@
         SELECT EXISTS(SELECT 1 FROM product_sku s WHERE s.id = #{id} AND <include refid="referencedByDocuments"/>)
     </select>
 
+    <!-- 由款号反查所有已保存单据和客户定价，不因规格停用或历史状态漏判。 -->
+    <select id="hasItemReferences" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(SELECT 1 FROM product_sku s
+            WHERE s.item_id = #{itemId} AND (<include refid="referencedByDocuments"/>
+                OR EXISTS(SELECT 1 FROM product_customer_price cp WHERE cp.sku_id = s.id AND cp.deleted = 0))
+            FOR SHARE)
+    </select>
+
     <!-- 两个页面使用同一组子款和条码属性，分别裁剪查看权限。 -->
     <sql id="variantColumns">
         s.sub_item_code, s.sub_item_name, s.brand_item_code, s.old_barcode, s.external_barcode, s.barcode_approved_flag

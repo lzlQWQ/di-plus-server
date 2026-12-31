@@ -1567,7 +1567,7 @@ final class OpenExamples {
                 // 版本一对应允许下单成功后的档案，用于下一步取消下单。
                 var item = Map.of("id", "10001", "version", 1, "code", "DEMO-01", "name", "示例上装",
                         "approvedFlag", false, "orderAllowedFlag", true, "orderAllowedTime", "2026-12-30 09:00:00",
-                        "designFlag", false, "disabledFlag", false);
+                        "designFlag", false, "formalTime", "2026-12-29 08:10:00", "disabledFlag", false);
                 // 生产订单使用实际归属于本款的启用配码，示例中的规格主键与款色款码逐一对应。
                 var detail = new java.util.LinkedHashMap<String, Object>(item);
                 detail.put("colors", List.of(Map.of("id", "10002", "itemId", "10001", "code", "NV", "name", "藏青",
@@ -1691,9 +1691,12 @@ final class OpenExamples {
             case "PUT /openapi/product/customer-price/batch" ->
                     Map.of("body", Map.of("targets", List.of(Map.of("id", "349", "price", "32.50",
                     "version", 2))));
+            // 转正示例保留原码。未授权生成规格或资料尚未齐全时，省略该选项或显式传 false。
+            case "PUT /openapi/product/item/formalizations" ->
+                    Map.of("body", Map.of("rows", List.of(Map.of("id", "10001", "version", 0)),
+                            "generateSkus", false, "autoGenerateItemCode", false));
             case "PUT /openapi/product/item/approvals",
                     "PUT /openapi/product/item/designs",
-                    "PUT /openapi/product/item/formalizations",
                     "PUT /openapi/product/item/order-allowances",
                     "PUT /openapi/product/item/revocations" ->
                     Map.of("body", Map.of("rows", List.of(Map.of("id", "10001", "version", 0))));

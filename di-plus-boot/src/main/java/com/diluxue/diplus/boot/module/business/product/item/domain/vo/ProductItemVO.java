@@ -470,6 +470,12 @@ public class ProductItemVO implements UserService.AuditRow, PageDesignService.Ro
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Boolean designFlag;
 
+    /** 最近一次转正时间，未发生转正或历史时间不明时为空。 */
+    @Schema(description = "转正时间", accessMode = Schema.AccessMode.READ_ONLY)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "转正时间", editable = false, order = 129)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private LocalDateTime formalTime;
+
     /** 款号审核由状态流转产生。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "款号审核", editable = false, order = 125)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

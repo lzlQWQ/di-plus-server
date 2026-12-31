@@ -1219,6 +1219,12 @@ public class OpenSpecification {
                         allowedTime.put("type", "string").put("nullable", true)
                                 .put("description", "允许下单时间，上海时间 yyyy-MM-dd HH:mm:ss，取消后为空");
                     }
+                    // 直接新建的正式款和历史款不推断转正时间，退回设计保留最近一次时间。
+                    if (name.equals("ProductItemVO") && properties.get("formalTime") instanceof ObjectNode formalTime) {
+                        formalTime.remove("format");
+                        formalTime.put("type", "string").put("nullable", true).put("readOnly", true)
+                                .put("description", "最近一次实际转正的上海时间 yyyy-MM-dd HH:mm:ss，须同时查看设计阶段和转正时间");
+                    }
                     // Source、Target 等名称由局部请求模型生成，不得影响同名的其他业务模型。
                     if ((path.startsWith("/openapi/business/personnel/capacities")
                             || path.equals("/openapi/production/schedule/workloads/personnel")
@@ -1567,12 +1573,24 @@ public class OpenSpecification {
             if (body != null && deref(type) instanceof ObjectNode model) {
                 if (verb.equals("PUT") || verb.equals("DELETE")) describePatch(p.getType(), model);
                 if (examples.containsKey("body")) describeFlatInput(model);
-                // 两种下单许可只接收明确选中的款号。限制当前操作的局部模型，保留报价及图片动作的其他参数。
-                if (path.equals("/openapi/product/item/order-allowances") || path.equals("/openapi/product/item/order-cancellations")) {
+                // 下单许可和转正共用选中行模型，改号及补规格只适用于转正入口。
+                boolean formalization = path.equals("/openapi/product/item/formalizations");
+                if (formalization || path.equals("/openapi/product/item/order-allowances")
+                        || path.equals("/openapi/product/item/order-cancellations")) {
                     // 共享批量 DTO 不得在本操作中暴露来源、客户、分类或颜色等参数。
                     var fields = (ObjectNode) model.path("properties");
-                    // 仅保留必填的选中行，拒绝将许可状态及时间当作可写字段。
-                    fields.retain("rows");
+                    // 服务端计算的许可、款类和时间都不能当作可写字段。
+                    if (formalization) {
+                        fields.retain("rows", "itemCode", "autoGenerateItemCode", "generateSkus");
+                        fields.putObject("itemCode").put("type", "string").put("minLength", 1).put("maxLength", 64)
+                                .put("description", "仅一个目标时可指定正式号，不得与自动发号一起使用");
+                        fields.putObject("autoGenerateItemCode").put("type", "boolean").put("default", false)
+                                .put("description", "按款号编号规则逐款申请新号，默认保留原码");
+                        fields.putObject("generateSkus").put("type", "boolean").put("default", false)
+                                .put("description", "连同转正补齐缺失原款规格，不重发已有条码");
+                    } else {
+                        fields.retain("rows");
+                    }
                     model.put("additionalProperties", false).putArray("required").add("rows");
                     // 选中行数沿用 ProductBatchDTO 的校验上限，主键不得重复。
                     var rows = (ObjectNode) fields.path("rows");
@@ -2646,7 +2664,8 @@ public class OpenSpecification {
                 case "GET /openapi/product/item/{id}" ->
                         "orderAllowedFlag 为只读下单许可，独立于审核和设计状态。orderAllowedTime 需同时能查看许可及时间，取消后为空。";
                 case "GET /openapi/product/item/page", "GET /openapi/product/item/exports" ->
-                        "按布尔值 orderAllowedFlag 筛选下单许可，省略时不限制。筛选或排序许可须能查看许可，按 orderAllowedTime 筛选或排序还须能查看时间。";
+                        "按布尔值 orderAllowedFlag 筛选下单许可，省略时不限制。筛选或排序许可须能查看许可，按 orderAllowedTime 筛选或排序还须能查看时间。"
+                        + "按 formalTime 筛选或排序须同时能查看设计阶段和转正时间。";
                 case "PUT /openapi/product/item/images/rows/approve", "PUT /openapi/product/item/images/rows/revoke",
                         "PUT /openapi/product/item/attachments/rows/approve", "PUT /openapi/product/item/attachments/rows/revoke" ->
                         (key.contains("/images/") ? "须查看 productItem.images、imagesApprovedFlag 和 productItemImage.approvedFlag。"
@@ -2661,6 +2680,14 @@ public class OpenSpecification {
                                 : "须能查看 productItem.crafts 和 productItem.craftsApprovedFlag。二次工艺独立维护。")
                         + "只传款号字符串主键 id 和最新整数版本 version，内建子款另传 ownerSetId。须在原操作范围内且款号启用。"
                         + "审核前先保存非空资料，审核后固定及动态列均锁定。撤审只解锁本组。成功时 data 为空，下次操作先刷新主档版本。";
+                case "PUT /openapi/product/item/formalizations" ->
+                        "按 rows 传入 1 至 500 款启用、未审且未送审的独立设计款 id 和最新 version。"
+                        + "默认保留原号，按原主键转正并记 formalTime。单款可填 itemCode，或传 autoGenerateItemCode=true 逐款发号。"
+                        + "改号另需开放 PUT /openapi/product/item、修改权限及款号读写、设计号查看权。空设计号以原码补入，另需该列编辑权。"
+                        + "已允许下单、已有规格或单据占用须保留原号。generateSkus=true 另需开放 POST /openapi/product/item/sku"
+                        + " 及原规格生成和条码权限，按新号和启用的色码、品牌补齐原款规格。任一项失败整批回滚，成功后重读版本。";
+                case "PUT /openapi/product/item/designs" ->
+                        "已占用或已投产的正式款不能退回设计。未使用的规格按原主键、条码和状态保留，不改号，不清除最近转正时间。";
                 case "PUT /openapi/product/item/order-allowances", "PUT /openapi/product/item/order-cancellations" ->
                         "须有 productItem.orderAllowedFlag 查看权。rows 只传 1 至 500 个不同款号的字符串主键 id 与最新整数版本 version。"
                         + "仅限操作范围内已启用、未送审报价的非内建款号。与审核和设计状态独立，不生成或撤销订单。"

@@ -69,6 +69,9 @@ public interface ProductSkuDao extends BaseMapper<ProductSkuEntity> {
      */
     boolean hasDocumentReferences(@Param("id") Long id);
 
+    /** 退设计时按锁定款号核对历史关联。只生成未使用的规格不构成业务占用。 */
+    boolean hasItemReferences(@Param("itemId") Long itemId);
+
     /** 已授权的原始款内行键或规格键，以及其真实的标准档案键。 */
     record ArchiveKey(Long rowId, Long sourceId) {}
 
