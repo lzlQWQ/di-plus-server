@@ -1318,6 +1318,27 @@ public class FinanceService {
         return design.saveRows(k.resource, parent, "lines", rows, keys, rows.stream().map(FinanceLine::getId).toList(), add) || changed;
     }
 
+    /**
+     * 拆单前先逐行解析来源，按和合单一致的类型、数值主键顺序占用。
+     * 金额、来源版本和授权仍在原单锁内复核。
+     *
+     * @param kind 对账或工厂预付入口
+     * @param items 本批实际勾选的来源
+     * @return 整批无重复的原始输入行
+     */
+    static List<FinanceUpdateDTO.Item> orderedSources(FinanceKind kind, List<FinanceUpdateDTO.Item> items) {
+        // 先核完整批次，避免重复信息在前几张已发号后才暴露。相同数字在不同来源类型下独立。
+        var ordered = new TreeMap<String, TreeMap<Long, FinanceUpdateDTO.Item>>();
+        for (var item : items) {
+            // 同普通保存的解析口径，前导零、正号和空格不能把一条来源拆成多个业务键。
+            var type = (String) parse(String.class, item.getValues().get("sourceType"), "sourceType");
+            var id = (Long) parse(Long.class, item.getValues().get("sourceId"), "sourceId");
+            check(type != null && kind.sourceTypes().contains(type) && id != null, "请选择有效来源");
+            check(ordered.computeIfAbsent(type, ignored -> new TreeMap<>()).putIfAbsent(id, item) == null, "同批来源重复");
+        }
+        return ordered.values().stream().flatMap(group -> group.values().stream()).toList();
+    }
+
     /** 按所选来源逐行生成独立草稿，单头和扩展沿用授权值，原单统一验证来源及占用。 */
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public List<String> group(FinanceKind kind, String action, FinanceUpdateDTO input) {
@@ -1329,19 +1350,14 @@ public class FinanceService {
         // 原单提交与批量拆单独立授权，禁止把单一图片绑定到多个单据。
         require(kind, action);
         RequestUtil.requireOpenRoute("POST /openapi/finance/" + kind.name());
-        check(input.getLines() != null && input.getLines().size() <= 100 && input.getId() == null && input.getVersion() == null
+        check(input.getLines() != null && !input.getLines().isEmpty() && input.getLines().size() <= 100
+                && input.getId() == null && input.getVersion() == null
                 && input.getValues().keySet().stream().noneMatch(FinanceExpenseSources.IMAGES::contains),
                 "请使用无图片的新增草稿，最多拆分一百个来源");
         if (kind == FinanceKind.prepayment) check("FACTORY".equals(input.getValues().get("partnerType")), "批量预付款仅限加工厂来源");
         // 同一来源只能选择一次。按来源键稳定排序，避免多组并发抢占。
         var ids = new ArrayList<String>();
-        // 仅以受控类型和来源主键判重。
-        var seen = new HashSet<String>();
-        // 全批按确定顺序处理，各申请共享锁定顺序。
-        var sorted = input.getLines().stream().sorted(Comparator.comparing(item ->
-                item.getValues().get("sourceType") + ":" + item.getValues().get("sourceId"))).toList();
-        for (var item : sorted) {
-            check(seen.add(item.getValues().get("sourceType") + ":" + item.getValues().get("sourceId")), "同批来源重复");
+        for (var item : orderedSources(kind, input.getLines())) {
             // 带入经原服务逐列审核的单头、明细和扩展，单号及部门由原建单逻辑决定。
             var draft = new FinanceUpdateDTO();
             input.getValues().forEach(draft::put);

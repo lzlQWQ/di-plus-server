@@ -197,6 +197,33 @@ class FinanceServiceTest {
         verify(stock).options("SALE_RETURN", "CUSTOMER", 9L, 4L, null);
     }
 
+    /** 合单和拆单都按来源类型、数字行键判重，正负来源同号不合并。 */
+    @Test
+    void groupUsesCanonicalLineIdsAndConsistentLockOrder() {
+        // 混合来源包含同数字行键，出库两行的数字大小和字典序不同。
+        var first = source("SALE", "2");
+        var second = source("SALE", "10");
+        var returned = source("SALE_RETURN", "2");
+        assertEquals(List.of(first, second, returned),
+                FinanceService.orderedSources(receivablestatement, List.of(returned, second, first)));
+        for (var alias : List.of("2", "002", "+2", " 2 ")) {
+            assertThrows(BusinessException.class, () -> FinanceService.orderedSources(receivablestatement,
+                    List.of(returned, source(" SALE_RETURN ", alias))));
+        }
+        assertThrows(BusinessException.class, () -> FinanceService.orderedSources(receivablestatement,
+                List.of(first, source("COOP", "3"))));
+        assertThrows(BusinessException.class, () -> FinanceService.orderedSources(receivablestatement,
+                List.of(first, source("SALE", ""))));
+    }
+
+    /** 仅组装请求中的来源键，不涉及实际开单。 */
+    private static FinanceUpdateDTO.Item source(String type, String id) {
+        var input = new FinanceUpdateDTO.Item();
+        input.put("sourceType", type);
+        input.put("sourceId", id);
+        return input;
+    }
+
     /** 退货只允许负数全额使用一次，已被占用或版本变化时拒绝重复记账。 */
     @Test
     void statementRequiresEntireSignedSourceAndCurrentVersion() {

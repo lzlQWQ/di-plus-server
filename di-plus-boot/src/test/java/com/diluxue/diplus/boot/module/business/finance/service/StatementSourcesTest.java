@@ -103,6 +103,7 @@ class StatementSourcesTest {
         when(stockService.getObject().authorized(any(), anyString())).thenReturn(true);
         when(references.getObject().canSeeWarehouse(2L)).thenReturn(true);
         when(references.getObject().canSeeLot(3L)).thenReturn(true);
+        when(references.getObject().canSeeLot(StockKind.salereturn, 3L)).thenReturn(true);
         when(references.getObject().label(any(), eq("customerId"), eq(9L))).thenReturn("客户");
         when(references.getObject().label(StockKind.salereturn, "sourceLineId", 6L)).thenReturn("原出库行");
         // 单头、明细、退货引用和批次都使用不同主键。
@@ -138,6 +139,28 @@ class StatementSourcesTest {
             assertEquals(doc.id, returned.documentId());
             assertEquals(item.id, returned.id());
             assertTrue(returned.amount().signum() < 0);
+            // 保留原出库批次查看权，单独收回客户退货在该批次的可见范围。
+            when(references.getObject().canSeeLot(StockKind.salereturn, 3L)).thenReturn(false);
+            assertNull(reader.resolve("SALE_RETURN", "CUSTOMER", 9L, 4L, item.id, true));
+            assertNull(reader.history("SALE_RETURN", "CUSTOMER", 9L, 4L, item.id));
+            when(references.getObject().canSeeLot(StockKind.salereturn, 3L)).thenReturn(true);
+            // 仅有退货金额权不能绕过原销售出库金额权。
+            when(stockService.getObject().authorized(StockKind.sale, "amount")).thenReturn(false);
+            assertNull(reader.history("SALE_RETURN", "CUSTOMER", 9L, 4L, item.id));
+            when(stockService.getObject().authorized(StockKind.sale, "amount")).thenReturn(true);
+            // 规格字段、原配货维度、制单或其真实记录无权时，不能由负额和单号反推出退货。
+            item.skuId = 71L;
+            when(references.getObject().label(StockKind.salereturn, "skuId", 71L)).thenReturn("授权规格");
+            assertNull(reader.history("SALE_RETURN", "CUSTOMER", 9L, 4L, item.id));
+            when(references.getObject().canSeeDimension(StockKind.salereturn, item, "skuId")).thenReturn(true);
+            item.mpsLineId = 72L;
+            when(references.getObject().canSeeDimension(StockKind.salereturn, item, "mpsLineId")).thenReturn(true);
+            assertNull(reader.resolve("SALE_RETURN", "CUSTOMER", 9L, 4L, item.id, true));
+            when(references.getObject().label(StockKind.salereturn, "mpsLineId", 72L)).thenReturn("授权制单");
+            assertEquals(new BigDecimal("-10.00"), reader.resolve("SALE_RETURN", "CUSTOMER", 9L, 4L, item.id, true).amount());
+            when(references.getObject().label(StockKind.salereturn, "sourceLineId", 6L)).thenReturn(null);
+            assertNull(reader.history("SALE_RETURN", "CUSTOMER", 9L, 4L, item.id));
+            when(references.getObject().label(StockKind.salereturn, "sourceLineId", 6L)).thenReturn("原出库行");
             // 仓库不可见时整个历史来源失效。
             when(references.getObject().canSeeWarehouse(2L)).thenReturn(false);
             assertNull(reader.history("SALE_RETURN", "CUSTOMER", 9L, 4L, item.id));

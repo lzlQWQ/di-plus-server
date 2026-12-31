@@ -154,9 +154,7 @@ public class SettlementService {
         var existing = current(SALE, rows.stream().map(StockLine::getId).toList());
         var result = new ArrayList<SettlementVO.Row>();
         for (var item : rows) {
-            if (!stockRefs.canSeeLot(item.lotId)
-                    || item.salesLineId != null && stockRefs.label(sale, "salesLineId", item.salesLineId) == null
-                    || item.sourceLineId != null && stockRefs.label(sale, "sourceLineId", item.sourceLineId) == null) continue;
+            if (!StatementSources.stockLineVisible(stockRefs, sale, item)) continue;
             var line = existing.get(item.id);
             if (item.amount != null) result.add(row(item.id, item.sequence, item.amount, line, null));
         }

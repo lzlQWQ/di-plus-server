@@ -216,12 +216,36 @@ public class StatementSources {
         return returned ? balance.negate() : balance;
     }
 
+    /**
+     * 对账选源、历史追溯和出货结算按同一条库存明细核实来源。
+     * 先复核原出库批次，退货还需本单批次权限，再核对配货、销售、实际规格和制单。
+     * 无关联规格或制单的旧行不附加这两类授权。
+     *
+     * @param refs 本次按实际库存单据和明细预载的来源服务
+     * @param kind 销售出库或客户退货
+     * @param row 保留真实来源键的库存明细
+     * @return 该行可用于当前授权下的财务业务
+     */
+    static boolean stockLineVisible(StockReferences refs, StockKind kind, StockLine row) {
+        if (kind != StockKind.sale && kind != StockKind.salereturn) return false;
+        if (row.lotId == null || !refs.canSeeLot(row.lotId)) return false;
+        if (kind == StockKind.salereturn && (row.sourceLineId == null || !refs.canSeeLot(kind, row.lotId))) return false;
+        if (row.salesLineId != null && refs.label(kind, "salesLineId", row.salesLineId) == null) return false;
+        if (row.sourceLineId != null && refs.label(kind, "sourceLineId", row.sourceLineId) == null) return false;
+        if (row.skuId != null && (!refs.canSeeDimension(kind, row, "skuId")
+                || refs.label(kind, "skuId", row.skuId) == null)) return false;
+        return row.mpsLineId == null || refs.canSeeDimension(kind, row, "mpsLineId")
+                && refs.label(kind, "mpsLineId", row.mpsLineId) != null;
+    }
+
     /** 销售出库和客户退货按行选择，必须可查看原客户、仓库、批次、来源及计算金额。 */
     private List<Origin> stock(Filter filter, StockKind kind) {
         if (!granted(kind.permission + "query")) return List.of();
         var services = stockService.getObject();
         if (!List.of("number", "status", "warehouseId", "customerId", "lines", "lotId", "amount")
                 .stream().allMatch(key -> services.authorized(kind, key))) return List.of();
+        // 退货金额取自真正的出库行，不能用本单退货授权绕过原出库金额的查看限制。
+        if (kind == StockKind.salereturn && !services.authorized(StockKind.sale, "amount")) return List.of();
         var row = filter.id == null ? null : stockLines.selectOne(Wrappers.lambdaQuery(StockLine.class)
                 .select(StockLine::getDocumentId).eq(StockLine::getId, filter.id));
         if (filter.id != null && row == null) return List.of();
@@ -238,7 +262,8 @@ public class StatementSources {
         return load(kind == StockKind.sale ? SALE : SALE_RETURN, stock, query, filter, docs -> {
             var rows = stockLines.selectList(Wrappers.lambdaQuery(StockLine.class)
                     .select(StockLine::getId, StockLine::getDocumentId, StockLine::getSequence, StockLine::getAmount,
-                            StockLine::getLotId, StockLine::getSourceLineId, StockLine::getStyleId, StockLine::getSalesLineId)
+                            StockLine::getLotId, StockLine::getSourceLineId, StockLine::getStyleId, StockLine::getSalesLineId,
+                            StockLine::getSkuId, StockLine::getMpsLineId)
                     .in(StockLine::getDocumentId, docs.stream().map(StockDocument::getId).toList())
                     .eq(filter.id != null, StockLine::getId, filter.id)
                     .orderByAsc(StockLine::getSequence, StockLine::getId));
@@ -250,10 +275,7 @@ public class StatementSources {
             for (var doc : docs) {
                 if (!refs.canSeeWarehouse(doc.warehouseId) || refs.label(kind, "customerId", doc.customerId) == null) continue;
                 for (var item : grouped.getOrDefault(doc.id, List.of())) {
-                    if (!refs.canSeeLot(item.lotId)) continue;
-                    if (item.salesLineId != null && refs.label(kind, "salesLineId", item.salesLineId) == null) continue;
-                    if ((item.sourceLineId != null || kind == StockKind.salereturn)
-                            && refs.label(kind, "sourceLineId", item.sourceLineId) == null) continue;
+                    if (!stockLineVisible(refs, kind, item)) continue;
                     var value = net(item.amount, BigDecimal.ZERO, kind == StockKind.salereturn);
                     // 仅发起出货结算的行受独立财审控制，未参与的旧对账仍走原口径。
                     if (states != null && states.containsKey(item.id) && !filter.history

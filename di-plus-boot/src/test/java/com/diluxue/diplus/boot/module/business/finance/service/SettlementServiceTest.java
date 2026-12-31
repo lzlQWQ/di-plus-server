@@ -172,6 +172,27 @@ class SettlementServiceTest {
             verify(stock, times(4)).recordSettlement(any(), anyString());
         }
 
+        /** 出库批次可见仍须核对制单和规格。最后一行权限变化时不发号、不写首行。 */
+        @Test
+        void shipmentCannotSettleHiddenMpsOrSku() {
+            // 两笔真实来源，末行额外关联制单和规格。
+            var linked = shippingLine(3L, "8.334");
+            linked.skuId = 73L;
+            linked.mpsLineId = 74L;
+            when(stockRows.selectList(any())).thenReturn(List.of(shippingLine(2L, "10.005"), linked));
+            when(stockRefs.label(any(), eq("skuId"), eq(73L))).thenReturn("授权规格");
+            when(stockRefs.label(any(), eq("mpsLineId"), eq(74L))).thenReturn("授权制单");
+            assertThrows(BusinessException.class, () -> service.update(true, "transferSettlement", both));
+            when(stockRefs.canSeeDimension(any(), eq(linked), eq("skuId"))).thenReturn(true);
+            assertThrows(BusinessException.class, () -> service.update(true, "transferSettlement", both));
+            when(stockRefs.canSeeDimension(any(), eq(linked), eq("mpsLineId"))).thenReturn(true);
+            when(stockRefs.label(any(), eq("mpsLineId"), eq(74L))).thenReturn(null);
+            assertThrows(BusinessException.class, () -> service.update(true, "transferSettlement", both));
+            verifyNoInteractions(numbers);
+            verify(states, never()).insert(any(SettlementLine.class));
+            verify(stock, never()).recordSettlement(any(), anyString());
+        }
+
         /** 正常首行 + 末行无权、已关闭或金额溢出 -> 逐次拒绝，均不应发号和写库。 */
         @Test
         void invalidSecondLineNeverIssuesNumberOrWritesFirstLine() {
