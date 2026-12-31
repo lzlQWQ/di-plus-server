@@ -158,6 +158,25 @@ public class MpsSampleService extends ServiceImpl<MpsSampleDao, MpsSampleEntity>
         return visible(rows).keySet();
     }
 
+    /**
+     * 开放来源回查和重放只确认本次身份仍有权使用原单。沿用建单所需的库存、制单及字段权限。
+     * @param id 网关按当前应用、执行人和来源标识取得的样衣单主键
+     * @return 样衣单及原成品批次仍在当前业务范围内
+     */
+    @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
+    public boolean visibleSource(Long id) {
+        if (id == null || id <= 0) return false;
+        try {
+            sources();
+            var rows = super.list(criteria(false).eq(MpsSampleEntity::getId, id));
+            return visible(rows).containsKey(id);
+        } catch (BusinessException ex) {
+            if (ex.getErrorCode() != UserErrorCode.NO_PERMISSION) throw ex;
+            RequestUtil.verifyCurrentSession();
+            return false;
+        }
+    }
+
     /** 写入和跨单引用不使用人员额外查看范围。 */
     private LambdaQueryWrapper<MpsSampleEntity> criteria(boolean display) {
         var q = Wrappers.lambdaQuery(MpsSampleEntity.class);

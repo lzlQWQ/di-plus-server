@@ -8,6 +8,7 @@ import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.boot.module.business.basic.location.service.BasicLocationService;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.service.BasicWarehouseService;
 import com.diluxue.diplus.boot.module.business.material.development.service.DevelopmentService;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsSampleService;
 import com.diluxue.diplus.boot.module.business.pieces.constant.PieceKind;
 import com.diluxue.diplus.boot.module.system.openapi.dao.OpenSourceDao;
 import com.diluxue.diplus.boot.module.system.openapi.dao.OpenSourceDao.Binding;
@@ -84,7 +85,7 @@ public class OpenSourceAspect {
     private static final Set<String> READ_COMMITTED = Set.of(
             "BasicAgreementController", "BasicCapacityController", "BasicContractPartyController", "BasicContractTitleController",
             "CooperationController", "CostShareController", "CuttingController", "DevelopmentController", "DispatchController", "FinanceController",
-            "TradeFeeController", "FinishedInspectionController", "MpsController", "NoticeController", "AccessoryPurchaseController",
+            "TradeFeeController", "FinishedInspectionController", "MpsController", "MpsSampleController", "NoticeController", "AccessoryPurchaseController",
             "AccessoryRequisitionController", "FabricPurchaseController", "FabricRequisitionController", "ProductionOrderController",
             "CustomOrderController", "PerformanceAccountController", "PerformanceRuleController", "PieceController",
             "ProductBarcodeController", "ProductPriceController", "ProductCustomerPriceController", "ProductItemController",
@@ -97,16 +98,18 @@ public class OpenSourceAspect {
     private final BasicWarehouseService warehouse;
     private final BasicLocationService location;
     private final DevelopmentService development;
+    private final MpsSampleService samples;
 
     /** 独立配置事务模板，不改动普通请求或其他业务共用的事务设置。 */
     public OpenSourceAspect(OpenSourceDao dao, SnowflakeIdGenerator ids, PlatformTransactionManager manager,
                             @Lazy BasicWarehouseService warehouse, @Lazy BasicLocationService location,
-                            @Lazy DevelopmentService development) {
+                            @Lazy DevelopmentService development, @Lazy MpsSampleService samples) {
         this.dao = dao;
         this.ids = ids;
         this.warehouse = warehouse;
         this.location = location;
         this.development = development;
+        this.samples = samples;
         this.manager = manager;
     }
 
@@ -235,13 +238,14 @@ public class OpenSourceAspect {
         return binding;
     }
 
-    /** 重放和回查按最新的仓储范围、开发单范围和临时资料权限重新判断。 */
+    /** 重放和回查按最新仓储、开发单、临时资料和制单样衣的原始来源范围重新判断。 */
     private boolean visible(Source source, Long id) {
         if (id == null) return false;
         return switch (source.resourceKey()) {
             case "/openapi/basic/warehouse" -> id.equals(warehouse.visibleId(id));
             case "/openapi/basic/location" -> id.equals(location.visibleId(id));
             case DEVELOPMENT, TEMPORARY -> development.visibleSource(id, TEMPORARY.equals(source.resourceKey()));
+            case "/openapi/mps/sample" -> samples.visibleSource(id);
             default -> true;
         };
     }

@@ -9,6 +9,10 @@ import com.diluxue.diplus.boot.module.business.basic.warehouse.service.BasicWare
 import com.diluxue.diplus.boot.module.business.material.development.service.DevelopmentService;
 import com.diluxue.diplus.boot.module.business.finance.controller.admin.FinanceController;
 import com.diluxue.diplus.boot.module.business.finance.voucher.controller.admin.VoucherController;
+import com.diluxue.diplus.boot.module.business.mps.controller.admin.MpsSampleController;
+import com.diluxue.diplus.boot.module.business.mps.domain.dto.MpsSampleAddDTO;
+import com.diluxue.diplus.boot.module.business.mps.domain.dto.MpsSampleUpdateDTO;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsSampleService;
 import com.diluxue.diplus.boot.module.business.pieces.controller.admin.PieceController;
 import com.diluxue.diplus.boot.module.business.product.item.controller.admin.ProductItemController;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemAddDTO;
@@ -69,8 +73,9 @@ class OpenSourceAspectTest {
     private final BasicWarehouseService warehouse = mock(BasicWarehouseService.class);
     private final BasicLocationService location = mock(BasicLocationService.class);
     private final DevelopmentService development = mock(DevelopmentService.class);
+    private final MpsSampleService samples = mock(MpsSampleService.class);
     private final OpenSourceAspect aspect = new OpenSourceAspect(dao, mock(SnowflakeIdGenerator.class), manager,
-            warehouse, location, development);
+            warehouse, location, development, samples);
     private ProductItemController controller;
     private SimpleTransactionStatus status;
     private MockHttpServletResponse response;
@@ -100,15 +105,20 @@ class OpenSourceAspectTest {
 
     /** 构造已通过身份验证并完成请求体读取的真实 MVC 请求。 */
     private Source bind(String verb, long version, String body) throws Exception {
-        var request = new MockHttpServletRequest(verb, PATH);
+        var handler = verb.equals("POST")
+                ? new HandlerMethod(target, "create", ProductItemAddDTO.class)
+                : new HandlerMethod(target, "update", ProductItemUpdateDTO.class);
+        return bind(verb, version, body, PATH, handler);
+    }
+
+    /** 使用实际业务控制器及其来源路径，确保按相应方法选择事务隔离级别。 */
+    private Source bind(String verb, long version, String body, String path, HandlerMethod handler) throws Exception {
+        var request = new MockHttpServletRequest(verb, path);
         request.setContentType("application/json;charset=UTF-8");
         request.setContent(body.getBytes(StandardCharsets.UTF_8));
         request.addHeader("X-Source-Id", "Product:Abc");
         request.addHeader("X-Source-Version", Long.toString(version));
-        var handler = verb.equals("POST")
-                ? new HandlerMethod(target, "create", ProductItemAddDTO.class)
-                : new HandlerMethod(target, "update", ProductItemUpdateDTO.class);
-        String route = verb + " " + PATH;
+        String route = verb + " " + path;
         assertTrue(OpenSourceAspect.supports(handler, route));
         Source source = OpenSourceAspect.parse(request, route, 3L, 7L, 9L);
         assertNotNull(source);
@@ -235,6 +245,57 @@ class OpenSourceAspectTest {
         request.removeHeader("X-Source-Version");
         request.addHeader("X-Source-Id", "abc");
         assertNull(OpenSourceAspect.parse(request, "POST " + PATH, 1, 2, 3));
+    }
+
+    /** 借出和修改走各自的真实方法。事务隔离在 setUp 的真实事务定义参数中断言。 */
+    @ParameterizedTest
+    @ValueSource(strings = {"POST", "PUT"})
+    void sampleSourceUsesCommittedReadAndChecksScopeOnReplay(String verb) throws Exception {
+        String path = "/openapi/mps/sample";
+        var target = new MpsSampleController(samples);
+        var proxy = new AspectJProxyFactory(target);
+        proxy.addAspect(aspect);
+        MpsSampleController endpoint = proxy.getProxy();
+        boolean create = "POST".equals(verb);
+        var method = create ? new HandlerMethod(target, "create", MpsSampleAddDTO.class)
+                : new HandlerMethod(target, "update", MpsSampleUpdateDTO.class);
+        String body = create ? "{\"quantity\":\"1\"}" : "{\"id\":\"81\",\"version\":0}";
+        Source source = bind(verb, 2, body, path, method);
+        var edit = new MpsSampleUpdateDTO();
+        edit.setId(81L);
+        edit.setVersion(0);
+        var add = new MpsSampleAddDTO();
+        when(dao.find(source, true)).thenReturn(new Binding(create ? null : 81L, 1L, new byte[32]));
+        when(dao.complete(eq(source), eq(81L), any(), any())).thenReturn(1);
+        when(samples.create(add)).thenReturn("81");
+        when(samples.update(edit)).thenReturn("81");
+        assertEquals("81", (create ? endpoint.create(add) : endpoint.update(edit)).getData());
+        var hash = ArgumentCaptor.forClass(byte[].class);
+        verify(dao).complete(eq(source), eq(81L), hash.capture(), any());
+        when(dao.find(source, true)).thenReturn(new Binding(81L, 2L, hash.getValue()));
+        when(samples.visibleSource(81L)).thenReturn(true, false);
+        bind(verb, 2, body, path, method);
+        assertEquals("81", (create ? endpoint.create(add) : endpoint.update(edit)).getData());
+        assertEquals("true", response.getHeader("X-Source-Replayed"));
+        bind(verb, 2, body, path, method);
+        assertConflict(create ? endpoint.create(add) : endpoint.update(edit));
+        verify(manager, times(3)).getTransaction(any());
+        verify(samples, times(2)).visibleSource(81L);
+        if (create) verify(samples).create(add);
+        else verify(samples).update(edit);
+    }
+
+    /** 回查不得泄漏已删除或范围收回后的制单样衣单据。批量操作没有单条来源回执。 */
+    @Test
+    void sampleSourceLookupRechecksVisibilityAndExcludesBatchActions() {
+        var source = new Source(3, 7, 9, "/openapi/mps/sample", "ZY", 0);
+        when(dao.find(source, false)).thenReturn(new Binding(81L, 2L, new byte[32]));
+        when(samples.visibleSource(81L)).thenReturn(true, false);
+        assertEquals(81L, aspect.lookup(source).localId());
+        assertNull(aspect.lookup(source));
+        assertFalse(supports(MpsSampleController.class, "createReturns", "POST /openapi/mps/sample/returns"));
+        assertFalse(supports(MpsSampleController.class, "batchApprove", "PUT /openapi/mps/sample/approvals"));
+        assertFalse(supports(MpsSampleController.class, "batchRevoke", "PUT /openapi/mps/sample/revocations"));
     }
 
     @Test

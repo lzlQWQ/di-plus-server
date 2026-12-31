@@ -2126,8 +2126,53 @@ class OpenCatalogTest {
         assertTrue(Collections.disjoint(line.keySet(), Set.of("amount", "available", "used")));
     }
 
+    /**
+     * 核查样衣借还、配码派工和打印工票三条链的真实授权、示例及禁止的旁路。
+     * @param routes MVC 映射生成的授权目录
+     * @param docs 每个真实处理方法的独立接口说明
+     */
+    private void verifySampleInventoryAndTickets(OpenRoutes routes, OpenSpecification docs) {
+        String base = "/openapi/mps/sample";
+        String query = "mps:sample:query";
+        for (String suffix : List.of("/page", "/{id}", "/options")) {
+            verifyGrants(routes, "GET " + base + suffix, Set.of(query));
+        }
+        verifyGrants(routes, "GET " + base + "/lots", Set.of(query, "stock:otherout:query",
+                "stock:finished:query", "basic:warehouse:query", "mps:order:query"));
+        verifyGrants(routes, "POST " + base, Set.of(query, "mps:sample:add"));
+        verifyGrants(routes, "PUT " + base, Set.of(query, "mps:sample:update"));
+        verifyGrants(routes, "DELETE " + base, Set.of(query, "mps:sample:delete"));
+        verifyGrants(routes, "POST " + base + "/returns", Set.of(query, "mps:sample:add", "mps:sample:return"));
+        verifyGrants(routes, "PUT " + base + "/approvals", Set.of(query, "mps:sample:approve"));
+        verifyGrants(routes, "PUT " + base + "/revocations", Set.of(query, "mps:sample:revoke"));
+        verifyGrants(routes, "GET /openapi/pageFields/mpsSample/extensions", Set.of(query));
+        verifyGrants(routes, "GET /openapi/pageFields/mpsSample/references", Set.of(query));
+        assertThrows(RuntimeException.class, () -> routes.binding("PUT /openapi/pageFields/mpsSample/values"));
+        var loan = stockRequest(docs, base);
+        assertTrue(loan.keySet().containsAll(List.of("date", "purpose", "employeeId", "warehouseId", "lotId", "quantity")));
+        assertFalse(loan.containsKey("mpsLineId"));
+        var returned = stockRequest(docs, base + "/returns");
+        var source = (Map<?, ?>) ((List<?>) returned.get("records")).getFirst();
+        assertTrue(source.keySet().containsAll(List.of("id", "version", "quantity")));
+        assertEquals(false, returned.get("autoApprove"));
+        assertFalse(returned.containsKey("stockId"));
+        var task = (Map<?, ?>) ((List<?>) stockRequest(docs, "/openapi/sample/schedule").get("lines")).getFirst();
+        assertTrue(task.containsKey("orderLineId"));
+        assertFalse(task.containsKey("scheduleLineId"));
+        for (String kind : List.of("progress", "capacity")) {
+            var description = operation(docs, "POST /openapi/sample/" + kind).get("description").toString();
+            assertTrue(description.contains("scheduleLineId") && description.contains("orderLineId"));
+        }
+        String labels = "GET /openapi/cutting/plan/{id}/ticket-labels";
+        verifyGrants(routes, labels, Set.of("cutting:plan:query", "cutting:plan:print"));
+        var parameters = operation(docs, labels).get("parameters").toString();
+        assertTrue(parameters.contains("ticketIds") && parameters.contains("version"));
+        assertTrue(operation(docs, labels).get("description").toString().contains("mps:order:query"));
+    }
+
     /** 批量报价、价格下发、扫码与派工试算均需专用操作权。 */
     private void verifySampleFlows(OpenRoutes routes, OpenSpecification docs) {
+        verifySampleInventoryAndTickets(routes, docs);
         String base = "/openapi/sample/";
         for (String kind : List.of("quote", "order", "schedule", "review", "loan", "progress", "capacity", "wage")) {
             // 每张样衣单据独立校验权限，导入预览要求编辑权，不借用新增权。
