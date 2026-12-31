@@ -383,8 +383,8 @@ public class MvcConfig implements WebMvcConfigurer {
                         () -> MaterialArchive.current().accessory()),
                         new FieldAccess.Variant("materialItemCreate", "materialAccessoryCreate", "辅料档案·新增",
                         () -> MaterialArchive.current().accessory())),
-                // 英文颜色仅由生产订单使用，不得随共用明细模型向采购或申购开放。
-                Map.of("productionOrderLine", Set.of("colorNameEn"), "productionOrderLineCreate", Set.of("colorNameEn")),
+                // 英文颜色与订单规格仅由生产订单使用，不得随共用明细模型向采购或申购开放。
+                Map.of("productionOrderLine", Set.of("colorNameEn", "skuId"), "productionOrderLineCreate", Set.of("colorNameEn", "skuId")),
                 SupplyFields.Subject.class,
                 SupplyFields.SubjectCreate.class,
                 SupplyFields.FabricDelivery.class,

@@ -1355,6 +1355,16 @@ public class OpenSpecification {
                         properties.remove(List.of("processingLineId", "processingNo"));
                     }
                     if (!purchase && name.startsWith("TradeOrder")) properties.remove(List.of("autoCloseOddments", "recheckedAt", "factoryFinancedAt"));
+                    // 只有手工生产订单可以显式选规格。转产、导入和采购入口不接收订单行规格。
+                    if (!path.equals("/openapi/order/production-order")
+                            && (name.equals("OrderLineAddDTO") || name.equals("OrderLineUpdateDTO"))) {
+                        properties.remove(List.of("skuId", "skuVersion"));
+                    }
+                    // 共用单据 VO 时按入口裁去非生产单专属字段。
+                    if (!path.startsWith("/openapi/order/production-order/")) {
+                        if (name.equals("OrderLineVO")) properties.remove(List.of("skuId", "skuVersion", "skuBarcode", "skuRecorded"));
+                        if (name.equals("TradeOrderVO")) properties.remove("skuSelectionLocked");
+                    }
                     // 选款版本仅供生产订单直接建单、换款或重新配码，其他来源使用自己的版本。
                     if (!path.equals("/openapi/order/production-order")
                             && (name.equals("TradeOrderAddDTO") || name.equals("TradeOrderUpdateDTO"))) {
@@ -2684,6 +2694,8 @@ public class OpenSpecification {
                         + "传选款时的 itemVersion，版本变化返回 30038。旧调用省略该值仍在锁内核对来源。编辑另传原单 id 和 version。"
                         + "新增、换款、换色码时须有款号、款色、款码、规格及其启停查看权。color、sizeName 使用本款有效编码或名称，"
                         + "同名颜色另传 colorCode。已有规格时只能使用启用的组合。相同色码可按不同 PO 或交期分行，数量为正整数。"
+                        + "有订单规格与条码授权时，可在行内传当前 skuId 和 skuVersion，服务端按真实主键核对款色码、品牌和版本。"
+                        + "不传保留原记录，新行不自动匹配。原行清空须两项同时传 null。订单行的 skuBarcode 和 skuRecorded 仅供读取。"
                         + "公司启用 itemOrders 后，新建、新增行、换款或重新配码会检查下单许可。历史多款及来源转单沿用原有规则。";
                 case "POST /openapi/order/production-order/imports", "POST /openapi/order/production-order/imports/excel",
                         "POST /openapi/order/production-order/mps", "POST /openapi/sales/order/produce", "PUT /openapi/order/custom/produce" ->
@@ -2703,7 +2715,9 @@ public class OpenSpecification {
                         + "复核客户、规格及销售来源。按款号版本带入有权资料，详情读取 technicalData。";
                 case "GET /openapi/order/track/page", "GET /openapi/order/track/exports", "GET /openapi/order/track/{id}" ->
                         "milestoneName 精确匹配生产单节点快照，省略取首个未完成节点。"
-                        + (path.endsWith("/{id}") ? "" : "milestoneLate 筛选是否逾期未完成，指定后排除无节点的记录。");
+                        + (path.endsWith("/{id}") ? "" : "milestoneLate 筛选是否逾期未完成，指定后排除无节点的记录。"
+                        + "split=true 且 skuDetail=true 时按真实订单行展示已选规格，不可同时按厂汇总。"
+                        + "需原单规格、款号、条码和进度明细查看权。skuRecorded=false 表示未记录，无权或来源受限时不提供条码。");
                 case "PUT /openapi/project/bid/special-approval" -> "仅限待审批项目，要求最新版本及特批意见。";
                 case "PUT /openapi/project/design/allocations" -> "仅限企划草稿。提交全部现有明细的行主键、系列和已授权的设计师主键。";
                 case "PUT /openapi/project/bid/award" -> "整单传 passed，逐标段传 awards，二选一。逐标段须提交所有行主键和结果，任一中标即为中标。";

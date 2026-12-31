@@ -214,6 +214,25 @@ public class OrderLineEntity extends BaseEntity {
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private String sizeName;
 
+    /** 手工生产明细主动选定的货品规格，旧行及仅录配码的行留空。 */
+    @SerializeAsString
+    @DataChangeLogFieldLabel("订单规格")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Long skuId;
+
+    /** 锁内验证通过的规格版本，未改选时保留原值。 */
+    @DataChangeLogFieldLabel("订单规格版本")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private Integer skuVersion;
+
+    /** 原单选定时的主条码，不能随档案改码而覆盖。 */
+    @DataChangeLogFieldLabel("订单规格条码")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private String skuBarcode;
+
     /** 单位。 */
     @DataChangeLogFieldLabel("单位")
     @TableField(updateStrategy = FieldStrategy.ALWAYS)

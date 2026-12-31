@@ -21,6 +21,7 @@ import lombok.EqualsAndHashCode;
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "orderTrack", value = {
         "orderNo", "externalNo", "status", "orderDate", "dueDate", "itemCode", "itemName", "po", "color",
+        "skuBarcode:lines", "colorCode:lines", "lineDueDate:lines", "price:lines", "cycleDays:lines",
         "size", "quantity", "issuedQty", "scheduledQty", "lastScheduledDate", "reportedQty", "outsourcedQty", "stockInQty", "pendingQty",
         "completionRate", "materialCount", "readyCount", "factoryName:orderNo", "factoryDueDate:lines",
         "nodeName:orderNo", "plannedDate:orderNo", "actualDate:orderNo", "nodeRemark:orderNo", "nodeState:orderNo",
@@ -55,6 +56,9 @@ public class OrderTrackQueryDTO extends ExtensionQuery {
     /** 按款色码行展开，默认按整单。 */
     private Boolean split;
 
+    /** 只在分行查询时显示原单选定的规格，保留未选规格的历史订单行。 */
+    private Boolean skuDetail;
+
     /** 按指定加工厂归并整单，不与分色分码同时使用。 */
     private Boolean byFactory;
 
@@ -63,8 +67,8 @@ public class OrderTrackQueryDTO extends ExtensionQuery {
     @SerializeAsString
     private Long factoryId;
 
-    /** 生产单号、外部单号、款号、款名、PO。 */
-    @Size(max = 120, groups = {Default.class, PageParam.Filter.class})
+    /** 生产单号、外部单号、款号、款名、PO。规格视图允许按 150 字符的完整条码查找。 */
+    @Size(max = 150, groups = {Default.class, PageParam.Filter.class})
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String keyword;
 

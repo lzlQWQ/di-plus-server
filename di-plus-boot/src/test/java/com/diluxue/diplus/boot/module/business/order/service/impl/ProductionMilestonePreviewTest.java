@@ -40,6 +40,8 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductIte
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemSizeVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSkuVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemBrandVO;
+import com.diluxue.diplus.boot.module.business.stock.service.StockSkuCatalog;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemPolicyService;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.ProductionMilestonePreviewDTO;
@@ -862,6 +864,159 @@ class ProductionMilestonePreviewTest {
         verify(orders, never()).update(any(TradeOrderEntity.class), any());
         verify(lines, never()).insert(any(OrderLineEntity.class));
         verify(lines, never()).update(any(OrderLineEntity.class), any());
+    }
+
+    /** 同一款色码可以对应多个品牌或子码。只有明确指定且仍可用的规格才能写入条码。 */
+    @Test
+    void selectedSkuUsesLockedIdentityVersionColorSizeAndBrand() {
+        setUserPermissions(false, List.of("product:item:query", "product:barcode:query"));
+        var products = mock(ProductItemService.class);
+        var source = mock(OrderReferences.class, CALLS_REAL_METHODS);
+        ReflectionTestUtils.setField(source, "fields", fields);
+        ReflectionTestUtils.setField(source, "productItem", products);
+        // 设计款与正式款同样受来源可见性和启用限制。
+        var style = new ProductItemVO();
+        style.setId(100L);
+        style.setCode("ST-001");
+        style.setName("衬衫款");
+        style.setVersion(3);
+        style.setDesignFlag(true);
+        style.setDisabledFlag(false);
+        var color = new ProductItemColorVO();
+        color.setItemId(100L);
+        color.setId(20L);
+        color.setCode("NV");
+        color.setName("藏青");
+        color.setDisabledFlag(false);
+        style.setColors(List.of(color));
+        var size = new ProductItemSizeVO();
+        size.setItemId(100L);
+        size.setId(30L);
+        size.setName("中码");
+        size.setCode("M");
+        size.setDisabledFlag(false);
+        style.setSizes(List.of(size));
+        style.setSkus(List.of());
+        when(products.queryDetail(100L, null)).thenReturn(style);
+        var line = new OrderLineEntity();
+        line.setItemId(100L);
+        line.setColor("藏青");
+        line.setColorCode("NV");
+        line.setSizeName("M");
+        var selected = List.of(line);
+        var catalog = mock(StockSkuCatalog.class);
+        ReflectionTestUtils.setField(source, "skuCatalog", catalog);
+        var first = activeSku(501L, "0001");
+        String barcode = "0".repeat(149) + "2";
+        var second = activeSku(502L, barcode);
+        style.setSkus(List.of(first, second));
+        source.checkProductionSelection(100L, 3, selected);
+        assertNull(line.getSkuId());
+        assertNull(line.getSkuBarcode());
+        verifyNoInteractions(catalog);
+        line.setSkuId(502L);
+        line.setSkuVersion(4);
+        when(catalog.allowed()).thenReturn(true);
+        var entry = new StockSkuCatalog.Entry(502L, 100L, null, null, null, "藏青", "中码");
+        when(catalog.lock(Set.of(502L), true)).thenReturn(Map.of(502L, entry));
+        source.checkProductionSelection(100L, 3, selected);
+        assertEquals(barcode, line.getSkuBarcode());
+        assertEquals(Boolean.TRUE, OrderReferences.skuRecorded(line, Map.of(502L, 100L)));
+        assertNull(OrderReferences.skuRecorded(line, Map.of(502L, 101L)));
+        assertNull(OrderReferences.skuRecorded(line, Map.of()));
+        // 另一个同色同码选项仍可用时，原选项的版本失效、改色或停用均不能偷偷替换。
+        second.setVersion(5);
+        var stale = assertThrows(BusinessException.class, () -> source.checkProductionSelection(100L, 3, selected));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, stale.getErrorCode());
+        second.setVersion(4);
+        second.setItemColorId(21L);
+        assertThrows(BusinessException.class, () -> source.checkProductionSelection(100L, 3, selected));
+        second.setItemColorId(20L);
+        second.setDisabledFlag(true);
+        assertThrows(BusinessException.class, () -> source.checkProductionSelection(100L, 3, selected));
+        second.setDisabledFlag(false);
+        second.setItemBrandId(900L);
+        var link = new ProductItemBrandVO();
+        link.setId(900L);
+        link.setBrandId(710L);
+        link.setBrandName("演示品牌");
+        style.setBrands(List.of(link));
+        assertThrows(BusinessException.class, () -> source.checkProductionSelection(100L, 3, selected, 711L));
+        source.checkProductionSelection(100L, 3, selected, 710L);
+        when(fields.canView("productionOrder", "brandId")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> source.checkProductionSelection(100L, 3, selected, 710L));
+        when(fields.canView("productionOrder", "brandId")).thenReturn(true);
+        when(catalog.lock(Set.of(502L), true)).thenReturn(Map.of());
+        assertThrows(BusinessException.class, () -> source.checkProductionSelection(100L, 3, selected, 710L));
+        when(fields.canView("productBarcode", "barcode")).thenReturn(false);
+        var denied = assertThrows(BusinessException.class, () -> source.checkProductionSelection(100L, 3, selected, 710L));
+        assertEquals(UserErrorCode.NO_PERMISSION, denied.getErrorCode());
+    }
+
+    /** 相同款色和款码的两个规格，用主键和条码区别。 */
+    private ProductSkuVO activeSku(Long id, String barcode) {
+        var sku = new ProductSkuVO();
+        sku.setId(id);
+        sku.setItemId(100L);
+        sku.setItemColorId(20L);
+        sku.setItemSizeId(30L);
+        sku.setDisabledFlag(false);
+        sku.setVersion(4);
+        sku.setBarcode(barcode);
+        return sku;
+    }
+
+    /** 历史无记录与范围不可见分别处理，转产和只改版本的请求不能改写实际选择。 */
+    @Test
+    void skuSelectionRequiresPairAndNeverSynthesizesHistory() {
+        var old = existingOrderLine(771L, 77L);
+        var row = existingOrderLine(771L, 77L);
+        assertFalse(TradeOrderServiceImpl.changedSku(old, row, false, true));
+        assertEquals(Boolean.FALSE, OrderReferences.skuRecorded(old, Map.of()));
+        row.setSkuId(501L);
+        assertThrows(BusinessException.class, () -> TradeOrderServiceImpl.changedSku(null, row, false, true));
+        row.setSkuVersion(4);
+        assertThrows(BusinessException.class, () -> TradeOrderServiceImpl.changedSku(old, row, false, false));
+        assertTrue(TradeOrderServiceImpl.changedSku(old, row, false, true));
+        assertTrue(TradeOrderServiceImpl.changedSku(null, row, false, true));
+        old.setSkuId(501L);
+        old.setSkuVersion(4);
+        old.setSkuBarcode("0001");
+        row.setSkuBarcode("0001");
+        assertFalse(TradeOrderServiceImpl.changedSku(old, row, false, true));
+        assertTrue(TradeOrderServiceImpl.changedSku(old, row, true, true));
+        row.setSkuVersion(5);
+        assertThrows(BusinessException.class, () -> TradeOrderServiceImpl.changedSku(old, row, false, true));
+        row.setSkuId(null);
+        assertThrows(BusinessException.class, () -> TradeOrderServiceImpl.changedSku(old, row, false, true));
+        row.setSkuVersion(null);
+        assertTrue(TradeOrderServiceImpl.changedSku(old, row, false, true));
+        assertNull(row.getSkuBarcode());
+    }
+
+    /** 删除有绑定的整行也要核对原规格范围，避免用行缺失绕过字段保护。 */
+    @Test
+    void removedSkuRowMustStillBeVisibleBeforeUpdatingOrder() {
+        when(orders.selectOne(any())).thenReturn(draftProductionOrder(77L, 5, null, null));
+        var kept = existingOrderLine(771L, 77L);
+        var removed = existingOrderLine(772L, 77L);
+        removed.setPositionNo(2);
+        removed.setSkuId(501L);
+        removed.setSkuVersion(4);
+        removed.setSkuBarcode("0001");
+        when(lines.selectList(any())).thenReturn(List.of(kept, removed));
+        var line = new OrderLineUpdateDTO();
+        line.setId(kept.getId());
+        RequestUtil.recordSubmittedProperties(line, Set.of("id"));
+        var form = new TradeOrderUpdateDTO();
+        form.setId(77L);
+        form.setVersion(5);
+        form.setLines(List.of(line));
+        RequestUtil.recordSubmittedProperties(form, Set.of("id", "version", "lines"));
+        assertThrows(BusinessException.class, () -> service.update(form));
+        verify(fields).requireEdit("productionOrderLine", "skuId");
+        verify(refs).visibleOrderSkus(argThat(rows -> rows.size() == 1 && rows.contains(removed)));
+        verify(orders, never()).update(any(TradeOrderEntity.class), any());
     }
 
     /** 只改数量、备注时保留历史配码，即使旧款不再允许下单，也不需要当前档案的额外权限。 */

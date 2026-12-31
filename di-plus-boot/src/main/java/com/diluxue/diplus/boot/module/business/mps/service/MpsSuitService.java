@@ -268,8 +268,9 @@ class MpsSuitService {
      * @return 唯一套装规格主键
      */
     private static Long setSku(OrderLineEntity source, Long brandId, Variants index) {
-        // 生产行没有独立子款条码主键，多个有效规格匹配时禁止猜测。
+        // 有订单规格时只允许原套装规格。未记录的旧行仍沿用原有唯一匹配，仅供本次拆单，不反写原单。
         var candidates = index.byItem.getOrDefault(source.getItemId(), List.of()).stream().filter(sku -> {
+            if (source.getSkuId() != null && !source.getSkuId().equals(sku.getId())) return false;
             // 逐条确认颜色和尺寸确实属于同一套装。
             var color = index.colors.get(sku.getItemColorId());
             var size = index.sizes.get(sku.getItemSizeId());

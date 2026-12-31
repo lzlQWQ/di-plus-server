@@ -1328,11 +1328,18 @@ class OpenCatalogTest {
             assertEquals("藏青", line.get("color"), key);
             assertEquals("M", line.get("sizeName"), key);
             assertTrue(docs.document(key).toString().contains("itemVersion"), key);
+            assertTrue(docs.document(key).toString().contains("skuVersion"), key);
         }
         for (var path : List.of("fabric-purchase", "accessory-requisition", "production-order/mps",
                 "production-order/sample-transfers")) {
             var key = "POST /openapi/order/" + path;
             assertFalse(docs.document(key).toString().contains("itemVersion"), key);
+            assertFalse(docs.document(key).toString().contains("skuVersion"), key);
+        }
+        for (var action : List.of("page", "exports")) {
+            var key = "GET /openapi/order/track/" + action;
+            assertTrue(((List<?>) operation(docs, key).get("parameters")).stream()
+                    .anyMatch(p -> "skuDetail".equals(((Map<?, ?>) p).get("name"))), key);
         }
         assertFalse(docs.document("POST /openapi/order/production-order").toString().contains("processingLineId"));
         assertFalse(docs.document("GET /openapi/order/accessory-requisition/{id}").toString().contains("processingLineId"));

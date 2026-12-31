@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
+import com.diluxue.diplus.boot.module.business.order.service.OrderReferences;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
@@ -57,6 +58,44 @@ class OrderTrackServiceTest {
     @AfterEach
     void clear() {
         RequestUtil.setPermissionSource(null);
+    }
+
+    /** 只在明确的原行视图开放规格相关列，切页、撤权和关键词必须同步收口。 */
+    @Test
+    void skuModeRequiresRealLineAndSourceRightsAtEachRequest() {
+        grant();
+        var source = mock(OrderReferences.class);
+        var tracking = new OrderTrackService(null, null, source, null, fields, null, null, null, null, null, null, null);
+        var query = new OrderTrackQueryDTO();
+        query.setSkuDetail(true);
+        assertThrows(BusinessException.class, () -> tracking.visible(query));
+        query.setSplit(true);
+        assertThrows(BusinessException.class, () -> tracking.visible(query));
+        when(source.canReadOrderSku()).thenReturn(true);
+        query.setByFactory(true);
+        assertThrows(BusinessException.class, () -> tracking.visible(query));
+        query.setByFactory(false);
+        var access = tracking.visible(query);
+        assertTrue(access.containsAll(List.of("skuBarcode", "colorCode", "lineDueDate", "price", "cycleDays")));
+        var row = line(2, "1");
+        String barcode = "0".repeat(148) + "15";
+        row.setSkuBarcode(barcode);
+        query.setKeyword(barcode);
+        assertTrue(tracking.visible(query).contains("skuBarcode"));
+        assertTrue(OrderTrackService.keyword(query, row, access));
+        assertTrue(OrderTrackService.matches(query, row, access));
+        assertFalse(OrderTrackService.matches(query, line(3, "0"), access));
+        when(fields.canView("productionOrderLine", "price")).thenReturn(false);
+        assertFalse(tracking.visible(query).contains("price"));
+        when(source.canReadOrderSku()).thenReturn(false);
+        assertThrows(BusinessException.class, () -> tracking.visible(query));
+        query.setSkuDetail(false);
+        assertThrows(BusinessException.class, () -> tracking.visible(query));
+        query.setKeyword("000015");
+        var normal = tracking.visible(query);
+        assertFalse(normal.contains("skuBarcode"));
+        assertFalse(OrderTrackService.keyword(query, row, normal));
+        assertFalse(OrderTrackService.matches(query, row, normal));
     }
 
     /** 使用同一来源生产单 -> 初始化单行交期与订单量，模拟已裁剪的源数据。 */

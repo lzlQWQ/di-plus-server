@@ -143,6 +143,20 @@ class MpsSuitServiceTest {
         assertThrows(BusinessException.class, () -> suits.expand(List.of(part()), null));
     }
 
+    /** 套装拆分沿用原单明确指定的父规格，同色同码也不能代替已失效或缺少映射的原规格。 */
+    @Test
+    void explicitOrderSkuResolvesOnlyThatParentAndStillRequiresItsOwnChildMapping() {
+        catalog(32L, true);
+        var part = part();
+        var source = part.rows().getFirst();
+        source.setSkuId(31L);
+        assertEquals(32L, suits.expand(List.of(part), null).get(41L).getFirst().childSkuId);
+        source.setSkuId(33L);
+        assertThrows(BusinessException.class, () -> suits.expand(List.of(part), null));
+        source.setSkuId(34L);
+        assertThrows(BusinessException.class, () -> suits.expand(List.of(part), null));
+    }
+
     @Test
     void cannotBindSkuBelongingToAnotherItem() {
         catalog(31L, false);

@@ -186,6 +186,12 @@ public class TradeOrderVO implements UserService.ApprovedRow, com.diluxue.diplus
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private Boolean sampleLinked;
 
+    /** 受转产来源保护时不开放订单规格选择，不返回来源单号或主键。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean skuSelectionLocked;
+
     /** 外部单号。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "外部单号", editable = true, order = 11)

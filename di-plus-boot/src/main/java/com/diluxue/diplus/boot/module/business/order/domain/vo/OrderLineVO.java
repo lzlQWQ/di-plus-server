@@ -277,6 +277,31 @@ public class OrderLineVO implements DetailColumn {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺码", editable = true, order = 4)
     private String sizeName;
 
+    /** 生产单原行选择的规格，不以当前款色码推断。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "订单规格", editable = true, order = 213)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Long skuId;
+
+    /** 当时选用版本。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "skuId")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Integer skuVersion;
+
+    /** 当时条码，须另有条码来源列与范围权限。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "skuId")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String skuBarcode;
+
+    /** 仅授权核对时返回，有权但未选用为 false，不可见则不返回。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "skuId")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private Boolean skuRecorded;
+
     /** 单位。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单位", editable = true, order = 5)
@@ -624,6 +649,10 @@ public class OrderLineVO implements DetailColumn {
 
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺码", editable = true, order = 4)
         private Boolean sizeName;
+
+        /** 仅生产明细新增权限可填写订单规格。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "订单规格", editable = true, order = 213)
+        private Boolean skuId;
 
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单位", editable = true, order = 5)
         private Boolean unitName;

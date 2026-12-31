@@ -332,6 +332,10 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         }
         // 仅提供表单锁定标识，生产订单不得借此读取其他部门的样品信息。
         if (current() == PRODUCTION_ORDER && orders.sampleOrigin(id)!=null) result.setSampleLinked(true);
+        if (current() == PRODUCTION_ORDER && refs.canReadOrderSku()
+                && (Boolean.TRUE.equals(result.getSampleLinked()) || orders.hasSalesOrigin(id))) {
+            result.setSkuSelectionLocked(true);
+        }
         return result;
     }
 
@@ -410,6 +414,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                     .orderByAsc(OrderLineEntity::getOrderId, OrderLineEntity::getPositionNo));
             var ids = children.stream().map(OrderLineEntity::getItemId).collect(Collectors.toSet());
             var visible = fields.canView("fabricPurchaseLine","itemId") ? refs.items(ids,false).keySet() : Set.of();
+            boolean readSkus = current() == PRODUCTION_ORDER && refs.canReadOrderSku();
+            var skus = readSkus ? refs.visibleOrderSkus(children) : Map.<Long, Long>of();
             var sourceIds = children.stream().map(OrderLineEntity::getSourceOrderId).filter(Objects::nonNull).collect(Collectors.toSet());
             Set<String> keys = sourceIds.isEmpty() ? Set.of() : refs.productionSourceKeys();
             var sources = visibleSources(sourceIds, keys);
@@ -432,6 +438,13 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                         || !fields.canView("fabricPurchaseLine","quantity")) line.setDemandShares(null);
                 if (!fields.canView("fabricPurchaseLine", "po")) line.setRequestedPo(null);
                 if (!fields.canView("fabricPurchaseLine", "quantity")) line.setRequestedQuantity(null);
+                // 仅原款和原规格均可核验时返回。历史未选与无权查看不能使用同一展示值。
+                if (readSkus && visible.contains(line.getItemId())) line.setSkuRecorded(OrderReferences.skuRecorded(child, skus));
+                if (!Boolean.TRUE.equals(line.getSkuRecorded())) {
+                    line.setSkuId(null);
+                    line.setSkuVersion(null);
+                    line.setSkuBarcode(null);
+                }
                 if (!visible.contains(line.getItemId())) {
                     line.setItemId(null);
                     line.setItemName(null);
@@ -654,6 +667,11 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             fields.requireEdit("fabricPurchaseLineCreate", "cuttingPlanId");
         // 绑定加工单必须单独授权，创建后不允许覆盖该字段。
         if (input.getProcessingLineId() != null) fields.requireEdit("fabricPurchaseLineCreate","processingLineId");
+        if (input.getSkuId() != null || input.getSkuVersion() != null) {
+            check(current() == PRODUCTION_ORDER && input.getSkuId() != null && input.getSkuVersion() != null,
+                    "生产明细选用规格须同时提供主键和版本");
+            fields.requireEdit("productionOrderLineCreate", "skuId");
+        }
         var row = BeanUtil.copy(input, OrderLineEntity.class);
         if (!fields.canEdit("fabricPurchaseLineCreate", "orderColorCode")) row.setOrderColorCode(null);
         if (!fields.canEdit("fabricPurchaseLineCreate", "orderColor")) row.setOrderColor(null);
@@ -935,6 +953,11 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                 }
                 var previous = remaining.remove(v.getId());
                 check(previous != null,"明细重复或不属于此单据");
+                if (fields.submitted(v, "skuId") || fields.submitted(v, "skuVersion")) {
+                    check(current() == PRODUCTION_ORDER && fields.submitted(v, "skuId") && fields.submitted(v, "skuVersion")
+                            && (v.getSkuId() == null) == (v.getSkuVersion() == null), "请同时选用或清空订单规格与版本");
+                    fields.requireEdit("productionOrderLine", "skuId");
+                }
                 var merged = fields.merge(BeanUtil.copy(previous,OrderLineUpdateDTO.class),v);
                 var item = BeanUtil.copy(previous,OrderLineEntity.class);
                 BeanUtil.copyProperties(merged,item);
@@ -956,6 +979,9 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             }
             // 省略已有明细相当于清除整行数量，纵向明细与 PO 矩阵遵守同一授权。
             if (!remaining.isEmpty()) fields.requireEdit("fabricPurchaseLine", "quantity");
+            if (current() == PRODUCTION_ORDER && remaining.values().stream().anyMatch(line -> line.getSkuId() != null)) {
+                requireOldSkus(remaining.values());
+            }
         }
         settlement.update(row, old, input, current() == PRODUCTION_ORDER || current().requisition());
         boolean notes = fields.submitted(input,"orderPictureNotes") && fields.canEdit("fabricPurchase","orderPictureNotes");
@@ -1053,6 +1079,34 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             "lineSeason", "lineWave", "priceType", "purpose", "mateSource", "supplierItemCode", "width", "weight", "lossRate", "styleCode", "productionNo", "supplierUnit",
             "supplierPrice", "supplierQty", "unitRate", "rollWeight", "tareWeight", "paperWeight", "metersPerKg",
             "netPrice", "part", "batchNo", "costPrice", "processingPrice", "customsPrice", "ratio", "ratioQty", "rolls", "overRate");
+
+    /** 移除、替换已绑定的行时，须同时能核对和编辑原单的实际规格。 */
+    private void requireOldSkus(Collection<OrderLineEntity> affected) {
+        fields.requireEdit("productionOrderLine", "skuId");
+        var visible = refs.visibleOrderSkus(affected);
+        check(affected.stream().allMatch(line -> line.getSkuId() == null
+                || Boolean.TRUE.equals(OrderReferences.skuRecorded(line, visible))),
+                "原明细含受限规格，无法删除或更换，请核对权限");
+    }
+
+    /** 仅主动改选、明确清空或更换订单品牌时复核已记录的规格。 */
+    static boolean changedSku(OrderLineEntity prior, OrderLineEntity line, boolean brandChanged, boolean editable) {
+        if (prior == null || prior.getSkuId() == null && line.getSkuId() == null) {
+            check(line.getSkuId() == null && line.getSkuVersion() == null
+                    || editable && line.getSkuId() != null && line.getSkuVersion() != null,
+                    "请在手工生产订单中成对选用规格及版本");
+            return line.getSkuId() != null;
+        }
+        boolean changed = !Objects.equals(prior.getSkuId(), line.getSkuId());
+        check(!changed || editable, "转产订单不可更换规格");
+        if (!changed) {
+            check(Objects.equals(prior.getSkuVersion(), line.getSkuVersion()), "保留原规格时不能单独更改版本");
+            return brandChanged && editable;
+        }
+        check((line.getSkuId() == null) == (line.getSkuVersion() == null), "订单规格与版本不完整");
+        line.setSkuBarcode(null);
+        return true;
+    }
 
     static void checkVariantChange(FieldAccess fields, OrderLineEntity old, OrderLineEntity next) {
         boolean changeItem = !Objects.equals(old.getItemId(), next.getItemId());
@@ -1248,6 +1302,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                 || existing.stream().map(OrderLineEntity::getItemId).distinct().limit(2).count() == 1);
         // 新增、换款和重新配码必须核验真实来源。没有变更的历史配码不因档案后来停用而失去编辑备注的资格。
         var selected = new ArrayList<OrderLineEntity>();
+        var replaced = new ArrayList<OrderLineEntity>();
+        boolean brandChanged = editingProduction && !Objects.equals(row.getBrandId(), old.getBrandId());
         var newStyles = new HashSet<Long>();
         if (current() == PRODUCTION_ORDER) {
             for (var line : list) {
@@ -1256,9 +1312,12 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                 boolean newVariant = verifyVariants && (newStyle || !Objects.equals(prior.getColor(), line.getColor())
                         || !Objects.equals(prior.getColorCode(), line.getColorCode())
                         || !Objects.equals(prior.getSizeName(), line.getSizeName()));
-                if (newStyle || newVariant) newStyles.add(line.getItemId());
-                if (newVariant) selected.add(line);
+                boolean skuChanged = changedSku(prior, line, brandChanged, verifyVariants);
+                if (prior != null && prior.getSkuId() != null && (skuChanged || newVariant)) replaced.add(prior);
+                if (newStyle || newVariant || skuChanged && line.getSkuId() != null) newStyles.add(line.getItemId());
+                if (newVariant || skuChanged && line.getSkuId() != null) selected.add(line);
             }
+            if (!replaced.isEmpty()) requireOldSkus(replaced);
         }
         // 无展示快照的历史行仍按原逻辑补全，并确保所有新引用都先通过来源权限与共享锁。
         var needed = list.stream().filter(l -> l.getItemName() == null)
@@ -1284,13 +1343,19 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             check(styleId != null && list.stream().allMatch(line -> styleId.equals(line.getItemId())),
                     "同一生产订单的全部配码须属于一个款号");
             if (!selected.isEmpty() || itemVersion != null) {
-                refs.checkProductionSelection(styleId, itemVersion, selected);
+                if (selected.stream().anyMatch(line -> line.getSkuId() != null)) {
+                    refs.checkProductionSelection(styleId, itemVersion, selected, row.getBrandId());
+                } else refs.checkProductionSelection(styleId, itemVersion, selected);
             }
         } else if (!selected.isEmpty()) {
             // 历史多款没有共用档案版本。只按变动行所属款号分组，锁内逐款复核真实配码。
             var groups = selected.stream().collect(Collectors.groupingBy(
                     OrderLineEntity::getItemId, TreeMap::new, Collectors.toList()));
-            groups.forEach((styleId, variants) -> refs.checkProductionSelection(styleId, null, variants));
+            groups.forEach((styleId, variants) -> {
+                if (variants.stream().anyMatch(line -> line.getSkuId() != null)) {
+                    refs.checkProductionSelection(styleId, null, variants, row.getBrandId());
+                } else refs.checkProductionSelection(styleId, null, variants);
+            });
         }
         for (var l : list) {
             if (l.getItemName() == null) {

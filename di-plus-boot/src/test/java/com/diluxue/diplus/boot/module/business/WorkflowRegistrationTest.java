@@ -346,7 +346,9 @@ class WorkflowRegistrationTest {
         var user = new UserPermission();
         user.setFieldPermissions(List.of(
                 new UserPermission.FieldGrant("productionOrderLine", "colorNameEn", true, true),
-                new UserPermission.FieldGrant("productionOrderLineCreate", "colorNameEn", true, false)));
+                new UserPermission.FieldGrant("productionOrderLineCreate", "colorNameEn", true, false),
+                new UserPermission.FieldGrant("productionOrderLine", "skuId", true, true),
+                new UserPermission.FieldGrant("productionOrderLineCreate", "skuId", true, false)));
         try {
             RequestUtil.setPermissionSource(() -> user);
             for (var kind : OrderKind.values()) {
@@ -355,6 +357,9 @@ class WorkflowRegistrationTest {
                     assertEquals(kind == OrderKind.PRODUCTION_ORDER, access.canEdit("fabricPurchaseLine", "colorNameEn"));
                     assertEquals(kind == OrderKind.PRODUCTION_ORDER, access.canView("fabricPurchaseLineCreate", "colorNameEn"));
                     assertFalse(access.canEdit("fabricPurchaseLineCreate", "colorNameEn"));
+                    assertEquals(kind == OrderKind.PRODUCTION_ORDER, access.canEdit("fabricPurchaseLine", "skuId"));
+                    assertEquals(kind == OrderKind.PRODUCTION_ORDER, access.canView("fabricPurchaseLineCreate", "skuId"));
+                    assertFalse(access.canEdit("fabricPurchaseLineCreate", "skuId"));
                     return null;
                 });
             }

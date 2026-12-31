@@ -161,6 +161,42 @@ public class OrderTrackVO {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "颜色", editable = false, order = 9)
     private String color;
 
+    /** 生产订单行显式选择的规格主键，受款号、品牌、子款与条码权限限制。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @SerializeAsString
+    @FieldProperty(resource = "productionOrderLine", value = "skuId")
+    private Long skuId;
+
+    /** 下单时的条码，不能用当前相同色码的条码替代。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(resource = "productionOrderLine", value = "skuId")
+    private String skuBarcode;
+
+    /** 只在可核验的行上区分已选与未选规格。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(resource = "productionOrderLine", value = "skuId")
+    private Boolean skuRecorded;
+
+    /** 原生产订单行色号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(resource = "productionOrderLine", value = "colorCode")
+    private String colorCode;
+
+    /** 同色同码可按交期拆分，使用订单行交期。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(resource = "productionOrderLine", value = "dueDate")
+    private LocalDate lineDueDate;
+
+    /** 原单行单价，沿用订单单价授权。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(resource = "productionOrderLine", value = "price")
+    private String price;
+
+    /** 原生产订单的生产周期天数。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(resource = "productionOrder", value = "cycleDays")
+    private Integer cycleDays;
+
     /** 尺码。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺码", editable = false, order = 10)

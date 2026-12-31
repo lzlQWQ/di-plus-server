@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.track.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
@@ -118,6 +119,11 @@ public class OrderTrackService {
             Map.entry("itemName", OrderTrackVO::getItemName),
             Map.entry("po", OrderTrackVO::getPo),
             Map.entry("color", OrderTrackVO::getColor),
+            Map.entry("skuBarcode", OrderTrackVO::getSkuBarcode),
+            Map.entry("colorCode", OrderTrackVO::getColorCode),
+            Map.entry("lineDueDate", OrderTrackVO::getLineDueDate),
+            Map.entry("price", OrderTrackVO::getPrice),
+            Map.entry("cycleDays", OrderTrackVO::getCycleDays),
             Map.entry("size", OrderTrackVO::getSize),
             Map.entry("quantity", OrderTrackVO::getQuantity),
             Map.entry("issuedQty", OrderTrackVO::getIssuedQty),
@@ -232,6 +238,15 @@ public class OrderTrackService {
         // 填好来源再按当前用户读取可见列。
         if (query.getSourceSort() == null) extensions(rows);
         var columns = new ArrayList<DynamicColumn>();
+        if (Boolean.TRUE.equals(query.getSkuDetail())) {
+            // 仅导出已经按原单与来源权限裁剪的值。规格主键留作内部关联，不作为业务条码导出。
+            columns.add(new DynamicColumn("订单规格条码", rows.stream().map(row -> Boolean.FALSE.equals(row.getSkuRecorded())
+                    ? "未记录 SKU" : row.getSkuBarcode()).map(Object.class::cast).toList()));
+            if (fields.canView(LINE, "colorCode")) addSkuColumn(columns, rows, "色号", "colorCode");
+            if (fields.canView(LINE, "dueDate")) addSkuColumn(columns, rows, "明细交期", "lineDueDate");
+            if (fields.canView(LINE, "price")) addSkuColumn(columns, rows, "单价", "price");
+            if (fields.canView(PRODUCTION_ORDER.resource, "cycleDays")) addSkuColumn(columns, rows, "生产周期（天）", "cycleDays");
+        }
         for (var column : PageWorkbook.reportColumns(design.schema(PRODUCTION_ORDER.resource))) {
             // 只附加单头值，不能把没有逐行绑定的明细混入。
             String code = column.field().code();
@@ -269,12 +284,21 @@ public class OrderTrackService {
         rows.forEach(row -> row.setExtensions(heads.get(row.getOrderId()).getExtensions()));
     }
 
+    /** 逐行导出当前规格视图才有的原单列，空值保持为空。 */
+    private static void addSkuColumn(List<DynamicColumn> columns, List<OrderTrackVO> rows, String title, String key) {
+        columns.add(new DynamicColumn(title, rows.stream().map(COLUMNS.get(key))
+                .map(value -> value == null ? null : (Object) value.toString()).toList()));
+    }
+
     /** 交集报表及来源字段 -> 封闭计算依赖 -> 复核直接与表头过滤。 */
     Set<String> visible(OrderTrackQueryDTO query) {
         // 源单必需能打开，款号也要有查阅权限，明细行不能放宽来源范围。
         require(allowed("order:track:query") && allowed("order:productionorder:query")
                 && fields.canView(LINE, "itemId") && fields.canView(PRODUCTION_ORDER.resource, "lines")
                 && fields.canView(PRODUCTION_ORDER.resource, "orderNo") && fields.canView(PRODUCTION_ORDER.resource, "status"));
+        // 只有订单规格视图需要接收已扩长的整段条码。
+        check(Boolean.TRUE.equals(query.getSkuDetail()) || StringUtils.length(query.getKeyword()) <= 120,
+                "普通进度查询的关键词最多 120 个字符");
         // 验证表头列名、排序方向及可见性。
         PageUtil.validateHeaders(query);
         // 静态和动态列只能选一种排序，两种排序都不接收原始 SQL。
@@ -287,13 +311,23 @@ public class OrderTrackService {
         allowed.addAll(List.of("lines", "materials", "completed", "overdue", "ready"));
         // 来源展示列无需新授权目录，不能把同名报表字段当成来源字段。
         allowed.removeAll(List.of("factoryName", "factoryDueDate", "nodeName", "plannedDate", "actualDate",
-                "nodeState", "nodeRemark", "orderCount", "itemCount"));
+                "nodeState", "nodeRemark", "orderCount", "itemCount", "skuBarcode", "colorCode", "lineDueDate", "price", "cycleDays"));
         allowed.removeIf(key -> !fields.canView(TRACK, key));
         // 工厂名称对应原单指定加工厂及档案引用授权，配码交期还需配码明细权。
         if (allowed.contains("orderNo") && fields.canView(PRODUCTION_ORDER.resource, "factoryId")
                 && allowed("partner:factory:query") && fields.canView("partnerFactory", "name")
                 && fields.canView("partnerFactory", "code")) allowed.add("factoryName");
         if (allowed.contains("lines") && fields.canView(LINE, "factoryDueDate")) allowed.add("factoryDueDate");
+        if (Boolean.TRUE.equals(query.getSkuDetail())) {
+            check(Boolean.TRUE.equals(query.getSplit()) && !Boolean.TRUE.equals(query.getByFactory()),
+                    "订单明细-SKU 只能按原订单行查看");
+            require(allowed.contains("lines") && references.canReadOrderSku());
+            allowed.add("skuBarcode");
+            if (fields.canView(LINE, "colorCode")) allowed.add("colorCode");
+            if (fields.canView(LINE, "dueDate")) allowed.add("lineDueDate");
+            if (fields.canView(LINE, "price")) allowed.add("price");
+            if (fields.canView(PRODUCTION_ORDER.resource, "cycleDays")) allowed.add("cycleDays");
+        }
         // 选取首个未完节点本身会反映完成状态，因此还必须能看实际日期。
         if (allowed.contains("orderNo") && fields.canView(PRODUCTION_ORDER.resource, "milestones")
                 && fields.canView(NODE, "nodeName") && fields.canView(NODE, "actualDate")) {
@@ -376,10 +410,12 @@ public class OrderTrackService {
         var styles = new HashMap<Long, Set<String>>();
         do {
             // 仅选报表所需列，排除单头费用、人员、联系方式和其他无关快照。
-            var filter = Wrappers.lambdaQuery(TradeOrderEntity.class)
-                    .select(TradeOrderEntity::getId, TradeOrderEntity::getOrderNo, TradeOrderEntity::getExternalNo,
-                            TradeOrderEntity::getFactoryId, TradeOrderEntity::getFactoryName,
-                            TradeOrderEntity::getOrderDate, TradeOrderEntity::getDeliveryDate, TradeOrderEntity::getStatus)
+            var projection = new ArrayList<SFunction<TradeOrderEntity, ?>>();
+            projection.addAll(List.<SFunction<TradeOrderEntity, ?>>of(TradeOrderEntity::getId, TradeOrderEntity::getOrderNo, TradeOrderEntity::getExternalNo,
+                    TradeOrderEntity::getFactoryId, TradeOrderEntity::getFactoryName,
+                    TradeOrderEntity::getOrderDate, TradeOrderEntity::getDeliveryDate, TradeOrderEntity::getStatus));
+            if (access.contains("cycleDays")) projection.add(TradeOrderEntity::getCycleDays);
+            var filter = Wrappers.lambdaQuery(TradeOrderEntity.class).select(projection)
                     .eq(TradeOrderEntity::getKind, PRODUCTION_ORDER.name())
                     .in(TradeOrderEntity::getStatus, STATES)
                     .eq(query.getOrderId() != null, TradeOrderEntity::getId, query.getOrderId())
@@ -415,7 +451,7 @@ public class OrderTrackService {
                     // 单行匹配，仅过滤可见值，列表不携带详情数组。
                     for (var row : children) {
                         row.setMaterials(null);
-                        if (matches(query, row)) result.add(row);
+                        if (matches(query, row, access)) result.add(row);
                     }
                 } else {
                     // 先按真实订单行归集再应用关键词，避免筛掉其他配码行导致数量失真。
@@ -430,14 +466,14 @@ public class OrderTrackService {
                     if (!detail) summary.setMaterials(null);
                     if (Boolean.TRUE.equals(query.getByFactory())) {
                         // 普通条件先选订单，表头条件在按厂归并完毕后应用。
-                        if (!conditions(query, summary)) continue;
+                        if (!conditions(query, summary, access)) continue;
                         factories.computeIfAbsent(head.getFactoryId(), key -> new ArrayList<>()).add(summary);
                         if (access.contains("itemCount")) {
                             // 使用原配码行授权后的完整款号，不能拆分展示文本。
                             var codes = styles.computeIfAbsent(head.getFactoryId(), key -> new HashSet<>());
                             children.stream().map(OrderTrackVO::getItemCode).filter(StringUtils::isNotBlank).forEach(codes::add);
                         }
-                    } else if (matches(query, summary)) result.add(summary);
+                    } else if (matches(query, summary, access)) result.add(summary);
                 }
             }
             // 整批返回时才有下一批。
@@ -576,11 +612,17 @@ public class OrderTrackService {
         // 父单由已带范围的查询提供。
         var headers = batch.stream().collect(Collectors.toMap(TradeOrderEntity::getId, Function.identity()));
         // 取最小快照，保留原明细顺序，不能按同名、同色、同码合并不同的 PO。
-        var raw = lines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
-                .select(OrderLineEntity::getId, OrderLineEntity::getOrderId, OrderLineEntity::getItemId,
-                        OrderLineEntity::getFactoryDueDate,
-                        OrderLineEntity::getItemCode, OrderLineEntity::getItemName, OrderLineEntity::getPo,
-                        OrderLineEntity::getColor, OrderLineEntity::getSizeName, OrderLineEntity::getQuantity)
+        var projection = new ArrayList<SFunction<OrderLineEntity, ?>>();
+        projection.addAll(List.<SFunction<OrderLineEntity, ?>>of(OrderLineEntity::getId, OrderLineEntity::getOrderId, OrderLineEntity::getItemId,
+                OrderLineEntity::getFactoryDueDate, OrderLineEntity::getItemCode, OrderLineEntity::getItemName,
+                OrderLineEntity::getPo, OrderLineEntity::getColor, OrderLineEntity::getSizeName, OrderLineEntity::getQuantity));
+        if (access.contains("skuBarcode")) {
+            projection.addAll(List.<SFunction<OrderLineEntity, ?>>of(OrderLineEntity::getSkuId, OrderLineEntity::getSkuVersion, OrderLineEntity::getSkuBarcode));
+        }
+        if (access.contains("colorCode")) projection.add(OrderLineEntity::getColorCode);
+        if (access.contains("lineDueDate")) projection.add(OrderLineEntity::getDueDate);
+        if (access.contains("price")) projection.add(OrderLineEntity::getPrice);
+        var raw = lines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class).select(projection)
                 .in(OrderLineEntity::getOrderId, headers.keySet())
                 .orderByDesc(OrderLineEntity::getOrderId).orderByAsc(OrderLineEntity::getPositionNo, OrderLineEntity::getId));
         // 使用款号档案的原范围、操作和编码名称授权，仅读取实际存在的 ID。
@@ -589,6 +631,8 @@ public class OrderTrackService {
         // 记录缺失来源的订单，不以剩余明细伪造整单结果。
         var incomplete = raw.stream().filter(line -> !visibleStyles.containsKey(line.getItemId()))
                 .map(OrderLineEntity::getOrderId).collect(Collectors.toSet());
+        // 仅按本批已记录的真实规格查来源。无主键的旧行不再扫描同色同码的档案。
+        var skus = access.contains("skuBarcode") ? references.visibleOrderSkus(raw) : Map.<Long, Long>of();
         // 平铺映射供跨域执行记录一次性加载。
         var byId = new LinkedHashMap<Long, OrderTrackVO>();
         // 保持明细排序供详情和整单汇总使用。
@@ -602,6 +646,17 @@ public class OrderTrackService {
             if (access.contains("itemName")) row.setItemName(line.getItemName());
             if (access.contains("po")) row.setPo(line.getPo());
             if (access.contains("color")) row.setColor(line.getColor());
+            if (access.contains("skuBarcode")) {
+                row.setSkuRecorded(OrderReferences.skuRecorded(line, skus));
+                if (Boolean.TRUE.equals(row.getSkuRecorded())) {
+                    row.setSkuId(line.getSkuId());
+                    row.setSkuBarcode(line.getSkuBarcode());
+                }
+                if (access.contains("colorCode")) row.setColorCode(line.getColorCode());
+                if (access.contains("lineDueDate")) row.setLineDueDate(line.getDueDate());
+                if (access.contains("price")) row.setPrice(plain(line.getPrice()));
+                if (access.contains("cycleDays")) row.setCycleDays(headers.get(line.getOrderId()).getCycleDays());
+            }
             if (access.contains("size")) row.setSize(line.getSizeName());
             if (access.contains("factoryDueDate")) row.setFactoryDueDate(line.getFactoryDueDate());
             if (access.contains("quantity")) row.setQuantity(plain(line.getQuantity()));
@@ -859,6 +914,8 @@ public class OrderTrackService {
         if (StringUtils.isBlank(query.getKeyword())) return true;
         // 订单头和明细值已按各自来源权限投影。
         return Stream.of(row.getOrderNo(), row.getExternalNo(), row.getFactoryName(), row.getNodeName(), row.getNodeRemark(),
+                        access.contains("skuBarcode") ? row.getSkuBarcode() : null,
+                        access.contains("colorCode") ? row.getColorCode() : null,
                         access.contains("hideItems") ? null : row.getItemCode(),
                         access.contains("hideItems") ? null : row.getItemName(), access.contains("hidePo") ? null : row.getPo())
                 .anyMatch(value -> Strings.CI.contains(value, query.getKeyword().strip()));
@@ -866,11 +923,16 @@ public class OrderTrackService {
 
     /** 校验状态条件 -> 匹配已授权文字 -> 对授权后的列执行表头过滤。 */
     static boolean matches(OrderTrackQueryDTO query, OrderTrackVO row) {
-        return conditions(query, row) && headers(query, row);
+        return matches(query, row, Set.of());
+    }
+
+    /** 预筛和最终分行筛选使用同一组授权列，不把仅条码命中的行再次滤掉。 */
+    static boolean matches(OrderTrackQueryDTO query, OrderTrackVO row, Set<String> access) {
+        return conditions(query, row, access) && headers(query, row);
     }
 
     /** 单据范围条件与关键词在按厂汇总前生效。 */
-    private static boolean conditions(OrderTrackQueryDTO query, OrderTrackVO row) {
+    private static boolean conditions(OrderTrackQueryDTO query, OrderTrackVO row, Set<String> access) {
         // null 表示来源不完整，不能归入“否”。
         if (query.getReady() != null && !query.getReady().equals(row.getReady())) return false;
         if (query.getCompleted() != null && !query.getCompleted().equals(row.getCompleted())) return false;
@@ -882,7 +944,7 @@ public class OrderTrackService {
                 || row.getPlannedDate() == null && row.getActualDate() == null
                 || query.getMilestoneLate() != NODE_LATE.equals(row.getNodeState()))) return false;
         // 关键字按字面匹配，空列不参与。
-        return keyword(query, row, Set.of());
+        return keyword(query, row, access);
     }
 
     /** 表头条件使用最终展示行的值。 */
@@ -909,7 +971,7 @@ public class OrderTrackService {
         // 数量不使用浮点或字符串大小比较。
         String field = order.getField();
         boolean numeric = field.endsWith("Qty") || field.endsWith("Count") || field.equals("quantity")
-                || field.equals("completionRate");
+                || field.equals("completionRate") || field.equals("cycleDays") || field.equals("price");
         Comparator<Object> compare = numeric ? Comparator.comparing(value -> new BigDecimal(value.toString()))
                 : Comparator.comparing(Object::toString, String.CASE_INSENSITIVE_ORDER);
         // 仅接受服务端公开的字段映射。

@@ -211,6 +211,19 @@ public class OrderLineAddDTO implements DetailColumn {
     @Size(max = 100)
     private String sizeName;
 
+    /** 仅手工生产订单可显式指定的规格主键，必须匹配本行款色码。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @Positive
+    private Long skuId;
+
+    /** 选规格时的版本，随规格主键一起提交。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "skuId")
+    @PositiveOrZero
+    private Integer skuVersion;
+
     /** 单位。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

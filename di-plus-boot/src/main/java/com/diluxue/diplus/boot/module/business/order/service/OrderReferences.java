@@ -56,6 +56,9 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperatio
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSkuVO;
+import com.diluxue.diplus.boot.module.business.stock.service.StockSkuCatalog;
+import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemService;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import static com.diluxue.diplus.boot.module.business.order.service.OrderKind.*;
@@ -87,6 +90,8 @@ public class OrderReferences {
     private final DataScopeOperations scopes;
     private final DataScopeResolver resolver;
     private final ProductItemService productItem;
+    @Resource
+    private StockSkuCatalog skuCatalog;
     private final MaterialItemService materialItem;
 
     public static void check(boolean valid, String message) {
@@ -581,15 +586,57 @@ public class OrderReferences {
         } else row.setStandardName(old.getStandardName());
     }
 
+    /** 订单、进度明细共用同一套规格与条码来源查看权。 */
+    public boolean canReadOrderSku() {
+        return visible("productionOrderLine", "skuId") && visible("productionOrderLine", "itemId")
+                && visible("productionOrderLine", "color") && visible("productionOrderLine", "sizeName")
+                && canRead("product:barcode", "productBarcode", "barcode") && skuCatalog.allowed();
+    }
+
+    /**
+     * 仅按订单已存主键批量复核款号、品牌和子款范围，不读取当前条码替换原单条码。
+     *
+     * @param rows 原单明细
+     * @return 授权查看的规格及其所属款号
+     */
+    public Map<Long, Long> visibleOrderSkus(Collection<OrderLineEntity> rows) {
+        var ids = rows.stream().map(OrderLineEntity::getSkuId).filter(Objects::nonNull).collect(Collectors.toSet());
+        if (ids.isEmpty() || !canReadOrderSku()) return Map.of();
+        return skuCatalog.labels(ids).values().stream().collect(Collectors.toMap(
+                StockSkuCatalog.Entry::id, StockSkuCatalog.Entry::styleId));
+    }
+
+    /**
+     * 已通过单据、主款及规格列查看授权后区分未选、可核对和不可见的记录。
+     *
+     * @param line 原单明细
+     * @param visible 已按范围校验的规格
+     * @return true 为有记录，false 为未记录，null 不可显示
+     */
+    public static Boolean skuRecorded(OrderLineEntity line, Map<Long, Long> visible) {
+        if (line.getSkuId() == null) {
+            return line.getSkuVersion() == null && line.getSkuBarcode() == null ? Boolean.FALSE : null;
+        }
+        if (line.getItemId() == null || !line.getItemId().equals(visible.get(line.getSkuId()))
+                || line.getSkuVersion() == null || StringUtils.isBlank(line.getSkuBarcode())) return null;
+        return Boolean.TRUE;
+    }
+
+    /** 仅录入色码的原调用仍按原规则核对。 */
+    public void checkProductionSelection(Long itemId, Integer itemVersion, List<OrderLineEntity> selected) {
+        checkProductionSelection(itemId, itemVersion, selected, null);
+    }
+
     /**
      * 复核生产配码实际引用的档案。调用者已通过 items 对该款号执行范围校验和共享锁定。
      * 执行流程：按当前权限重读锁内主款 -> 比对选款版本 -> 匹配启用色码 -> 核验已生成的规格组合。
      *
      * @param itemId 唯一主款主键
      * @param itemVersion 页面选款时的档案版本，旧调用可省略
-     * @param selected 新增、换款或换色码后的行，保留未变历史行
+     * @param selected 新增、换款、换色码或重新选规格的行，保留未变历史行
+     * @param brandId 实际订单品牌，分品牌规格必须与之相符
      */
-    public void checkProductionSelection(Long itemId, Integer itemVersion, List<OrderLineEntity> selected) {
+    public void checkProductionSelection(Long itemId, Integer itemVersion, List<OrderLineEntity> selected, Long brandId) {
         // 共用真实款号的来源权限和详情范围，不采信请求里的名称、审核或许可状态。
         require("product:item", "productItem", "code");
         require("product:item", "productItem", "name");
@@ -597,6 +644,15 @@ public class OrderReferences {
                 && visible("productItem", "skus") && visible("productItemColor", "disabledFlag")
                 && visible("productItemSize", "disabledFlag") && visible("productSku", "disabledFlag"))) {
             throw new BusinessException(UserErrorCode.NO_PERMISSION, "请核对款色、款码、规格及启停状态的查看权限");
+        }
+        // 先按真实主键锁住候选及其颜色、尺码、品牌，再读当前版本和条码。未选行不要求条码权限。
+        var requested = selected.stream().map(OrderLineEntity::getSkuId).filter(Objects::nonNull)
+                .collect(Collectors.toCollection(TreeSet::new));
+        if (!requested.isEmpty()) {
+            if (!canReadOrderSku()) throw new BusinessException(UserErrorCode.NO_PERMISSION, "请核对订单规格与条码查看权限");
+            var locked = skuCatalog.lock(requested, true);
+            check(requested.stream().allMatch(id -> locked.containsKey(id) && itemId.equals(locked.get(id).styleId())),
+                    "所选规格不可用或不属于本款，请重新选择");
         }
         // 共用主档详情的范围复核。锁定后读取最新版本，避免列表选款与提交之间的并发变化。
         var style = productItem.queryDetail(itemId, null);
@@ -608,12 +664,14 @@ public class OrderReferences {
         if (selected.isEmpty()) return;
         check(style.getColors() != null && style.getSizes() != null && style.getSkus() != null,
                 "未能读取款号的有效配码，请核对授权");
-        // 同一色码可能有多个品牌，订单行只保存色码；只认实际启用的组合，全部停用时不能退回自由组合。
+        // 启用色码只说明可以下单。指定规格须再按主键核对，不能从同码、唯一项或首项推断。
+        Map<Long, ProductSkuVO> requestedSkus = new HashMap<>();
         Map<Long, Set<Long>> active = new HashMap<>();
         for (var sku : style.getSkus()) {
             if (itemId.equals(sku.getItemId()) && Boolean.FALSE.equals(sku.getDisabledFlag())
                     && sku.getItemColorId() != null && sku.getItemSizeId() != null) {
                 active.computeIfAbsent(sku.getItemColorId(), key -> new HashSet<>()).add(sku.getItemSizeId());
+                if (sku.getId() != null && requested.contains(sku.getId())) requestedSkus.put(sku.getId(), sku);
             }
         }
         for (var line : selected) {
@@ -631,6 +689,22 @@ public class OrderReferences {
             // 尚未生成规格时沿用已启用的款色和款码，不能强制旧款先发条码。
             check(style.getSkus().isEmpty() || active.getOrDefault(colors.getFirst().getId(), Set.of())
                     .contains(sizes.getFirst().getId()), "款号没有该颜色和尺码的启用规格，请重新选择");
+            if (line.getSkuId() != null) {
+                var sku = requestedSkus.get(line.getSkuId());
+                check(sku != null && sku.getItemColorId().equals(colors.getFirst().getId())
+                        && sku.getItemSizeId().equals(sizes.getFirst().getId()) && StringUtils.isNotBlank(sku.getBarcode()),
+                        "订单规格与所选款色码不匹配，请重新选择");
+                if (line.getSkuVersion() == null || !line.getSkuVersion().equals(sku.getVersion())) {
+                    throw new BusinessException(UserErrorCode.AUTHORIZATION_CONFLICT, "订单规格已变更，请刷新款号后重选");
+                }
+                if (sku.getItemBrandId() != null) {
+                    check(visible("productionOrder", "brandId") && brandId != null && style.getBrands() != null
+                            && style.getBrands().stream().anyMatch(link -> sku.getItemBrandId().equals(link.getId())
+                            && brandId.equals(link.getBrandId()) && StringUtils.isNotBlank(link.getBrandName())),
+                            "分品牌规格须匹配当前订单品牌，请重新选择");
+                }
+                line.setSkuBarcode(sku.getBarcode());
+            }
             // 新关联使用锁定后的码名。原行换色码时仍保留建单时的历史款名。
             if (line.getItemName() == null) {
                 line.setItemCode(style.getCode());

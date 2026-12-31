@@ -212,6 +212,7 @@ public final class OrderRules {
                 check(line.getCustomerColorCode() == null
                         && line.getCustomerColor() == null
                         && line.getColorNameEn() == null
+                        && line.getSkuId() == null && line.getSkuVersion() == null && line.getSkuBarcode() == null
                         && line.getCountryName() == null
                         && line.getLoadPort() == null
                         && line.getArrivalPort() == null
