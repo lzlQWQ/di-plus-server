@@ -485,9 +485,6 @@
         ) movements
         GROUP BY id
     </select>
-    <select id="lockStyle" resultType="long">
-        SELECT id FROM product_item WHERE id=#{id} AND deleted=0 FOR UPDATE
-    </select>
     <select id="balance" resultType="java.math.BigDecimal">
         SELECT COALESCE(SUM(delta),0) FROM supply_event WHERE lot_id=#{id}
     </select>

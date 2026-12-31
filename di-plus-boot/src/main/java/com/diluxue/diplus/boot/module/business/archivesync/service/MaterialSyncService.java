@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.archivesync.service;
 
 import com.baomidou.mybatisplus.core.toolkit.StringUtils;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
@@ -16,6 +17,8 @@ import com.diluxue.diplus.boot.module.business.material.item.domain.entity.Mater
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemSpecEntity;
 import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemService;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import jakarta.validation.Validator;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.BeanUtils;
@@ -65,6 +68,7 @@ public class MaterialSyncService {
     private final SnowflakeIdGenerator ids;
     private final FieldAccess fields;
     private final Validator validator;
+    private final DataScopeResolver resolver;
 
     /** 只处理物料与规格；任何单据变化都不属于这里。 */
     static boolean supports(String kind) {
@@ -417,9 +421,19 @@ public class MaterialSyncService {
             try {
                 if (!spec && REFERENCES.containsKey(column)) {
                     check(key(value), source, "物料关联键格式无效：" + column);
-                    String local = sync.findLocalKey(REFERENCES.get(column), value);
-                    check(local != null, source, "缺少物料关联对照：" + column);
-                    result.put(property, Long.valueOf(local));
+                    if ("bind_item_id".equals(column)) {
+                        // 前值与后值同样复核，仅接收具备原来源字段权限的独立款号和套装。
+                        check(StpAdminUtil.hasPermission("product:item:query") && fields.canView("productItem", "code")
+                                && fields.canView("productItem", "name") && fields.canView("productItem", "disabledFlag"),
+                                source, "物料关联款号不存在或无权访问");
+                        Long itemId = sync.findProductKey(value, resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM));
+                        check(itemId != null && itemId > 0, source, "物料关联款号不存在或无权访问");
+                        result.put(property, itemId);
+                    } else {
+                        String local = sync.findLocalKey(REFERENCES.get(column), value);
+                        check(local != null, source, "缺少物料关联对照：" + column);
+                        result.put(property, Long.valueOf(local));
+                    }
                 } else if (type == BigDecimal.class) {
                     result.put(property, new BigDecimal(value));
                 } else if (type == Integer.class) {

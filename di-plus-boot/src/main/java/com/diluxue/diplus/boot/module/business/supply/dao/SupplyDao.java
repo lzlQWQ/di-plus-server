@@ -201,7 +201,6 @@ public interface SupplyDao extends BaseMapper<SupplyRecord> {
     /** 在已锁定的直接来源中，按外协加工或外协入库行追溯生产行，不向客户端输出。 */
     List<SupplyRecord> receiptSources(@Param("source") Long source, @Param("returning") boolean returning);
 
-    Long lockStyle(@Param("id") Long id);
     BigDecimal balance(@Param("id") Long id);
     /**
      * 按已核验批次汇总跨部门领料预占，已过账部分已计入余额。

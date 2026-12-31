@@ -4639,7 +4639,11 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         } else {
             fields.requireEdit(ITEM, group);
         }
-        var item = current(input);
+        // 套装与其现有子款统一按主键加锁，避免逐个追加锁时倒序，也防止子款在审核期间转到不可见阶段。
+        var locked = lock(input.getId(), input.getVersion(), input.getOwnerSetId(),
+                "parts".equals(group) ? List.of() : null);
+        RequestUtil.verifyCurrentSession();
+        var item = locked.get(input.getId());
         check(!item.getDisabledFlag(), "已停用款号不可变更资料审核状态");
         var patch = new ProductItemEntity();
         var id = item.getId();
@@ -4662,9 +4666,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 var parts = super.baseMapper.readParts(id, false, scope());
                 // 旧数据可能已无有效明细。撤审仍检查套装身份及尚存的每个子款。
                 check(Boolean.TRUE.equals(item.getSetFlag()) && (!approve || !parts.isEmpty()), "请先维护套装组成");
-                var children = visible(parts.stream().map(ProductSetPartEntity::getChildItemId).toList());
                 for (var part : parts) {
-                    var child = children.get(part.getChildItemId());
+                    var child = locked.get(part.getChildItemId());
                     check(child != null && !child.getSetFlag() && (!approve || !child.getDisabledFlag())
                             && (child.getOwnerSetId() == null || id.equals(child.getOwnerSetId())), "子款不可用或无权访问");
                 }

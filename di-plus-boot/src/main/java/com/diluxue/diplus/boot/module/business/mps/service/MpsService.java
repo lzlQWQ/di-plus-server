@@ -238,11 +238,25 @@ public class MpsService {
         return row;
     }
 
+    /** 只读候选或历史回显按当前授权查找，不取来源锁。 */
     private Set<Long> visibleStyles(Collection<Long> keys) {
+        return visibleStyles(keys, false);
+    }
+
+    /**
+     * 执行流程：空集合短路 -> 解析款号原始范围及阶段 -> 写入时按主键顺序当前读。
+     * @param keys 从实际生产行或制单配码取得的主键
+     * @param lock 是否在当前事务持有来源共享锁
+     * @return 可见集合，写入方须核验所有实际来源都在集合内
+     */
+    private Set<Long> visibleStyles(Collection<Long> keys, boolean lock) {
         if (keys.isEmpty()) return Set.of();
-        var q = Wrappers.lambdaQuery(ProductItemEntity.class).select(ProductItemEntity::getId).in(ProductItemEntity::getId,keys);
-        return styles.selectList(scopes.query(q, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId))
-                .stream().map(ProductItemEntity::getId).collect(Collectors.toSet());
+        // 防止预览与实际下达之间已转为无权款类，避免携带旧快照越权转单。
+        var q = Wrappers.lambdaQuery(ProductItemEntity.class).select(ProductItemEntity::getId)
+                .in(ProductItemEntity::getId, keys).orderByAsc(lock, ProductItemEntity::getId);
+        // 款号只取操作范围，不引入只读关联。
+        return styles.selectList(scopes.query(q, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId)
+                .last(lock, "FOR SHARE")).stream().map(ProductItemEntity::getId).collect(Collectors.toSet());
     }
 
     private List<MpsLine> children(Long id) {
@@ -269,7 +283,7 @@ public class MpsService {
         var rows = children(id);
         var keys = styleKeys(rows);
         if (doc.splitItemId != null) permit(suitVisible());
-        permit(!keys.isEmpty() && visibleStyles(keys).containsAll(keys));
+        permit(!keys.isEmpty() && visibleStyles(keys, lock).containsAll(keys));
         return doc;
     }
 
@@ -499,16 +513,21 @@ public class MpsService {
                 .filter(part -> keys.contains(part.setItemId())).toList();
         var latest = suits.freeze(keys).parts();
         var parts = retainSuit(existing, latest);
+        // 只锁新组成或新增规格关系，旧快照不按当前档案重绑。
+        suits.lockChangedParts(existing, parts);
         var data = new TradeOrderEntity.SuitData(parts);
         row.setSuitData(data);
         // 客户端不可把其他套装的子款用作本单物料归属。
+        var children = new HashSet<Long>();
         for (var bom : rows(row.getProductionBom())) {
             if (bom.getChildItemId() == null) continue;
             permit(granted("product:item:query") && view(ITEM, "parts", "code") && view(BOM, "childItemId", "itemId"));
             check(data.parts().stream().anyMatch(part -> part.setItemId().equals(bom.getItemId())
                     && part.childItemId().equals(bom.getChildItemId())), "用料所属子款必须来自本行套装组成");
-            permit(visibleStyles(Set.of(bom.getChildItemId())).contains(bom.getChildItemId()));
+            children.add(bom.getChildItemId());
         }
+        // 使用当前读整批复核指定子款，防止按行读取时越过来源转款。
+        if (!children.isEmpty()) permit(visibleStyles(children, true).containsAll(children));
     }
 
     /**
@@ -568,7 +587,7 @@ public class MpsService {
                 && r.getQuantity().signum() > 0 && r.getQuantity().stripTrailingZeros().scale() <= 0),
                 "生产订单缺少有效配码，套数必须为正整数");
         var keys = source.stream().map(OrderLineEntity::getItemId).collect(Collectors.toSet());
-        permit(visibleStyles(keys).containsAll(keys));
+        permit(visibleStyles(keys, lock).containsAll(keys));
         return source;
     }
 
@@ -1114,7 +1133,9 @@ public class MpsService {
         var updated = new ArrayList<Long>();
         for (var doc : docs) {
             var detail = children(doc.id);
-            permit(!detail.isEmpty() && visibleStyles(styleKeys(detail)).containsAll(styleKeys(detail))
+            // 刷新用料重新采集真实来源，本次使用的父款、子款都必须仍在操作范围内。
+            var keys = styleKeys(detail);
+            permit(!detail.isEmpty() && visibleStyles(keys, true).containsAll(keys)
                     && detail.stream().allMatch(line -> source.containsKey(line.productionLineId)));
             check(doc.productionData != null, "制单缺少原始技术资料，请核对来源");
             var item = detail.getFirst().itemId;
@@ -1784,6 +1805,9 @@ public class MpsService {
                     "导入配码已有有效制单，请核对历史单据。剩余件数可使用手工下达");
         }
         doc.totalQuantity = validateDocument(doc, rows, available);
+        // 手工选单、文件导入和新增配码均在最终行合并后核验，不能仅依赖候选查询。
+        var keys = styleKeys(rows);
+        permit(!keys.isEmpty() && visibleStyles(keys, true).containsAll(keys));
         var previous = add ? List.<MpsStep>of() : processes(doc.id);
         var work = mergeSteps(input.steps(),previous,add);
         if (add) {
@@ -2067,7 +2091,7 @@ public class MpsService {
         // 跨范围或已移除的款号不能继续转单。
         var styles = styleKeys(rows);
         if (doc.splitItemId != null) permit(suitVisible());
-        permit(!styles.isEmpty() && visibleStyles(styles).containsAll(styles));
+        permit(!styles.isEmpty() && visibleStyles(styles, lock).containsAll(styles));
         return rows;
     }
 

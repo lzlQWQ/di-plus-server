@@ -109,6 +109,9 @@ public class ProductItemPolicyService {
      * @param errors 模板列错误集合，业务问题可修正重传，权限或数据库异常继续抛出
      */
     void validateImport(List<ProductItemAddDTO> inputs, List<Integer> rowNumbers, ExcelImportErrors errors) {
+        // 保存时仍锁内重验。预检也须有至少一种建档阶段，避免借查重探测全库占号。
+        var stage = resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM).productStage();
+        if (!stage.allows(false) && !stage.allows(true)) throw new BusinessException(UserErrorCode.NO_PERMISSION);
         // 三项开关只控制本次预检，不跨请求缓存。
         boolean requireLeaf = automation.get(LEAF);
         // 未启用查重的旧档仍可保留相同设计款号。

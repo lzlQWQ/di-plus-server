@@ -210,7 +210,9 @@ class PageReferencesTest {
     /** 仅给本次测试资源授予查询与动态列查看，保持源档权限独立。 */
     private void grantSource(PageModule module) {
         UserPermission permission = new UserPermission();
-        permission.setPermissionList(List.of(module.queryPermission(), PageModule.valueOf(module.source).queryPermission()));
+        var grants = new java.util.ArrayList<>(List.of(module.queryPermission(), PageModule.valueOf(module.source).queryPermission()));
+        if (module.scope() == DataScopeTypeEnum.PRODUCT_ITEM) grants.add("product:item:queryFormalItem");
+        permission.setPermissionList(grants);
         RequestUtil.setPermissionSource(() -> permission);
         when(access.canView(module.source, "ext_001")).thenReturn(true);
         when(layouts.pages()).thenReturn(List.of(new PageDesignDao.Page(module.source, 1, """
@@ -343,7 +345,7 @@ class PageReferencesTest {
         grantSource(module);
         UserPermission permission = new UserPermission();
         permission.setPermissionList(List.of(module.queryPermission(), module.prefix + "export",
-                "product:item:query", "product:item:export"));
+                "product:item:query", "product:item:export", "product:item:queryFormalItem"));
         RequestUtil.setPermissionSource(() -> permission);
         when(access.canView(anyString(), anyString())).thenReturn(true);
         var resource = denied.equals("itemId") ? module.name() : module.source;
@@ -573,6 +575,87 @@ class PageReferencesTest {
                 .getBoundSql(input).getSql().replaceAll("\\s+", "");
         assertTrue(choices.contains("d.disabled_flag=0") && choices.contains("v.disabled_flag=0")
                 && choices.contains("v.idIN(?,?)"), choices);
+    }
+
+    /** 已撤掉最后一类授权时，即使仍保留通用款号查看权和字段授权也不能获取动态列。 */
+    @Test
+    void revokedStagesDenyEvenAnEmptyReferenceBeforeReadingLayout() {
+        var permission = new UserPermission();
+        permission.setPermissionList(List.of("product:item:query"));
+        RequestUtil.setPermissionSource(() -> permission);
+        when(access.canView("productItem", "ext_001")).thenReturn(true);
+        assertThrows(BusinessException.class, () -> records.references(PageModule.productItem, List.of(), ReferenceView.list));
+        assertThrows(BusinessException.class, () -> records.historyFields(PageModule.productItem, SOURCE));
+        verifyNoInteractions(dao);
+        verify(layouts, never()).pages();
+    }
+
+    /** 用真实 Mapper 验证主款、子款与工艺路线、BOM 别名。本人及部门扩展不能绕过款类。 */
+    @Test
+    void stagesBoundEveryProductSourceButNotStandardArchives() throws Exception {
+        var configuration = new MybatisConfiguration();
+        String path = "mapper/system/design/PageRecordDao.xml";
+        try (var in = Resources.getResourceAsStream(path)) {
+            new MybatisXMLMapperBuilder(in, configuration, path, configuration.getSqlFragments()).parse();
+        }
+        for (var m : List.of(PageModule.productItem, PageModule.productPrice, PageModule.productBarcode,
+                PageModule.productItemRoute, PageModule.supplyBom, PageModule.supplySubstitute, PageModule.productSize)) {
+            boolean route = m == PageModule.productItemRoute;
+            boolean style = m == PageModule.supplyBom || m == PageModule.supplySubstitute;
+            var alias = route || style ? "pi" : "t";
+            for (var stage : ResolvedDataScope.ProductStage.values()) {
+                var filter = new PageDesignService.Filter("ext_001", List.of("test"), false, List.of(), "parts", null);
+                var query = new PageRecords.Query(m.name(), m.source, m.table, m.kind, route, style, true, true, false,
+                        self.withProductStage(stage), List.of(), List.of(SOURCE), null,
+                        m == PageModule.productItem ? List.of(filter) : List.of(), 0, 1, null, false, false, null);
+                String restriction = switch (stage) {
+                    case FORMAL -> ".design_flag=0";
+                    case DESIGN -> ".design_flag=1";
+                    case BOTH -> ".design_flagIN(0,1)";
+                    default -> null;
+                };
+                for (var action : List.of("referenceIds", "count", "rows")) {
+                    var sql = configuration.getMappedStatement(PageRecordDao.class.getName() + "." + action)
+                            .getBoundSql(query).getSql().replaceAll("\\s+", "");
+                    assertTrue(sql.contains(alias + ".create_by=?"), sql);
+                    if (m == PageModule.productSize) {
+                        assertFalse(sql.contains("design_flag") || sql.contains("AND1=0"), sql);
+                    } else if (restriction == null) {
+                        assertTrue(sql.contains("AND1=0"), sql);
+                    } else {
+                        assertTrue(sql.contains(alias + restriction), sql);
+                        if (m == PageModule.productItem) assertTrue(sql.contains("child" + restriction), sql);
+                        if (route || style) assertFalse(sql.contains("t.design_flag"), sql);
+                    }
+                }
+            }
+        }
+    }
+
+    /** 在同一次锁定和版本回写中，正式款都要有专属编辑权，不影响原本可改的设计款。 */
+    @Test
+    void bothLockAndTouchEnforceFormalEditor() throws Exception {
+        var configuration = new MybatisConfiguration();
+        String path = "mapper/system/design/PageRecordDao.xml";
+        try (var in = Resources.getResourceAsStream(path)) {
+            new MybatisXMLMapperBuilder(in, configuration, path, configuration.getSqlFragments()).parse();
+        }
+        var query = new PageRecords.Query("productItem", "productItem", "product_item", "", false, false, true, true, true,
+                self.withProductStage(ResolvedDataScope.ProductStage.BOTH), List.of(), null, null,
+                List.of(), 0, 1, SOURCE, true, false, null);
+        for (boolean edit : List.of(false, true)) {
+            var permission = new UserPermission();
+            permission.setPermissionList(edit ? List.of("product:item:update", "product:item:editFormalItem")
+                    : List.of("product:item:update"));
+            RequestUtil.setPermissionSource(() -> permission);
+            for (String action : List.of("rows", "touch")) {
+                Object args = action.equals("rows") ? query : Map.of("q", query, "version", 3, "user", 17L);
+                String sql = configuration.getMappedStatement(PageRecordDao.class.getName() + "." + action)
+                        .getBoundSql(args).getSql().replaceAll("\\s+", "");
+                assertTrue(sql.contains("t.order_allowed_flag=0") && sql.contains("t.design_flagIN(0,1)"), sql);
+                assertEquals(!edit, sql.contains("t.design_flag=1"), sql);
+            }
+        }
     }
 
     /** 实际解析 Mapper -> 核对共表类别、套装子款边界、原档范围与空集合拒查条件。 */

@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.srm.bid.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.srm.bid.domain.entity.SrmBidEntity;
 import com.diluxue.diplus.boot.module.business.srm.bid.domain.vo.SrmBidLineVO;
 import com.diluxue.diplus.boot.module.business.srm.bid.domain.vo.SrmBidQuoteVO;
@@ -16,6 +17,17 @@ import java.util.List;
  */
 @Mapper
 public interface SrmBidDao extends BaseMapper<SrmBidEntity> {
+    /**
+     * 锁定已审核样单和当前所指款号，防止提交前撤审、换款或转款。
+     * @param sampleId 已获授权的样单
+     * @param styleId 读取该样单时确认的款号
+     * @param sampleScope 样单操作范围
+     * @param scope 款号操作范围和阶段
+     * @return 匹配的样单主键，不可见或已变化时返回空
+     */
+    Long lockApprovedSample(@Param("sampleId") Long sampleId, @Param("styleId") Long styleId,
+                            @Param("sampleScope") ResolvedDataScope sampleScope, @Param("scope") ResolvedDataScope scope);
+
     /**
      * 批量获取分类名称。
      * @param ids 已校验分类

@@ -23,6 +23,8 @@ import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerAr
 import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductSkuService;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Validator;
 import lombok.RequiredArgsConstructor;
@@ -90,6 +92,7 @@ public class ArchiveSyncService {
     private final SnowflakeIdGenerator ids;
     private final Validator validator;
     private final ObjectMapper json;
+    private final DataScopeResolver resolver;
 
     /**
      * 执行流程：核验配对 -> 争用回执主键 -> 顺序应用 -> 复核权限后共同提交。
@@ -204,10 +207,15 @@ public class ArchiveSyncService {
                 && item.equals(after.get("item_id")), key, "来源款号缺失或已变化");
         Map<String, String> oldPrices = priceValues(key, before);
         Map<String, String> newPrices = priceValues(key, after);
-        String itemId = sync.findLocalKey("product_item", item.textValue());
-        String skuId = sync.findLocalKey(SKU, key);
-        check(itemId != null && skuId != null, key, "缺少来源款号或规格对照");
-        skuService.applySourcePrice(Long.valueOf(itemId), Long.valueOf(skuId), oldPrices, newPrices);
+        // 映射缺失、超出范围及跨款规格统一拒绝，不能借不同错误探测其他阶段的对照。
+        check(fields.canView("productItem", "skus") && fields.canView("productItem", "code")
+                && fields.canView("productPrice", "itemId") && fields.canView("productPrice", "priceApprovedFlag"),
+                key, "款号或价格查询未授权");
+        var scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
+        Long itemId = sync.findProductKey(item.textValue(), scope);
+        Long skuId = itemId == null || itemId <= 0 ? null : sync.findSkuKey(key, itemId, scope);
+        check(skuId != null && skuId > 0, key, "缺少来源款号或规格对照或无权访问");
+        skuService.applySourcePrice(itemId, skuId, oldPrices, newPrices);
     }
 
     /** 只传价格变化列，保留原始精度及显式清空。 */

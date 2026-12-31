@@ -39,20 +39,9 @@
         </choose>
     </sql>
 
-    <!-- itemAlias 和 stageScope 只能由固定 mapper 的 include 属性提供，严禁使用请求参数。 -->
+    <!-- 与动态字段、套装子款和其他真实款号来源共用同一判断。 -->
     <sql id="itemStage">
-        <choose>
-            <when test="${stageScope} != null and ${stageScope}.productStage != null and ${stageScope}.productStage.name() == 'FORMAL'">
-                AND ${itemAlias}.design_flag = 0
-            </when>
-            <when test="${stageScope} != null and ${stageScope}.productStage != null and ${stageScope}.productStage.name() == 'DESIGN'">
-                AND ${itemAlias}.design_flag = 1
-            </when>
-            <when test="${stageScope} != null and ${stageScope}.productStage != null and ${stageScope}.productStage.name() == 'BOTH'">
-                AND ${itemAlias}.design_flag IN (0, 1)
-            </when>
-            <otherwise>AND 1 = 0</otherwise>
-        </choose>
+        <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.itemStage"/>
     </sql>
 
     <!-- 真实款号 p 在归属（含关联只读）之外校验阶段，标准档案仍只使用原 scope。 -->

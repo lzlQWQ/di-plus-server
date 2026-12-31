@@ -221,12 +221,21 @@ public class ProductPatternService implements PageRecords.ReferenceSource {
         return query;
     }
 
-    /** 仅由固定来源选择表名 -> 按可信范围追加参数化关联子查询，未知范围拒绝。 */
+    /** 执行流程：根据固定来源选择表名 -> 款号按权限收窄阶段，工艺库保留类别 -> 追加部门或本人范围后绑定参数。 */
     private void source(LambdaQueryWrapper<ProductPatternEntity> query, boolean bank) {
         var source = resolver.resolve(bank ? DataScopeTypeEnum.PRODUCT_CRAFT_BANK : DataScopeTypeEnum.PRODUCT_ITEM);
         // 固定表名与类别，不接受前端提供 SQL 字段或范围。
         String sql = bank ? "bank_id IN (SELECT s.id FROM product_pattern s WHERE s.deleted=0 AND s.kind='BANK'"
                 : "item_id IN (SELECT s.id FROM product_item s WHERE s.deleted=0";
+        if (!bank) {
+            // 版单的款号表头、计数、详情和操作均经过该子查询，工艺库没有款号阶段。
+            sql += switch (source.productStage()) {
+                case FORMAL -> " AND s.design_flag=0";
+                case DESIGN -> " AND s.design_flag=1";
+                case BOTH -> " AND s.design_flag IN (0,1)";
+                default -> " AND 1=0";
+            };
+        }
         var args = new ArrayList<Object>();
         if (source.kind() == ResolvedDataScope.Kind.SELF) {
             sql += " AND s.create_by={0}";

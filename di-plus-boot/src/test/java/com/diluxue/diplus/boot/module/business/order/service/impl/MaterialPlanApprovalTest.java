@@ -529,6 +529,44 @@ class MaterialPlanApprovalTest {
     }
 
     @Test
+    void fullyTransferredReservationStillProtectsItsOwnRowUntilReleased() {
+        enableRows();
+        var granted = new java.util.ArrayList<>(permissions.getPermissionList());
+        granted.add("order:materialplan:unconfirm");
+        permissions.setPermissionList(granted);
+        row.setMaterialPlanApproved(true);
+        row.setMaterialConfirmedRows(Set.of("42:1", "42:2"));
+        var key = new DemandLedger.Key(42L, "1");
+        // 在途或现货全部转拨后，原键保留，抵扣净量为零。已退清的领料不应另外阻止撤审。
+        used.offsets.put(key, BigDecimal.ZERO);
+        used.issued.put(key, BigDecimal.ZERO);
+        PRODUCTION_ORDER.withTarget(() -> {
+            assertThrows(BusinessException.class, () -> service.review(input, false));
+            var selection = select(2);
+            selection.setRows(List.of(selection.getRows().getFirst(), select(1).getRows().getFirst()));
+            assertThrows(BusinessException.class, () -> service.review(selection, false));
+            assertTrue(row.getMaterialPlanApproved());
+            verify(orders, never()).update(eq(row), any());
+            service.review(select(2), false);
+            assertEquals(Set.of("42:1"), row.getMaterialPlanRows());
+            used.offsets.clear();
+            service.review(select(1), false);
+            // 免审公司也可办理历史取消确认，仍须核对这段时间内形成的新占用。
+            when(settings.get(OrderBomPolicies.APPROVAL)).thenReturn(false);
+            used.offsets.put(key, BigDecimal.ZERO);
+            assertThrows(BusinessException.class, () -> service.confirm(select(1), false));
+            service.confirm(select(2), false);
+            assertEquals(Set.of("42:1"), row.getMaterialConfirmedRows());
+            used.offsets.clear();
+            service.confirm(select(1), false);
+            assertFalse(row.planLocked());
+            return null;
+        });
+        verify(orders, times(4)).update(eq(row), any());
+        verifyNoInteractions(purchases);
+    }
+
+    @Test
     void rejectInvalidOrDuplicateKeysAndRevokeOnlyUnoccupiedLines() {
         enableRows();
         row.setMaterialPlanApproved(true);

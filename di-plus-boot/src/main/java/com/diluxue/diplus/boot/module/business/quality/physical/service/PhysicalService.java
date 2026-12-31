@@ -457,11 +457,15 @@ public class PhysicalService implements PageRecords.ReferenceSource {
                         OrderLineEntity::getItemCode, OrderLineEntity::getPo, OrderLineEntity::getColorCode, OrderLineEntity::getColor)
                 .in(OrderLineEntity::getOrderId, masters.keySet()).in(!active && selected != null, OrderLineEntity::getId, selected)
                 .orderByDesc(OrderLineEntity::getOrderId).orderByAsc(OrderLineEntity::getId));
-        var ids = rows.stream().map(OrderLineEntity::getItemId).filter(Objects::nonNull).distinct().toList();
+        // 写入只锁实际选中的款号。同款其他尺码仍参与首行判定，不扩大到订单中未选的其他款。
+        boolean lockStyle = lock && active;
+        var ids = rows.stream().filter(row -> !lockStyle || selected != null && selected.contains(row.getId()))
+                .map(OrderLineEntity::getItemId).filter(Objects::nonNull).distinct().toList();
         if (ids.isEmpty()) return List.of();
         var allowed = styles.selectList(scopes.query(Wrappers.lambdaQuery(ProductItemEntity.class)
-                        .select(ProductItemEntity::getId).in(ProductItemEntity::getId, ids),
-                DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId))
+                        .select(ProductItemEntity::getId).in(ProductItemEntity::getId, ids)
+                        .orderByAsc(lockStyle, ProductItemEntity::getId),
+                DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId).last(lockStyle, "FOR SHARE"))
                 .stream().map(ProductItemEntity::getId).collect(Collectors.toSet());
         var choices = colorCandidates(masters, rows, allowed, active);
         if (selected == null || !active) return choices;

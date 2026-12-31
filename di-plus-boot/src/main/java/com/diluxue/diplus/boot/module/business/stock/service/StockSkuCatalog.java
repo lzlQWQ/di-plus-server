@@ -78,7 +78,8 @@ public class StockSkuCatalog {
         if (ids != null && ids.isEmpty() || !allowed()) return List.of();
         var brand = canRead("brandName") ? scopes.resolve(DataScopeTypeEnum.PRODUCT_BRAND) : null;
         var visibility = new Visibility(brand, canRead("subItemCode"));
-        var scope = lock ? scopes.resolve(DataScopeTypeEnum.PRODUCT_ITEM) : scopes.read(DataScopeTypeEnum.PRODUCT_ITEM);
+        // 候选、扫码与锁定按实际操作范围核验，已保存规格的只读回显保留关联查看范围。
+        var scope = active || lock ? scopes.resolve(DataScopeTypeEnum.PRODUCT_ITEM) : scopes.read(DataScopeTypeEnum.PRODUCT_ITEM);
         // 内建款仅允许精确键回显，正向执行还必须匹配从制单复核得到的所属套装。
         boolean embedded = (barcode != null || ids != null && (!lock || !owners.isEmpty())) && canReadSet();
         return dao.list(ids, style, scope, visibility, canRead("subItemName"), active, lock, barcode, embedded, owners);
@@ -160,7 +161,7 @@ public class StockSkuCatalog {
         // 完整码值优先，保留前导零和编码中的分隔符。
         var term = StringUtils.stripToNull(keyword);
         // 查询只取同款启用组合，按已授权编码精确命中优先，扫码的审核要求另行校验。
-        var rows = products.queryStockOptions(style, scopes.read(DataScopeTypeEnum.PRODUCT_ITEM), visibility, columns, term);
+        var rows = products.queryStockOptions(style, scopes.resolve(DataScopeTypeEnum.PRODUCT_ITEM), visibility, columns, term);
         // 有权候选先做模糊筛选，避免首百项以外的目标规格丢失。
         var result = new ArrayList<Map<String, Object>>();
         for (var row : rows) {

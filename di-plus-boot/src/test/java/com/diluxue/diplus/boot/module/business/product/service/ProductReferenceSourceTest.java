@@ -116,10 +116,19 @@ class ProductReferenceSourceTest {
         when(resolver.resolve(DataScopeTypeEnum.PRODUCT_PATTERN))
                 .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 21L, List.of()));
         when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM))
-                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 22L, List.of()));
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 22L, List.of())
+                        .withProductStage(ResolvedDataScope.ProductStage.FORMAL));
         service.referenceIds(PageModule.productPattern, KEYS);
         verify(dao).selectList(argThat(q -> bounded(q, "PATTERN", 21L, 22L)
-                && q.getSqlSegment().contains("product_item") && q.getSqlSegment().contains("bank_id IS NULL")));
+                && q.getSqlSegment().contains("product_item") && q.getSqlSegment().contains("s.design_flag=0")
+                && q.getSqlSegment().contains("bank_id IS NULL")));
+        // 旧范围即使覆盖全公司，未解析款类仍不能穿透版单引用。
+        clearInvocations(dao);
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 22L, List.of()));
+        service.referenceIds(PageModule.productPattern, KEYS);
+        verify(dao).selectList(argThat(q -> q.getSqlSegment().contains("product_item")
+                && q.getSqlSegment().contains("AND 1=0")));
         // 同样的主键只能在授权工艺库范围内命中 BANK。
         clearInvocations(dao);
         permissions("product:craftBank:query");

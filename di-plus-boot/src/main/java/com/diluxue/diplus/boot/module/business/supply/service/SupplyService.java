@@ -589,6 +589,16 @@ public class SupplyService {
         }
         return input.rows().stream().map(row -> execute(kind, "add", row)).toList();
     }
+    /** 核对版本来源权限 -> 锁定当前阶段内的独立款 -> 按锁内状态决定是否可带入用料。 */
+    private void lockRevisionStyle(Long styleId) {
+        require(styleId != null && allowed("product:item:query") && see("productItem", "code", "name"));
+        // 与款号主档写入共用行锁，避免两次查询之间发生转款、停用或改挂套装。
+        var locked = styles.lockItems(List.of(styleId), resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM));
+        check(locked.size() == 1 && styleId.equals(locked.getFirst().getId())
+                && Boolean.FALSE.equals(locked.getFirst().getDisabledFlag()) && locked.getFirst().getOwnerSetId() == null,
+                "款号不可用");
+    }
+
     private List<ProductItemEntity> styles(Long id,String search) {
         if (!allowed("product:item:query") || !see("productItem","code","name")) return List.of();
         var q=Wrappers.lambdaQuery(ProductItemEntity.class).eq(id!=null,ProductItemEntity::getId,id)
@@ -1755,17 +1765,24 @@ public class SupplyService {
         var rows = lines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
                 .select(OrderLineEntity::getId, OrderLineEntity::getItemId).eq(OrderLineEntity::getOrderId, orderId));
         if (rows.isEmpty()) return List.of();
-        var visible = scheduleStyles(rows);
-        return rows.stream().filter(row -> visible.contains(row.getItemId())).map(OrderLineEntity::getId).toList();
+        var visible = productionStyles(rows, false);
+        return rows.stream().filter(row -> row.getItemId() != null && visible.contains(row.getItemId()))
+                .map(OrderLineEntity::getId).toList();
     }
 
-    /** 进度反查、列表和导出统一复核款号可见范围及启用状态。 */
-    private Set<Long> scheduleStyles(List<OrderLineEntity> rows) {
+    /** 从已授权生产行批量提取主键 -> 复核独立款范围及启用状态 -> 正向引用在同次查询锁定。 */
+    private Set<Long> productionStyles(List<OrderLineEntity> rows, boolean lock) {
+        if (rows.isEmpty() || !allowed("product:item:query") || !see("productItem", "code", "name")) return Set.of();
+        // 空键不能触发全表查询，也不能用任意可用款号补足缺失来源。
+        var ids = rows.stream().map(OrderLineEntity::getItemId).filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) return Set.of();
         var styleQuery = Wrappers.lambdaQuery(ProductItemEntity.class).select(ProductItemEntity::getId)
-                .in(ProductItemEntity::getId, rows.stream().map(OrderLineEntity::getItemId).distinct().toList())
-                .eq(ProductItemEntity::getDisabledFlag, false).isNull(ProductItemEntity::getOwnerSetId);
+                .in(ProductItemEntity::getId, ids).eq(ProductItemEntity::getDisabledFlag, false)
+                .isNull(ProductItemEntity::getOwnerSetId).orderByAsc(lock, ProductItemEntity::getId);
+        // 排产和外发锁定真实来源，进度反查、导出与候选不占行锁。
         return styles.selectList(scopes.query(styleQuery, DataScopeTypeEnum.PRODUCT_ITEM,
-                ProductItemEntity::getDepartmentId)).stream().map(ProductItemEntity::getId).collect(Collectors.toSet());
+                ProductItemEntity::getDepartmentId).last(lock, "FOR SHARE")).stream()
+                .map(ProductItemEntity::getId).collect(Collectors.toSet());
     }
 
     /** 同步核对排产来源 -> 核对生产订单主表和配码 -> 验证款号描述权。 */
@@ -1791,14 +1808,15 @@ public class SupplyService {
                         OrderLineEntity::getPo, OrderLineEntity::getColor, OrderLineEntity::getSizeName)
                 .in(OrderLineEntity::getId, ids));
         if (children.isEmpty()) return Map.of();
-        var allowedStyles = scheduleStyles(children);
+        var allowedStyles = productionStyles(children, false);
         var query = Wrappers.lambdaQuery(TradeOrderEntity.class)
                 .select(TradeOrderEntity::getId, TradeOrderEntity::getOrderNo, TradeOrderEntity::getKind)
                 .eq(TradeOrderEntity::getKind, type.name()).in(TradeOrderEntity::getStatus, "APPROVED", "FINANCED")
                 .in(TradeOrderEntity::getId, children.stream().map(OrderLineEntity::getOrderId).distinct().toList());
         var heads = orders.selectList(scopes.query(query, type.scope, TradeOrderEntity::getDepartmentId)).stream()
                 .collect(Collectors.toMap(TradeOrderEntity::getId, row -> row));
-        return children.stream().filter(row -> allowedStyles.contains(row.getItemId()) && heads.containsKey(row.getOrderId()))
+        return children.stream().filter(row -> row.getItemId() != null && allowedStyles.contains(row.getItemId())
+                        && heads.containsKey(row.getOrderId()))
                 .collect(Collectors.toMap(OrderLineEntity::getId, row -> orderOption(row, heads.get(row.getOrderId()), type, true)));
     }
 
@@ -2048,15 +2066,14 @@ public class SupplyService {
             var children=lines.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)
                 .in(OrderLineEntity::getOrderId,heads.stream().map(TradeOrderEntity::getId).toList())
                 .eq(id!=null,OrderLineEntity::getId,id).orderByAsc(OrderLineEntity::getPositionNo));
+            // 按本批生产行一次核验所有实际款号，采购单仍只校验对应物料。
+            var visibleStyles = production ? productionStyles(children, lock) : Set.<Long>of();
             for (var child:children) {
                 // 继续按原来源可用性取行，只有真实类别、主键均匹配的档案才可附带主单引用。
                 boolean matches;
                 if (production) {
-                    // 生产行只引用同一款号。
-                    var visible = styles(child.getItemId(), null);
-                    if (visible.isEmpty()) continue;
-                    matches = options != null && child.getItemId() != null
-                            && visible.stream().anyMatch(item -> child.getItemId().equals(item.getId()));
+                    if (child.getItemId() == null || !visibleStyles.contains(child.getItemId())) continue;
+                    matches = options != null;
                 } else {
                     // 面料采购和辅料采购的扩展值不能通过另一类档案展示。
                     var visible = items(child.getItemId(), null);
@@ -3905,6 +3922,8 @@ public class SupplyService {
         if (k.delivery() && !add) stockPeriods.requireDeliveryOpen(r.bizDate);
         // 释放时保留历史单据上记录的条码，只解除活动占用。
         String originalBarcode = r.materialBarcode;
+        // 保存编辑前的实际来源，款号变更时原记录和新来源分别按当前授权校验。
+        Long originalStyleId = r.styleId;
         if (add) {
             check(command.id()==null,"新增不能指定主键");
             r.id=IdWorker.getId();
@@ -4199,7 +4218,11 @@ public class SupplyService {
                 condition.and(q -> q.isNull(SupplyRecord::getWarehouseId)
                         .or(!scope.warehouseIds().isEmpty()).in(!scope.warehouseIds().isEmpty(),SupplyRecord::getWarehouseId,scope.warehouseIds()));
             }
-            if (k==Bom || k==Substitute) condition.in(SupplyRecord::getStyleId,styles(null,null).stream().map(ProductItemEntity::getId).toList());
+            if (k == Bom || k == Substitute) {
+                // 精确复查原款号，禁止把空授权变成无条件更新，也无需读取全量档案。
+                require(originalStyleId != null && !styles(originalStyleId, null).isEmpty());
+                condition.eq(SupplyRecord::getStyleId, originalStyleId);
+            }
             // 旧时间来自锁定的主单，清空后交给统一审计填充器写入本次更新时间。
             r.setUpdateTime(null);
             check(dao.update(r,k.scope==null?condition:scopes.update(condition,k.scope,SupplyRecord::getDepartmentId,
@@ -5366,7 +5389,7 @@ public class SupplyService {
             case Refund -> check(sum(others(r,k)).add(r.quantity).compareTo(parent.quantity)<=0,"退料超过原领料数量");
             case Bom -> {
                 require(view(k,"revision"));
-                check(!styles(r.styleId,null).isEmpty() && dao.lockStyle(r.styleId)!=null,"款号不可用");
+                lockRevisionStyle(r.styleId);
                 check(matching(r).isEmpty(),"该款号已有同名版本");
                 if (add || update) { require(see("supplyBomLine","materialId","quantity")); snapshot(r); }
                 else check(!visibleRevision(r).isEmpty(),"版本用料不可用");
@@ -5374,6 +5397,9 @@ public class SupplyService {
             case Substitute -> {
                 check(!r.originalId.equals(r.materialId) && matching(r).isEmpty(),"原料与替代料不能相同或重复");
                 require(view(Bom,"revision") && see("supplyBomLine","materialId"));
+                // 替代方案的款号由已授权版本继承，禁止仅凭版本主键跳过阶段复核。
+                require(Objects.equals(r.styleId, parent.styleId));
+                lockRevisionStyle(parent.styleId);
                 check(visibleRevision(parent).stream().anyMatch(x->txt(r.originalId).equals(x.get("materialId"))),"原料不属于该版本");
                 check(!items(r.materialId,null).isEmpty(),"替代料不可用");
             }

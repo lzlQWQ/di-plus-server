@@ -53,6 +53,7 @@ import com.diluxue.diplus.boot.module.business.partner.archive.constant.PartnerA
 import com.diluxue.diplus.boot.module.business.partner.supplieraddress.dao.PartnerSupplierAddressDao;
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
 import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemService;
@@ -84,6 +85,7 @@ public class OrderReferences {
     private final PartnerArchiveService partners;
     private final PartnerSupplierAddressDao supplierDao;
     private final DataScopeOperations scopes;
+    private final DataScopeResolver resolver;
     private final ProductItemService productItem;
     private final MaterialItemService materialItem;
 
@@ -806,9 +808,18 @@ public class OrderReferences {
         return result;
     }
 
-    /** 只锁定经过范围校验的完整主键集合。框架的数据范围查询不拼接 SQL。 */
+    /**
+     * 重新校验新引用的真实档案，禁止使用只读关联扩大写权限。
+     * 执行流程：空集合直接返回 -> 款号解析实时操作范围，物料沿用原判断 -> 按主键锁定并核对总数。
+     * @param ids 经原业务校验的来源主键
+     * @param product 是否为生产款号或套装子款
+     * @throws BusinessException 来源已不可用时整批拒绝
+     */
     public void lockItems(Set<Long> ids, boolean product) {
         if (ids.isEmpty()) return;
-        check(orders.lockItems(ids, product).size() == ids.size(), "来源已被停用或删除，请重新选择");
+        // 行锁命中前再次求交本人、部门和款类，阻止在预览后转款或更换归属。
+        var itemScope = product ? resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM) : null;
+        // 数量不完整时不得以仍可见的部分记录继续保存。
+        check(orders.lockItems(ids, product, itemScope).size() == ids.size(), "来源不可用或超出权限范围，请重新选择");
     }
 }

@@ -856,8 +856,15 @@ public class CooperationReferences {
         // 防止跨模块伪造物料或款号，范围不全时不发起无授权的锁操作。
         boolean fromReceipt = k == CooperationKind.processreturn || k == CooperationKind.settle;
         require(k.columns.contains(field) && lookup(k, field, ids, null, true, owners, fromReceipt).keySet().equals(ids));
-        // 复用采购及生产模块同一批量锁，防止档案同时停用或删除。
-        require(orders.lockItems(ids, "styleId".equals(field)).size() == ids.size());
+        // 只锁本批实际引用的款号和制单确认的所属套装，物料不附加款号权限。
+        boolean product = "styleId".equals(field);
+        var lockedIds = new TreeSet<>(ids);
+        if (product) {
+            ids.stream().map(owners::get).filter(Objects::nonNull).forEach(lockedIds::add);
+        }
+        // 复用生产模块的范围锁，防止锁前并发转款、停用或删除。
+        require(orders.lockItems(lockedIds, product, product ? resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM) : null)
+                .size() == lockedIds.size());
     }
 
     /** 按已锁定或已核权的制单行生成款号或规格所属套装映射，禁止从调用方提交值构造。 */

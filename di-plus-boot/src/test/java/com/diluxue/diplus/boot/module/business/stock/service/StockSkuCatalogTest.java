@@ -33,10 +33,9 @@ class StockSkuCatalogTest {
     private Configuration mappers() throws Exception {
         // 不连接数据源，只解析生产 XML 的分支和参数。
         var config = new Configuration();
-        for (var file : List.of("product/item/ProductItemDao.xml", "product/item/ProductSkuDao.xml",
-                "product/item/ProductCustomerPriceDao.xml", "stock/StockSkuDao.xml")) {
-            // 相对路径与启动时领域 Mapper 路径一致。
-            String path = "mapper/business/" + file;
+        for (var path : List.of("mapper/system/design/PageRecordDao.xml", "mapper/business/product/item/ProductItemDao.xml",
+                "mapper/business/product/item/ProductSkuDao.xml", "mapper/business/product/item/ProductCustomerPriceDao.xml",
+                "mapper/business/stock/StockSkuDao.xml")) {
             try (var stream = Resources.getResourceAsStream(path)) {
                 // 共享款号、品牌范围和启用状态片段，避免复制 SQL 造成测试漂移。
                 new XMLMapperBuilder(stream, config, path, config.getSqlFragments()).parse();
@@ -53,7 +52,7 @@ class StockSkuCatalogTest {
         // 当前账号只能访问本人创建的款号和品牌。
         var scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 55L, List.of());
         var input = new HashMap<String, Object>();
-        input.put("scope", scope);
+        input.put("scope", scope.withProductStage(ResolvedDataScope.ProductStage.FORMAL));
         input.put("visibility", new Visibility(scope, false));
         input.put("style", 15L);
         input.put("keyword", "00071");
@@ -67,6 +66,8 @@ class StockSkuCatalogTest {
         assertTrue(denied.getSql().contains("p.owner_set_id IS NULL"));
         assertTrue(denied.getSql().contains("s.disabled_flag = 0"));
         assertTrue(denied.getSql().contains("p.id = ?"));
+        assertTrue(denied.getSql().contains("p.design_flag = 0"));
+        assertFalse(denied.getSql().contains("b.design_flag"));
         assertTrue(denied.getSql().contains("b.create_by = ?"));
         assertTrue(denied.getParameterMappings().stream().anyMatch(p -> "scope.userId".equals(p.getProperty())));
         assertEquals(2, denied.getParameterMappings().stream().filter(p -> "keyword".equals(p.getProperty())).count());
@@ -92,7 +93,7 @@ class StockSkuCatalogTest {
         when(fields.canView(anyString(), anyString())).thenReturn(true);
         var scopes = mock(DataScopeResolver.class);
         var scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 55L, List.of());
-        when(scopes.read(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(scope);
+        when(scopes.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(scope);
         when(scopes.resolve(DataScopeTypeEnum.PRODUCT_BRAND)).thenReturn(scope);
         // 只有指定款号有数据，禁止以其他款号反查原规格。
         var products = mock(ProductCustomerPriceDao.class);
@@ -153,7 +154,8 @@ class StockSkuCatalogTest {
         // 限定解析本次查询，不触发款号档案中无关的跨模块引用。
         var query = config.getMappedStatement(StockSkuDao.class.getName() + ".list", false);
         var input = new HashMap<String, Object>();
-        input.put("scope", new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 55L, List.of()));
+        var scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 55L, List.of());
+        input.put("scope", scope.withProductStage(ResolvedDataScope.ProductStage.DESIGN));
         input.put("visibility", new Visibility(null, true));
         input.put("active", true);
         input.put("style", 15L);
@@ -169,12 +171,22 @@ class StockSkuCatalogTest {
         var locked = query.getBoundSql(input);
         assertTrue(locked.getSql().contains("l.child_sku_id=s.id"));
         assertTrue(locked.getSql().contains("(s.id,p.owner_set_id) IN"));
-        assertTrue(locked.getSql().contains("FOR SHARE"));
+        // 外层规格及制单所指的套装必须同时满足阶段和锁定条件。
+        assertEquals(2, locked.getSql().split("FOR SHARE", -1).length - 1);
+        assertEquals(2, locked.getSql().split("p[.]design_flag = 1", -1).length - 1);
         // 所属套装和子件均应用本人范围，另绑定规格、套装对及实际查询主键。
         assertEquals(2, locked.getParameterMappings().stream().filter(p -> "scope.userId".equals(p.getProperty())).count());
-        assertEquals(5, locked.getParameterMappings().size());
+        // 限定内层锁范围还要再绑定一次制单中的套装键。
+        assertEquals(6, locked.getParameterMappings().size());
         var styles = config.getMappedStatement(StockSkuDao.class.getName() + ".embeddedStyles", false);
-        assertTrue(styles.getBoundSql(input).getSql().contains("l.set_item_id=p.owner_set_id"));
+        var embedded = styles.getBoundSql(input).getSql();
+        assertTrue(embedded.contains("l.set_item_id=p.owner_set_id"));
+        assertEquals(2, embedded.split("p[.]design_flag = 1", -1).length - 1);
+        assertFalse(embedded.contains("FOR SHARE"));
+        // 阶段未解析时，即使有本人权限，主款和子款仍须各自拒绝。
+        input.put("scope", scope);
+        assertEquals(2, styles.getBoundSql(input).getSql().split("1 = 0", -1).length - 1);
+        input.put("scope", scope.withProductStage(ResolvedDataScope.ProductStage.DESIGN));
         // 仅完整已审条码可定位内建子件，不能把内建款放回普通选款入口。
         input.remove("style");
         input.remove("ids");

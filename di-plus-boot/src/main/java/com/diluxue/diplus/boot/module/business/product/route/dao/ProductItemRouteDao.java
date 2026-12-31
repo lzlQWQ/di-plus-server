@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.product.route.dao;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.product.route.domain.dto.query.ProductItemRouteItemQueryDTO;
 import com.diluxue.diplus.boot.module.business.product.route.domain.entity.ProductItemRouteEntity;
 import com.diluxue.diplus.boot.module.business.product.route.domain.vo.ProductItemRouteItemSummaryVO;
@@ -110,24 +111,41 @@ public interface ProductItemRouteDao extends BaseMapper<ProductItemRouteEntity> 
                                     @Param("scope") ResolvedDataScope scope);
 
     /**
+     * 在同一次范围查询内取得当前款号或已核验套装的可见子款，写入前按主键顺序取锁。
+     * @param itemIds 款号主键集合
+     * @param scope 当前执行人的款号范围
+     * @param parentId 已授权且已查明组成的父款主键，读取主款时为空
+     * @param lock 是否对本次读到的真实来源加共享锁
+     * @return 当前授权集合，单条缺失时由操作入口拒绝；展示子项时仅保留可见项
+     */
+    List<ProductItemEntity> selectVisibleItems(@Param("itemIds") Collection<Long> itemIds,
+                                               @Param("scope") ResolvedDataScope scope,
+                                               @Param("parentId") Long parentId,
+                                               @Param("lock") boolean lock);
+
+    /**
      * 反向引用锁检：查询引用了指定外发工序集合的未删除工艺路线所属款号编码（供外发工序删除拦截）。
      *
      * @param outsourceIds 待删除外发工序 ID 集合
      * @param limit        最多返回的款号编码数量上限
-     * @return 关联款号编码列表
+     * @param scope 有款号查询和编码查看权时传入的原始范围，缺权时为空
+     * @return 关联款号编码列表，不可见时返回空串供上游统一拦截
      */
     List<String> selectReferencingItemCodesByOutsourceIds(@Param("outsourceIds") Collection<Long> outsourceIds,
-                                                          @Param("limit") int limit);
+                                                         @Param("limit") int limit,
+                                                         @Param("scope") ResolvedDataScope scope);
 
     /**
      * 反向引用锁检：查询引用了指定工序部位集合的未删除工艺路线所属款号编码（供工序部位删除拦截）。
      *
      * @param partIds 待删除工序部位 ID 集合
      * @param limit   最多返回的款号编码数量上限
-     * @return 关联款号编码列表
+     * @param scope 有款号查询和编码查看权时传入的原始范围，缺权时为空
+     * @return 关联款号编码列表，不可见时返回空串供上游统一拦截
      */
     List<String> selectReferencingItemCodesByPartIds(@Param("partIds") Collection<Long> partIds,
-                                                     @Param("limit") int limit);
+                                                    @Param("limit") int limit,
+                                                    @Param("scope") ResolvedDataScope scope);
 
     /**
      * 反向引用锁检：判断指定币种是否被未删除款工艺路线引用（供币种删除与改码拦截）。

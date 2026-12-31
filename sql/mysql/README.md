@@ -324,7 +324,8 @@
 | `20261231.04` | [技术资料审核操作](migration/versions/V20261231.04__product_item_tech_review_actions.sql) | 登记四项审核和撤审操作，不写授权 |
 | `20261231.05` | [款图与技术附件行审核](migration/versions/V20261231.05__product_item_file_reviews.sql) | 新增两个文件组的行状态和审核记录，先核对历史绑定，见[升级与恢复](#款图与技术附件行审核升级) |
 | `20261231.06` | [文件行审核操作](migration/versions/V20261231.06__product_item_file_review_actions.sql) | 新增款图、技术附件各自的行审核和撤审，不写授权 |
-| `20261231.07` | [货品条码长度](migration/versions/V20261231.07__product_barcode_length.sql) | 货品规格主条码、打印明细条码扩大至 150 字符，外部码扩大至 100 字符，见[升级与恢复](#货品条码长度升级) |
+| `20261231.07` | [款号阶段权限](migration/versions/V20261231.07__product_item_stage_actions.sql) | 仅登记查询正式款、查询设计款、编辑正式款，先完成[预检与授权核对](#款号阶段权限升级) |
+| `20261231.08` | [货品条码长度](migration/versions/V20261231.08__product_barcode_length.sql) | 货品规格主条码、打印明细条码扩大至 150 字符，外部码扩大至 100 字符，见[升级与恢复](#货品条码长度升级) |
 
 ### 款号下单许可升级
 
@@ -348,6 +349,51 @@
 3. 确认新列及检查约束不存在，同一严格模式会话执行 `.05` 其余部分。首项检查会在建列前重查，标量子查询返回多行即停止。两条 ALTER 分别隐式提交，随后在独立事务内只对有效款号、有效行且原组明确已审的记录回填审核状态。审核人和时间都留空。核对未审组及已移除行仍未审，旧主档和图片版本、原文件及 JSON 顺序未变，附件版本初始为 0。若中途失败，保持停写，记录已完成的 DDL，先核实结构和回填事务结果，不能整份重放。
 4. 停写后先执行[行审核菜单核对](checks/款图及附件行审核菜单_核对.sql)，仅在结果一行且 `ready=1` 时继续。核实父菜单及查询动作唯一有效，排序 284 至 287、四个权限码、名称与拟分配主键均无冲突，管理端和开放端新路径、角色及个人没有悬空授权。停止菜单和授权并发写入，同一严格模式会话执行 `.06`。错误立即停止并回滚菜单事务。核对新增四个操作及旧授权未变。复查已有通配授权，按需单独授予行状态查看、各行动作及应用路径。整组原有权限继续有效。
 5. 前后端同时部署后，核验[款图与技术附件行审核](../../docs/02-业务领域/产品领域/款号档案.md#款图与技术附件行审核)、并发冲突、内建款归属、已审保护、整组联动和无权回读。回退前停写并保全升级后新增的文件绑定、版本、审核轨迹和其他业务变化，撤回本次新增授权，按已核实的恢复方案恢复相配的结构、数据和应用并复核增量。旧应用会忽略独立行锁，不可在保留行审业务时直接降级继续写入。
+
+### 款号阶段权限升级
+
+1. 核实主线已到 `20261231.06`，目标库未登记这三个操作。停写菜单、角色和账号授权，保留变更前的操作、功能授权、字段、范围、应用接口及代办人清单，核实备份可以恢复。先按下方只读语句核对。仅当结果一行且 `ready=1` 才继续，保存父菜单与首尾主键。前置不符、存在同名同码、排序占用或悬空授权时先查明来源。禁止覆盖旧操作或直接删除冲突记录。
+2. 同一严格模式会话执行 [20261231.07](migration/versions/V20261231.07__product_item_stage_actions.sql)。三次插入各影响一行，任一步出错立即停止并回滚未提交事务。按预检主键核对父菜单、关联菜单、排序 288 至 290、名称及前后端权限码。旧操作和原授权须保持不变，新增主键上暂时没有角色或个人授权。本脚本不具备幂等性，分配主键时也不排斥其他写入。若停写中断或最大主键变化，执行前重新核对。若提交结果不明，先查实际记录，不得重放。
+3. **完成授权复核后再启用阶段限制。** 旧程序不执行新的阶段检查。切换前暂停相关网页、接口及异步业务，按[正式款与设计款授权](../../docs/02-业务领域/系统管理领域/角色与个人授权.md#正式款与设计款授权)核对角色、个人、应用及代办人。按批准范围逐项配置，复核调整前后的有效操作、可见款类和部门。包含仅有新增、导入、打印、技术维护或跨模块引用的账号。不要按旧查询权或开放接口白名单统一补权。
+4. 核实相关人员、应用专用账号和代办人的权限缓存已换代。通过管理页调整权限会在提交后刷新，离线菜单脚本不会触发会话刷新。同步切换服务端与前端，校验正式、设计、双权、无权、撤销最后来源、隐藏阶段字段、正式款编辑、套装和代办交集。对照原单快照、实时引用和当前文件访问结果，核实不构成越权后再恢复业务。
+5. 回退前保持相关入口停用，保存期间新业务、授权和审计记录。核清新增权限的直接与角色来源，再按审批恢复相配的授权、缓存和应用版本。旧服务会放宽已收窄的款类范围，未复核等效访问边界前不得恢复对外服务。菜单已成功登记时保留登记记录，禁止重复执行或覆盖升级后的业务数据。
+
+停写后的只读核对只检查这次菜单安装条件。旧用户的授权等效性和应用访问范围另行核验。
+
+```sql
+WITH stage_parent AS (
+    SELECT p.id FROM menu p JOIN menu a ON a.parent_id=p.id AND a.context_menu_id=p.id
+    WHERE p.menu_no='PRODUCT_ITEM' AND p.menu_type=2 AND p.disabled_flag=0 AND p.visible_flag=1 AND p.deleted=0
+      AND p.path='/business/product/item/list' AND p.component='/business/product/item/list.vue'
+      AND a.menu_type=3 AND a.deleted=0 AND a.disabled_flag=0 AND a.visible_flag=1 AND a.perms_type=1
+      AND a.api_perms='product:item:query' AND a.web_perms=a.api_perms
+), base AS (
+    SELECT (SELECT CASE WHEN COUNT(*)=1 THEN MAX(id) END FROM stage_parent) AS item_menu,
+           CAST((SELECT COALESCE(MAX(id),0) FROM menu) AS DECIMAL(20,0)) AS last_menu
+)
+SELECT base.item_menu, base.last_menu+1 AS first_id, base.last_menu+3 AS last_id,
+    (base.item_menu IS NOT NULL AND base.last_menu BETWEEN 1 AND 9223372036854775804
+     AND (SELECT COUNT(*) FROM menu WHERE menu_no='PRODUCT_ITEM' AND deleted=0)=1
+     AND (SELECT COUNT(DISTINCT a.sort) FROM menu a
+          WHERE a.parent_id=base.item_menu AND a.context_menu_id=base.item_menu
+            AND a.menu_type=3 AND a.deleted=0 AND a.disabled_flag=0 AND a.visible_flag=1
+            AND a.perms_type=1 AND a.api_perms=a.web_perms
+            AND (a.sort,a.api_perms) IN ((284,'product:item:imagesRowApprove'),(285,'product:item:imagesRowRevoke'),
+                (286,'product:item:attachmentsRowApprove'),(287,'product:item:attachmentsRowRevoke')))=4
+     AND NOT EXISTS (
+         SELECT 1 FROM menu
+         WHERE (parent_id=base.item_menu AND (sort BETWEEN 288 AND 290
+                 OR menu_name IN ('查询正式款','查询设计款','编辑正式款')))
+            OR CONCAT_WS(',',web_perms,api_perms) REGEXP
+               '(^|,)[[:space:]]*product:item:(queryFormalItem|queryDesignItem|editFormalItem)[[:space:]]*(,|$)'
+            OR parent_id BETWEEN base.last_menu+1 AND base.last_menu+3
+            OR context_menu_id BETWEEN base.last_menu+1 AND base.last_menu+3
+     )
+     AND NOT EXISTS (SELECT 1 FROM role_menu WHERE menu_id BETWEEN base.last_menu+1 AND base.last_menu+3)
+     AND NOT EXISTS (SELECT 1 FROM user_direct_permission WHERE menu_id BETWEEN base.last_menu+1 AND base.last_menu+3)
+    ) AS ready
+FROM base;
+```
 
 ### 货品条码长度升级
 

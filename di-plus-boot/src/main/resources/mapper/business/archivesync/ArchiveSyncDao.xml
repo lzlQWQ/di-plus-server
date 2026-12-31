@@ -17,11 +17,31 @@
     <select id="findLocalKey" resultType="string">
         SELECT local_key FROM archive_sync_link
         WHERE <include refid="pair"/> AND kind = #{kind} AND source_key = #{sourceKey}
+          AND kind NOT IN ('product_item', 'product_sku')
         FOR UPDATE
+    </select>
+    <!-- 延续原有对照锁。业务行由调价、物料服务按原顺序锁定并复核，不提前锁款号或规格。 -->
+    <select id="findProductKey" resultType="java.lang.Long">
+        SELECT p.id FROM archive_sync_link l
+        JOIN product_item p ON p.id = CAST(l.local_key AS UNSIGNED) AND p.deleted = 0 AND p.owner_set_id IS NULL
+          AND l.local_key = CAST(p.id AS CHAR) COLLATE utf8mb4_0900_as_cs
+        WHERE <include refid="pair"/> AND l.kind = 'product_item' AND l.source_key = #{sourceKey}
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.itemScope"/>
+        FOR UPDATE OF l
+    </select>
+    <select id="findSkuKey" resultType="java.lang.Long">
+        SELECT s.id FROM archive_sync_link l
+        JOIN product_sku s ON s.id = CAST(l.local_key AS UNSIGNED) AND s.deleted = 0 AND s.item_id = #{itemId}
+          AND l.local_key = CAST(s.id AS CHAR) COLLATE utf8mb4_0900_as_cs
+        JOIN product_item p ON p.id = s.item_id AND p.deleted = 0 AND p.owner_set_id IS NULL
+        WHERE <include refid="pair"/> AND l.kind = 'product_sku' AND l.source_key = #{sourceKey}
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.itemScope"/>
+        FOR UPDATE OF l
     </select>
     <select id="findSourceKey" resultType="string">
         SELECT source_key FROM archive_sync_link
         WHERE <include refid="pair"/> AND kind = #{kind} AND local_key = #{localKey}
+          AND kind NOT IN ('product_item', 'product_sku')
         FOR UPDATE
     </select>
     <insert id="insertLink">

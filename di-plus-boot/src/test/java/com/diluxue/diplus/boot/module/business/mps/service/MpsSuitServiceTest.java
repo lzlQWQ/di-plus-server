@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.mps.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
 import com.diluxue.diplus.boot.module.business.mps.domain.dto.MpsUpdateDTO;
@@ -9,6 +11,7 @@ import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEnti
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemBrandDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemColorDao;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemSizeDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSetSkuDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao;
@@ -22,6 +25,7 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperatio
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -35,6 +39,7 @@ import static org.mockito.Mockito.*;
 /** 在内存验证套装 → 独立子款 → 生产行核销，不连接业务库。 */
 @ExtendWith(MockitoExtension.class)
 class MpsSuitServiceTest {
+    @Mock ProductItemDao items;
     @Mock ProductItemColorDao colors;
     @Mock ProductItemSizeDao sizes;
     @Mock ProductSkuDao skus;
@@ -190,11 +195,37 @@ class MpsSuitServiceTest {
         when(frozen.freeze(java.util.Set.of(1L, 3L))).thenReturn(new TradeOrderEntity.SuitData(List.of(original, added)));
         when(frozen.freeze(java.util.Set.of(1L))).thenReturn(new TradeOrderEntity.SuitData(List.of(original)));
         mps.freezeSuit(row, before, List.of(first, second));
+        verify(frozen).lockChangedParts(List.of(original), List.of(original, added));
         assertEquals(List.of(original, added), row.getSuitData().parts());
         var removed = new TradeOrderEntity();
         mps.freezeSuit(removed, row, List.of(first));
         assertEquals(List.of(original), removed.getSuitData().parts());
         verify(frozen, times(2)).freeze(any());
+    }
+
+    /** 执行流程：冻结旧组成 -> 新增子款或规格关系时复核范围和归属 -> 未变化快照无需读取当前子款。 */
+    @Test
+    void changedSuitPartsCheckCurrentChildWithoutRebindingFrozenRows() {
+        // 原快照引用保持不变，不跨阶段重新读取或改绑。
+        var original = new TradeOrderEntity.SuitPart(10L, 1L, 2L, 3, true, 1, List.of());
+        suits.lockChangedParts(List.of(original), List.of(original));
+        verifyNoInteractions(items, scopes);
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "mps-suit"), ProductItemEntity.class);
+        // 模拟转款后只剩父款权限，补充原子款的规格关系同样属于新引用。
+        var mapped = new TradeOrderEntity.SuitPart(10L, 1L, 2L, 3, true, 1,
+                List.of(new TradeOrderEntity.SuitPair(3L, 4L)));
+        when(items.selectList(any())).thenReturn(List.of());
+        assertThrows(BusinessException.class, () -> suits.lockChangedParts(List.of(original), List.of(mapped)));
+        verify(items).selectList(argThat(q -> q.getSqlSegment().contains("FOR SHARE")));
+        // 同一个可见主键也不能挪用其他套装的内建子款。
+        var child = new ProductItemEntity();
+        child.setId(2L);
+        child.setSetFlag(false);
+        child.setOwnerSetId(9L);
+        when(items.selectList(any())).thenReturn(List.of(child));
+        assertThrows(BusinessException.class, () -> suits.lockChangedParts(List.of(), List.of(original)));
+        child.setOwnerSetId(1L);
+        assertDoesNotThrow(() -> suits.lockChangedParts(List.of(), List.of(original)));
     }
 
     @Test

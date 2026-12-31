@@ -607,7 +607,7 @@ public class SampleService {
         return orderDoc.styleId!=null && !lookup("styleId",Set.of(orderDoc.styleId),null,false).isEmpty();
     }
 
-    /** 在批量制单事务内锁定授权款号。版本与款号用料快照一致时才允许继续。 */
+    /** 执行流程：校验报价来源 -> 按款类和记录范围当前读并核实版本 -> 复用可见的款号用料集合。 */
     Set<Long> quoteMaterials(Long styleId, Integer version) {
         require(authorized(quote,"styleId") && authorized(quote,"materialId")
                 && fields.canView("productItem","materials"));
@@ -615,8 +615,9 @@ public class SampleService {
                 .select(ProductItemEntity::getId, ProductItemEntity::getVersion)
                 .eq(ProductItemEntity::getId,styleId).eq(ProductItemEntity::getDisabledFlag,false)
                 .isNull(ProductItemEntity::getOwnerSetId);
-        require(documents.lockStyle(styleId)!=null);
-        var item=styles.selectOne(scopes.query(where,DataScopeTypeEnum.PRODUCT_ITEM,ProductItemEntity::getDepartmentId));
+        // 版本和启用状态必须来自同一条带操作范围的锁定读，不能在另一条快照查询中重取旧版本。
+        var item = styles.selectOne(scopes.query(where, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId)
+                .last("FOR SHARE"));
         require(item!=null);
         check(Objects.equals(item.getVersion(),version),"所选款号已变化，请重新选择后制单");
         // 与页面选择器使用完全相同的可见用料集合，错误提示不能暴露受限用料的存在性。
@@ -1829,7 +1830,7 @@ public class SampleService {
         return result;
     }
 
-    /** 来源锁严格按主键顺序取得，防止多来源工资单与撤销相互穿插。 */
+    /** 执行流程：锁定业务来源 -> 复核当前款号范围和阶段 -> 按原稳定顺序锁定员工与物料。 */
     private void lockSources(SampleDocument doc,List<SampleLine> rows) {
         if (doc.repairReviewId!=null) read(review,doc.repairReviewId,true);
         // 先锁进度/产能，再锁样品订单，与来源审核时的加锁顺序一致。
@@ -1844,8 +1845,8 @@ public class SampleService {
         if (doc.sourceId!=null) ids.add(doc.sourceId);
         for (var row:rows) if (row.sourceId!=null) ids.add(row.sourceId);
         for (var id:ids) require(documents.lock(id)!=null);
-        // 与删除入口的排他锁互斥，避免来源校验后到写入前档案被移除。
-        if (doc.styleId!=null) require(documents.lockStyle(doc.styleId)!=null);
+        // 与转款、删除入口互斥，锁内检查原始范围和真实阶段，不使用只读关联权限。
+        if (doc.styleId != null) require(documents.lockStyle(doc.styleId, resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)) != null);
         var employees=new TreeSet<Long>();
         var supplies=new TreeSet<Long>();
         if (doc.employeeId!=null) employees.add(doc.employeeId);
@@ -2656,7 +2657,8 @@ public class SampleService {
         // 所有入口核对标签所含字段，写请求持有原单和款号锁。
         require(authorized(order,"number") && authorized(order,"status") && authorized(order,"pieceCode"));
         var source=read(order,id,lock);
-        if (lock) require(documents.lockStyle(source.styleId)!=null);
+        // 实际办理过账时按真实款号和本次操作范围重新锁定；预览仍只读。
+        if (lock) require(documents.lockStyle(source.styleId, resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)) != null);
         require(sourceStyleVisible(source));
         check(APPROVED.equals(source.status),"仅已审核样品订单可办理样衣仓业务");
         // 不能通过样单绕过生产订单的来源权限。

@@ -1,6 +1,32 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.business.srm.bid.dao.SrmBidDao">
+    <!-- 发出询价时同时复核样单和原款号。只返回已授权的样单键，不向外暴露款号详情。 -->
+    <select id="lockApprovedSample" resultType="long" useCache="false" flushCache="true">
+        SELECT s.id FROM sample_document s
+        JOIN product_item p ON p.id = s.style_id AND p.deleted = 0
+        WHERE s.id = #{sampleId} AND s.deleted = 0 AND s.kind = 'order' AND s.status = 'APPROVED'
+          AND s.style_id = #{styleId}
+        <choose>
+            <when test="sampleScope != null and sampleScope.kind.name() == 'ALL'"/>
+            <when test="sampleScope != null and sampleScope.kind.name() == 'SELF' and sampleScope.userId != null">
+                AND s.create_by = #{sampleScope.userId}
+            </when>
+            <when test="sampleScope != null and (sampleScope.kind.name() == 'DEPARTMENTS'
+                    or sampleScope.kind.name() == 'SELF_OR_DEPARTMENTS') and sampleScope.departmentIds != null
+                    and !sampleScope.departmentIds.isEmpty()">
+                AND (s.department_id IN
+                <foreach collection="sampleScope.departmentIds" item="dept" open="(" separator="," close=")">#{dept}</foreach>
+                <if test="sampleScope.kind.name() == 'SELF_OR_DEPARTMENTS' and sampleScope.userId != null">
+                    OR s.create_by = #{sampleScope.userId}
+                </if>)
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.itemScope"/>
+        FOR SHARE
+    </select>
+
     <select id="categories" resultType="com.diluxue.diplus.boot.module.business.srm.bid.domain.vo.SrmBidLineVO">
         SELECT id AS category_id, name AS category_name
         FROM partner_srm_category

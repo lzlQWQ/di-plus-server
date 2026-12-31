@@ -86,9 +86,11 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -186,7 +188,9 @@ class ProductItemRouteServiceTest {
         jsonConfig.customizer().customize(builder);
         mapper = builder.build();
 
-        itemScope = new ResolvedDataScope(ResolvedDataScope.Kind.DEPARTMENTS, OPERATOR_ID, List.of(10L));
+        // 原路线业务用例默认具备双款类权限，部门范围仍按原账号控制。
+        itemScope = new ResolvedDataScope(ResolvedDataScope.Kind.DEPARTMENTS, OPERATOR_ID, List.of(10L))
+                .withProductStage(ResolvedDataScope.ProductStage.BOTH);
         dataScopeResolver = mock(DataScopeResolver.class);
         headerDao = mock(ProductItemRouteHeaderDao.class);
         routeDao = mock(ProductItemRouteDao.class);
@@ -252,7 +256,7 @@ class ProductItemRouteServiceTest {
      */
     @Test
     void enforcesProductItemDataScopeIsolationAcrossAllOperations() {
-        when(routeDao.selectVisibleItemIds(List.of(999L), itemScope)).thenReturn(List.of());
+        when(routeDao.selectVisibleItems(List.of(999L), itemScope, null, false)).thenReturn(List.of());
         when(productItemDao.lockItems(anyCollection(), eq(itemScope))).thenReturn(List.of());
 
         BusinessException detailEx = assertThrows(BusinessException.class, () -> service.queryDetail(999L));
@@ -345,6 +349,38 @@ class ProductItemRouteServiceTest {
         assertNull(patchCaptor.getValue().getPatternCode(), "无改权夹带 patternCode 应忽略不写入");
         verify(headerDao).incrementVersionIfUnchecked(eq(1001L), eq(1), eq(OPERATOR_ID), any());
         verify(auditEventPublisher).publish(any());
+    }
+
+    /** 执行流程：撤回子款后仍可改备注 -> 不得改挂隐藏关系 -> 恢复权限后可按明确提交清空。 */
+    @Test
+    void hiddenSubItemPreservesOriginalUntilSourceIsVisibleAgain() throws Exception {
+        // 模拟真实表单在失去子款候选后回传空值。
+        var item = buildItem(1001L, "KH001", "测试套装", true);
+        var existing = buildRoute(2001L, 1001L, 3001L, 2);
+        existing.setSubItemId(1010L);
+        var empty = mapper.readValue("""
+                { "itemId": "1001", "headerVersion": 1,
+                  "rows": [ { "id": "2001", "version": 2, "subItemId": null, "remark": "仅修改备注" } ] }
+                """, ProductItemRouteSaveDTO.class).getRows().get(0);
+        ProductItemRouteEntity kept = ReflectionTestUtils.invokeMethod(service, "mergeUpdatedRouteEntity",
+                item, existing, empty, Map.of(), Set.of());
+        assertNotNull(kept);
+        assertEquals(1010L, kept.getSubItemId());
+        assertEquals("仅修改备注", kept.getRemark());
+        // 即便目标子款本身仍可选，也不得越权改挂原先不可见的关系。
+        var changed = mapper.readValue("""
+                { "itemId": "1001", "headerVersion": 1,
+                  "rows": [ { "id": "2001", "version": 2, "subItemId": "1011" } ] }
+                """, ProductItemRouteSaveDTO.class).getRows().get(0);
+        var alternative = buildItem(1011L, "ALT", "可见子款", false);
+        var error = assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service,
+                "mergeUpdatedRouteEntity", item, existing, changed, Map.of(1011L, alternative), Set.of()));
+        assertEquals(UserErrorCode.NO_PERMISSION.getCode(), error.getErrorCode().getCode());
+        // 原子款重新可见后，明确清空恢复正常语义。
+        ProductItemRouteEntity cleared = ReflectionTestUtils.invokeMethod(service, "mergeUpdatedRouteEntity",
+                item, existing, empty, Map.of(1010L, buildItem(1010L, "OLD", "原子款", false)), Set.of());
+        assertNotNull(cleared);
+        assertNull(cleared.getSubItemId());
     }
 
     /**
@@ -481,8 +517,7 @@ class ProductItemRouteServiceTest {
         ProductItemRouteEntity route = buildRoute(2001L, 1001L, 3001L, 0);
         route.setColorIds(List.of(5001L));
 
-        when(routeDao.selectVisibleItemIds(List.of(1001L), itemScope)).thenReturn(List.of(1001L));
-        when(productItemDao.selectById(1001L)).thenReturn(item);
+        when(routeDao.selectVisibleItems(List.of(1001L), itemScope, null, false)).thenReturn(List.of(item));
         when(headerDao.selectById(1001L)).thenReturn(buildHeader(1001L, 0, 1));
         when(routeDao.selectByItemId(1001L)).thenReturn(List.of(route));
         when(productItemColorDao.selectList(any())).thenReturn(List.of(customColor));
@@ -705,8 +740,7 @@ class ProductItemRouteServiceTest {
     @Test
     void enforcesAuditAndUnauditStateMachineAndEmptyRouteGuard() {
         ProductItemEntity item = buildItem(1001L, "KH001", "卫衣", false);
-        when(routeDao.selectVisibleItemIds(List.of(1001L), itemScope)).thenReturn(List.of(1001L));
-        when(productItemDao.selectById(1001L)).thenReturn(item);
+        when(productItemDao.lockItems(List.of(1001L), itemScope)).thenReturn(List.of(item));
         when(headerDao.selectHeaderForUpdate(1001L)).thenReturn(buildHeader(1001L, 0, 1));
         when(routeDao.selectByItemIdForUpdate(1001L)).thenReturn(List.of());
 
@@ -731,7 +765,6 @@ class ProductItemRouteServiceTest {
         assertEquals("张审核", auditedHeader.getCheckByName());
 
         // 已审状态下保存被锁定拒绝
-        when(productItemDao.lockItems(List.of(1001L), itemScope)).thenReturn(List.of(item));
         when(headerDao.selectHeaderForUpdate(1001L)).thenReturn(buildHeader(1001L, 1, 2));
         ProductItemRouteSaveDTO lockedSave = new ProductItemRouteSaveDTO();
         lockedSave.setItemId(1001L);
@@ -834,7 +867,7 @@ class ProductItemRouteServiceTest {
         ProcessOutsourceServiceImpl outsourceService = new ProcessOutsourceServiceImpl(
                 mock(BizNoUtil.class), fieldAccess, mock(DictDao.class), mock(DictDataDao.class),
                 mock(PartnerFactoryTypeService.class), factoryDao, dataChangeLogDao, auditEventPublisher,
-                userService, routeDao);
+                userService, routeDao, dataScopeResolver);
         ReflectionTestUtils.setField(outsourceService, "baseMapper", outsourceDao);
         ProcessOutsourceEntity osRow = new ProcessOutsourceEntity();
         osRow.setId(3001L);
@@ -842,7 +875,7 @@ class ProductItemRouteServiceTest {
         osRow.setVersion(0);
         when(outsourceDao.selectByIdsForUpdate(List.of(3001L))).thenReturn(List.of(osRow));
         when(factoryDao.selectReferencingFactoryNamesByProcessId(eq(3001L), anyInt())).thenReturn(List.of());
-        when(routeDao.selectReferencingItemCodesByOutsourceIds(eq(List.of(3001L)), anyInt())).thenReturn(List.of("KH001"));
+        when(routeDao.selectReferencingItemCodesByOutsourceIds(eq(List.of(3001L)), anyInt(), eq(itemScope))).thenReturn(List.of("KH001"));
 
         ProcessOutsourceActionDTO osDel = new ProcessOutsourceActionDTO();
         ProcessOutsourceActionDTO.Target osTarget = new ProcessOutsourceActionDTO.Target();
@@ -851,12 +884,18 @@ class ProductItemRouteServiceTest {
         osDel.setItems(List.of(osTarget));
         BusinessException osEx = assertThrows(BusinessException.class, () -> outsourceService.deleteBatch(osDel));
         assertTrue(osEx.getMessage().contains("KH001"));
+        // 同一工序存在不可见款号，仍要拒绝删除且不能暴露任何部分匹配编码。
+        when(routeDao.selectReferencingItemCodesByOutsourceIds(eq(List.of(3001L)), anyInt(), eq(itemScope)))
+                .thenReturn(List.of("", "KH001"));
+        BusinessException hidden = assertThrows(BusinessException.class, () -> outsourceService.deleteBatch(osDel));
+        assertTrue(hidden.getMessage().contains("工艺路线引用"));
+        assertFalse(hidden.getMessage().contains("KH001"));
 
         // 2. 工序部位删除拦截
         ProcessPartDao partDao = mock(ProcessPartDao.class);
         ProcessPartServiceImpl partService = new ProcessPartServiceImpl(
                 fieldAccess, mock(BizNoUtil.class), userService, mock(ProcessOperationDao.class),
-                dataChangeLogDao, auditEventPublisher, routeDao);
+                dataChangeLogDao, auditEventPublisher, routeDao, dataScopeResolver);
         ReflectionTestUtils.setField(partService, "baseMapper", partDao);
         ProcessPartEntity partRow = new ProcessPartEntity();
         partRow.setId(4001L);
@@ -864,7 +903,7 @@ class ProductItemRouteServiceTest {
         when(partDao.selectByIdsForUpdate(List.of(4001L))).thenReturn(List.of(partRow));
         when(partDao.existsChildExcludingBatch(4001L, List.of(4001L))).thenReturn(false);
         when(partDao.existsOperationPartRef(4001L)).thenReturn(false);
-        when(routeDao.selectReferencingItemCodesByPartIds(eq(List.of(4001L)), anyInt())).thenReturn(List.of("KH002"));
+        when(routeDao.selectReferencingItemCodesByPartIds(eq(List.of(4001L)), anyInt(), eq(itemScope))).thenReturn(List.of("KH002"));
 
         ProcessPartBatchDTO partDel = new ProcessPartBatchDTO();
         ProcessPartBatchDTO.Item partTarget = new ProcessPartBatchDTO.Item();
@@ -981,6 +1020,7 @@ class ProductItemRouteServiceTest {
         entity.setCode(code);
         entity.setName(name);
         entity.setSetFlag(setFlag);
+        entity.setDesignFlag(false);
         entity.setVersion(0);
         entity.setDeleted(false);
         return entity;

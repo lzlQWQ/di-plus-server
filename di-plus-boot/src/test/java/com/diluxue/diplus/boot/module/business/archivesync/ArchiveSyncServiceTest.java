@@ -1,6 +1,8 @@
 package com.diluxue.diplus.boot.module.business.archivesync;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -32,10 +34,13 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.entity.Produc
 import com.diluxue.diplus.boot.module.business.product.pattern.domain.entity.ProductPatternEntity;
 import com.diluxue.diplus.boot.module.business.product.pattern.domain.vo.ProductCraftBankVO;
 import com.diluxue.diplus.boot.module.business.product.pattern.service.ProductPatternService;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Validation;
 import jakarta.validation.ValidatorFactory;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.io.Resources;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -72,6 +77,7 @@ class ArchiveSyncServiceTest {
             {"kind":"customer_archive","sourceKey":"38","operation":"INSERT","after":{"code":"001","name":"示例"}}
             """;
     private final ArchiveSyncDao sync = mock(ArchiveSyncDao.class);
+    private final DataScopeResolver resolver = mock(DataScopeResolver.class);
     private final CustomerArchiveDao customers = mock(CustomerArchiveDao.class);
     private final CustomerAddressDao addresses = mock(CustomerAddressDao.class);
     private final CustomerArchiveService service = mock(CustomerArchiveService.class);
@@ -105,10 +111,10 @@ class ArchiveSyncServiceTest {
         var ids = mock(SnowflakeIdGenerator.class);
         when(ids.nextLongId()).thenReturn(11L, 12L, 13L);
         var factory = new ProxyFactory(new ArchiveSyncService(sync, customers, addresses, service, sku,
-                mock(MaterialSyncService.class), new ProductSyncService(sync, items, products, sku, bank, mock(DataScopeResolver.class), ids, fields,
+                mock(MaterialSyncService.class), new ProductSyncService(sync, items, products, sku, bank, resolver, ids, fields,
                 VALIDATORS.getValidator(), null, null, null, null, null, null, null, null, null, null, null, null,
                 null, null, null, null),
-                fields, ids, VALIDATORS.getValidator(), new ObjectMapper()));
+                fields, ids, VALIDATORS.getValidator(), new ObjectMapper(), resolver));
         factory.addAdvice(new TransactionInterceptor(manager, new AnnotationTransactionAttributeSource()));
         receiver = (ArchiveSyncService) factory.getProxy();
     }
@@ -826,6 +832,70 @@ class ArchiveSyncServiceTest {
         return row;
     }
 
+    /** 原价格服务也会复核这些查看权，接收端必须先获授权再解析来源对照。 */
+    private ResolvedDataScope permitPriceSource(ResolvedDataScope.ProductStage stage) {
+        var scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 10L, List.of()).withProductStage(stage);
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(scope);
+        when(fields.canView(eq("productItem"), anyString())).thenReturn(true);
+        when(fields.canView(eq("productPrice"), anyString())).thenReturn(true);
+        return scope;
+    }
+
+    /** 款号及规格映射均按真实主档约束，上游对照先锁，后续业务服务仍按原次序锁业务行。 */
+    @Test
+    void mappedProductAndSkuKeysCheckPairOwnershipAndStageBeforePriceChanges() throws Exception {
+        var config = new MybatisConfiguration();
+        for (String path : List.of("mapper/system/design/PageRecordDao.xml", "mapper/business/product/item/ProductItemDao.xml",
+                "mapper/business/archivesync/ArchiveSyncDao.xml")) {
+            try (var input = Resources.getResourceAsStream(path)) {
+                new XMLMapperBuilder(input, config, path, config.getSqlFragments()).parse();
+            }
+        }
+        for (String method : List.of("findProductKey", "findSkuKey")) {
+            var statement = config.getMappedStatement(ArchiveSyncDao.class.getName() + "." + method, false);
+            for (var stage : ResolvedDataScope.ProductStage.values()) {
+                var scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 10L, List.of()).withProductStage(stage);
+                String sql = statement.getBoundSql(Map.of("sourceKey", "20", "itemId", 42L, "scope", scope))
+                        .getSql().replaceAll("\\s+", " ");
+                assertTrue(sql.contains("source_scope = '171'") && sql.contains("local_scope = 'di_plus'"), sql);
+                assertTrue(sql.contains("p.deleted = 0") && sql.contains("p.owner_set_id IS NULL"), sql);
+                assertTrue(sql.contains("p.create_by = ?") && sql.contains("FOR UPDATE OF l"), sql);
+                if ("findSkuKey".equals(method)) {
+                    assertTrue(sql.contains("s.item_id = ?") && sql.contains("p.id = s.item_id") && sql.contains("s.deleted = 0"), sql);
+                }
+                String condition = switch (stage) {
+                    case FORMAL -> "p.design_flag = 0";
+                    case DESIGN -> "p.design_flag = 1";
+                    case BOTH -> "p.design_flag IN (0, 1)";
+                    default -> "AND 1 = 0";
+                };
+                assertTrue(sql.contains(condition), sql);
+            }
+        }
+    }
+
+    /** 无权查看的款号和跨款规格不得通过不同的返回值透露真实映射是否存在。 */
+    @Test
+    void hiddenItemAndForeignSkuBothRejectBeforePriceService() throws Exception {
+        var input = request("""
+                {"kind":"product_sku","sourceKey":"7","operation":"UPDATE",
+                 "before":{"item_id":"20","out_price":"80"},"after":{"item_id":"20","out_price":"90"}}
+                """);
+        var scope = permitPriceSource(ResolvedDataScope.ProductStage.DESIGN);
+        when(sync.findProductKey("20", scope)).thenReturn(null);
+        var hidden = assertThrows(BusinessException.class, () -> receiver.apply(input));
+        verify(sync).findProductKey("20", scope);
+        verify(sync, never()).findSkuKey(any(), any(), any());
+        when(sync.findProductKey("20", scope)).thenReturn(42L);
+        when(sync.findSkuKey("7", 42L, scope)).thenReturn(null);
+        var foreign = assertThrows(BusinessException.class, () -> receiver.apply(input));
+        verify(sync).findSkuKey("7", 42L, scope);
+        assertEquals(((ArchiveSyncVO) hidden.getData()).getReason(), ((ArchiveSyncVO) foreign.getData()).getReason());
+        verify(sync, never()).findLocalKey(any(), any());
+        verifyNoInteractions(sku);
+        verify(tx, times(2)).rollback(transaction);
+    }
+
     @Test
     void resolvesItemAndSkuWithoutPassingSourceKeysAsPrices() throws Exception {
         var input = request("""
@@ -833,8 +903,9 @@ class ArchiveSyncServiceTest {
                  "before":{"item_id":"20","tag_price":"80.00","cost_price":"25.456"},
                  "after":{"item_id":"20","tag_price":"90.00","cost_price":null}}
                 """);
-        when(sync.findLocalKey("product_item", "20")).thenReturn("42");
-        when(sync.findLocalKey("product_sku", "7")).thenReturn("78");
+        var scope = permitPriceSource(ResolvedDataScope.ProductStage.FORMAL);
+        when(sync.findProductKey("20", scope)).thenReturn(42L);
+        when(sync.findSkuKey("7", 42L, scope)).thenReturn(78L);
         receiver.apply(input);
         verify(sku).applySourcePrice(eq(42L), eq(78L), eq(Map.of("tag_price", "80.00", "cost_price", "25.456")),
                 argThat(values -> values.size() == 2 && values.containsKey("cost_price")
@@ -846,6 +917,7 @@ class ArchiveSyncServiceTest {
 
     @Test
     void rejectsChangedItemMissingLinkAndUnmappedPriceColumns() throws Exception {
+        permitPriceSource(ResolvedDataScope.ProductStage.BOTH);
         String row = """
                 {"kind":"product_sku","sourceKey":"7","operation":"UPDATE",
                  "before":{"item_id":"20","out_price":"80"},"after":{"item_id":"20","out_price":"90"}}

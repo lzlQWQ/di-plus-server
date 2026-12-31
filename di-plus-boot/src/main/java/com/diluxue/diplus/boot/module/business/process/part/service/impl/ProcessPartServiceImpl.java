@@ -49,6 +49,8 @@ import com.diluxue.diplus.boot.module.business.process.part.domain.vo.ProcessPar
 import com.diluxue.diplus.boot.module.business.process.part.domain.vo.ProcessPartVO;
 import com.diluxue.diplus.boot.module.business.process.part.service.ProcessPartService;
 import com.diluxue.diplus.boot.module.business.product.route.dao.ProductItemRouteDao;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -125,6 +127,7 @@ public class ProcessPartServiceImpl extends ServiceImpl<ProcessPartDao, ProcessP
     private final DataChangeLogDao dataChangeLogDao;
     private final AuditEventPublisher auditEventPublisher;
     private final ProductItemRouteDao productItemRouteDao;
+    private final DataScopeResolver dataScopeResolver;
 
     /**
      * 按部位类型查询无虚拟根多级树表（带筛选条件时仅基于有查看权的字段匹配并保留命中分支祖先链）。
@@ -588,10 +591,19 @@ public class ProcessPartServiceImpl extends ServiceImpl<ProcessPartDao, ProcessP
                         "删除部位档案", String.valueOf(id));
             }
         }
-        // 反向引用锁检：存在未删除款工艺路线引用待删工序部位时整批拒绝并提示关联款号
+        // 始终核验全量反向引用，仅有实际款号查询和编码查看权时向联表传递当前范围。
+        var itemScope = hasOperationPermission("product:item:query") && fieldAccess.canView("productItem", FIELD_CODE)
+                ? dataScopeResolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM) : null;
+        // 款号不在可见范围内时仍命中锁定的工艺路线，不能因此放行删除。
         List<String> refRouteItemCodes = productItemRouteDao.selectReferencingItemCodesByPartIds(
-                sortedIds, MAX_CONFLICT_ITEM_CODES);
+                sortedIds, MAX_CONFLICT_ITEM_CODES, itemScope);
         if (refRouteItemCodes != null && !refRouteItemCodes.isEmpty()) {
+            // 只要有一个受限来源就统一提示，错误日志也不写入隐藏款号。
+            if (refRouteItemCodes.stream().anyMatch(StringUtils::isBlank)) {
+                throw businessError(UserErrorCode.PARAM_ERROR, "该部位已被工艺路线引用，无法删除",
+                        "删除部位档案", String.valueOf(sortedIds.size()));
+            }
+            // 仅展示权限范围内的原始业务编码。
             String itemSummary = String.join("、", refRouteItemCodes);
             throw businessError(UserErrorCode.PARAM_ERROR,
                     "该部位已被款号【" + itemSummary + "】的工艺路线引用，无法删除",
@@ -1142,15 +1154,22 @@ public class ProcessPartServiceImpl extends ServiceImpl<ProcessPartDao, ProcessP
         return String.valueOf(id);
     }
 
-    /** 校验当前登录用户具备指定操作权。 */
-    private void requireOperationPermission(String permissionCode, String message) {
+    /** 执行流程：管理员按原策略放行 -> 其他账号复用当前登录的最终动作集合。 */
+    private boolean hasOperationPermission(String permissionCode) {
+        // 权限来自当前执行身份，不能根据用户名称或部门推断。
         RequestUser user = RequestUtil.getRequestUser();
         if (user != null && Boolean.TRUE.equals(user.getAdministratorFlag())) {
-            return;
+            return true;
         }
+        // 无权限集合或缺少指定动作时拒绝。
         UserPermission permission = RequestUtil.getUserPermission();
-        if (permission == null || permission.getPermissionList() == null
-                || !permission.getPermissionList().contains(permissionCode)) {
+        return permission != null && permission.getPermissionList() != null
+                && permission.getPermissionList().contains(permissionCode);
+    }
+
+    /** 执行流程：按原动作校验 -> 缺权时返回统一拒绝。 */
+    private void requireOperationPermission(String permissionCode, String message) {
+        if (!hasOperationPermission(permissionCode)) {
             throw businessError(UserErrorCode.NO_PERMISSION, message, "权限校验", permissionCode);
         }
     }

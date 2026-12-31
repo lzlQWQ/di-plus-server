@@ -633,7 +633,8 @@ public class ProjectService implements PageRecords.ReferenceSource {
             } else check(row.color!=null && row.size!=null,"每行请填写颜色和尺码");
         }
         if (!styleIds.isEmpty()) {
-            require(projects.lockStyles(styleIds).size()==styleIds.size());
+            // 锁内按当前归属及阶段重新核对每一款，不接受仅由关联查看获得的范围。
+            require(projects.lockStyles(styleIds, resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).size() == styleIds.size());
             labels("styleId",styleIds,true);
         }
         if (!materialIds.isEmpty()) {

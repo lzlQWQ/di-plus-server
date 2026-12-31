@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.performance.service;
 
+import org.springframework.test.util.ReflectionTestUtils;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.RequestUser;
@@ -317,19 +318,52 @@ class PerformanceServiceTest {
     void sourceLockSqlEnforcesScopeAndStatus() throws Exception {
         // 使用与业务一致的 MyBatis 解析器获取最终 SQL。
         var cfg = new MybatisConfiguration();
-        var xml = "mapper/business/performance/PerformanceAccountDao.xml";
-        try (var stream = Resources.getResourceAsStream(xml)) {
-            new XMLMapperBuilder(stream, cfg, xml, cfg.getSqlFragments()).parse();
+        // 只读取生产映射及其公用款号片段，其他领域语句无需解析。
+        for (String xml : List.of("mapper/system/design/PageRecordDao.xml", "mapper/business/product/item/ProductItemDao.xml",
+                "mapper/business/performance/PerformanceAccountDao.xml")) {
+            try (var stream = Resources.getResourceAsStream(xml)) {
+                new XMLMapperBuilder(stream, cfg, xml, cfg.getSqlFragments()).parse();
+            }
         }
         // 部门与本人取并集，订单状态和调整条件不能被 OR 绕开。
         var scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 4L, List.of(8L, 12L));
-        var statement = cfg.getMappedStatement(PerformanceAccountDao.class.getName() + ".lockOrder");
+        var statement = cfg.getMappedStatement(PerformanceAccountDao.class.getName() + ".lockOrder", false);
         var sql = statement.getBoundSql(Map.of("id", 3L, "scope", scope, "active", true)).getSql();
         assertTrue(sql.contains("department_id IN") && sql.contains("OR create_by") && sql.contains("adjustment_status"));
         assertTrue(sql.contains("FOR UPDATE"));
         // 缺少范围时拒绝锁取款号。
-        var item = cfg.getMappedStatement(PerformanceAccountDao.class.getName() + ".lockMinutes");
+        var item = cfg.getMappedStatement(PerformanceAccountDao.class.getName() + ".lockMinutes", false);
         var denied = item.getBoundSql(Map.of("id", 7L)).getSql();
         assertTrue(denied.contains("1 = 0") && denied.contains("FOR SHARE"));
+        assertFalse(sql.contains("design_flag"));
+        // 只授正式款时仍按归属与款类交集锁工时，订单锁不应带出款号列。
+        var formal = scope.withProductStage(ResolvedDataScope.ProductStage.FORMAL);
+        var locked = item.getBoundSql(Map.of("id", 7L, "scope", formal)).getSql();
+        assertTrue(locked.contains("OR create_by") && locked.contains("product_item.design_flag = 0"));
+        var all = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 4L, List.of());
+        assertTrue(item.getBoundSql(Map.of("id", 7L, "scope", all)).getSql().contains("AND 1 = 0"));
+    }
+
+    /** 解析列表来源过滤条件 -> 对照全部门、本人兼部门和无阶段三种范围。 */
+    @Test
+    void performanceItemStageRestrictsEveryOwnershipBranch() {
+        var resolver = Mockito.mock(DataScopeResolver.class);
+        var service = new PerformanceService(null, null, null, null, null, null, null,
+                null, null, resolver, null, null, null, null, null);
+        var all = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 4L, List.of());
+        var union = new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 4L, List.of(5L));
+        // 同一请求的不同读取独立取授权，禁用后不能沿用旧阶段。
+        Mockito.when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(
+                all.withProductStage(ResolvedDataScope.ProductStage.DESIGN),
+                union.withProductStage(ResolvedDataScope.ProductStage.BOTH),
+                all.withProductStage(ResolvedDataScope.ProductStage.NONE));
+        var args = new ArrayList<Long>();
+        String design = ReflectionTestUtils.invokeMethod(service, "scopeCondition", DataScopeTypeEnum.PRODUCT_ITEM, "i", args);
+        assertEquals("i.design_flag = 1", design);
+        String both = ReflectionTestUtils.invokeMethod(service, "scopeCondition", DataScopeTypeEnum.PRODUCT_ITEM, "i", args);
+        assertEquals("(i.create_by={0} OR i.department_id IN ({1})) AND i.design_flag IN (0, 1)", both);
+        assertEquals(List.of(4L, 5L), args);
+        String denied = ReflectionTestUtils.invokeMethod(service, "scopeCondition", DataScopeTypeEnum.PRODUCT_ITEM, "i", args);
+        assertEquals("0 = 1", denied);
     }
 }

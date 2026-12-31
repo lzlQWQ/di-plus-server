@@ -93,11 +93,13 @@ class SampleServiceTest {
         input.setHeaderSort(sort);
         var query=Wrappers.lambdaQuery(SampleDocument.class);
         input.applyHeaders(query,input.requestedHeaders(),kind ->
-                new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS,11L,List.of(12L)));
+                new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS,11L,List.of(12L))
+                        .withProductStage(ResolvedDataScope.ProductStage.DESIGN));
         var sql=query.orderByDesc(SampleDocument::getId).getSqlSegment();
         assertTrue(sql.contains("WHEN 'APPROVED' THEN '已审核'"));
         assertTrue(sql.contains("sample_document.quote_color"));
         assertTrue(sql.contains("s.create_by=11 OR s.department_id IN (12)"));
+        assertTrue(sql.contains("AND s.design_flag=1"));
         assertTrue(sql.contains("ORDER BY (SELECT CONCAT(s.code,' · ',s.name)"));
         assertFalse(sql.contains(color.getValue()));
         assertTrue(query.getParamNameValuePairs().containsValue("%12\\%\\_%"));
@@ -106,6 +108,30 @@ class SampleServiceTest {
         input.setHeaderFilters(null);
         sort.setField("departmentId");
         assertThrows(BusinessException.class,input::requestedHeaders);
+    }
+
+    /** 样单按款号排序时，全部部门也只使用可见款类的标签，未解析或无授权均不投影。 */
+    @Test void sampleStyleHeaderRespectsStageEvenWithAllDepartments() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(),"sample-stage"), SampleDocument.class);
+        // 模拟表头按款号升序排列。
+        var input = new SampleQueryDTO();
+        var sort = new PageParam.HeaderSort();
+        sort.setField("styleId");
+        sort.setAsc(true);
+        input.setHeaderSort(sort);
+        for (var stage : ResolvedDataScope.ProductStage.values()) {
+            // 逐档检查相同范围下的款号子查询，不能依赖前端筛选参数。
+            var scope = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 11L, List.of()).withProductStage(stage);
+            var query = Wrappers.lambdaQuery(SampleDocument.class);
+            input.applyHeaders(query, input.requestedHeaders(), kind -> scope);
+            var sql = query.getSqlSegment();
+            assertTrue(sql.contains(switch (stage) {
+                case FORMAL -> "AND s.design_flag=0";
+                case DESIGN -> "AND s.design_flag=1";
+                case BOTH -> "AND s.design_flag IN (0,1)";
+                default -> "AND 1=0";
+            }), sql);
+        }
     }
 
     /** 单据间不共享列权限，隐藏金额和失权来源禁止用排序、筛选和工作簿旁路读取。 */

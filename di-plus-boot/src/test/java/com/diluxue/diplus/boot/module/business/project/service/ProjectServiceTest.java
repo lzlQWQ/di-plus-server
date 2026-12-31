@@ -1,5 +1,9 @@
 package com.diluxue.diplus.boot.module.business.project.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.io.Resources;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
 import com.baomidou.mybatisplus.annotation.FieldStrategy;
 import com.baomidou.mybatisplus.annotation.TableField;
@@ -354,5 +358,28 @@ class ProjectServiceTest {
         when(dao.conflicts(10L,2L,3L,"void")).thenReturn(1);
         assertThrows(BusinessException.class,()->dao.checkTarget(10L,2L,3L,"void"));
         assertDoesNotThrow(()->dao.checkTarget(11L,2L,3L,"void"));
+    }
+
+    /** 解析项目来源锁 -> 复核正式款、套装归属和无阶段三类边界。 */
+    @Test
+    void projectLocksOnlyVisibleIndependentStyles() throws Exception {
+        var config = new MybatisConfiguration();
+        // 只读取生产映射及其公用款号片段，其他领域语句无需解析。
+        for (String xml : List.of("mapper/system/design/PageRecordDao.xml", "mapper/business/product/item/ProductItemDao.xml",
+                "mapper/business/project/ProjectDao.xml")) {
+            try (var stream = Resources.getResourceAsStream(xml)) {
+                new XMLMapperBuilder(stream, config, xml, config.getSqlFragments()).parse();
+            }
+        }
+        var statement = config.getMappedStatement(ProjectDao.class.getName() + ".lockStyles", false);
+        var scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 7L, List.of());
+        var formal = scope.withProductStage(ResolvedDataScope.ProductStage.FORMAL);
+        var ids = List.of(9L, 11L);
+        var sql = statement.getBoundSql(Map.of("ids", ids, "scope", formal)).getSql();
+        assertTrue(sql.contains("p.owner_set_id IS NULL") && sql.contains("p.disabled_flag=0"));
+        assertTrue(sql.contains("p.create_by = ?") && sql.contains("p.design_flag = 0"));
+        assertTrue(sql.contains("ORDER BY p.id FOR SHARE"));
+        // 原本有归属但尚未解析阶段同样拒绝。
+        assertTrue(statement.getBoundSql(Map.of("ids", ids, "scope", scope)).getSql().contains("AND 1 = 0"));
     }
 }

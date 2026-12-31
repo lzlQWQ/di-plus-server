@@ -884,6 +884,12 @@ public class OpenSpecification {
 
         /** 只有访问真实款号时才按授权阶段收窄。两个查询权不能改成所有接口共同的必填权限。 */
         private void describeProductStage() {
+            if (path.equals("/openapi/archive-sync/apply")) {
+                op.put("description", op.get("description") + "规格调价或传入物料绑定款号时，应用账号须具备 product:item:query 及对应款类查询权。"
+                        + "正式款使用 product:item:queryFormalItem，设计款使用 product:item:queryDesignItem。"
+                        + "按来源对照、记录范围及原字段授权核验，跨款规格、映射缺失或越权时整笔拒绝。");
+                return;
+            }
             if (!path.startsWith("/openapi/product/") || !Set.of("item", "barcode", "price", "customer-price",
                     "label", "image-search", "item-route", "pattern", "application").contains(path.split("/")[3])) return;
             if (path.equals("/openapi/product/item/options") || path.endsWith("/webhook-events")) return;

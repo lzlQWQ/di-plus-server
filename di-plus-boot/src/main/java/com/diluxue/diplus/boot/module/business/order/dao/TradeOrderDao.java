@@ -6,6 +6,7 @@ import java.util.List;
 
 import org.apache.ibatis.annotations.Param;
 
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
@@ -101,8 +102,15 @@ public interface TradeOrderDao extends BaseMapper<TradeOrderEntity> {
     /** 来源鉴权后对指定档案做当前读，防止并发删除造成悬空引用。 */
     Long lockArchive(@Param("field") String field, @Param("id") Long id);
 
-    /** 仅用于权限校验后的当前读。 */
-    List<Long> lockItems(@Param("ids") Set<Long> ids, @Param("product") boolean product);
+    /**
+     * 按主键顺序共享锁定有效来源，款号使用实际执行人的操作范围。
+     * @param ids 已通过业务字段与来源授权的档案主键
+     * @param product 是否锁定成品款号，否时使用原物料档案
+     * @param itemScope 仅款号需提供的服务端操作范围，不接受只读关联授权
+     * @return 当前仍获授权且有效的主键，调用方须在数量不符时拒绝整批
+     */
+    List<Long> lockItems(@Param("ids") Set<Long> ids, @Param("product") boolean product,
+                         @Param("itemScope") ResolvedDataScope itemScope);
 
     /**
      * 检查是否存在未删除的生产订单引用指定生产周期，覆盖已完工历史单据且不受数据范围限制。

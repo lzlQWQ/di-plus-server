@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.supply.service;
 
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import java.util.ArrayList;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
@@ -638,11 +640,27 @@ class SupplyServiceTest {
             doReturn(new Page<TradeOrderEntity>(1, 1).setRecords(List.of(header))).when(orders).selectPage(any(), any());
             when(orders.selectList(any())).thenReturn(List.of(header));
             var styles = mock(ProductItemDao.class);
-            when(styles.selectList(any())).thenReturn(List.of(style));
+            // 正向写入只锁实际款号，查询和回显维持只读。两条配码共用同一个款号查询。
+            when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM))
+                    .thenReturn(all.withProductStage(ResolvedDataScope.ProductStage.FORMAL));
+            var styleQueries = new ArrayList<String>();
+            when(styles.selectList(any())).thenAnswer(call -> {
+                Wrapper<ProductItemEntity> query = call.getArgument(0);
+                styleQueries.add(query.getSqlSegment());
+                return List.of(style);
+            });
             var service = new SupplyService(dao, null, fields, null, new DataScopeOperations(resolver), resolver, orders,
                     lines, null, styles, null, null, null, null, null);
+            // 缺少款号键不能读到其他款号，重复款号在同批用同一次授权查询。
+            ReflectionTestUtils.invokeMethod(service, "productionStyles", List.of(new OrderLineEntity()), true);
+            assertTrue(styleQueries.isEmpty());
+            ReflectionTestUtils.invokeMethod(service, "productionStyles", List.of(line, line), true);
+            assertEquals(1, styleQueries.size());
+            assertTrue(styleQueries.getFirst().contains("design_flag") && styleQueries.getFirst().contains("FOR SHARE"));
             // 候选仍选择明细键，不再为拼接每个单号单独读主单。
             var option = service.options(SupplyKind.Outsource, "productionId", null, null).getFirst();
+            assertTrue(styleQueries.getLast().contains("design_flag"));
+            assertFalse(styleQueries.getLast().contains("FOR SHARE"));
             assertEquals("52", option.value());
             assertEquals(Map.of("productionId", new Reference("productionOrder", "9007199254740993")), option.referenceKeys());
             verify(orders, never()).selectById(anyLong());
@@ -1064,5 +1082,44 @@ class SupplyServiceTest {
     void payableUsesDecimalWithoutRoundingQuantity() {
         assertEquals("0.0000003300",SupplyService.money(new BigDecimal("0.00000011"),new BigDecimal("3")).toPlainString());
         assertThrows(BusinessException.class,()->SupplyService.money(BigDecimal.ONE,BigDecimal.ZERO));
+    }
+
+    /** 取得当前款号范围 -> 重查版本来源 -> 转款、停用和改挂套装均中止。 */
+    @Test
+    void revisionSourceRequiresCurrentScopedStyleLock() {
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        try {
+            var fields = mock(FieldAccess.class);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            var resolver = mock(DataScopeResolver.class);
+            var all = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 7L, List.of());
+            var formal = all.withProductStage(ResolvedDataScope.ProductStage.FORMAL);
+            when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(formal);
+            var styles = mock(ProductItemDao.class);
+            var service = new SupplyService(null, null, fields, null, new DataScopeOperations(resolver), resolver, null,
+                    null, null, styles, null, null, null, null, null);
+            // 第一次锁定时款号已转为设计款，后续分别模拟当前可用、停用和改挂套装。
+            var style = new ProductItemEntity();
+            style.setId(9L);
+            style.setDisabledFlag(false);
+            style.setDesignFlag(false);
+            when(styles.lockItems(List.of(9L), formal)).thenReturn(List.of()).thenReturn(List.of(style));
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "lockRevisionStyle", 9L));
+            ReflectionTestUtils.invokeMethod(service, "lockRevisionStyle", 9L);
+            style.setDisabledFlag(true);
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "lockRevisionStyle", 9L));
+            style.setDisabledFlag(false);
+            style.setOwnerSetId(13L);
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "lockRevisionStyle", 9L));
+            // 缺少原字段权限时不发起第五次查询。
+            when(fields.canView("productItem", "code")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "lockRevisionStyle", 9L));
+            verify(styles, times(4)).lockItems(List.of(9L), formal);
+        } finally {
+            RequestUtil.remove();
+        }
     }
 }
