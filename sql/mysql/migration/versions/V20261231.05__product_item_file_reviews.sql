@@ -87,7 +87,7 @@ SELECT 1 UNION ALL SELECT 0 WHERE EXISTS (SELECT 1 FROM issues)
 
 -- DDL 隐式提交。历史组审只能证明原组状态，不把建档人、最后更新人或迁移人员当作审核人。
 ALTER TABLE product_item_image
-    ADD COLUMN approved_flag TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '文件行已审核' AFTER version,
+    ADD COLUMN approved_flag TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '文件行已审核' AFTER sort_order,
     ADD COLUMN approved_by BIGINT(20) UNSIGNED NULL COMMENT '行审核人，历史未知为空' AFTER approved_flag,
     ADD COLUMN approved_time DATETIME(3) NULL COMMENT '行审核时间，历史未知为空' AFTER approved_by,
     ADD CONSTRAINT ck_product_item_image_row_review CHECK (
@@ -97,10 +97,10 @@ ALTER TABLE product_item_image
     );
 
 ALTER TABLE product_item_attachment
-    ADD COLUMN version INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '技术附件关系版本' AFTER file_id,
-    ADD COLUMN approved_flag TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '文件行已审核' AFTER version,
+    ADD COLUMN approved_flag TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '文件行已审核' AFTER file_id,
     ADD COLUMN approved_by BIGINT(20) UNSIGNED NULL COMMENT '行审核人，历史未知为空' AFTER approved_flag,
     ADD COLUMN approved_time DATETIME(3) NULL COMMENT '行审核时间，历史未知为空' AFTER approved_by,
+    ADD COLUMN version INT UNSIGNED NOT NULL DEFAULT 0 COMMENT '技术附件关系版本' AFTER approved_time,
     ADD CONSTRAINT ck_product_item_attachment_row_review CHECK (
         approved_flag IN (0,1) AND (approved_flag=0 OR deleted=0)
         AND ((approved_by IS NULL AND approved_time IS NULL)
