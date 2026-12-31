@@ -459,6 +459,12 @@ public class ProductItemVO implements UserService.AuditRow, PageDesignService.Ro
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private List<FileVO> attachmentFiles;
 
+    /** 只读附件行审核信息，文件身份与附件正文一致。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "attachments")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @io.swagger.v3.oas.annotations.media.Schema(accessMode = io.swagger.v3.oas.annotations.media.Schema.AccessMode.READ_ONLY)
+    private List<ProductItemAttachmentVO> attachmentReviews;
+
     /** 建档时确定初始阶段，已存款号通过独立流转变更。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "设计款", editable = false, order = 124)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

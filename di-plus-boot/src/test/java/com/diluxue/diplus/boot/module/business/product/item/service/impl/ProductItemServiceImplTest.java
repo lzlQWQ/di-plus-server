@@ -48,6 +48,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductIt
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemColorEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemFileReviewDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemSizeEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSetPartEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSkuEntity;
@@ -250,6 +251,27 @@ class ProductItemServiceImplTest {
         var images = configuration.getMappedStatement(namespace+"imageAccess")
                 .getBoundSql(Map.of("scope",scope,"images",true,"parts",true,"colors",false,"attachments",true,"fileKey","demo.png")).getSql();
         assertTrue(images.contains("product_item_attachment"));
+        // 读取正式行审核 SQL，验证款图/附件的身份键、版本、数据范围和撤审清空分支各自独立。
+        for (boolean image : List.of(true, false)) {
+            var relation = new ProductItemFileReviewDTO.FileReviewRow(image ? 11L : null, 31L, 2);
+            var review = configuration.getMappedStatement(namespace + "changeFileReviews")
+                    .getBoundSql(Map.of("scope", scope, "images", image, "rows", List.of(relation), "item", new ProductItemEntity(),
+                            "approve", true, "whole", false, "actor", 8L, "time", "2026-12-31 09:00:00")).getSql();
+            assertTrue(review.contains(image ? "product_item_image" : "product_item_attachment"));
+            assertTrue(review.contains(image ? "(d.id,d.file_id,d.version)" : "(d.file_id,d.version)"));
+            assertTrue(review.contains(image ? "p.images_approved_flag=?" : "p.attachments_approved_flag=?"));
+            assertTrue(review.contains("d.item_id=?") && review.contains("d.deleted=0") && review.contains("p.version=?"));
+            assertTrue(review.contains("d.approved_flag != ?") && review.contains("p.department_id IN"));
+            assertTrue(review.contains("d.approved_by=?") && review.contains("d.approved_time=?"));
+            var undo = configuration.getMappedStatement(namespace + "changeFileReviews")
+                    .getBoundSql(Map.of("scope", scope, "images", image, "rows", List.of(relation), "item", new ProductItemEntity(),
+                            "approve", false, "whole", true, "actor", 8L, "time", "2026-12-31 09:00:00")).getSql();
+            assertTrue(undo.contains("d.approved_by=NULL") && undo.contains("d.approved_time=NULL"));
+            assertFalse(undo.contains("d.approved_flag != ?"));
+        }
+        var retired = configuration.getMappedStatement(namespace + "retireAttachments")
+                .getBoundSql(Map.of("scope", scope, "itemId", 7L, "ids", List.of(31L))).getSql();
+        assertTrue(retired.contains("a.approved_flag=0") && retired.contains("a.file_id IN") && retired.contains("p.department_id IN"));
         var sources = configuration.getMappedStatement(namespace + "materialSources")
                 .getBoundSql(Map.of("ids", List.of(3L, 4L), "scope", scope, "accessory", true, "active", true, "lock", true)).getSql();
         assertTrue(sources.contains("p.department_id IN") && sources.contains("p.disabled_flag=0") && sources.contains("FOR UPDATE"));

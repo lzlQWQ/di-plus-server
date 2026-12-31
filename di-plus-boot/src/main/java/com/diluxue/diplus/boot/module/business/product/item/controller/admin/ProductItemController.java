@@ -28,6 +28,7 @@ import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemActionDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemFileReviewDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductMaterialActionDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductSampleMaterialDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemAddDTO;
@@ -169,6 +170,54 @@ public class ProductItemController {
         service.update(input);
         // 事务成功后无须回传业务数据
         pageDesign.notifySuccess("productItem","update",java.util.List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
+    /** 审核款图行，同批次只处理一个款号的一类文件。 */
+    @PutMapping("/images/rows/approve")
+    @SaCheckPermission(value = {"product:item:query", "product:item:imagesRowApprove"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "审核款图行")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateImagesRowApprove(@Valid @RequestBody ProductItemFileReviewDTO input) {
+        service.reviewFileRows(input, "images", true);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
+    /** 撤审款图行，同批次只处理一个款号的一类文件。 */
+    @PutMapping("/images/rows/revoke")
+    @SaCheckPermission(value = {"product:item:query", "product:item:imagesRowRevoke"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "撤审款图行")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateImagesRowRevoke(@Valid @RequestBody ProductItemFileReviewDTO input) {
+        service.reviewFileRows(input, "images", false);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
+    /** 审核技术附件行，同批次只处理一个款号的一类文件。 */
+    @PutMapping("/attachments/rows/approve")
+    @SaCheckPermission(value = {"product:item:query", "product:item:attachmentsRowApprove"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "审核技术附件行")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateAttachmentsRowApprove(@Valid @RequestBody ProductItemFileReviewDTO input) {
+        service.reviewFileRows(input, "attachments", true);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
+    /** 撤审技术附件行，同批次只处理一个款号的一类文件。 */
+    @PutMapping("/attachments/rows/revoke")
+    @SaCheckPermission(value = {"product:item:query", "product:item:attachmentsRowRevoke"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "撤审技术附件行")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateAttachmentsRowRevoke(@Valid @RequestBody ProductItemFileReviewDTO input) {
+        service.reviewFileRows(input, "attachments", false);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
         return ResponseDTO.ok();
     }
 

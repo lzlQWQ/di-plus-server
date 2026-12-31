@@ -190,6 +190,7 @@ class OpenCatalogTest {
                     // 下单许可不能继承款号审核权，也不能发布共享 DTO 中其他批量动作的参数。
                     () -> verifyOrderAllowances(routes, docs),
                     () -> verifyItemTechnicalReviews(routes, docs),
+                    () -> verifyItemFileReviews(routes, docs),
                     () -> verifyLinkedRecords(routes, docs),
                     // 验证生产、通知及仓月和日历的独立授权与调用示例。
                     () -> verifyProductionAndNotices(routes, docs),
@@ -2209,6 +2210,56 @@ class OpenCatalogTest {
         verifyGrants(routes, "PUT /openapi/product/price/revocation", Set.of("product:item:query", "product:price:query", "product:price:revoke"));
         assertTrue(stockRequest(docs, "/openapi/product/barcode").containsKey("itemVersion"));
         assertTrue(stockRequest(docs, "/openapi/product/price").containsKey("version"));
+    }
+
+    /** 款图按关联主键与文件键双重匹配，技术附件只按所属款号和文件键匹配。 */
+    private void verifyItemFileReviews(OpenRoutes routes, OpenSpecification docs) {
+        var mapper = Json.mapper();
+        for (String group : List.of("images", "attachments")) {
+            boolean images = group.equals("images");
+            for (boolean approve : List.of(true, false)) {
+                String path = "/openapi/product/item/" + group + "/rows/" + (approve ? "approve" : "revoke");
+                String key = "PUT " + path;
+                verifyGrants(routes, key, Set.of("product:item:query", "product:item:" + group + (approve ? "RowApprove" : "RowRevoke")));
+                var doc = mapper.valueToTree(docs.document(key));
+                var op = doc.path("paths").path(path).path("put");
+                assertTrue(op.path("description").asText().contains(images
+                        ? "productItemImage.approvedFlag" : "productItemAttachment.approvedFlag"), key);
+                assertEquals("#/components/schemas/ProductItemFileReviewDTO",
+                        op.at("/requestBody/content/application~1json/schema/$ref").asText(), key);
+                var model = doc.at("/components/schemas/ProductItemFileReviewDTO");
+                assertEquals(mapper.valueToTree(List.of("id", "version", "rows")), model.path("required"), key);
+                assertTrue(model.path("properties").has("ownerSetId"), key);
+                assertFalse(model.path("additionalProperties").asBoolean(true), key);
+                var rows = model.at("/properties/rows");
+                assertEquals(1, rows.path("minItems").asInt(), key);
+                assertTrue(rows.path("uniqueItems").asBoolean(), key);
+                var row = rows.path("items");
+                if (row.has("$ref")) row = doc.at(row.path("$ref").asText().substring(1));
+                assertEquals(mapper.valueToTree(images ? List.of("imageId", "fileId", "version")
+                        : List.of("fileId", "version")), row.path("required"), key);
+                assertEquals(images, row.path("properties").has("imageId"), key);
+                assertFalse(row.path("additionalProperties").asBoolean(true), key);
+                var body = op.at("/x-request-example/body");
+                assertEquals(approve ? 1 : 2, body.path("version").asInt(), key);
+                assertEquals(images, body.at("/rows/0").has("imageId"), key);
+                assertEquals(images ? "20001" : "20002", body.at("/rows/0/fileId").asText(), key);
+                assertEquals(approve ? 0 : 1, body.at("/rows/0/version").asInt(-1), key);
+                // 文档映射转为 JSON 树时会省略空值，直接检查示例键是否存在及成功载荷是否为空。
+                var response = (Map<?, ?>) operation(docs, key).get("x-response-example");
+                assertEquals(0, response.get("code"), key);
+                assertTrue(response.containsKey("data"), key);
+                assertNull(response.get("data"), key);
+            }
+        }
+        var detail = mapper.valueToTree(docs.document("GET /openapi/product/item/{id}"));
+        for (var name : List.of("ProductItemImageVO", "ProductItemAttachmentVO")) {
+            var flag = detail.at("/components/schemas/" + name + "/properties/approvedFlag");
+            assertTrue(flag.path("readOnly").asBoolean(), name);
+            assertEquals("boolean", flag.path("type").asText(), name);
+        }
+        verifyProperties(docs, "PUT /openapi/product/item", "ProductItemUpdateDTO", "id", "attachmentReviews");
+        verifyProperties(docs, "PUT /openapi/product/item/corrections", "ProductItemUpdateDTO", "id", "attachmentReviews");
     }
 
     /**

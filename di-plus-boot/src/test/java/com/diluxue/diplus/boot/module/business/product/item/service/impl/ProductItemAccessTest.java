@@ -38,6 +38,10 @@ import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBatchDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductMaterialActionDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemActionDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemFileReviewDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemImageUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemImageEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemAttachmentVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemCustomerUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemQueryDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemUpdateDTO;
@@ -224,6 +228,228 @@ class ProductItemAccessTest {
         assertFalse(item.getAttachmentsApprovedFlag());
         assertFalse(item.getPartsApprovedFlag());
         verify(dao, times(3)).update(any(), any());
+    }
+
+    /** 启用原主档版本和读取范围，仅开放指定的文件操作。 */
+    private ProductItemTechDao prepareFileRows(String... grants) {
+        var storage = prepareTechnical(grants);
+        item.setImagesApprovedFlag(false);
+        item.setAttachmentsApprovedFlag(false);
+        for (String key : List.of("images", "attachments", "imagesApprovedFlag", "attachmentsApprovedFlag")) {
+            when(fields.canView("productItem", key)).thenReturn(true);
+        }
+        for (String key : List.of("productItemImage", "productItemAttachment")) {
+            when(fields.canView(key, "approvedFlag")).thenReturn(true);
+        }
+        var file = new FileVO();
+        file.setId(501L);
+        var files = mock(FileService.class);
+        when(files.getFileListByIds(List.of(501L))).thenReturn(List.of(file));
+        ReflectionTestUtils.setField(service, "fileService", files);
+        return storage;
+    }
+
+    /** 文件编号在两个资料组内可重复，款图还需匹配关系主键。 */
+    private ProductItemFileReviewDTO fileAction(Long imageId) {
+        var input = new ProductItemFileReviewDTO();
+        input.setId(item.getId());
+        input.setVersion(item.getVersion());
+        input.setRows(List.of(new ProductItemFileReviewDTO.FileReviewRow(imageId, 501L, 3)));
+        return input;
+    }
+
+    private ProductItemImageEntity image(Long id, Long fileId, int order, boolean approved) {
+        var row = new ProductItemImageEntity();
+        row.setId(id);
+        row.setItemId(item.getId());
+        row.setFileId(fileId);
+        row.setImageType(3);
+        row.setSortOrder(order);
+        row.setApprovedFlag(approved);
+        row.setVersion(3);
+        return row;
+    }
+
+    private static ProductItemAttachmentVO attachment(Long fileId, boolean approved) {
+        var row = new ProductItemAttachmentVO();
+        row.setFileId(fileId);
+        row.setApprovedFlag(approved);
+        row.setVersion(3);
+        return row;
+    }
+
+    /** 已开启整单审核、下单及送审均不授予行权限，也不阻止有独立授权的审核人。 */
+    @Test
+    void fileReviewUsesOriginalBindingRowAndItemVersionsWithoutEditPermission() {
+        prepareFileRows("product:item:query", "product:item:imagesRowApprove", "product:item:imagesRowRevoke");
+        item.setApprovedFlag(true);
+        item.setOrderAllowedFlag(true);
+        item.setQuoteCustomerId(61L);
+        var photo = image(41L, 501L, 1, false);
+        when(dao.readImages(7L, false, scope)).thenReturn(List.of(photo));
+        var input = fileAction(41L);
+        when(dao.changeFileReviews(eq(item), eq(true), eq(input.getRows()), eq(true), eq(false), eq(8L), any(), eq(scope)))
+                .thenReturn(1);
+        when(dao.update(any(), any())).thenAnswer(call -> {
+            ProductItemEntity patch = call.getArgument(0);
+            assertEquals(item.getVersion(), patch.getVersion());
+            assertNull(patch.getImagesApprovedFlag());
+            assertNull(patch.getAttachmentsApprovedFlag());
+            assertNull(patch.getOrderAllowedFlag());
+            item.setVersion(item.getVersion() + 1);
+            return 1;
+        });
+        service.reviewFileRows(input, "images", true);
+        assertEquals(1, item.getVersion());
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, assertThrows(BusinessException.class,
+                () -> service.reviewFileRows(input, "images", true)).getErrorCode());
+        input.setVersion(1);
+        photo.setApprovedFlag(true);
+        photo.setVersion(4);
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, assertThrows(BusinessException.class,
+                () -> service.reviewFileRows(input, "images", false)).getErrorCode());
+        input.setRows(List.of(new ProductItemFileReviewDTO.FileReviewRow(41L, 501L, 4)));
+        when(dao.changeFileReviews(eq(item), eq(true), eq(input.getRows()), eq(false), eq(false), eq(8L), any(), eq(scope)))
+                .thenReturn(1);
+        service.reviewFileRows(input, "images", false);
+        assertEquals(2, item.getVersion());
+        verify(fields, never()).requireEdit("productItem", "images");
+        verify(dao, never()).readAttachments(any(), any());
+    }
+
+    /** 独立动作权限、撤权、组合归属、整组锁及失效文件必须在推进主档前拦截。 */
+    @Test
+    void fileReviewRejectsWrongGroupStaleAndDuplicateRowsBeforeWriting() {
+        prepareFileRows("product:item:query", "product:item:imagesRowApprove", "product:item:force", "product:item:imagesRevoke");
+        var photo = image(41L, 501L, 1, false);
+        when(dao.readImages(7L, false, scope)).thenReturn(List.of(photo));
+        var input = fileAction(41L);
+        assertThrows(BusinessException.class, () -> service.reviewFileRows(input, "images", false));
+        assertThrows(BusinessException.class, () -> service.reviewFileRows(input, "attachments", true));
+        input.setOwnerSetId(10L);
+        assertThrows(BusinessException.class, () -> service.reviewFileRows(input, "images", true));
+        input.setOwnerSetId(null);
+        when(fields.canView("productItemImage", "approvedFlag")).thenReturn(false);
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class,
+                () -> service.reviewFileRows(input, "images", true)).getErrorCode());
+        when(fields.canView("productItemImage", "approvedFlag")).thenReturn(true);
+        item.setImagesApprovedFlag(true);
+        assertThrows(BusinessException.class, () -> service.reviewFileRows(input, "images", true));
+        item.setImagesApprovedFlag(false);
+        item.setDisabledFlag(true);
+        assertThrows(BusinessException.class, () -> service.reviewFileRows(input, "images", true));
+        item.setDisabledFlag(false);
+        assertThrows(BusinessException.class, () -> service.reviewFileRows(fileAction(null), "images", true));
+        assertThrows(BusinessException.class, () -> service.reviewFileRows(fileAction(42L), "images", true));
+        input.setRows(List.of(input.getRows().getFirst(), input.getRows().getFirst()));
+        assertThrows(BusinessException.class, () -> service.reviewFileRows(input, "images", true));
+        // 关系仍在，文件已被移除。
+        photo.setFileId(502L);
+        input.setRows(List.of(new ProductItemFileReviewDTO.FileReviewRow(41L, 502L, 3)));
+        assertThrows(BusinessException.class, () -> service.reviewFileRows(input, "images", true));
+        verify(dao, never()).changeFileReviews(any(), eq(true), any(), eq(true), eq(false), any(), any(), any());
+        verify(dao, never()).update(any(), any());
+    }
+
+    /** 同一个文件可分别用作图片和附件。正文与归属不一致、错报图片行或批量命中不足均不得推进主档。 */
+    @Test
+    void attachmentReviewMatchesTheOriginalJsonAndRollsBackPartialWrites() {
+        var storage = prepareFileRows("product:item:query", "product:item:attachmentsRowApprove");
+        var tech = new ProductItemTechEntity();
+        tech.setAttachments(List.of("502", "501"));
+        when(storage.selectById(7L)).thenReturn(tech);
+        var link = attachment(501L, false);
+        var input = fileAction(null);
+        when(dao.readAttachments(7L, scope)).thenReturn(List.of(link));
+        assertThrows(BusinessException.class, () -> service.reviewFileRows(input, "attachments", true));
+        when(dao.readAttachments(7L, scope)).thenReturn(List.of(link, attachment(502L, false)));
+        assertThrows(BusinessException.class, () -> service.reviewFileRows(fileAction(41L), "attachments", true));
+        when(dao.changeFileReviews(eq(item), eq(false), eq(input.getRows()), eq(true), eq(false), eq(8L), any(), eq(scope)))
+                .thenReturn(0, 1);
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, assertThrows(BusinessException.class,
+                () -> service.reviewFileRows(input, "attachments", true)).getErrorCode());
+        verify(dao, never()).update(any(), any());
+        when(dao.update(any(), any())).thenReturn(1);
+        service.reviewFileRows(input, "attachments", true);
+        verify(dao).update(any(), any());
+        verify(dao, never()).readImages(any(), eq(false), any());
+        verify(fields, never()).requireEdit("productItem", "attachments");
+    }
+
+    /** 整组审核沿用原权限，须覆盖已单审和未审的所有有效行。撤审即使文件已失效仍可解锁。 */
+    @Test
+    void originalGroupGrantCoversAllRowsAndCanReleaseMissingFiles() {
+        var storage = prepareFileRows("product:item:query", "product:item:attachmentsApprove", "product:item:attachmentsRevoke");
+        when(fields.canView("productItemAttachment", "approvedFlag")).thenReturn(false);
+        var tech = new ProductItemTechEntity();
+        tech.setAttachments(List.of("501"));
+        when(storage.selectById(7L)).thenReturn(tech);
+        var link = attachment(501L, true);
+        when(dao.readAttachments(7L, scope)).thenReturn(List.of(link));
+        when(dao.changeFileReviews(eq(item), eq(false), any(), eq(true), eq(true), eq(8L), any(), eq(scope))).thenReturn(1);
+        when(dao.update(any(), any())).thenReturn(1);
+        service.reviewGroup(action, "attachments", true);
+        item.setVersion(1);
+        item.setAttachmentsApprovedFlag(true);
+        action.setVersion(1);
+        link.setVersion(4);
+        when(dao.readAttachments(7L, scope)).thenReturn(List.of(link, attachment(502L, true)));
+        tech.setAttachments(List.of("502", "501"));
+        var ordered = List.of(new ProductItemFileReviewDTO.FileReviewRow(null, 502L, 3),
+                new ProductItemFileReviewDTO.FileReviewRow(null, 501L, 4));
+        when(dao.changeFileReviews(eq(item), eq(false), eq(ordered), eq(false), eq(true), eq(8L), any(), eq(scope))).thenReturn(2);
+        service.reviewGroup(action, "attachments", false);
+        verify(dao, times(2)).update(any(), any());
+        verify(fields, times(2)).requireEdit("productItem", "attachments");
+    }
+
+    /** 款图保护排序键、关系和用途，也防止调整其他行的排序号越过锁定行。 */
+    @Test
+    void reviewedImagesCannotBeReplacedMovedOrDeletedWithTheStyle() {
+        prepareFileRows("product:item:query", "product:item:update", "product:item:force");
+        var old = List.of(image(40L, 500L, 1, false), image(41L, 501L, 2, true), image(42L, 502L, 3, false));
+        when(dao.readImages(7L, false, scope)).thenReturn(old);
+        var forms = com.diluxue.diplus.base.common.util.BeanUtil.copyList(old, ProductItemImageUpdateDTO.class);
+        Runnable save = () -> ReflectionTestUtils.invokeMethod(service, "syncImages", item, forms);
+        assertDoesNotThrow(save::run);
+        forms.getFirst().setSortOrder(4);
+        assertThrows(BusinessException.class, save::run);
+        forms.getFirst().setSortOrder(1);
+        forms.get(1).setImageType(1);
+        assertThrows(BusinessException.class, save::run);
+        forms.get(1).setImageType(3);
+        forms.get(1).setFileId(800L);
+        assertThrows(BusinessException.class, save::run);
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service,
+                "syncImages", item, List.of(forms.getFirst(), forms.getLast())));
+        verify(dao, never()).changeImagesDeleted(any(), eq(true), any());
+        when(dao.hasApprovedFiles(item.getId(), scope)).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.delete(action));
+        verify(dao).hasApprovedFiles(item.getId(), scope);
+    }
+
+    /** 附件按正文顺序核对，移除前面的未审文件不会解绑后面的已审文件。 */
+    @Test
+    void reviewedAttachmentsKeepIdentityAcrossChangesToUnreviewedRows() {
+        var storage = prepareFileRows("product:item:query", "product:item:update", "product:item:force");
+        var tech = new ProductItemTechEntity();
+        tech.setId(7L);
+        tech.setAttachments(List.of("502", "501", "503"));
+        when(storage.selectById(7L)).thenReturn(tech);
+        when(dao.readAttachments(7L, scope)).thenReturn(List.of(attachment(501L, true), attachment(502L, false), attachment(503L, false)));
+        var patch = new ProductItemUpdateDTO();
+        Runnable save = () -> ReflectionTestUtils.invokeMethod(service, "syncTech", item.getId(), patch, item);
+        patch.setAttachments(List.of("502", "503"));
+        assertThrows(BusinessException.class, save::run);
+        patch.setAttachments(List.of("503", "501", "502"));
+        assertThrows(BusinessException.class, save::run);
+        verify(dao, never()).retireAttachments(any(), any(), any());
+        patch.setAttachments(List.of("501", "503"));
+        when(dao.retireAttachments(7L, List.of(502L), scope)).thenReturn(1);
+        when(storage.updateById(any(ProductItemTechEntity.class))).thenReturn(1);
+        assertDoesNotThrow(save::run);
+        verify(dao).retireAttachments(7L, List.of(502L), scope);
+        verify(dao, never()).bindAttachments(any(), any());
     }
 
     /** 两组分别审核、撤审，共用款号版本，审核人无需资料修改权。 */

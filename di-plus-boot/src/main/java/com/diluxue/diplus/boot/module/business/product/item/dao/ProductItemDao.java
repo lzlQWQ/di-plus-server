@@ -8,7 +8,9 @@ import com.diluxue.diplus.base.module.support.dict.domain.vo.DictDataVO;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemFileReviewDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemQueryDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemAttachmentVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemBrandEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemColorEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemCustomerEntity;
@@ -41,8 +43,21 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
                     @Param("images") boolean images, @Param("colors") boolean colors, @Param("parts") boolean parts,
                     @Param("attachments") boolean attachments);
 
-    /** 技术附件索引与主档一并更新，已删除的绑定不得降级为普通上传。 */
-    int retireAttachments(@Param("itemId") Long itemId);
+    /** 按所属款号和文件键读取有效附件关系，顺序仍按技术资料正文。 */
+    List<ProductItemAttachmentVO> readAttachments(@Param("itemId") Long itemId, @Param("scope") ResolvedDataScope scope);
+
+    /** 删除主档及内建子款前同时保护两个文件组中的独立已审行。 */
+    boolean hasApprovedFiles(@Param("itemId") Long itemId, @Param("scope") ResolvedDataScope scope);
+
+    /** 只移除实际删除的未审附件。保留行不得因全组提交而被重新绑定。 */
+    int retireAttachments(@Param("itemId") Long itemId, @Param("ids") Collection<Long> ids,
+                          @Param("scope") ResolvedDataScope scope);
+
+    /** 按资料组、主档原值和每条关系的版本批量变更文件审核状态。 */
+    int changeFileReviews(@Param("item") ProductItemEntity item, @Param("images") boolean images,
+                          @Param("rows") List<ProductItemFileReviewDTO.FileReviewRow> rows,
+                          @Param("approve") boolean approve, @Param("whole") boolean whole,
+                          @Param("actor") Long actor, @Param("time") LocalDateTime time, @Param("scope") ResolvedDataScope scope);
 
     /** 批量恢复或关联已授权文件。 */
     int bindAttachments(@Param("itemId") Long itemId, @Param("ids") Collection<Long> ids);

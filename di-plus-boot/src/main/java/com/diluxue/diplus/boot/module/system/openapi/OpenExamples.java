@@ -1489,6 +1489,15 @@ final class OpenExamples {
                     "PUT /openapi/product/price-ratio/activation",
                     "PUT /openapi/product/price-ratio/suspension" ->
                     Map.of("body", Map.of("id", "10001", "version", 0));
+            case "PUT /openapi/product/item/images/rows/approve", "PUT /openapi/product/item/images/rows/revoke",
+                    "PUT /openapi/product/item/attachments/rows/approve", "PUT /openapi/product/item/attachments/rows/revoke" -> {
+                // 两组各自使用下方详情的初始版本。连续办理多个动作时须重新读取主档和行版本。
+                boolean approve = key.endsWith("/approve");
+                int version = approve ? 0 : 1;
+                var row = key.contains("/images/") ? Map.of("imageId", "10005", "fileId", "20001", "version", version)
+                        : Map.of("fileId", "20002", "version", version);
+                yield Map.of("body", Map.of("id", "10001", "version", approve ? 1 : 2, "rows", List.of(row)));
+            }
             // 两组各自从已保存的未审版本开始，撤审必须使用审核后的新版本。
             case "PUT /openapi/product/item/measurements/approve", "PUT /openapi/product/item/crafts/approve" ->
                     Map.of("body", Map.of("id", "10001", "version", 1));
@@ -1567,6 +1576,12 @@ final class OpenExamples {
                         "disabledFlag", false)));
                 detail.put("skus", List.of(Map.of("id", "10004", "itemId", "10001", "itemColorId", "10002",
                         "itemSizeId", "10003", "disabledFlag", false)));
+                detail.put("imagesApprovedFlag", false);
+                detail.put("attachmentsApprovedFlag", false);
+                detail.put("images", List.of(Map.of("id", "10005", "itemId", "10001", "fileId", "20001",
+                        "imageType", 1, "sortOrder", 1, "version", 0, "approvedFlag", false)));
+                detail.put("attachments", List.of("20002"));
+                detail.put("attachmentReviews", List.of(Map.of("fileId", "20002", "version", 0, "approvedFlag", false)));
                 // 分页保留分页结构，详情只返回本款，实际页容量由公司设置提供。
                 yield key.endsWith("/page") ? Map.of("data", Map.of("emptyFlag", false, "list", List.of(item),
                         "pageNum", 1, "pageSize", 20, "pages", 1, "total", 1)) : Map.of("data", detail);

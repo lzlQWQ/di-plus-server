@@ -12,6 +12,7 @@ import com.baomidou.mybatisplus.extension.service.IService;
 import com.diluxue.diplus.base.common.domain.PageResult;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemActionDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemFileReviewDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductMaterialActionDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductSampleMaterialDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemAddDTO;
@@ -147,6 +148,15 @@ public interface ProductItemService extends IService<ProductItemEntity> {
     void copySampleMaterials(ProductSampleMaterialDTO input);
     /** 按独立授权审核或撤审套装组成、款图、技术附件。 */
     void reviewGroup(ProductItemActionDTO input, String group, boolean approve);
+
+    /**
+     * 在同一主档版本上审核或撤审多行款图、技术附件。
+     *
+     * @param input 已保存的文件行与版本
+     * @param group 控制器限定的资料组
+     * @param approve 审核为真，撤审为假
+     */
+    void reviewFileRows(ProductItemFileReviewDTO input, String group, boolean approve);
     void batch(ProductBatchDTO input, boolean pictures);
     /** 逐款核对版本和权限，批量保存款号体积。 */
     void updateVolumes(ProductVolumeDTO input);

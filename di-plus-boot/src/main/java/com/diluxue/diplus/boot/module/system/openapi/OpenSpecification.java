@@ -1587,6 +1587,18 @@ public class OpenSpecification {
                     ((ObjectNode) deref(type)).set("oneOf", Json.mapper().valueToTree(List.of(
                             Map.of("required", List.of("quantity")), Map.of("required", List.of("price")))));
                 }
+                if (type.path("$ref").asText().endsWith("/ProductItemFileReviewDTO")) {
+                    // 图片行还需图片关系主键。附件直接以本款文件键定位，不接受图片关系主键。
+                    boolean images = path.startsWith("/openapi/product/item/images/rows/");
+                    var model = (ObjectNode) deref(type);
+                    model.put("additionalProperties", false).set("required", Json.mapper().valueToTree(List.of("id", "version", "rows")));
+                    var rows = (ObjectNode) model.path("properties").path("rows");
+                    rows.put("minItems", 1).put("uniqueItems", true);
+                    var row = (ObjectNode) deref(rows.path("items"));
+                    var required = images ? List.of("imageId", "fileId", "version") : List.of("fileId", "version");
+                    row.put("additionalProperties", false).set("required", Json.mapper().valueToTree(required));
+                    ((ObjectNode) row.path("properties")).retain(required);
+                }
                 if (type.path("$ref").asText().endsWith("/ProductItemActionDTO")) {
                     // 款号动作共用 DTO，生成规格的品牌范围和行初值不能应用于其他动作。
                     var model = (ObjectNode) deref(type);
@@ -2595,6 +2607,14 @@ public class OpenSpecification {
                         "orderAllowedFlag 为只读下单许可，独立于审核和设计状态。orderAllowedTime 需同时能查看许可及时间，取消后为空。";
                 case "GET /openapi/product/item/page", "GET /openapi/product/item/exports" ->
                         "按布尔值 orderAllowedFlag 筛选下单许可，省略时不限制。筛选或排序许可须能查看许可，按 orderAllowedTime 筛选或排序还须能查看时间。";
+                case "PUT /openapi/product/item/images/rows/approve", "PUT /openapi/product/item/images/rows/revoke",
+                        "PUT /openapi/product/item/attachments/rows/approve", "PUT /openapi/product/item/attachments/rows/revoke" ->
+                        (key.contains("/images/") ? "须查看 productItem.images、imagesApprovedFlag 和 productItemImage.approvedFlag。"
+                                + "从 images 取图片行 id 作为 imageId，同时传 fileId。"
+                                : "须查看 productItem.attachments、attachmentsApprovedFlag 和 productItemAttachment.approvedFlag。"
+                                + "从 attachmentReviews 取 fileId，不传 imageId。")
+                        + "传款号 id、主档 version、非空 rows，内建款加 ownerSetId。每行带原关系版本 version，所有主键用字符串。"
+                        + "同款同组不重复选择。款号须启用且整组未审，任一行冲突整批回滚。成功后重读主档和行版本。";
                 case "PUT /openapi/product/item/measurements/approve", "PUT /openapi/product/item/measurements/revoke",
                         "PUT /openapi/product/item/crafts/approve", "PUT /openapi/product/item/crafts/revoke" ->
                         (key.contains("/measurements/") ? "须能查看 productItem.measurements 和 productItem.measurementsApprovedFlag。"

@@ -52,6 +52,12 @@ public class ProductItemImageVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Integer version;
 
+    /** 文件行审核状态，仅由单独的审核动作或对应整组动作维护。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "行审核状态", editable = false, order = 1)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @io.swagger.v3.oas.annotations.media.Schema(accessMode = io.swagger.v3.oas.annotations.media.Schema.AccessMode.READ_ONLY)
+    private Boolean approvedFlag;
+
     /** 图片文件。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

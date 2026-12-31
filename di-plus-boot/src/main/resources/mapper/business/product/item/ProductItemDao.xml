@@ -70,13 +70,68 @@
         LEFT JOIN product_item p ON p.id=r.item_id AND p.deleted=0 <include refid="scope"/>
     </select>
 
+    <!-- 技术资料正文维护显示顺序，归属关系仅按真实文件主键核对。 -->
+    <select id="readAttachments" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemAttachmentVO">
+        SELECT a.file_id, a.version, a.approved_flag FROM product_item_attachment a
+        JOIN product_item p ON p.id=a.item_id AND p.deleted=0
+        WHERE a.item_id=#{itemId} AND a.deleted=0
+        <include refid="scope"/>
+        ORDER BY a.file_id
+    </select>
+    <select id="hasApprovedFiles" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM product_item p WHERE p.id=#{itemId} AND p.deleted=0
+            <include refid="scope"/>
+            AND (EXISTS (SELECT 1 FROM product_item_image i
+                         WHERE i.item_id=p.id AND i.deleted=0 AND i.approved_flag=1)
+              OR EXISTS (SELECT 1 FROM product_item_attachment a
+                         WHERE a.item_id=p.id AND a.deleted=0 AND a.approved_flag=1)))
+    </select>
+    <!-- 审核组别只由固定路由决定。行操作要求相反的原状态，整组操作覆盖本组所有有效行。 -->
+    <update id="changeFileReviews">
+        UPDATE
+        <choose>
+            <when test="images">product_item_image</when>
+            <otherwise>product_item_attachment</otherwise>
+        </choose> d
+        JOIN product_item p ON p.id=d.item_id AND p.deleted=0 AND p.disabled_flag=0
+        SET d.approved_flag=#{approve},
+        <choose>
+            <when test="approve">d.approved_by=#{actor}, d.approved_time=#{time},</when>
+            <otherwise>d.approved_by=NULL, d.approved_time=NULL,</otherwise>
+        </choose>
+        <if test="images">d.update_by=#{actor}, d.update_time=#{time},</if>
+        d.version=d.version+1
+        WHERE d.item_id=#{item.id} AND d.deleted=0 AND p.version=#{item.version}
+        <include refid="scope"/>
+        <if test="!whole">AND d.approved_flag != #{approve}</if>
+        <choose>
+            <when test="images">
+                AND p.images_approved_flag=#{item.imagesApprovedFlag}
+                AND (d.id,d.file_id,d.version) IN
+                <foreach collection="rows" item="row" open="(" separator="," close=")">
+                    (#{row.imageId},#{row.fileId},#{row.version})
+                </foreach>
+            </when>
+            <otherwise>
+                AND p.attachments_approved_flag=#{item.attachmentsApprovedFlag}
+                AND (d.file_id,d.version) IN
+                <foreach collection="rows" item="row" open="(" separator="," close=")">
+                    (#{row.fileId},#{row.version})
+                </foreach>
+            </otherwise>
+        </choose>
+    </update>
     <update id="retireAttachments">
-        UPDATE product_item_attachment SET deleted=1 WHERE item_id=#{itemId} AND deleted=0
+        UPDATE product_item_attachment a JOIN product_item p ON p.id=a.item_id AND p.deleted=0
+        SET a.deleted=1, a.version=a.version+1
+        WHERE a.item_id=#{itemId} AND a.deleted=0 AND a.approved_flag=0
+        AND a.file_id IN <foreach collection="ids" item="key" open="(" separator="," close=")">#{key}</foreach>
+        <include refid="scope"/>
     </update>
     <insert id="bindAttachments">
         INSERT INTO product_item_attachment (item_id,file_id) VALUES
         <foreach collection="ids" item="key" separator=",">(#{itemId},#{key})</foreach>
-        ON DUPLICATE KEY UPDATE deleted=0
+        ON DUPLICATE KEY UPDATE version=IF(deleted=1,version+1,version), deleted=0
     </insert>
     <select id="materialSources" resultType="java.lang.Long">
         SELECT p.id FROM material_item p
@@ -506,9 +561,11 @@
         UPDATE product_item_image d
          JOIN product_item p ON p.id = d.item_id AND p.deleted = 0
         SET d.deleted = #{deleted}, d.version = d.version + 1,
+            d.approved_flag=0, d.approved_by=NULL, d.approved_time=NULL,
             d.image_type = #{row.imageType},
             d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}
         WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.deleted != #{deleted} AND d.version = #{row.version}
+        AND d.file_id=#{row.fileId} AND d.approved_flag=0
         <include refid="scope"/>
     </update>
 

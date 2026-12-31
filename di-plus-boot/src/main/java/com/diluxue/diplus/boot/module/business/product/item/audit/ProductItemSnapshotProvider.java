@@ -105,7 +105,10 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
             if (Set.of("measurements", "operations", "attachments", "crafts").contains(key)) {
                 var tech = techDao.selectById(id);
                 if (tech != null && new BeanWrapperImpl(tech).getPropertyValue(key) instanceof List<?> list && !list.isEmpty()) {
-                    result.put(key, list.size() + " 条#" + list.hashCode());
+                    // 单独行审不改附件正文。只比较关系版本，日志详情仍只显示组内数量。
+                    String versions = "attachments".equals(key) ? dao.readAttachments(id, scope).stream()
+                            .map(link -> link.getVersion().toString()).collect(Collectors.joining(",", "#", "")) : "";
+                    result.put(key, list.size() + " 条#" + list.hashCode() + versions);
                 }
                 continue;
             }

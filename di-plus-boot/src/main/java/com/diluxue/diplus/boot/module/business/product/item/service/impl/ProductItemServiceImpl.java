@@ -95,6 +95,7 @@ import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSetPartDa
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSetSkuDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemActionDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemFileReviewDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemAddDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemBrandUpdateDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemColorUpdateDTO;
@@ -117,6 +118,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.entity.Produc
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemBrandVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemColorVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemImageVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemAttachmentVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemSizeVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSetPartVO;
@@ -677,6 +679,11 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             if (fields.canView(ITEM, "operations")) out.setOperations(tech.getOperations());
             if (fields.canView(ITEM, "attachments") && tech.getAttachments() != null) {
                 out.setAttachments(tech.getAttachments());
+                if (fields.canView("productItemAttachment", "approvedFlag")) {
+                    // 按真实文件键和正文顺序回读，缺失的绑定不以列表下标补齐。
+                    var links = index(super.baseMapper.readAttachments(id, displayScope), link -> link.getFileId().toString());
+                    out.setAttachmentReviews(tech.getAttachments().stream().map(links::get).filter(Objects::nonNull).toList());
+                }
                 if (!tech.getAttachments().isEmpty()) {
                     out.setAttachmentFiles(fileService.getFileListByIds(tech.getAttachments().stream().map(Long::valueOf).toList()));
                 }
@@ -693,6 +700,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         }
         if (fields.canView(ITEM, "images")) {
             out.setImages(BeanUtil.copyList(super.baseMapper.readImages(id, false, displayScope), ProductItemImageVO.class));
+            if (!fields.canView("productItemImage", "approvedFlag")) {
+                out.getImages().forEach(image -> image.setApprovedFlag(null));
+            }
         }
         if (canReadFactories()) {
             out.setFactories(super.baseMapper.factoryViews(List.of(id), displayScope));
@@ -1412,7 +1422,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         if (!ids.isEmpty()) {
             // 收集图片文件，避免相同文件重复请求。
             List<FileVO> files = fileService.getFileListByIds(List.copyOf(ids));
-            check(files.size() == ids.size(), "图片文件不存在或已删除");
+            check(files.size() == ids.size() && ids.equals(files.stream().map(FileVO::getId).collect(Collectors.toSet())),
+                    "图片或技术附件不存在或已删除");
         }
     }
 
@@ -1526,10 +1537,11 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     }
 
     /** 主档删除和内建子款移除共用原值，防止先删后建清空已审资料。 */
-    private static void checkReviewedDetails(ProductItemEntity item) {
+    private void checkReviewedDetails(ProductItemEntity item) {
         check(!Boolean.TRUE.equals(item.getMeasurementsApprovedFlag()) && !Boolean.TRUE.equals(item.getCraftsApprovedFlag())
                 && !Boolean.TRUE.equals(item.getAttachmentsApprovedFlag()) && !Boolean.TRUE.equals(item.getImagesApprovedFlag())
-                && !Boolean.TRUE.equals(item.getPartsApprovedFlag()), "存在已审核的款号资料，请先撤审");
+                && !Boolean.TRUE.equals(item.getPartsApprovedFlag())
+                && !super.baseMapper.hasApprovedFiles(item.getId(), scope()), "存在已审核的款号资料，请先撤审");
     }
 
     /**
@@ -1873,6 +1885,54 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     }
 
     /**
+     * 已审文件不能遗漏或被其他存量行跨过。插入新行、删除未审行引起的位置平移仍可保存。
+     *
+     * @param before 原始文件顺序
+     * @param after 实际持久化后的顺序
+     * @param locked 本组中的已审文件键
+     */
+    private static void verifyFileOrder(List<Long> before, List<Long> after, Set<Long> locked) {
+        if (locked.isEmpty()) return;
+        check(new HashSet<>(after).containsAll(locked), "文件资料已锁定，请先核对");
+        var positions = new HashMap<Long, Integer>();
+        int position = 0;
+        for (var id : before) {
+            boolean fixed = locked.contains(id);
+            if (fixed) position++;
+            positions.put(id, position);
+            if (fixed) position++;
+        }
+        int last = 0;
+        for (var id : after) {
+            var current = positions.get(id);
+            if (current == null) continue;
+            check(current >= last, "文件资料已锁定，请先核对");
+            last = current;
+        }
+    }
+
+    /** 款图按实际排序值、创建时间及主键回读，不能靠更改相邻未审行或省略关系主键绕开已审位置。 */
+    private static void verifyImageRows(List<ProductItemImageEntity> existing, Map<Long, ProductItemImageEntity> submitted) {
+        var locked = new HashSet<Long>();
+        for (var image : existing) {
+            if (!Boolean.TRUE.equals(image.getApprovedFlag())) continue;
+            var next = submitted.get(image.getFileId());
+            check(next != null && Objects.equals(next.getId(), image.getId())
+                    && Objects.equals(next.getImageType(), image.getImageType())
+                    && Objects.equals(next.getSortOrder(), image.getSortOrder()), "文件资料已锁定，请先核对");
+            locked.add(image.getFileId());
+        }
+        if (locked.isEmpty()) return;
+        // 对应 readImages 的稳定顺序。相同文件删后重加会恢复原主键及创建时间。
+        var retained = existing.stream().filter(row -> submitted.containsKey(row.getFileId()))
+                .sorted(Comparator.comparing((ProductItemImageEntity row) -> submitted.get(row.getFileId()).getSortOrder())
+                        .thenComparing(ProductItemImageEntity::getCreateTime, Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(ProductItemImageEntity::getId, Comparator.reverseOrder()))
+                .map(ProductItemImageEntity::getFileId).toList();
+        verifyFileOrder(existing.stream().map(ProductItemImageEntity::getFileId).toList(), retained, locked);
+    }
+
+    /**
      * 按款号图片唯一键核对新增、移除、恢复与原行修改。
      *
      * 执行流程：按业务键及行主键核对 -> 先移除旧项 -> 恢复、创建或按差异更新。
@@ -1915,6 +1975,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 "正面和背面各允许一张图片");
         // 用业务唯一键发现重复并定位重排后的明细。
         Map<Long, ProductItemImageEntity> submitted = index(requested, ProductItemImageEntity::getFileId);
+        verifyImageRows(existing, submitted);
         // 归集实际写入，全部相同时不递增主档版本。
         boolean changed = !active.isEmpty();
         for (var removed : active.values()) {
@@ -1937,6 +1998,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             ProductItemImageEntity old = row.getId() == null ? history.get(row.getFileId()) : current.get(row.getId());
             if (old == null) {
                 row.setVersion(0);
+                row.setApprovedFlag(false);
                 matched(imageDao.insert(row) == 1);
                 changed = true;
                 continue;
@@ -1972,6 +2034,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             // 仅提交获准变更的字段和版本。
             ProductItemImageEntity patch = new ProductItemImageEntity();
             patch.setVersion(old.getVersion());
+            update.eq(ProductItemImageEntity::getApprovedFlag, false);
             matched(imageDao.update(patch, update) == 1);
         }
         return changed;
@@ -4271,6 +4334,99 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         if (materials.review(input.getId(), input.getLineIds(), approve)) touch(item);
     }
 
+    /**
+     * 按技术附件正文的文件顺序关联版本，拒绝正文和有效绑定不一致的写入。
+     *
+     * @param id 已锁定的款号
+     * @param tech 当前技术资料，旧空组可为空
+     * @return 按 JSON 原顺序排列的有效绑定
+     */
+    private List<ProductItemAttachmentVO> attachmentRows(Long id, ProductItemTechEntity tech) {
+        var bindings = index(super.baseMapper.readAttachments(id, scope()), row -> row.getFileId().toString());
+        List<String> files = tech == null || tech.getAttachments() == null ? List.of() : tech.getAttachments();
+        var ordered = new ArrayList<ProductItemAttachmentVO>();
+        for (var file : files) {
+            var row = bindings.remove(file);
+            matched(row != null);
+            ordered.add(row);
+        }
+        matched(bindings.isEmpty());
+        return ordered;
+    }
+
+    /**
+     * 单独行操作按原始关系验权。整组操作沿用原组权限，同步覆盖该组所有有效行。
+     *
+     * @param item 已锁定的主档
+     * @param images 款图为真，技术附件为假
+     * @param approve 是否审核
+     * @param whole 是否来自整组操作
+     * @param selected 行操作中显式选择的原关系及版本
+     */
+    private void changeFileReviews(ProductItemEntity item, boolean images, boolean approve, boolean whole,
+                                   List<ProductItemFileReviewDTO.FileReviewRow> selected) {
+        // 同一文件可用于图片和附件。只读取当前款号的目标组，不跨组回退查找。
+        var stored = new ArrayList<ProductItemFileReviewDTO.FileReviewRow>();
+        var approved = new HashSet<Long>();
+        var id = item.getId();
+        if (images) {
+            for (var image : super.baseMapper.readImages(id, false, scope())) {
+                stored.add(new ProductItemFileReviewDTO.FileReviewRow(image.getId(), image.getFileId(), image.getVersion()));
+                if (Boolean.TRUE.equals(image.getApprovedFlag())) approved.add(image.getFileId());
+            }
+        } else {
+            for (var link : attachmentRows(id, techDao.selectById(id))) {
+                stored.add(new ProductItemFileReviewDTO.FileReviewRow(null, link.getFileId(), link.getVersion()));
+                if (Boolean.TRUE.equals(link.getApprovedFlag())) approved.add(link.getFileId());
+            }
+        }
+        // 兼容整组已审核但正文已空的历史记录，不能把空的行选择解释为整组操作。
+        if (whole && stored.isEmpty()) {
+            check(!approve, images ? "请先上传款图" : "请先上传技术附件");
+            return;
+        }
+        var targets = whole ? stored : selected;
+        var remaining = index(stored, ProductItemFileReviewDTO.FileReviewRow::getFileId);
+        var fileIds = new HashSet<Long>();
+        for (var target : targets) {
+            var prior = remaining.remove(target.getFileId());
+            check(prior != null && Objects.equals(prior.getImageId(), target.getImageId()),
+                    "文件行重复或不属于当前款号和资料组");
+            matched(Objects.equals(prior.getVersion(), target.getVersion())
+                    && (whole || approved.contains(target.getFileId()) != approve));
+            fileIds.add(target.getFileId());
+        }
+        // 撤审不依赖原件仍可下载，以便解除失效文件上的锁。
+        if (approve) verifyFiles(fileIds);
+        RequestUtil.verifyCurrentSession();
+        Long actor = RequestUtil.getRequestUserId();
+        check(actor != null && actor > 0L, "请核对当前操作人员");
+        matched(super.baseMapper.changeFileReviews(item, images, targets, approve, whole, actor, DateUtil.now(), scope())
+                == targets.size());
+    }
+
+    /** 资料行审核与普通编辑、主档强改、整组审核分别授权，同一批次共享一个主档版本。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].ownerSetId ?: #args[0].id",
+            operation = "变更款图或技术附件行审核状态")
+    public void reviewFileRows(ProductItemFileReviewDTO input, String group, boolean approve) {
+        boolean images = "images".equals(group);
+        check(images || "attachments".equals(group), "不支持的款号文件组");
+        StpAdminUtil.checkPermission("product:item:query");
+        StpAdminUtil.checkPermission("product:item:" + group + (approve ? "RowApprove" : "RowRevoke"));
+        requireView(ITEM, group, group + "ApprovedFlag");
+        requireView(images ? "productItemImage" : "productItemAttachment", "approvedFlag");
+        // 内建款必须有权查看所属套装和有效组成，独立款不可伪造套装归属。
+        var item = lock(input.getId(), input.getVersion(), input.getOwnerSetId(), null).get(input.getId());
+        check(!item.getDisabledFlag(), "已停用款号不可变更资料审核状态");
+        check(Boolean.FALSE.equals(images ? item.getImagesApprovedFlag() : item.getAttachmentsApprovedFlag()),
+                "整组已审核，请先撤审整组");
+        changeFileReviews(item, images, approve, false, input.getRows());
+        touch(item);
+    }
+
     /** 按组复核来源与操作，不把独立子款作为套装附属资料写入。 */
     @Override
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
@@ -4326,22 +4482,12 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             }
             case "images" -> {
                 if (Objects.equals(item.getImagesApprovedFlag(), approve)) return;
-                if (approve) {
-                    var images = super.baseMapper.readImages(id, false, scope());
-                    check(!images.isEmpty(), "请先上传款图");
-                    verifyFiles(images.stream().map(ProductItemImageEntity::getFileId)
-                            .collect(java.util.stream.Collectors.toCollection(HashSet::new)));
-                }
+                changeFileReviews(item, true, approve, true, List.of());
                 patch.setImagesApprovedFlag(approve);
             }
             case "attachments" -> {
                 if (Objects.equals(item.getAttachmentsApprovedFlag(), approve)) return;
-                if (approve) {
-                    var files = techDao.selectById(id);
-                    check(files != null && files.getAttachments() != null && !files.getAttachments().isEmpty(), "请先上传技术附件");
-                    verifyFiles(files.getAttachments().stream().map(Long::valueOf)
-                            .collect(java.util.stream.Collectors.toCollection(HashSet::new)));
-                }
+                changeFileReviews(item, false, approve, true, List.of());
                 patch.setAttachmentsApprovedFlag(approve);
             }
         }
@@ -4520,17 +4666,23 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         }
         if (!changed) return false;
         if (changedFiles) {
-            var ids = new java.util.HashSet<Long>();
+            var ids = new LinkedHashSet<Long>();
             for (var file : form.getAttachments()) {
                 check(file.matches("[1-9][0-9]{0,18}"), "技术附件编号无效");
                 try { check(ids.add(Long.valueOf(file)), "技术附件重复"); }
                 catch (NumberFormatException e) { throw failure(UserErrorCode.PARAM_ERROR, "技术附件编号无效"); }
             }
-            var additions = ids.stream().filter(file -> old == null || old.getAttachments() == null
-                    || !old.getAttachments().contains(file.toString())).toList();
+            // 只变更新增和移除的关系，已审附件不能被整体软删后重新绑定成未审。
+            var links = attachmentRows(id, old);
+            var before = links.stream().map(ProductItemAttachmentVO::getFileId).toList();
+            var locked = links.stream().filter(row -> Boolean.TRUE.equals(row.getApprovedFlag()))
+                    .map(ProductItemAttachmentVO::getFileId).collect(Collectors.toSet());
+            verifyFileOrder(before, List.copyOf(ids), locked);
+            var additions = ids.stream().filter(file -> !before.contains(file)).toList();
+            var removed = before.stream().filter(file -> !ids.contains(file)).toList();
             verifyNewFiles(additions, false);
-            super.baseMapper.retireAttachments(id);
-            if (!ids.isEmpty()) super.baseMapper.bindAttachments(id, ids);
+            if (!removed.isEmpty()) matched(super.baseMapper.retireAttachments(id, removed, scope()) == removed.size());
+            if (!additions.isEmpty()) matched(super.baseMapper.bindAttachments(id, additions) >= additions.size());
         }
         check((old == null ? techDao.insert(next) : techDao.updateById(next)) == 1, "技术资料保存失败");
         return true;
