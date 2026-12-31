@@ -1018,6 +1018,88 @@ public class CuttingService implements PageRecords.ReferenceSource {
                 .stream().map(CuttingTicketEntity::getId).toList();
     }
 
+    /**
+     * 打印使用实际业务操作范围。核查查询、打印及制单来源 -> 核验主单和版本 -> 只查所选票 ->
+     * 任何票失效均拒绝整批，否则按授权组装打印字段。预览与最终打印前分别读取独立快照。
+     * @param id 计划主键
+     * @param input 计划版本及选票顺序
+     * @return 只含工票标签所需的原计划投影
+     * @throws BusinessException 记录不可用、版本变化或缺少必要授权
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public CuttingVO ticketLabels(Long id, CuttingDTO.Labels input) {
+        // 受控应用与管理端均须同时具备查询、专用打印及原配码查看权。
+        require(allowed("cutting:plan:print") && ticketVisible());
+        // 使用原操作范围过滤计划、制单和关联排产，关联本人扩展查看权不能用于打印。
+        var plan = plans.selectOne(visible(false).eq(CuttingEntity::getId, id));
+        // 过期计划在访问工票前即终止，避免泄露范围外记录状态。
+        check(plan != null && APPROVED.name().equals(plan.getStatus()) && input.version().equals(plan.getVersion())
+                && plan.getMpsNumber() != null && !plan.getMpsNumber().isBlank(), EXPIRED);
+        // 仅从已核验的计划读取指定票，数量和号码都以持久化记录为准。
+        var selected = cards.selectList(Wrappers.lambdaQuery(CuttingTicketEntity.class)
+                .select(CuttingTicketEntity::getId, CuttingTicketEntity::getPlanId, CuttingTicketEntity::getTicketNo,
+                        CuttingTicketEntity::getTicketQty, CuttingTicketEntity::getTicketStatus, CuttingTicketEntity::getSeq)
+                .eq(CuttingTicketEntity::getPlanId, plan.getId()).in(CuttingTicketEntity::getId, input.ticketIds()));
+        // 返回原 VO 的白名单子集。备注、异常原因、扫码时间、来源主键和动态资料不进入打印请求。
+        var result = new CuttingVO();
+        // 主键与版本供客户端在预览和实际输出前对照同一单据。
+        result.setId(plan.getId());
+        result.setVersion(plan.getVersion());
+        result.setStatus(plan.getStatus());
+        // 计划号和制单标签分别检查各自来源，不拼接不可见值。
+        if (see(RESOURCE, "number")) result.setNumber(plan.getNumber());
+        // 制单号已在 ticketVisible 中核对配码关联与来源字段权限。
+        result.setMpsNumber(plan.getMpsNumber());
+        // 款号、颜色、尺码延用主单详情的原生产订单及款号授权。
+        if (mps.authorized("itemCode")) result.setItemCode(plan.getItemCode());
+        if (mps.authorized("color")) result.setColor(plan.getColor());
+        if (mps.authorized("sizeName")) result.setSizeName(plan.getSizeName());
+        // 先核对整批再返回，不能悄悄剔除失效票或把响应顺序当作票号。
+        result.setTickets(labelRows(id, input.ticketIds(), selected, see(RESOURCE, "seq")));
+        // 只记录计划标识，预览记录不代表设备已成功出纸。
+        log.info("裁剪计划 - 核对工票打印标签, id: {}", id);
+        return result;
+    }
+
+    /**
+     * 校验同一计划内的选票。先按主键核验归属和唯一性 -> 拒绝异常、作废和损坏票 ->
+     * 按请求顺序输出有效工票。扎序只在有权时保留。
+     * @param planId 已核准计划
+     * @param ids 请求中的有序选票主键
+     * @param rows 受计划条件限定的数据库记录
+     * @param withSeq 能否打印扎序
+     * @return 严格匹配选票的工票行
+     * @throws BusinessException 任一行不属于当前计划、无效或重复
+     */
+    static List<CuttingVO.Bundle> labelRows(Long planId, List<Long> ids, List<CuttingTicketEntity> rows, boolean withSeq) {
+        // 数量不符说明存在缺行、范围外工票或重复选票。
+        check(!ids.isEmpty() && ids.size() <= 100 && rows.size() == ids.size() && new HashSet<>(ids).size() == ids.size(), EXPIRED);
+        // 以主键定位选票，另查票号唯一性，拒绝数据异常导致的重复二维码。
+        var byId = new HashMap<Long, CuttingVO.Bundle>();
+        var numbers = new HashSet<String>();
+        for (var row : rows) {
+            // 只允许待扫码标签和已扫码补打，所有其他当前或未来状态一律拒绝。
+            check(planId.equals(row.getPlanId()) && (READY.name().equals(row.getTicketStatus())
+                    || SCANNED.name().equals(row.getTicketStatus())), EXPIRED);
+            // 工票必须有原号码和正整件数，不能使用客户端的票号或本地补造。
+            check(row.getTicketNo() != null && !row.getTicketNo().isBlank() && row.getTicketNo().length() <= 18
+                    && row.getTicketNo().equals(row.getTicketNo().strip()) && numbers.add(row.getTicketNo())
+                    && row.getTicketQty() != null && row.getTicketQty() > 0, EXPIRED);
+            // 输出只赋值已授权的工票标签字段，其余属性保持空。
+            var label = new CuttingVO.Bundle();
+            label.setId(row.getId());
+            label.setTicketNo(row.getTicketNo());
+            label.setTicketQty(row.getTicketQty());
+            label.setTicketStatus(row.getTicketStatus());
+            if (withSeq) label.setSeq(row.getSeq());
+            // 同一主键只能产生一张标签。
+            check(byId.put(row.getId(), label) == null, EXPIRED);
+        }
+        // 同数异票也不能通过校验。仅在每个主键均匹配后按原序返回。
+        check(byId.keySet().containsAll(ids), EXPIRED);
+        return ids.stream().map(byId::get).toList();
+    }
+
     /** 扫码搜索 -> 限定有效计划与已扫码工票 -> 返回下游最小投影。 */
     @Transactional(readOnly = true)
     public List<Ticket> tickets(CuttingDTO.Search input) {

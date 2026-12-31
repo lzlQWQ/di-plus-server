@@ -13,6 +13,7 @@ import com.diluxue.diplus.boot.module.business.cutting.service.CuttingService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Positive;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
@@ -55,6 +56,20 @@ public class CuttingController {
     public ResponseDTO<CuttingVO> queryDetail(@PathVariable Long id) {
         // 返回按当前用户裁剪的记录。
         return ResponseDTO.ok(service.detail(id));
+    }
+
+    /**
+     * 查询一批可本地打印的裁剪工票。流程为校验计划和选票 -> 复核实时状态 -> 仅返回本批标签字段。
+     * @param id 裁剪计划主键
+     * @param input 预览时的计划版本和本次选中的工票主键
+     * @return 按选择顺序返回标签。越权、重复、跨单或失效均整批拒绝。
+     */
+    @GetMapping("/{id}/ticket-labels")
+    @SaCheckPermission(value = {"cutting:plan:query", "cutting:plan:print"}, type = "admin")
+    @Operation(summary = "查询裁剪工票打印标签")
+    public ResponseDTO<CuttingVO> queryTicketLabels(@PathVariable @Positive Long id, @Valid @ModelAttribute CuttingDTO.Labels input) {
+        // 预览和打印前复核共用同一只读契约，服务端不触发发号、扫码或设备操作。
+        return ResponseDTO.ok(service.ticketLabels(id, input));
     }
 
     /** 接收查询 -> 按授权范围返回裁剪可用来源。 */

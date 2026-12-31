@@ -56,6 +56,15 @@ public record CuttingDTO(
     /** 从来源选择器按制单或排产号检索。 */
     public record Search(@Size(max = 100) String keyword, @Positive Long mpsId) {}
 
+    /**
+     * 打印请求使用计划版本和本计划已选工票。空选择不能解释为全部。
+     * @param version 打开计划时读取的版本，拆扎、扫码或撤审后旧版本不可用
+     * @param ticketIds 按预览顺序排列的工票主键，每次限一百张以控制查询参数长度
+     */
+    public record Labels(@NotNull @PositiveOrZero Integer version,
+                         @NotNull @Size(min = 1, max = 100) @AuditField(policy = AuditFieldPolicy.IGNORE)
+                         List<@NotNull @Positive Long> ticketIds) {}
+
     /** 每项沿用单笔草稿校验。批量头不接收可覆盖行来源的额外参数。 */
     public record Batch(@NotNull @Size(min = 2, max = 50) @AuditField(policy = AuditFieldPolicy.IGNORE)
                         List<@NotNull @Valid CuttingDTO> plans) {}

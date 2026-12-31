@@ -427,7 +427,8 @@ public class OpenSpecification {
             }
             // 独立业务控制器不经过库存单据枚举，按固定入口补齐批次、版本及联动限制。
             if (path.startsWith("/openapi/stock/") || path.startsWith("/openapi/pieces/stock/")
-                    || path.startsWith("/openapi/dispatch/jobs/") || path.equals("/openapi/cutting/plan/batches")) {
+                    || path.startsWith("/openapi/dispatch/jobs/") || path.equals("/openapi/cutting/plan/batches")
+                    || path.equals("/openapi/cutting/plan/{id}/ticket-labels")) {
                 // 未涉及批量和分次办理的入口保持原说明。
                 String constraints = warehouseActionNotes();
                 if (!constraints.isEmpty()) op.put("description", op.get("description") + "。" + constraints);
@@ -4319,6 +4320,12 @@ public class OpenSpecification {
                         + "空列表表示没有可选制单工序，保留原独立派工入口。";
                 case "/openapi/dispatch/jobs/receipt" -> "用最新版本签收，receiptQuantity 传正整件数，须有数量修改权。省略时签收剩余全部。";
                 case "/openapi/dispatch/jobs/repair" -> "用最新版本返工，repairQuantity 传正整件数，须有返工量修改权。省略时处理本轮剩余全部。";
+                case "/openapi/cutting/plan/{id}/ticket-labels" -> "id 为已审核计划主键，version 为最新计划版本。"
+                        + "查询参数 ticketIds 重复传入 1 至 100 个不同工票主键，按请求顺序返回。"
+                        + "须有 cutting:plan:query、cutting:plan:print、mps:order:query 及原制单来源字段与记录范围。"
+                        + "必需字段为 cuttingPlan 的 mpsLineId、status、tickets、ticketNo、ticketQty、ticketStatus。"
+                        + "只允许待扫码和已扫码补打，跨单、过期、部分不可见或无效票整批拒绝。按原票号编码，服务端不作扫码或打印登记。"
+                        + "预览和输出前分两次查询，任一批次校验失败须整体停止。";
                 case "/openapi/cutting/plan/batches" -> "每批 2 至 50 个不同配码行，逐行转裁剪草稿，按提交顺序返回主键。"
                         + "另授 POST /openapi/cutting/plan 和 GET /openapi/mps/order/executions，指定排产时另授 GET /openapi/supply/Schedule/{id}。";
                 default -> "";
