@@ -184,6 +184,16 @@ public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
             @Param("scope") ResolvedDataScope scope);
 
     /**
+     * 批量读取本页可见独立款号的有效品牌关系，品牌名称与范围另行校验。
+     *
+     * @param ids 款号分页结果主键
+     * @param scope 当前款号读取范围
+     * @return 仅含款号键和品牌键的关系
+     */
+    List<ProductItemBrandVO> pageBrandLinks(@Param("ids") Collection<Long> ids,
+            @Param("scope") ResolvedDataScope scope);
+
+    /**
      * 按品牌自身范围查询授权回显。
      *
      * @param ids 已确定的主键集合

@@ -475,6 +475,14 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
      * @param query 本次款号查询条件
      */
     private void checkOrderFilters(ProductItemQueryDTO query) {
+        // 品牌选择、列表和导出共享入口。收回品牌查询权或记录范围后旧筛选也不得探测命中数。
+        if (query.getBrandId() != null) {
+            Long brandId = query.getBrandId();
+            if (!canShowBrandNames() || super.baseMapper.queryBrandNames(List.of(brandId),
+                    resolver.resolve(DataScopeTypeEnum.PRODUCT_BRAND)).stream().noneMatch(row -> brandId.equals(row.getBrandId()))) {
+                throw failure(UserErrorCode.NO_PERMISSION, "品牌不存在或无权查看，请重新选择");
+            }
+        }
         // 阶段属于只读字段，列表、选择窗口和导出须同时禁止按不可见阶段探查。
         if (query.getDesignFlag() != null) requireView(ITEM, "designFlag");
         // 不能只依赖表头自身的字段权限，时间列还依赖许可状态的查看权。
@@ -514,6 +522,43 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         requireView(ITEM, "orderAllowedFlag");
         check(!Boolean.FALSE.equals(query.getOrderAllowedFlag()), "当前下单场景只允许选择已允许下单的款号");
         query.setOrderAllowedFlag(true);
+    }
+
+    /**
+     * 同时核对款号关联字段、品牌名称和来源查询权。
+     *
+     * @return 当前请求能否读取品牌名称及按品牌筛选
+     */
+    private boolean canShowBrandNames() {
+        return fields.canView(ITEM, "brands") && fields.canView("productBrand", "name")
+                && StpAdminUtil.hasPermission("product:brand:query");
+    }
+
+    /**
+     * 为款号档案和选款窗口装配同一批可见品牌。
+     * 执行流程：限定款号范围 -> 合并同页重复的品牌键 -> 只投影品牌范围内的名称及其主键。
+     *
+     * @param items 当前页款号
+     * @param range 当前款号的有效读取范围
+     */
+    private void fillPageBrands(List<ProductItemVO> items, ResolvedDataScope range) {
+        if (items.isEmpty() || !canShowBrandNames()) return;
+        // 一次读本页关系，一次按品牌独立范围取名称。禁止逐款查询详情。
+        List<Long> ids = items.stream().map(ProductItemVO::getId).toList();
+        List<ProductItemBrandVO> links = super.baseMapper.pageBrandLinks(ids, range);
+        List<Long> brandIds = links.stream().map(ProductItemBrandVO::getBrandId).distinct().toList();
+        List<ProductItemBrandVO> brands = brandIds.isEmpty() ? List.of() : super.baseMapper.queryBrandNames(
+                brandIds, resolver.resolve(DataScopeTypeEnum.PRODUCT_BRAND));
+        var names = index(brands, ProductItemBrandVO::getBrandId);
+        // 没有命中的来源直接从列表投影中移除，避免空名称行泄露不可见的品牌键。
+        Map<Long, List<ProductItemBrandVO>> groups = new HashMap<>();
+        for (var link : links) {
+            var source = names.get(link.getBrandId());
+            if (source == null || StringUtils.isBlank(source.getBrandName())) continue;
+            link.setBrandName(source.getBrandName());
+            groups.computeIfAbsent(link.getItemId(), ignored -> new ArrayList<>()).add(link);
+        }
+        items.forEach(item -> item.setBrands(groups.getOrDefault(item.getId(), List.of())));
     }
 
     /**
@@ -565,6 +610,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         ResolvedDataScope range = resolver.read(DataScopeTypeEnum.PRODUCT_ITEM);
         List<ProductItemVO> items = super.baseMapper.queryPage(page, query, range, pageDesign.filters(ITEM,query.getExtensionFilter()));
         maskOrderAllowance(items);
+        fillPageBrands(items, range);
         // 只为已授权的分页结果批量取一张封面，完整图片仍从详情加载。
         if (!items.isEmpty() && fields.canView(ITEM, "images")) {
             Map<Long, ProductItemVO> pageItems = index(items, ProductItemVO::getId);
@@ -658,7 +704,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         if (fields.canView(ITEM, "brands")) {
             // 关联主键属于本款，名称仍按品牌自身范围过滤。
             List<ProductItemBrandVO> brands = BeanUtil.copyList(super.baseMapper.readBrands(id, false, displayScope), ProductItemBrandVO.class);
-            if (!brands.isEmpty() && fields.canView("productBrand", "name")) {
+            if (!brands.isEmpty() && canShowBrandNames()) {
                 // 按共同业务主键去重，保证锁顺序一致。
                 List<Long> ids = brands.stream().map(ProductItemBrandVO::getBrandId).toList();
                 // 将范围内的品牌名与关系主键分开定位。

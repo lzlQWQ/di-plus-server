@@ -50,6 +50,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.entity.Produc
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSetPartEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSkuEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBarcodeVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemBrandVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemCustomerVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemSizeVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
@@ -592,6 +593,76 @@ class ProductItemAccessTest {
             RequestUtil.setPermissionSource(() -> permission);
             assertEquals(visible, Boolean.TRUE.equals(ReflectionTestUtils.invokeMethod(provider, "canViewChange", "orderAllowedTime")));
         }
+    }
+
+    /** 执行流程：两款共用同一品牌 -> 合并来源查询 -> 按来源可见范围投影，并维持主品牌顺序。 */
+    @Test
+    void pageBrandsUseSeparateScopesAndOneLookupPerPage() {
+        orderSelection("product:item:query", "product:brand:query");
+        RequestUtil.setOpenAccount(8L);
+        var brands = new ResolvedDataScope(ResolvedDataScope.Kind.DEPARTMENTS, 8L, List.of(9L));
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_BRAND)).thenReturn(brands);
+        when(fields.canView("productItem", "brands")).thenReturn(true);
+        when(fields.canView("productBrand", "name")).thenReturn(true);
+        var first = new ProductItemVO();
+        first.setId(7L);
+        var second = new ProductItemVO();
+        second.setId(9L);
+        var main = brandLink(7L, 31L, null);
+        var shared = brandLink(7L, 21L, null);
+        var same = brandLink(9L, 21L, null);
+        when(dao.pageBrandLinks(List.of(7L, 9L), scope)).thenReturn(List.of(
+                main, brandLink(7L, 41L, null), shared, same, brandLink(9L, 51L, null)));
+        var ids = List.of(31L, 41L, 21L, 51L);
+        when(dao.queryBrandNames(ids, brands)).thenReturn(List.of(
+                brandLink(null, 21L, "共用"), brandLink(null, 31L, "主品牌"), brandLink(null, 51L, " ")));
+        ReflectionTestUtils.invokeMethod(service, "fillPageBrands", List.of(first, second), scope);
+        assertEquals(List.of(main, shared), first.getBrands());
+        assertEquals(List.of(same), second.getBrands());
+        assertEquals("主品牌", main.getBrandName());
+        assertEquals("共用", shared.getBrandName());
+        assertEquals("共用", same.getBrandName());
+        verify(dao, times(1)).pageBrandLinks(List.of(7L, 9L), scope);
+        verify(dao, times(1)).queryBrandNames(ids, brands);
+    }
+
+    /** 执行流程：先缺查询权，再分别收回来源名称和主档关系字段，最后核准范围内外精确筛选。 */
+    @Test
+    void brandFilterAndPageDisplayRequireBothFieldsQueryAndRecordScope() {
+        var query = new ProductItemQueryDTO();
+        query.setBrandId(21L);
+        var itemRow = new ProductItemVO();
+        itemRow.setId(7L);
+        var brandScope = new ResolvedDataScope(ResolvedDataScope.Kind.DEPARTMENTS, 8L, List.of(9L));
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_BRAND)).thenReturn(brandScope);
+        RequestUtil.setOpenAccount(8L);
+        for (int mode = 0; mode < 4; mode++) {
+            if (mode == 0) orderSelection("product:item:query");
+            else orderSelection("product:item:query", "product:brand:query");
+            when(fields.canView("productBrand", "name")).thenReturn(mode != 1);
+            when(fields.canView("productItem", "brands")).thenReturn(mode != 2);
+            if (mode < 3) {
+                ReflectionTestUtils.invokeMethod(service, "fillPageBrands", List.of(itemRow), scope);
+                assertTrue(itemRow.getBrands() == null || itemRow.getBrands().isEmpty());
+            }
+            assertEquals(UserErrorCode.NO_PERMISSION,
+                    assertThrows(BusinessException.class, () -> service.queryPage(query)).getErrorCode());
+            assertEquals(UserErrorCode.NO_PERMISSION,
+                    assertThrows(BusinessException.class, () -> service.exportDetails(query)).getErrorCode());
+            if (mode < 3) verifyNoInteractions(dao);
+        }
+        verify(dao, times(2)).queryBrandNames(List.of(21L), brandScope);
+        when(dao.queryBrandNames(List.of(21L), brandScope)).thenReturn(List.of(brandLink(null, 21L, "共用")));
+        assertDoesNotThrow(() -> { ReflectionTestUtils.invokeMethod(service, "checkOrderFilters", query); });
+    }
+
+    /** 构造独立的关系投影或品牌范围内的来源行。 */
+    private static ProductItemBrandVO brandLink(Long itemId, Long brandId, String name) {
+        var link = new ProductItemBrandVO();
+        link.setItemId(itemId);
+        link.setBrandId(brandId);
+        link.setBrandName(name);
+        return link;
     }
 
     /** 执行流程：隐藏阶段 -> 拒绝查、导出及指定阶段创建 -> 仅开放阶段字段仍不能代替查询权限。 */
