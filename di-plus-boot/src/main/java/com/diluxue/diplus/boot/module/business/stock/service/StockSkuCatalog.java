@@ -101,6 +101,12 @@ public class StockSkuCatalog {
         return select(ids, null, false, false, null, Map.of()).stream().collect(Collectors.toMap(Entry::id, Function.identity()));
     }
 
+    /** 制单样衣按真实批次键挑选在用规格，归属及色码另以原制单逐行比对。 */
+    Map<Long, Entry> sampleLabels(Collection<Long> ids) {
+        return select(ids, null, true, false, null, Map.of()).stream()
+                .collect(Collectors.toMap(Entry::id, Function.identity()));
+    }
+
     /** 批量核对报工来源的可用子款规格，选择时不锁定，保存及审核另行锁定复核。 */
     Map<Long, Entry> activeLabels(Map<Long, Long> owners) {
         return select(owners.keySet(), null, true, false, null, owners).stream()

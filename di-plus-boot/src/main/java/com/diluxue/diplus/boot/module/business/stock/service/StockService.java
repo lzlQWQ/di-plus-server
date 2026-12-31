@@ -27,6 +27,8 @@ import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO.Dispatch;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO.ScanBatch;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO.Transition;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsSampleEntity;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsSampleService;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.notice.dao.NoticeAllocationDao;
 import com.diluxue.diplus.boot.module.business.notice.domain.entity.NoticeAllocation;
@@ -497,6 +499,7 @@ public class StockService {
 
     /** 自动创建的调拨只接受状态流转。主表、工作簿和动态字段入口都以锁后的真实来源判定。 */
     private void checkManualEdit(StockDocument doc) {
+        check(doc.mpsSampleId == null, "请从制单样衣账办理反审核");
         if (otherout.name().equals(doc.kind)) requireIndependentEdit(doc.id);
         if (count.name().equals(doc.kind)) {
             check(reservations.getObject().inspectionCountIds(List.of(doc.id)).isEmpty(), "复检盘点单不能改写，请先作废再复检");
@@ -1059,6 +1062,7 @@ public class StockService {
             if (inspectionCounts.contains(doc.id)) out.put("manualEditLocked", true);
             if (lockedMerges.contains(doc.id)) out.put("manualEditLocked", true);
             if (physicalCounts.contains(doc.id) || noticeTargets.contains(doc.id)) out.put("manualEditLocked", true);
+            if (doc.mpsSampleId != null && out.containsKey("status")) out.put("manualEditLocked", true);
             // 操作限制随状态权限返回，不暴露通知主键、来源单号或审批人。
             if (k == transfer && (doc.noticeAllotId != null || doc.reservationHoldId != null || doc.allocationOriginId != null)
                     && out.containsKey("status")) {
@@ -2518,18 +2522,132 @@ public class StockService {
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public String createNoticeTransfer(StockUpdateDTO input, Long noticeId) {
         check(noticeId != null && noticeId > 0, "领料通知无效");
-        return save(transfer, input, true, noticeId, null);
+        return save(transfer, input, true, doc -> doc.noticeAllotId = noticeId, null);
     }
 
     /** 只能在已建立目标库存抵扣草稿的事务内生成同仓归属调拨，不接收外部关联字段。 */
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY, rollbackFor = Exception.class)
     public String createReservationTransfer(StockUpdateDTO input, Long holdId) {
         require(holdId != null && holdId > 0);
-        return save(transfer, input, true, null, holdId);
+        return save(transfer, input, true, doc -> doc.reservationHoldId = holdId, null);
     }
 
-    /** 校验字段权限和版本、锁定批次并保存，智能调拨也必须通过全部原库存约束。 */
-    private String save(StockKind k, StockUpdateDTO input, boolean add, Long noticeId, Long holdId) {
+    /** 原始样衣账只允许由业务服务在已锁定的审核事务内查询。 */
+    @jakarta.annotation.Resource
+    private org.springframework.beans.factory.ObjectProvider<MpsSampleService> sampleLedger;
+
+    /** 按仓库主键顺序保护整批借还。涉及不同方向时也禁止交叉锁仓。 */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockSampleWarehouses(List<Long> warehouseIds) {
+        references.lockDistributionWarehouses(warehouseIds);
+    }
+
+    /** 库存标识和最终版本由库存服务返回，不能由样衣表单指定。 */
+    public record SampleMovement(Long id, Integer version) {}
+
+    /** 核验双端独立操作，应用另获每一个实际执行的库存入口授权。 */
+    void sampleAccess(StockKind kind, boolean reversing) {
+        require(kind == otherin || kind == otherout);
+        require(kind, "query");
+        String path = "POST /openapi/stock/" + kind.name();
+        if (!reversing) {
+            require(kind, "add");
+            RequestUtil.requireOpenRoute(path);
+        }
+        for (var action : reversing ? List.of("reverse", "void") : List.of("approve", "post")) {
+            require(kind, action);
+            RequestUtil.requireOpenRoute(path + "/transitions/" + action);
+        }
+        require(List.of("status", "warehouseId", "date", "quantity", "styleId", "skuId", "color", "size", "mpsLineId")
+                .stream().allMatch(field -> authorized(kind, field)));
+    }
+
+    /**
+     * 执行流程：复核原账版本 -> 原库存权限及新增流程 -> 审核过账，反向只冲销并作废原库存单。
+     * @param id 已锁定的制单样衣账主键
+     * @param version 借还单当前版本
+     * @param reversing 反审核时冲销并保留历史
+     * @return 真实过账或冲销的库存单和版本
+     */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public SampleMovement sampleMovement(Long id, Integer version, boolean reversing) {
+        var ledger = sampleLedger.getObject();
+        var source = ledger.inventorySource(id, version, reversing);
+        var kind = MpsSampleEntity.LOAN.equals(source.getKind()) ? otherout : otherin;
+        sampleAccess(kind, reversing);
+        // 下游开放路径可能进一步收窄字段，制单、人员及原始成品批次须保持可见。
+        source = ledger.inventorySource(id, version, reversing);
+        Long target = reversing ? source.getStockId() : Long.valueOf(save(kind, sampleInput(source), true, null, source));
+        var doc = lockDocuments(kind, List.of(target), null).getFirst();
+        check(Objects.equals(id, doc.mpsSampleId) && (!reversing || Objects.equals(source.getStockVersion(), doc.version)),
+                "联动库存单已变化，请刷新核对");
+        verifySampleMovement(source, doc, children(doc.id));
+        for (var action : reversing ? List.of("reverse", "void") : List.of("approve", "post")) {
+            transitionLocked(kind, action, doc, id);
+        }
+        check((reversing ? VOID : POSTED).equals(doc.status), "库存状态未完成，请重新核对");
+        return new SampleMovement(doc.id, doc.version);
+    }
+
+    /** 只生成单行，借出取原批次，归还以原款色码建批。制单行不经过普通请求属性。 */
+    static StockUpdateDTO sampleInput(MpsSampleEntity source) {
+        var input = new StockUpdateDTO();
+        input.put("date", source.getDate().toString());
+        input.put("warehouseId", source.getWarehouseId().toString());
+        var row = new StockUpdateDTO.Item();
+        row.put("quantity", source.getQuantity().toPlainString());
+        if (MpsSampleEntity.LOAN.equals(source.getKind())) {
+            row.put("lotId", source.getLotId().toString());
+        } else {
+            check(MpsSampleEntity.RETURN.equals(source.getKind()) && source.getSourceId() != null, "归还须关联原借出单");
+            row.put("styleId", source.getStyleId().toString());
+            row.put("skuId", source.getSkuId().toString());
+            row.put("color", source.getColor());
+            row.put("size", source.getSize());
+            if (source.getPo() != null) row.put("po", source.getPo());
+            if (source.getBinId() != null) row.put("binId", source.getBinId().toString());
+        }
+        input.setLines(List.of(row));
+        return input;
+    }
+
+    /** 库存锁内复核真实款号、制单行、批次、货位与数量，确认没有错挂或经其他入口改量。 */
+    static void verifySampleMovement(MpsSampleEntity source, StockDocument doc, List<StockLine> rows) {
+        boolean loan = MpsSampleEntity.LOAN.equals(source.getKind());
+        check(rows.size() == 1 && source.getId().equals(doc.mpsSampleId) && source.getDate().equals(doc.date)
+                && source.getWarehouseId().equals(doc.warehouseId) && (loan ? otherout : otherin).name().equals(doc.kind),
+                "库存单与样衣单归属不一致");
+        var row = rows.getFirst();
+        check(source.getMpsLineId().equals(row.mpsLineId) && source.getStyleId().equals(row.styleId)
+                && source.getSkuId().equals(row.skuId) && source.getColor().equals(row.color) && source.getSize().equals(row.size)
+                && Objects.equals(source.getPo(), row.po) && Objects.equals(source.getBinId(), row.binId)
+                && Objects.equals(loan ? source.getLotId() : null, row.lotId)
+                && source.getQuantity().compareTo(row.quantity) == 0, "库存明细与样衣单不一致");
+    }
+
+    /** 联动库存单按原操作范围与授权批量取号，未获目标查询和编号权时不返回关联。 */
+    public Map<Long, String> sampleNumbers(StockKind kind, Set<Long> ids) {
+        if (ids.isEmpty() || kind != otherin && kind != otherout || !granted(kind.permission + "query")
+                || !authorized(kind, "number")) return Map.of();
+        if (RequestUtil.getOpenAccount() != null) {
+            try {
+                RequestUtil.requireOpenRoute("GET /openapi/stock/" + kind.name() + "/{id}");
+            } catch (BusinessException ex) {
+                if (ex.getErrorCode() != UserErrorCode.NO_PERMISSION) throw ex;
+                RequestUtil.verifyCurrentSession();
+                return Map.of();
+            }
+            if (!authorized(kind, "number")) return Map.of();
+        }
+        var query = criteria(kind).select(StockDocument::getId, StockDocument::getNumber)
+                .in(StockDocument::getId, ids).isNotNull(StockDocument::getMpsSampleId);
+        return documents.selectList(scoped(kind, query, false)).stream()
+                .collect(Collectors.toMap(StockDocument::getId, StockDocument::getNumber));
+    }
+
+    /** 校验字段权限和版本、锁定批次并保存。联动归属只由原业务事务提供。 */
+    private String save(StockKind k, StockUpdateDTO input, boolean add, java.util.function.Consumer<StockDocument> transferOrigin,
+                        MpsSampleEntity sample) {
         require(k, add ? "add" : "update");
         require(authorized(k, "status"));
         check(add ? input.getId() == null && input.getVersion() == null : input.getId() != null && input.getVersion() != null,
@@ -2539,12 +2657,12 @@ public class StockService {
         // 新单使用当前部门，原单复制到独立实体供设计校验比较前后值。
         var doc = add ? init(k) : new StockDocument();
         if (add) {
-            doc.noticeAllotId = noticeId;
-            doc.reservationHoldId = holdId;
+            if (transferOrigin != null) transferOrigin.accept(doc);
+            if (sample != null) doc.mpsSampleId = sample.getId();
             // 配货关联不接受外部绑定，后续操作必须复核原单及仓库。
             doc.allocationOriginId = input.getAllocationOriginId();
             // 同仓转拨按目标抵扣单主键唯一建单，数据库约束禁止重复建单或跨仓。
-            doc.id = holdId == null ? ids.nextLongId() : holdId;
+            doc.id = doc.reservationHoldId == null ? ids.nextLongId() : doc.reservationHoldId;
             // 主键只接受本地入库事务预分配的值，JSON 入参无权设置。
             if (input.getReceiptSaleId() != null) {
                 require(k == sale && input.getReceiptOriginId() != null);
@@ -2583,6 +2701,10 @@ public class StockService {
         }
         // 按提交的行主键合并，无写权字段保持原值。
         var rows = merge(k, input, stored, add);
+        if (sample != null && k == otherin) {
+            require(add && rows.size() == 1 && MpsSampleEntity.RETURN.equals(sample.getKind()));
+            rows.getFirst().mpsLineId = sample.getMpsLineId();
+        }
         if (Boolean.TRUE.equals(input.getGenerateCodes())) {
             require(k == frame && authorized(frame, "barcode")
                     && fields.canEdit(frame.resource + (add ? "Create" : ""), "barcode"));
@@ -2713,6 +2835,12 @@ public class StockService {
 
     /** 已锁定原单 -> 复核来源和状态 -> 登记库存或恢复占用 -> 按版本持久化并审计。 */
     private String transitionLocked(StockKind k, String action, StockDocument doc) {
+        return transitionLocked(k, action, doc, null);
+    }
+
+    /** 样衣联动库存单只允许原审核事务办理正反向记账，普通库存动作不能独立改变其状态。 */
+    private String transitionLocked(StockKind k, String action, StockDocument doc, Long sampleId) {
+        check(Objects.equals(doc.mpsSampleId, sampleId), "请从制单样衣账办理审核或反审核");
         // 反审仍保留草稿占用，作废才释放原批次。删除会丢失通知所必需的追溯。
         if (k == otherout && "delete".equals(action)) requireIndependentEdit(doc.id);
         // 持久化及审计均须使用加锁后核对的原状态。

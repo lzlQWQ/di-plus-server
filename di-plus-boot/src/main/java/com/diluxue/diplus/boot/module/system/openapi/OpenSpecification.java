@@ -437,6 +437,8 @@ public class OpenSpecification {
                 op.put("description", op.get("description") + "。" + stockNotes()
                         + (stock != null && stock.derived.contains("mpsLineId") && (path.endsWith("/page") || path.endsWith("/exports") || path.endsWith("/{id}"))
                         ? "制单行和制单号沿报工或库存批次只读追溯。具备来源和字段权限时可按制单号检索。" : "")
+                        + (stock == StockKind.otherin || stock == StockKind.otherout
+                                ? "样衣账联动的库存单由原样衣账审核与反审核，不能直接指定制单行或独立变更该库存单。" : "")
                         + (stock == StockKind.otherin || stock == StockKind.selfin ? "新入库成品行传 skuId，旧批次保留原维度。" : "")
                         + (stock == StockKind.allocate || stock == StockKind.sale ? "直接承接销售订单行用 salesLineId，销售出库承接配货用 sourceLineId，勿重复占用。" : ""));
             }
@@ -592,6 +594,16 @@ public class OpenSpecification {
             }
             if (path.equals("/openapi/cooperation/process/allocations")) {
                 op.put("description", op.get("description") + "。drafts 传 1 至 30 份外协草稿。逐单指定生产单、工厂及工序，按来源锁定和复核可用量，失败整批回滚。");
+            }
+            if (path.startsWith("/openapi/mps/sample")) {
+                op.put("description", op.get("description") + "。制单样衣借还，仅限有制单来源、实际成品规格和色码的批次。"
+                        + "人员、仓库、制单、生产订单、库存、款号和规格按各自权限筛选。"
+                        + "单据和批次另授 GET /openapi/stock/otherout/options/{field} 与 GET /openapi/mps/order/{id}。"
+                        + "借出为 LOAN，归还为 RETURN，草稿 DRAFT，审核过账后 APPROVED。整件正数最多十二位。"
+                        + "送检 INSPECTION 可指定 INTERNAL、EXTERNAL 或 HQ，拍照 PHOTO 不传送检类型。"
+                        + "批量传 records，含一至五张不重复的 id 和 version。归还每行省略 quantity 表示归还当前剩余。"
+                        + "自动审核另授 PUT /openapi/mps/sample/approvals。借出、归还分别联动 otherout、otherin，"
+                        + "另授对应库存创建、审核及过账接口，反审核另授冲销及作废接口。整批成功后按输入顺序返回主键。");
             }
             if (mps && path.endsWith("/batches")) {
                 op.put("description", op.get("description") + "。orders 传 1 至 100 张生产订单的主键和版本。byColor、autoApprove 必填，另验按色下达和自动审核的操作及接口授权。仅单张分色可指定 lineIds。");
@@ -959,6 +971,8 @@ public class OpenSpecification {
                 case performanceAccount -> "不含作废记录。按实际关联核验任务 GET /openapi/order/task/{id}、生产订单 GET /openapi/order/production-order/{id}、员工 GET /openapi/business/personnel/employees/{id}、款号 GET /openapi/product/item/{id}、绩效规则 GET /openapi/performance/rule/{id} 及相应字段。";
                 case financeBook, financeTemplate, financeVoucher -> "应用还须获授权 GET /openapi/accounting/" + module.kind + "/{id}。";
                 case financeTradeFee -> "应用还须获授权 GET /openapi/finance/tradefee/{id}。";
+                case mpsSample -> "应用须获授权 GET /openapi/mps/sample/{id}、GET /openapi/mps/order/{id} 和 "
+                        + "GET /openapi/stock/otherout/options/{field}，取值还需通过成品批次、仓库、款号及制单范围校验。";
                 case costShare -> "应用还须获授权 GET /openapi/cost/share/{id}。";
                 case cuttingPlan -> "须能查看 cuttingPlan.mpsLineId、制单编号、状态、生产订单及明细、数量、关联订单的单号与审核和调整状态、明细款号与数量、款号编码。关联排程另核验 supply:schedule:query 及排程字段。";
                 case dispatchJob -> "须能查看 cuttingPlan.ticketNo、personnelEmployee.name、processOperation.name。应用还须获授权 GET /openapi/cutting/plan/tickets、GET /openapi/process/operation/options 和 GET /openapi/business/personnel/employees/options。";
@@ -1991,6 +2005,18 @@ public class OpenSpecification {
 
         /** 同一订单 DTO 复用于采购、申购和生产，示例只填对应类型的业务字段。 */
         private Object inputExample(JsonNode type) {
+            if (path.startsWith("/openapi/mps/sample")) {
+                if (path.endsWith("/returns")) return Map.of("date", "2026-12-31", "employeeId", "10002",
+                        "autoApprove", false, "records", List.of(Map.of("id", "10011", "version", 1, "quantity", "1")));
+                if (path.equals("/openapi/mps/sample") && verb.equals("POST")) {
+                    return Map.of("date", "2026-12-31", "employeeId", "10002", "warehouseId", "10005", "lotId", "10007",
+                            "quantity", "2", "purpose", "INSPECTION", "inspection", "INTERNAL");
+                }
+                if (path.equals("/openapi/mps/sample") && verb.equals("PUT")) {
+                    return Map.of("id", "10011", "version", 0, "remark", "拍摄后当日归还");
+                }
+                return Map.of("records", List.of(Map.of("id", "10011", "version", path.endsWith("/revocations") ? 1 : 0)));
+            }
             if (examples.containsKey("body")) return examples.get("body");
             // 版本为零代表新增独立备注。来源主键始终由已授权的报表行给出。
             if (path.endsWith("/notes") && verb.equals("PUT")) {
@@ -2966,6 +2992,18 @@ public class OpenSpecification {
                 example = settings.defaultSize();
             } else {
                 example = sample(type,name,0,false);
+            }
+            if (path.startsWith("/openapi/mps/sample/")) {
+                switch (name) {
+                    case "field" -> {
+                        type = Json.mapper().valueToTree(Map.of("type", "string", "enum", List.of("employeeId", "warehouseId")));
+                        example = "employeeId";
+                    }
+                    case "kind" -> example = "LOAN";
+                    case "status" -> example = "DRAFT";
+                    case "warehouseId" -> example = "10005";
+                    case "keyword" -> example = "ZY";
+                }
             }
             if (path.startsWith("/openapi/product/item/") && path.contains("/row-fields/") && name.equals("skuId")) {
                 type = Json.mapper().valueToTree(Map.of("type", "string", "description", "仅套装规格对照 mappings 必填，传当前套装规格主键"));

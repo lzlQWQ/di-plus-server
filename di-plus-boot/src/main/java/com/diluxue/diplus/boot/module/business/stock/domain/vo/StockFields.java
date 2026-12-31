@@ -730,6 +730,9 @@ public final class StockFields {
     /** 其他入库单查看和修改。 */
     @FieldResource(value = "stockOtherin", name = "其他入库单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Otherin extends OtherinCreate {
+        /** 样衣归还继承的真实制单行，仅可查看。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "制单号", editable = false, order = 205)
+        private Boolean mpsLineId;
         /** 由独立启停动作修改。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "条码启用状态", editable = true, order = 21)
         private Boolean barcodeState;

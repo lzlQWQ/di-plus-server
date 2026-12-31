@@ -70,7 +70,7 @@ public enum StockKind {
     /** 其他入库单。 */
     otherin("其他入库单", "date warehouseId reason remark",
             "materialId styleId skuId binId po color size spec batch barcode quantity price lineRemark",
-            "unit amount",
+            "mpsLineId unit amount",
             "date warehouseId quantity"),
     /** 其他出库单。 */
     otherout("其他出库单", "date warehouseId reason remark",

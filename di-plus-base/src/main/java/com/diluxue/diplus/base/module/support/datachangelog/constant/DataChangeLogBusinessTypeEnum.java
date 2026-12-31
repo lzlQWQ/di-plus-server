@@ -137,6 +137,8 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     /** 临时面料独立建档，业务权限和归属沿用面料开发范围。 */
     MATERIAL_TEMPORARY(DataChangeLogBusinessTypeEnum.MATERIAL_TEMPORARY_VALUE, "临时面料", true),
     DESIGN_TASK(DataChangeLogBusinessTypeEnum.DESIGN_TASK_VALUE, "设计师任务", true),
+    /** 制单样衣账仅保留独立单据的版本和状态摘要。 */
+    MPS_SAMPLE(DataChangeLogBusinessTypeEnum.MPS_SAMPLE_VALUE, "制单样衣账", true),
     MATERIAL_CONVERSION(DataChangeLogBusinessTypeEnum.MATERIAL_CONVERSION_VALUE, "单位换算", true),
     BASIC_PALLET(DataChangeLogBusinessTypeEnum.BASIC_PALLET_VALUE, "托盘档案", true),
     PRODUCT_CRAFT_BANK(DataChangeLogBusinessTypeEnum.PRODUCT_CRAFT_BANK_VALUE, "工艺库", true),
@@ -368,6 +370,8 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     public static final int MATERIAL_TEMPORARY_VALUE = 1950;
     /** 设计师任务审计编码。 */
     public static final int DESIGN_TASK_VALUE = 1087;
+    /** 制单样衣账。 */
+    public static final int MPS_SAMPLE_VALUE = 1088;
     /** 单位换算审计编码。 */
     public static final int MATERIAL_CONVERSION_VALUE = 1095;
     /** 托盘档案审计编码。 */

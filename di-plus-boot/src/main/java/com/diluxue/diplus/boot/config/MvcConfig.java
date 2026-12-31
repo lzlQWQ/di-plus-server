@@ -428,6 +428,10 @@ public class MvcConfig implements WebMvcConfigurer {
                 SalesFields.Edit.class, SalesFields.Create.class,
                 // 分批制单和两种领料通知独立授予新增填写与已有记录修改权。
                 MpsFields.Edit.class, MpsFields.Create.class,
+                com.diluxue.diplus.boot.module.business.mps.domain.vo.MpsSampleVO.class,
+                com.diluxue.diplus.boot.module.business.mps.domain.vo.MpsSampleVO.Create.class,
+                com.diluxue.diplus.boot.module.business.mps.domain.dto.MpsSampleAddDTO.class,
+                com.diluxue.diplus.boot.module.business.mps.domain.dto.MpsSampleUpdateDTO.class,
                 OrderTaskVO.class, OrderTaskVO.Create.class, OrderTaskAddDTO.class, OrderTaskUpdateDTO.class,
                 OrderTaskExcelVO.class,
                 FinishedInspectionFields.Edit.class, FinishedInspectionFields.Create.class,

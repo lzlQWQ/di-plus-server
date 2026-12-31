@@ -65,6 +65,11 @@ public class StockDocument extends BaseEntity implements PageDesignService.Row {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @com.fasterxml.jackson.annotation.JsonIgnore
     public Long noticeAllotId;
+    /** 仅在制单样衣审核事务内绑定，冲销作废后仍保留历史归属。 */
+    @TableField(updateStrategy = FieldStrategy.NEVER)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    public Long mpsSampleId;
     /** 服务器根据库存抵扣单生成，原批次归属变更不再次记实存。 */
     @TableField(updateStrategy = FieldStrategy.NEVER)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

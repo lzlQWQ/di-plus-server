@@ -21,6 +21,7 @@ import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.Bas
 import com.diluxue.diplus.boot.module.business.basic.warehouse.service.WarehouseUsage;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationAllocationDao;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
+import com.diluxue.diplus.boot.module.business.mps.domain.vo.MpsSampleVO;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationLineDao;
@@ -189,7 +190,7 @@ public class StockReferences {
                     && mps.authorized("productionId") && mps.authorized("productionLineId") && mps.authorized("status")
                     && (k == StockKind.selfin ? see(SupplyKind.Progress.resource, field)
                     && see(SupplyKind.Schedule.resource, field) && sourceAllowed(k, "progressId")
-                    : k.lot() && ledger(k, true) && see("stockFinished", "mpsNo"));
+                    : (k.lot() || k == StockKind.otherin) && ledger(k, true) && see("stockFinished", "mpsNo"));
             case "progressId" -> k == StockKind.selfin && see(k.resource, "styleId")
                     && sourceAllowed(k, "styleId")
                     && granted(SupplyKind.Progress.permission + "query")
@@ -1689,6 +1690,90 @@ public class StockReferences {
         WarehouseUsage.check(warehouse.getType(), StockKind.allocate.name(), "finished");
     }
 
+    /** 制单样衣共用其他出库选仓，按真实仓库操作范围过滤。 */
+    public Map<Long, String> sampleWarehouses(String keyword, Long selectedId) {
+        require(visible(StockKind.otherout, "warehouseId"));
+        return lookup(StockKind.otherout, "warehouseId", selectedId == null ? null : Set.of(selectedId), keyword, true);
+    }
+
+    /**
+     * 制单样衣来源只接受成品批次。先核仓库、台账、SKU 和制单范围，再核实际配码身份。
+     * @param warehouseId 选批仓库，按历史批次键查询时可以省略
+     * @param selected 已指定的批次键；为空集合必须返回空
+     * @param active 选批时限定启用档案和操作仓库，历史追溯允许已停用来源
+     * @return 以原成品批次行键为索引的可见资料
+     */
+    public Map<Long, MpsSampleVO.Lot> sampleLots(Long warehouseId, Set<Long> selected, boolean active) {
+        var kind = StockKind.otherout;
+        require(ledger(kind, true) && List.of("warehouseId", "lotId", "mpsLineId", "skuId", "styleId", "color", "size")
+                .stream().allMatch(field -> visible(kind, field)) && mps.authorized("itemId")
+                && mps.authorized("color") && mps.authorized("sizeName"));
+        if (selected != null && selected.isEmpty()) return Map.of();
+        if (active) require(warehouseId != null && sampleWarehouses(null, warehouseId).containsKey(warehouseId)
+                && see(kind.resource, "available", "quantity") && see("stockFinished", "available"));
+        require(selected != null || active);
+        var candidates = selected == null ? lots.list(Set.of(warehouseId), false) : lots.byIds(selected, !active);
+        var finished = candidates.stream().filter(lot -> lot.mpsLineId != null && lot.styleId != null && lot.skuId != null
+                && (warehouseId == null || warehouseId.equals(lot.warehouseId)) && StringUtils.isNotBlank(lot.color)
+                && StringUtils.isNotBlank(lot.size)).toList();
+        var allowed = authorizedLots(kind, finished, active);
+        if (allowed.isEmpty()) return Map.of();
+        var rows = allowed.values().stream().map(AuthorizedLot::lot).toList();
+        var heads = mps.historyLines(keys(rows, lot -> lot.mpsLineId));
+        if (heads.isEmpty()) return Map.of();
+        // 已有实物可来自已结案制单，不以制单仍可生产为条件。
+        var lines = stockLines.progressMps(heads.keySet(), false).stream().collect(Collectors.toMap(MpsLine::getId, v -> v));
+        var ids = keys(rows, lot -> lot.skuId);
+        var entries = active ? skus.sampleLabels(ids) : skus.labels(ids);
+        var stores = lookup(kind, "warehouseId", keys(rows, lot -> lot.warehouseId), null, active);
+        var binNames = visible(kind, "binId") ? bins(keys(rows, lot -> lot.binId), warehouseId, null, active)
+                : Map.<Long, String>of();
+        var result = new LinkedHashMap<Long, MpsSampleVO.Lot>();
+        for (var lot : rows) {
+            var line = lines.get(lot.mpsLineId);
+            var sku = entries.get(lot.skuId);
+            if (sku == null || !sku.matches(lot.styleId, lot.color, lot.size) || !sampleVariant(line, lot)
+                    || !stores.containsKey(lot.warehouseId)) continue;
+            if (lot.binId != null && (!binNames.containsKey(lot.binId) || !see("stockFinished", "binName"))) continue;
+            if (lot.po != null && (!see(kind.resource, "po") || !see("stockFinished", "po"))) continue;
+            var item = allowed.get(lot.id);
+            var head = heads.get(lot.mpsLineId);
+            if (StringUtils.isBlank(item.skuName()) || !head.id().equals(line.orderId)) continue;
+            var label = String.join(SEP, lot.batch, head.number(), item.label(), item.skuName());
+            result.put(lot.id, new MpsSampleVO.Lot(lot.id, label, lot.batch, lot.mpsLineId, head.number(), lot.styleId,
+                    item.label(), lot.skuId, item.skuName(), lot.binId, lot.binId == null ? null : binNames.get(lot.binId), lot.color, lot.size,
+                    lot.po, active ? lot.available : null, lot.warehouseId, stores.get(lot.warehouseId)));
+        }
+        return result;
+    }
+
+    /** 成品与制单须同一款色码，拆套时还须核对已冻结的子款规格。 */
+    static boolean sampleVariant(MpsLine line, Lot lot) {
+        return line != null && Objects.equals(line.id, lot.mpsLineId) && Objects.equals(line.itemId, lot.styleId)
+                && Objects.equals(line.color, lot.color) && Objects.equals(line.sizeName, lot.size)
+                && (line.setItemId == null || line.childSkuId != null && line.childSkuId.equals(lot.skuId));
+    }
+
+    /** 样衣归还继承借出时的配码行，库存单不得自行增加此来源。 */
+    private Map<Long, Long> sampleOwners(StockKind kind, StockDocument doc, List<StockLine> rows) {
+        if (kind != StockKind.otherin) return Map.of();
+        if (doc.mpsSampleId == null) {
+            require(rows.stream().noneMatch(row -> row.mpsLineId != null));
+            return Map.of();
+        }
+        require(rows.size() == 1 && visible(kind, "mpsLineId"));
+        var row = rows.getFirst();
+        require(row.mpsLineId != null && row.skuId != null && mps.historyLines(Set.of(row.mpsLineId)).containsKey(row.mpsLineId));
+        var source = stockLines.progressMps(Set.of(row.mpsLineId), false);
+        require(source.size() == 1);
+        var line = source.getFirst();
+        require(Objects.equals(line.itemId, row.styleId) && Objects.equals(line.color, row.color)
+                && Objects.equals(line.sizeName, row.size));
+        if (line.setItemId == null) return Map.of();
+        require(row.skuId.equals(line.childSkuId));
+        return Map.of(row.skuId, line.setItemId);
+    }
+
     /** 读取已核验的入库条码批次 -> 按实际仓库和类别、物料、字段权限构造选项。 */
     List<Map<String, Object>> inboundOptions(StockKind kind, Long warehouseId, Set<Long> ids) {
         // 复用原选批逻辑，不按批号模糊搜索。
@@ -2065,7 +2150,7 @@ public class StockReferences {
         require(!rows.isEmpty());
         var lockedWarehouses = verifyWarehouses(k, doc, active);
         // 自制成品由报工填充真实款号，然后复用共用档案和仓库校验。
-        var owners = k == StockKind.selfin ? verifyProgress(doc, rows, action, active) : Map.<Long, Long>of();
+        var owners = k == StockKind.selfin ? verifyProgress(doc, rows, action, active) : sampleOwners(k, doc, rows);
         if (k == StockKind.factoryreject) {
             // 原厂必须拥有加工厂身份并仍在授权范围，冲销不因档案停用受阻。
             require(doc.factoryId != null && visible(k, "factoryId") && visible(k, "lotId"));
@@ -2129,7 +2214,8 @@ public class StockReferences {
         var targets = keys(rows, StockLine::getTargetBinId);
         require(k.warehouseTransfer() || targets.isEmpty());
         verifyBins(k, doc, sourceBins, targets, active);
-        verifyItems(k, "styleId", styleIds, active);
+        // 仅服务端绑定样衣来源的归还单可按原制单回查内建款，普通入库仍只接受独立款号。
+        verifyItems(k == StockKind.otherin && doc.mpsSampleId != null ? StockKind.otherout : k, "styleId", styleIds, active);
         if (k.receipt()) {
             var skuIds = keys(rows, StockLine::getSkuId);
             if (!skuIds.isEmpty()) {

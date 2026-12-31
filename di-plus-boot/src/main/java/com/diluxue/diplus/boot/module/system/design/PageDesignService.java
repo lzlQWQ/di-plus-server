@@ -452,7 +452,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             }
             case salesOrder -> keys.addAll(List.of("shop","remark"));
             // 制单、日历的备注可配置。制单关联是通知上的条件项，不能强制填写。
-            case mpsOrder,workday,orderTask,costShare -> keys.add("remark");
+            case mpsOrder,mpsSample,workday,orderTask,costShare -> keys.add("remark");
             case cuttingPlan -> keys.addAll(List.of("marker","markerLength","layers","ratio","bundleSize","actualQty","remark"));
             // 两类来源通用的检验阶段和缺陷数可由公司设为必填。
             case finishedInspection -> keys.addAll(List.of("inspectionStage","minorQty","majorQty","remark"));
@@ -549,6 +549,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             case materialPricing -> Set.of("materialId","unitName","minQty","validFrom");
             case qualityPlan -> Set.of("name","kind","effectiveDate");
             case mpsOrder -> Set.of("number","date","productionId","dueDate","lines");
+            case mpsSample -> Set.of("number","kind","date","purpose","employeeId","warehouseId","lotId","quantity");
             case noticeFabric,noticeAccessory -> Set.of("number","date","sourceType","sourceId","warehouseId","lines");
             case workday -> Set.of("day","kind");
             case sampleQuote -> Set.of("number","date","styleId","lines");
@@ -910,7 +911,10 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 if ("finishedInspection".equals(resource) && "keyword".equals(key)) check(value.length()<=100,"检验单号过长");
                 if ("qualityPlan".equals(resource) && "keyword".equals(key)) check(value.length()<=80,"方案名称过长");
                 if ("published".equals(key)) check(Set.of("true","false").contains(value),"发布状态无效");
-                if ("kind".equals(key)) check(Set.of("FABRIC","ACCESSORY","FINISHED","AQL").contains(value),"方案类型无效");
+                if ("mpsSample".equals(resource)) {
+                    if ("kind".equals(key)) check(Set.of("LOAN","RETURN").contains(value),"借还类型无效");
+                    if ("keyword".equals(key)) check(value.length()<=100,"样衣单号过长");
+                } else if ("kind".equals(key)) check(Set.of("FABRIC","ACCESSORY","FINISHED","AQL").contains(value),"方案类型无效");
                 if("scheduleLocked".equals(key)) check(Set.of("true","false").contains(value),"锁排条件无效");
                 if("requestType".equals(key)) check(Set.of("ORDER","SUPPLEMENT","INDEPENDENT").contains(value),"申购类型无效");
                 if ("sourceType".equals(key)) {
@@ -937,6 +941,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
                         check(Set.of("DRAFT","APPROVED","DISABLED").contains(value),"定价状态无效");
                     } else if (module==PageModule.finishedInspection) {
                         check(Set.of("DRAFT","APPROVED","VOID").contains(value),"检验单状态无效");
+                    } else if (module==PageModule.mpsSample) {
+                        check(Set.of("DRAFT","APPROVED").contains(value),"样衣借还状态无效");
                     } else if (module==PageModule.mpsOrder) {
                         // 制单没有配库与转领料状态。
                         check(Set.of("DRAFT","APPROVED","VOID").contains(value),"制单状态无效");
@@ -955,6 +961,10 @@ public class PageDesignService implements DictService.ReferenceGuard {
             if (PageModule.valueOf(resource)==PageModule.orderTask) {
                 String start=preset.base().get("dueStart"), end=preset.base().get("dueEnd");
                 check(start==null || end==null || start.compareTo(end)<=0,"请指定有效的任务截止日期区间");
+            }
+            if (PageModule.valueOf(resource)==PageModule.mpsSample) {
+                String start=preset.base().get("startDate"), end=preset.base().get("endDate");
+                check(start==null || end==null || start.compareTo(end)<=0,"请指定有效的借还日期区间");
             }
             if (PageModule.valueOf(resource)==PageModule.finishedInspection) {
                 String start=preset.base().get("startDate"), end=preset.base().get("endDate");
@@ -1101,7 +1111,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             return allowed;
         }
         // 新单据的日期参数名和销售单一致。
-        boolean startDate = module==PageModule.finishedInspection || module.finance()!=null || module==PageModule.salesOrder || module==PageModule.mpsOrder || module.notice()!=null;
+        boolean startDate = module==PageModule.finishedInspection || module.finance()!=null || module==PageModule.salesOrder || module==PageModule.mpsOrder || module==PageModule.mpsSample || module.notice()!=null;
         if (module.cooperation()!=null || module.stock()!=null || startDate || module==PageModule.supplySchedule
                 || module.supply()!=null && (module.supply().inspection() || module.supply().delivery())) {
             if (!allowed(resource,"query")) return allowed;
@@ -1111,6 +1121,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 if (access.canView(resource,"scheduleLocked")) allowed.add("scheduleLocked");
                 if (access.canView(resource,"bizDate")) allowed.addAll(List.of("startDate","endDate"));
             }
+            if (module==PageModule.mpsSample && access.canView(resource,"kind")) allowed.add("kind");
             if (module==PageModule.salesOrder && access.canView(resource,"shop")) allowed.add("shop");
             // 来源类型本身也受字段权保护，不把仓库和具体来源主键写入全公司默认值。
             if (module.notice()!=null && access.canView(resource,"sourceType")) allowed.add("sourceType");

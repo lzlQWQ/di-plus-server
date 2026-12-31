@@ -102,6 +102,8 @@ public enum PageModule {
     qualityPlan("品质参数与抽检方案", "quality:plan:", "qualityPlan", "quality_plan", "", "", "name", null),
     /** 制单按自身建档范围和生产单来源共同授权。 */
     mpsOrder("生产制单", "mps:order:", "mpsOrder", "mps_order", "", "number", "", DataScopeTypeEnum.MPS_ORDER),
+    /** 通过制单、成品批次及原借出单的权限交集读写，不开放通用记录覆写。 */
+    mpsSample("制单样衣账", "mps:sample:", "mpsSample", "mps_sample", "", "number", "", DataScopeTypeEnum.MPS_SAMPLE, true),
     /** 面料领料通知按面料权限及发料仓查询。 */
     noticeFabric(NoticeKind.fabric),
     /** 辅料领料通知与面料共表，授权和布局独立。 */
