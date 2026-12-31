@@ -53,12 +53,18 @@ public class StockController {
         return ResponseDTO.ok(new StockVO(print ? service.labels(kind, id) : service.detail(kind, id)));
     }
 
-    /** documentId 仅用于当前草稿。barcode 精确筛选成品，materialCode 按入库条码或框码选择物料调拨批次。 */
+    /** documentId 仅用于当前草稿。barcode 查成品，materialCode 查入库码或框码，transferSide 按原调拨单号定位原批或新批。 */
     public record Lookup(@Size(max = 255) String keyword, @Positive Long parent,
                          @Positive Long warehouseId, @Positive Long documentId,
                          @Size(min = 1, max = 50) List<@NotNull @Positive Long> sourceDocumentIds,
                          @Size(max = 160) String barcode, @Positive Long skuId,
-                         @AuditField(policy = AuditFieldPolicy.IGNORE) @Size(max = 160) String materialCode) {
+                         @AuditField(policy = AuditFieldPolicy.IGNORE) @Size(max = 160) String materialCode,
+                         @Size(max = 3) String transferSide) {
+        /** 原扫码调用不使用调拨单号，单独保留物料码的参数位置。 */
+        public Lookup(String keyword, Long parent, Long warehouseId, Long documentId,
+                      List<Long> sourceDocumentIds, String barcode, Long skuId, String materialCode) {
+            this(keyword, parent, warehouseId, documentId, sourceDocumentIds, barcode, skuId, materialCode, null);
+        }
         /** 保持成品条码和原销售规格查询 -> 禁止误入物料调拨。 */
         public Lookup(String keyword, Long parent, Long warehouseId, Long documentId,
                       List<Long> sourceDocumentIds, String barcode, Long skuId) {

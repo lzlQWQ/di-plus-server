@@ -599,6 +599,14 @@ public class StockService {
         require(lookup.materialCode() == null || k == transfer && "lotId".equals(field)
                 && lookup.barcode() == null && parent == null && keyword == null);
         require(lookup.skuId() == null || "salesLineId".equals(field));
+        if (lookup.transferSide() != null) {
+            // 原单定位只供管理端手工调拨选批，不能混合扫码、销售来源或普通关键词检索。
+            require(StockReferences.adminReferences() && k == transfer && "lotId".equals(field)
+                    && parent == null && lookup.barcode() == null && lookup.materialCode() == null
+                    && warehouseId != null && warehouseId > 0 && keyword != null && !keyword.isBlank()
+                    && keyword.length() <= 100 && Set.of("OUT", "IN").contains(lookup.transferSide()));
+            return transferLots(keyword.strip(), warehouseId, "IN".equals(lookup.transferSide()));
+        }
         if ("warehouseFilter".equals(field)) {
             require(authorized(k, "warehouseId"));
             return references.options(k, field, keyword, null, null);
@@ -666,6 +674,42 @@ public class StockService {
             default -> { }
         }
         return references.options(k, field, keyword, parent, warehouseId);
+    }
+
+    /**
+     * 管理端按原单号查当前仓的库存批次。核对可编辑权限和原单范围，再按真实调拨行定位当前批次。
+     * @param number 完整调拨单号，不做模糊查询
+     * @param warehouseId 新单选定的调出仓
+     * @param inbound 取原调入新批，否则取原调出批
+     * @return 当前有权操作的批次，原单无权或已撤销时不透露原单信息
+     */
+    private List<Map<String, Object>> transferLots(String number, Long warehouseId, boolean inbound) {
+        require(List.of("number", "status", "warehouseId", "targetWarehouseId", "lines", "lotId", "quantity", "available")
+                .stream().allMatch(key -> authorized(transfer, key)));
+        // 页面只在有选批写权时显示入口，直接调用同样不能用只读权查询原单与批次的关系。
+        require(List.of("add", "update").stream().anyMatch(action -> granted(transfer.permission + action)
+                && List.of("lines", "lotId").stream().allMatch(key -> fields.canEdit(
+                        transfer.resource + ("add".equals(action) ? "Create" : ""), key))));
+        warehouse(warehouseId);
+        var q = criteria(transfer).select(StockDocument::getId, StockDocument::getNumber, StockDocument::getVersion,
+                        StockDocument::getWarehouseId, StockDocument::getTargetWarehouseId)
+                .eq(StockDocument::getNumber, number).eq(StockDocument::getStatus, POSTED)
+                .isNull(StockDocument::getReservationHoldId)
+                .eq(inbound, StockDocument::getTargetWarehouseId, warehouseId)
+                .eq(!inbound, StockDocument::getWarehouseId, warehouseId);
+        // criteria 取双仓交集并整单核对面辅料类别，操作范围排除仅因人员关联而可读的原单。
+        var heads = documents.selectList(scoped(transfer, q, false));
+        if (heads.size() != 1) return List.of();
+        var head = heads.getFirst();
+        if (!number.equals(head.number) || head.version == null || !references.canSeeWarehouse(head.warehouseId)
+                || !references.canSeeWarehouse(head.targetWarehouseId)
+                || !warehouseId.equals(inbound ? head.targetWarehouseId : head.warehouseId)) return List.of();
+        var rows = children(head.id);
+        if (rows.isEmpty() || rows.size() > 500) return List.of();
+        references.preload(transfer, List.of(head), rows);
+        if (rows.stream().anyMatch(row -> !sourceVisible(transfer, row))) return List.of();
+        // 原行仅作筛选依据，不继承既有调拨的数量、变色、跟单释放、扫码及自动联动字段。
+        return references.transferOptions(head, rows, inbound);
     }
 
     /**

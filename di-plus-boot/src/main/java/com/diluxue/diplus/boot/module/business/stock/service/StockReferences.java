@@ -1855,16 +1855,71 @@ public class StockReferences {
         };
     }
 
+    /**
+     * 原单已在操作范围核准，按原始调出批或实际调入批限定候选。单号和版本只在本次管理端查批时返回。
+     * @param head 已过账的调拨单
+     * @param rows 已整单核对来源权限的调拨行
+     * @param inbound 取调入新批时为真
+     * @return 再次通过当前仓、类别、档案和台账字段授权的选择项
+     */
+    List<Map<String, Object>> transferOptions(StockDocument head, List<StockLine> rows, boolean inbound) {
+        require(adminReferences());
+        var ids = keys(rows, inbound ? StockLine::getId : StockLine::getLotId);
+        if (ids.isEmpty()) return List.of();
+        var matched = transferCandidates(head, rows, inbound, lots.byIds(ids, false));
+        if (matched.isEmpty()) return List.of();
+        var warehouseId = inbound ? head.targetWarehouseId : head.warehouseId;
+        var options = buildOptions(StockKind.transfer, warehouseId, null, ids, true, matched);
+        var result = new ArrayList<Map<String, Object>>();
+        for (var option : options) {
+            // 台账可用量未授权时不允许通过“是否有余量”推断库存。草稿原有占用由普通选批组件回加。
+            if (option.get("available") == null) continue;
+            var projected = new LinkedHashMap<>(option);
+            projected.put("transferSide", inbound ? "IN" : "OUT");
+            projected.put("transferNumber", head.number);
+            projected.put("transferVersion", head.version);
+            projected.put("transferId", head.id.toString());
+            result.add(Collections.unmodifiableMap(projected));
+        }
+        return result;
+    }
+
+    /** 调出按 lotId 去重，调入按本单行主键定位。跨业务键冲突、错仓或商品不符不能通过同名批号兜底。 */
+    static List<Lot> transferCandidates(StockDocument head, List<StockLine> rows, boolean inbound, List<Lot> candidates) {
+        var grouped = candidates.stream().collect(Collectors.groupingBy(lot -> lot.id));
+        var warehouseId = inbound ? head.targetWarehouseId : head.warehouseId;
+        var result = new LinkedHashMap<Long, Lot>();
+        for (var row : rows) {
+            if (!head.id.equals(row.documentId) || row.lotId == null || row.id == null) return List.of();
+            var options = grouped.get(inbound ? row.id : row.lotId);
+            if (options == null || options.size() != 1) continue;
+            var lot = options.getFirst();
+            if (inbound && (!"stock".equals(lot.origin) || !StockKind.transfer.name().equals(lot.originKind)
+                    || !head.id.equals(lot.originId))) continue;
+            if (!warehouseId.equals(lot.warehouseId) || !Objects.equals(inbound ? row.targetBinId : row.binId, lot.binId)
+                    || !Objects.equals(row.materialId, lot.materialId) || !Objects.equals(row.styleId, lot.styleId)
+                    || !Objects.equals(row.skuId, lot.skuId) || !Objects.equals(row.mpsLineId, lot.mpsLineId)) continue;
+            result.putIfAbsent(lot.id, lot);
+        }
+        return List.copyOf(result.values());
+    }
+
     /** 业务单据和台账双重授权 -> 按商品类别附加已授权的派生值 -> 生成可搜索标签。 */
     private List<Map<String, Object>> buildOptions(StockKind k, Long warehouseId, Long factoryId, Set<Long> selected,
                                                    boolean displayMps) {
+        return buildOptions(k, warehouseId, factoryId, selected, displayMps, null);
+    }
+
+    /** 原单选批传入已核实键及归属的候选，继续共用实际仓用途、档案和台账字段校验。 */
+    private List<Map<String, Object>> buildOptions(StockKind k, Long warehouseId, Long factoryId, Set<Long> selected,
+                                                    boolean displayMps, List<Lot> transferLots) {
         require(lookup(k, "warehouseId", Set.of(warehouseId), null, true).containsKey(warehouseId));
         // 当前仓可能已从通用仓改为专用仓，候选按现有用途过滤历史批次。
         var warehouse = warehouses.selectOne(Wrappers.lambdaQuery(BasicWarehouseEntity.class)
                 .select(BasicWarehouseEntity::getType).eq(BasicWarehouseEntity::getId, warehouseId));
         require(warehouse != null && warehouse.getType() != null);
         // 仓库与批次可见之后，仍逐批核对物料或款号档案。
-        var candidates = k.dedicatedLedger() == null
+        var candidates = transferLots != null ? transferLots : k.dedicatedLedger() == null
                 ? selected == null ? lots.list(Set.of(warehouseId), false) : lots.byIds(selected, false)
                 : lots.dedicated(k.dedicatedLedger(), Set.of(warehouseId), selected, false);
         // 即使明确给出了来源行也只能选择当前仓内实际存在的批次。
