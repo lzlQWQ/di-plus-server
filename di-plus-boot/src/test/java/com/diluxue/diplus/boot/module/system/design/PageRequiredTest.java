@@ -10,6 +10,7 @@ import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEnt
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceDocument;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsSampleEntity;
 import com.diluxue.diplus.boot.module.business.notice.domain.entity.NoticeDocument;
 import com.diluxue.diplus.boot.module.business.workday.domain.entity.WorkdayEntity;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
@@ -165,6 +166,7 @@ class PageRequiredTest {
                 case finishedInspection -> new com.diluxue.diplus.boot.module.business.finished.domain.entity.FinishedInspection();
                 case materialPricing -> new com.diluxue.diplus.boot.module.business.material.pricing.domain.entity.MaterialPricingEntity();
                 case mpsOrder -> new MpsOrder();
+                case mpsSample -> new MpsSampleEntity();
                 case noticeFabric,noticeAccessory -> new NoticeDocument();
                 case workday -> new WorkdayEntity();
                 case financeReceivablestatement,financePayablestatement,financeReceipt,financePayout,financePrepayment -> new FinanceDocument();
