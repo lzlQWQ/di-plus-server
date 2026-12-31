@@ -281,7 +281,9 @@ public class MaterialPlanService {
                 continue;
             }
             if (used != null) {
-                check(used.occupied(key).signum() == 0 && used.issued.getOrDefault(key, ZERO).signum() == 0,
+                // 全额转拨后的原抵扣净量为零，但反拨仍会恢复该配码的占用。与整单撤审一样，先释放原抵扣。
+                check(!used.offsets.containsKey(key) && used.occupied(key).signum() == 0
+                                && used.issued.getOrDefault(key, ZERO).signum() == 0,
                         "请先释放所选需求关联的申购、采购、抵扣或领料");
             }
             if (confirmation) {
