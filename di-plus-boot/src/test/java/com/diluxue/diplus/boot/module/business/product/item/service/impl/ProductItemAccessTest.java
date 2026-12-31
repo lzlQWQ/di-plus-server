@@ -30,6 +30,10 @@ import com.diluxue.diplus.boot.module.business.product.item.constant.ProductItem
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemCustomerDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductTechDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemTechEntity;
+import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBatchDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductMaterialActionDTO;
@@ -149,6 +153,244 @@ class ProductItemAccessTest {
     @AfterEach
     void clearContext() {
         RequestUtil.remove();
+    }
+
+    /** 用真实应用权限交集和主档锁验证审核，只有资料存储和范围查询使用替身。 */
+    private ProductItemTechDao prepareTechnical(String... grants) {
+        RequestUtil.setRequestUser(requestUser(8L, false));
+        RequestUtil.setOpenAccount(8L);
+        UserPermission rights = new UserPermission();
+        rights.setPermissionList(List.of(grants));
+        RequestUtil.setPermissionSource(() -> rights);
+        item.setCode("TECH-17");
+        item.setName("样衣");
+        item.setDisabledFlag(false);
+        item.setSplitBrandFlag(false);
+        item.setApprovedFlag(false);
+        item.setMeasurementsApprovedFlag(false);
+        item.setCraftsApprovedFlag(false);
+        action.setSkuId(null);
+        when(dao.lockItems(Set.of(item.getId()), scope)).thenReturn(List.of(item));
+        for (String field : List.of("approvedFlag", "measurements", "crafts", "measurementsApprovedFlag", "craftsApprovedFlag")) {
+            when(fields.canView("productItem", field)).thenReturn(true);
+        }
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "item-tech-review"), ProductItemEntity.class);
+        var scopes = mock(DataScopeOperations.class);
+        ReflectionTestUtils.setField(service, "scopes", scopes);
+        when(scopes.update(ArgumentMatchers.<LambdaUpdateWrapper<ProductItemEntity>>any(),
+                eq(DataScopeTypeEnum.PRODUCT_ITEM), any())).thenAnswer(call -> call.getArgument(0));
+        var storage = mock(ProductItemTechDao.class);
+        ReflectionTestUtils.setField(service, "techDao", storage);
+        return storage;
+    }
+
+    /** 历史主档的空组可以单独撤审，仍须符合字段权、方向、套装身份和当前主档版本。 */
+    @Test
+    void emptyHistoricalGroupsCanBeRevokedButNeverApproved() {
+        prepareTechnical("product:item:query", "product:item:imagesApprove", "product:item:imagesRevoke",
+                "product:item:attachmentsApprove", "product:item:attachmentsRevoke", "product:item:partsApprove", "product:item:partsRevoke");
+        item.setImagesApprovedFlag(true);
+        item.setAttachmentsApprovedFlag(true);
+        item.setPartsApprovedFlag(true);
+        when(dao.update(any(), any())).thenAnswer(call -> {
+            ProductItemEntity patch = call.getArgument(0);
+            assertEquals(item.getVersion(), patch.getVersion());
+            if (patch.getImagesApprovedFlag() != null) item.setImagesApprovedFlag(patch.getImagesApprovedFlag());
+            if (patch.getAttachmentsApprovedFlag() != null) item.setAttachmentsApprovedFlag(patch.getAttachmentsApprovedFlag());
+            if (patch.getPartsApprovedFlag() != null) item.setPartsApprovedFlag(patch.getPartsApprovedFlag());
+            item.setVersion(item.getVersion() + 1);
+            return 1;
+        });
+        for (String group : List.of("images", "attachments", "parts")) {
+            when(fields.canView("productItem", group)).thenReturn(true);
+            String flag = group + "ApprovedFlag";
+            assertEquals(UserErrorCode.NO_PERMISSION,
+                    assertThrows(BusinessException.class, () -> service.reviewGroup(action, group, false)).getErrorCode());
+            when(fields.canView("productItem", flag)).thenReturn(true);
+            if ("parts".equals(group)) {
+                item.setSetFlag(false);
+                assertThrows(BusinessException.class, () -> service.reviewGroup(action, group, false));
+                item.setSetFlag(true);
+            }
+            service.reviewGroup(action, group, false);
+            assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT,
+                    assertThrows(BusinessException.class, () -> service.reviewGroup(action, group, true)).getErrorCode());
+            action.setVersion(item.getVersion());
+            assertThrows(BusinessException.class, () -> service.reviewGroup(action, group, true));
+            verify(fields, org.mockito.Mockito.atLeastOnce()).requireEdit("productItem", group);
+        }
+        assertFalse(item.getImagesApprovedFlag());
+        assertFalse(item.getAttachmentsApprovedFlag());
+        assertFalse(item.getPartsApprovedFlag());
+        verify(dao, times(3)).update(any(), any());
+    }
+
+    /** 两组分别审核、撤审，共用款号版本，审核人无需资料修改权。 */
+    @Test
+    void independentTechnicalReviewUsesVersionAndDoesNotRequireDetailEditing() {
+        var storage = prepareTechnical("product:item:query", "product:item:measurementsApprove", "product:item:measurementsRevoke",
+                "product:item:craftsApprove", "product:item:craftsRevoke");
+        var tech = new ProductItemTechEntity();
+        tech.setMeasurements(List.of(new ProductTechDTO.Measurement()));
+        tech.setCrafts(List.of(new ProductTechDTO.Craft()));
+        when(storage.selectById(item.getId())).thenReturn(tech);
+        when(dao.update(any(), any())).thenAnswer(call -> {
+            ProductItemEntity patch = call.getArgument(0);
+            assertEquals(item.getVersion(), patch.getVersion());
+            assertNull(patch.getApprovedFlag());
+            assertNull(patch.getOrderAllowedFlag());
+            assertNull(patch.getAttachmentsApprovedFlag());
+            assertTrue((patch.getMeasurementsApprovedFlag() != null) != (patch.getCraftsApprovedFlag() != null));
+            if (patch.getMeasurementsApprovedFlag() != null) item.setMeasurementsApprovedFlag(patch.getMeasurementsApprovedFlag());
+            if (patch.getCraftsApprovedFlag() != null) item.setCraftsApprovedFlag(patch.getCraftsApprovedFlag());
+            item.setVersion(item.getVersion() + 1);
+            return 1;
+        });
+        service.reviewGroup(action, "measurements", true);
+        assertTrue(item.getMeasurementsApprovedFlag());
+        assertFalse(item.getCraftsApprovedFlag());
+        var stale = assertThrows(BusinessException.class, () -> service.reviewGroup(action, "crafts", true));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, stale.getErrorCode());
+        action.setVersion(item.getVersion());
+        assertThrows(BusinessException.class, () -> service.reviewGroup(action, "measurements", true));
+        service.reviewGroup(action, "crafts", true);
+        action.setVersion(item.getVersion());
+        // 即使旧正文缺失，具备撤审权限者仍能解除对应锁。
+        when(storage.selectById(item.getId())).thenReturn(null);
+        service.reviewGroup(action, "measurements", false);
+        assertTrue(item.getCraftsApprovedFlag());
+        assertFalse(item.getMeasurementsApprovedFlag());
+        action.setVersion(item.getVersion());
+        service.reviewGroup(action, "crafts", false);
+        assertFalse(item.getCraftsApprovedFlag());
+        verify(fields, never()).requireEdit(eq("productItem"), any());
+        verify(dao, times(4)).update(any(), any());
+    }
+
+    /** 缺方向权限、状态隐藏、资料未保存、伪造所属套装或夹带字段均拒绝。 */
+    @Test
+    void technicalReviewRejectsHiddenStateWrongDirectionEmptyRowsAndExtraData() {
+        var storage = prepareTechnical("product:item:query", "product:item:craftsApprove");
+        assertEquals(UserErrorCode.NO_PERMISSION,
+                assertThrows(BusinessException.class, () -> service.reviewGroup(action, "crafts", false)).getErrorCode());
+        when(fields.canView("productItem", "craftsApprovedFlag")).thenReturn(false);
+        assertEquals(UserErrorCode.NO_PERMISSION,
+                assertThrows(BusinessException.class, () -> service.reviewGroup(action, "crafts", true)).getErrorCode());
+        when(fields.canView("productItem", "craftsApprovedFlag")).thenReturn(true);
+        action.setRowExtensions(Map.of("color", List.of("蓝")));
+        assertThrows(BusinessException.class, () -> service.reviewGroup(action, "crafts", true));
+        action.setRowExtensions(null);
+        action.setOwnerSetId(99L);
+        assertThrows(BusinessException.class, () -> service.reviewGroup(action, "crafts", true));
+        action.setOwnerSetId(null);
+        item.setDisabledFlag(true);
+        assertThrows(BusinessException.class, () -> service.reviewGroup(action, "crafts", true));
+        item.setDisabledFlag(false);
+        verifyNoInteractions(storage);
+        assertThrows(BusinessException.class, () -> service.reviewGroup(action, "crafts", true));
+        verify(storage).selectById(item.getId());
+        verify(dao, never()).update(any(), any());
+    }
+
+    /** 正常保存和已审强改均禁止更改已审组，动态值不能绕开正文锁。 */
+    @Test
+    void ordinaryAndForcedSaveRespectTechnicalBodyRowsAndDynamicValues() {
+        var storage = prepareTechnical("product:item:query", "product:item:update", "product:item:force");
+        var tech = new ProductItemTechEntity();
+        tech.setId(item.getId());
+        var craft = new ProductTechDTO.Craft();
+        craft.setId(40L);
+        craft.setPosition("领口");
+        craft.setInstruction("包边");
+        tech.setCrafts(List.of(craft));
+        var measurement = new ProductTechDTO.Measurement();
+        measurement.setId(41L);
+        measurement.setPosition("衣长");
+        measurement.setLength(new BigDecimal("101.0000"));
+        tech.setMeasurements(List.of(measurement));
+        when(storage.selectById(item.getId())).thenReturn(tech);
+        item.setMeasurementsApprovedFlag(true);
+        item.setCraftsApprovedFlag(true);
+        var form = new ProductItemUpdateDTO();
+        form.setId(item.getId());
+        form.setVersion(item.getVersion());
+        when(fields.merge(any(ProductItemUpdateDTO.class), eq(form))).thenAnswer(call -> {
+            ProductItemUpdateDTO merged = call.getArgument(0);
+            merged.setMeasurements(form.getMeasurements());
+            merged.setCrafts(form.getCrafts());
+            merged.setOperations(form.getOperations());
+            return merged;
+        });
+        var received = new ProductTechDTO.Measurement();
+        received.setId(41L);
+        received.setPosition("衣长");
+        received.setLength(new BigDecimal("101"));
+        form.setMeasurements(List.of(received));
+        // 单位未变，只省略小数尾零时允许原样回传且不推进版本。
+        service.update(form);
+        verify(dao, never()).update(any(), any());
+        received.setLength(new BigDecimal("100"));
+        assertTrue(assertThrows(BusinessException.class, () -> service.update(form)).getMessage().contains("尺寸表已审核"));
+        form.setMeasurements(null);
+        form.setCrafts(List.of());
+        assertTrue(assertThrows(BusinessException.class, () -> service.update(form)).getMessage().contains("工艺说明已审核"));
+        item.setApprovedFlag(true);
+        assertTrue(assertThrows(BusinessException.class, () -> service.forceUpdate(form)).getMessage().contains("工艺说明已审核"));
+        var pages = mock(PageDesignService.class);
+        ReflectionTestUtils.setField(service, "pageDesign", pages);
+        var posted = new ProductTechDTO.Craft();
+        posted.setId(40L);
+        posted.setPosition("领口");
+        posted.setInstruction("包边");
+        posted.setRowExtensions(Map.of("process", List.of("加固")));
+        form.setCrafts(List.of(posted));
+        when(pages.saveRows(eq("productItem"), eq(item.getId()), eq("crafts"), any(),
+                eq(List.of(40L)), eq(List.of(40L)), eq(false))).thenReturn(true);
+        assertTrue(assertThrows(BusinessException.class, () -> service.forceUpdate(form)).getMessage().contains("工艺说明已审核"));
+        when(fields.canView("productItem", "craftsApprovedFlag")).thenReturn(false);
+        form.setCrafts(List.of());
+        assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class, () -> service.forceUpdate(form)).getErrorCode());
+        verify(storage, never()).updateById(any(ProductItemTechEntity.class));
+        verify(dao, never()).update(any(), any());
+        // 二次工艺独立于两组审核，保留已审核正文。
+        form.setCrafts(null);
+        var operation = new ProductTechDTO.Operation();
+        operation.setId(42L);
+        operation.setName("绣花");
+        tech.setOperations(List.of(operation));
+        form.setOperations(List.of());
+        when(storage.updateById(any(ProductItemTechEntity.class))).thenReturn(1);
+        when(dao.update(any(), any())).thenReturn(1);
+        service.forceUpdate(form);
+        verify(fields).requireEdit("productItem", "operations");
+        verify(storage).updateById(any(ProductItemTechEntity.class));
+    }
+
+    /** 已审组拒绝预览写入，状态撤权不影响获准导出；整款移除同样检查既有子组。 */
+    @Test
+    void technicalPreviewAndDeletionRespectReadonlyStatus() {
+        prepareTechnical("product:item:query");
+        var workbook = new PageWorkbook(null, fields);
+        var detail = new ProductItemVO();
+        var access = MvcConfig.fieldAccess();
+        for (String group : List.of("measurements", "crafts")) {
+            assertFalse(access.definition("productItem", group + "ApprovedFlag").editable());
+            detail.setMeasurementsApprovedFlag(true);
+            detail.setCraftsApprovedFlag(true);
+            assertThrows(BusinessException.class, () -> workbook.scopeProductRows(detail, group, null, true));
+            detail.setMeasurementsApprovedFlag(false);
+            detail.setCraftsApprovedFlag(false);
+            workbook.scopeProductRows(detail, group, null, true);
+            when(fields.canView("productItem", group + "ApprovedFlag")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> workbook.scopeProductRows(detail, group, null, true));
+            workbook.scopeProductRows(detail, group, null, false);
+        }
+        item.setCraftsApprovedFlag(true);
+        assertThrows(BusinessException.class, () -> service.delete(action));
+        item.setCraftsApprovedFlag(false);
+        item.setMeasurementsApprovedFlag(true);
+        assertThrows(BusinessException.class, () -> service.delete(action));
+        verify(dao, never()).update(any(), any());
     }
 
     /** 准备一个启用、未审、未授予下单许可的独立款号，仅授予测试指定的操作权限。 */
@@ -413,7 +655,7 @@ class ProductItemAccessTest {
         verifyNoInteractions(dao);
     }
 
-    /** 即使内部复制来源带有下单许可，实际建档也必须清空标记和时间。 */
+    /** 复制款号的下单许可、时间和技术资料审核状态均从初始值开始。 */
     @Test
     void newItemDoesNotInheritOrderAllowance() {
         var actor = mock(RequestUser.class);
@@ -422,9 +664,13 @@ class ProductItemAccessTest {
         item.setId(null);
         item.setOrderAllowedFlag(true);
         item.setOrderAllowedTime(LocalDateTime.of(2026, 12, 31, 10, 0));
+        item.setMeasurementsApprovedFlag(true);
+        item.setCraftsApprovedFlag(true);
         when(dao.insert(any(ProductItemEntity.class))).thenReturn(1);
         ReflectionTestUtils.invokeMethod(service, "insertItem", item);
         verify(dao).insert(item);
+        assertFalse(item.getMeasurementsApprovedFlag());
+        assertFalse(item.getCraftsApprovedFlag());
         assertFalse(item.getOrderAllowedFlag());
         assertNull(item.getOrderAllowedTime());
         assertEquals(0, item.getVersion());

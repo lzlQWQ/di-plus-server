@@ -189,6 +189,7 @@ class OpenCatalogTest {
                     () -> verifySkuAndMonth(routes, docs),
                     // 下单许可不能继承款号审核权，也不能发布共享 DTO 中其他批量动作的参数。
                     () -> verifyOrderAllowances(routes, docs),
+                    () -> verifyItemTechnicalReviews(routes, docs),
                     () -> verifyLinkedRecords(routes, docs),
                     // 验证生产、通知及仓月和日历的独立授权与调用示例。
                     () -> verifyProductionAndNotices(routes, docs),
@@ -2208,6 +2209,48 @@ class OpenCatalogTest {
         verifyGrants(routes, "PUT /openapi/product/price/revocation", Set.of("product:item:query", "product:price:query", "product:price:revoke"));
         assertTrue(stockRequest(docs, "/openapi/product/barcode").containsKey("itemVersion"));
         assertTrue(stockRequest(docs, "/openapi/product/price").containsKey("version"));
+    }
+
+    /**
+     * 独立检查技术组的四条路由、只读状态和示例。其他动作仍复用原有的款号 DTO。
+     *
+     * @param routes 按实际处理方法建立的路由
+     * @param docs 每次只生成当前操作的模型
+     */
+    private void verifyItemTechnicalReviews(OpenRoutes routes, OpenSpecification docs) {
+        var mapper = Json.mapper();
+        for (String group : List.of("measurements", "crafts")) {
+            for (boolean approve : List.of(true, false)) {
+                String path = "/openapi/product/item/" + group + (approve ? "/approve" : "/revoke");
+                String key = "PUT " + path;
+                verifyGrants(routes, key, Set.of("product:item:query", "product:item:" + group + (approve ? "Approve" : "Revoke")));
+                var doc = mapper.valueToTree(docs.document(key));
+                var op = doc.path("paths").path(path).path("put");
+                assertTrue(op.path("description").asText().contains("productItem." + group + "ApprovedFlag"), key);
+                assertEquals("#/components/schemas/ProductItemActionDTO", op.at("/requestBody/content/application~1json/schema/$ref").asText(), key);
+                var schema = doc.at("/components/schemas/ProductItemActionDTO");
+                assertEquals(mapper.valueToTree(List.of("id", "version")), schema.path("required"), key);
+                assertEquals(3, schema.path("properties").size(), key);
+                assertTrue(schema.path("properties").has("ownerSetId"), key);
+                assertFalse(schema.path("additionalProperties").asBoolean(true), key);
+                assertEquals(mapper.valueToTree(Map.of("id", "10001", "version", approve ? 1 : 2)), op.at("/x-request-example/body"), key);
+                var response = (Map<?, ?>) operation(docs, key).get("x-response-example");
+                assertEquals(0, response.get("code"), key);
+                assertTrue(response.containsKey("data"), key);
+                assertNull(response.get("data"), key);
+            }
+        }
+        for (String suffix : List.of("page", "{id}")) {
+            var props = mapper.valueToTree(docs.document("GET /openapi/product/item/" + suffix))
+                    .at("/components/schemas/ProductItemVO/properties");
+            for (String flag : List.of("measurementsApprovedFlag", "craftsApprovedFlag")) {
+                assertEquals("boolean", props.path(flag).path("type").asText(), suffix);
+                assertTrue(props.path(flag).path("readOnly").asBoolean(), suffix);
+            }
+        }
+        verifyProperties(docs, "POST /openapi/product/item", "ProductItemAddDTO", "name", "measurementsApprovedFlag", "craftsApprovedFlag");
+        verifyProperties(docs, "PUT /openapi/product/item", "ProductItemUpdateDTO", "id", "measurementsApprovedFlag", "craftsApprovedFlag");
+        verifyProperties(docs, "PUT /openapi/product/item/corrections", "ProductItemUpdateDTO", "id", "measurementsApprovedFlag", "craftsApprovedFlag");
     }
 
     /**

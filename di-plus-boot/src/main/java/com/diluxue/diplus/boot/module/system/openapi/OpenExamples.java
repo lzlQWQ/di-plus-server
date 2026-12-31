@@ -1489,6 +1489,11 @@ final class OpenExamples {
                     "PUT /openapi/product/price-ratio/activation",
                     "PUT /openapi/product/price-ratio/suspension" ->
                     Map.of("body", Map.of("id", "10001", "version", 0));
+            // 两组各自从已保存的未审版本开始，撤审必须使用审核后的新版本。
+            case "PUT /openapi/product/item/measurements/approve", "PUT /openapi/product/item/crafts/approve" ->
+                    Map.of("body", Map.of("id", "10001", "version", 1));
+            case "PUT /openapi/product/item/measurements/revoke", "PUT /openapi/product/item/crafts/revoke" ->
+                    Map.of("body", Map.of("id", "10001", "version", 2));
             case "DELETE /openapi/product/price-ratio/charges" ->
                     Map.of("body", Map.of("dispatchId", "123", "id", "124"));
             case "GET /openapi/product/application/page" ->

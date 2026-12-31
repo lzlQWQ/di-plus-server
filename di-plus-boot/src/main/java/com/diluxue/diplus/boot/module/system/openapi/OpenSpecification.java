@@ -1618,6 +1618,9 @@ public class OpenSpecification {
                                                 "version", Map.of("type", "integer", "minimum", 0))))));
                     }
                     fields.retain(allowed);
+                    if (path.startsWith("/openapi/product/item/measurements/") || path.startsWith("/openapi/product/item/crafts/")) {
+                        model.put("additionalProperties", false);
+                    }
                 }
                 if (pricing && (path.endsWith("/purchase-imports") || path.endsWith("/purchase-imports/preview"))) {
                     // 两个入口共用 DTO，只有提交可省略选行，预览必须精确对应展示顺序。
@@ -2592,6 +2595,12 @@ public class OpenSpecification {
                         "orderAllowedFlag 为只读下单许可，独立于审核和设计状态。orderAllowedTime 需同时能查看许可及时间，取消后为空。";
                 case "GET /openapi/product/item/page", "GET /openapi/product/item/exports" ->
                         "按布尔值 orderAllowedFlag 筛选下单许可，省略时不限制。筛选或排序许可须能查看许可，按 orderAllowedTime 筛选或排序还须能查看时间。";
+                case "PUT /openapi/product/item/measurements/approve", "PUT /openapi/product/item/measurements/revoke",
+                        "PUT /openapi/product/item/crafts/approve", "PUT /openapi/product/item/crafts/revoke" ->
+                        (key.contains("/measurements/") ? "须能查看 productItem.measurements 和 productItem.measurementsApprovedFlag。"
+                                : "须能查看 productItem.crafts 和 productItem.craftsApprovedFlag。二次工艺独立维护。")
+                        + "只传款号字符串主键 id 和最新整数版本 version，内建子款另传 ownerSetId。须在原操作范围内且款号启用。"
+                        + "审核前先保存非空资料，审核后固定及动态列均锁定。撤审只解锁本组。成功时 data 为空，下次操作先刷新主档版本。";
                 case "PUT /openapi/product/item/order-allowances", "PUT /openapi/product/item/order-cancellations" ->
                         "须有 productItem.orderAllowedFlag 查看权。rows 只传 1 至 500 个不同款号的字符串主键 id 与最新整数版本 version。"
                         + "仅限操作范围内已启用、未送审报价的非内建款号。与审核和设计状态独立，不生成或撤销订单。"

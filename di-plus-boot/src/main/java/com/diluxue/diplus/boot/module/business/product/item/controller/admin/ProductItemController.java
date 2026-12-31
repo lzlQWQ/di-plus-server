@@ -220,6 +220,54 @@ public class ProductItemController {
         return ResponseDTO.ok();
     }
 
+    /** 审核尺寸表，主档版本推进成功后才通知订阅方。 */
+    @PutMapping("/measurements/approve")
+    @SaCheckPermission(value = {"product:item:query", "product:item:measurementsApprove"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "审核尺寸表")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateMeasurementsApprove(@Valid @RequestBody ProductItemActionDTO input) {
+        service.reviewGroup(input, "measurements", true);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
+    /** 撤审尺寸表，主档版本推进成功后才通知订阅方。 */
+    @PutMapping("/measurements/revoke")
+    @SaCheckPermission(value = {"product:item:query", "product:item:measurementsRevoke"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "撤审尺寸表")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateMeasurementsRevoke(@Valid @RequestBody ProductItemActionDTO input) {
+        service.reviewGroup(input, "measurements", false);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
+    /** 审核工艺说明，主档版本推进成功后才通知订阅方。 */
+    @PutMapping("/crafts/approve")
+    @SaCheckPermission(value = {"product:item:query", "product:item:craftsApprove"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "审核工艺说明")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateCraftsApprove(@Valid @RequestBody ProductItemActionDTO input) {
+        service.reviewGroup(input, "crafts", true);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
+    /** 撤审工艺说明，主档版本推进成功后才通知订阅方。 */
+    @PutMapping("/crafts/revoke")
+    @SaCheckPermission(value = {"product:item:query", "product:item:craftsRevoke"}, type = "admin", mode = SaMode.AND)
+    @Operation(summary = "撤审工艺说明")
+    @OperateLog(recordResponseData = false)
+    @RepeatSubmit
+    public ResponseDTO<Void> updateCraftsRevoke(@Valid @RequestBody ProductItemActionDTO input) {
+        service.reviewGroup(input, "crafts", false);
+        pageDesign.notifySuccess("productItem", "update", List.of(input.getId()));
+        return ResponseDTO.ok();
+    }
+
     /** 审核技术附件，整体提交成功后再发出更新通知。 */
     @PutMapping("/attachments/approve")
     @SaCheckPermission(value = {"product:item:query", "product:item:attachmentsApprove"}, type = "admin", mode = SaMode.AND)

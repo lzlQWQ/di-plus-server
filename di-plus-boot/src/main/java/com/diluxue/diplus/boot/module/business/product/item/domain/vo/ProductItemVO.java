@@ -328,6 +328,18 @@ public class ProductItemVO implements UserService.AuditRow, PageDesignService.Ro
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Boolean attachmentsApprovedFlag;
 
+    /** 审核状态只读，按组独立授权。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺寸表审核状态", editable = false, order = 129)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @io.swagger.v3.oas.annotations.media.Schema(accessMode = io.swagger.v3.oas.annotations.media.Schema.AccessMode.READ_ONLY)
+    private Boolean measurementsApprovedFlag;
+
+    /** 工艺说明审核不锁定二次工艺。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工艺说明审核状态", editable = false, order = 130)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @io.swagger.v3.oas.annotations.media.Schema(accessMode = io.swagger.v3.oas.annotations.media.Schema.AccessMode.READ_ONLY)
+    private Boolean craftsApprovedFlag;
+
     /** 停用状态。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "停用状态", editable = true, order = 47)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

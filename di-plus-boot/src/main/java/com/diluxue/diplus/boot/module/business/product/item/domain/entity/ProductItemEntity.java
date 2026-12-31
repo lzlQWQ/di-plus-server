@@ -190,6 +190,9 @@ public class ProductItemEntity extends BaseEntity {
     /** 各组独立审撤，普通编辑不接受审核标志。 */
     private Boolean imagesApprovedFlag;
     private Boolean attachmentsApprovedFlag;
+    /** 尺寸表及工艺说明分别锁定，二次工艺仍独立维护。 */
+    private Boolean measurementsApprovedFlag;
+    private Boolean craftsApprovedFlag;
     private Boolean partsApprovedFlag;
 
     /** 初始阶段由新增入口决定，保存后只允许转设计和转正动作修改，保留款号主键和编码。 */

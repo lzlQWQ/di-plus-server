@@ -124,6 +124,84 @@ class ProductMaterialConfirmationTest {
         }
     }
 
+    /** 为排序验证建立同款号、同种面料的独立历史行。 */
+    private ProductItemMaterialEntity line(long id, int position) {
+        var result = new ProductItemMaterialEntity();
+        result.setId(id);
+        result.setItemId(row.getItemId());
+        result.setMaterialId(row.getMaterialId());
+        result.setSourceVersion(row.getSourceVersion());
+        result.setPrimaryFlag(false);
+        result.setSortOrder(position);
+        result.setQuantity(row.getQuantity());
+        result.setSnapshot(row.getSnapshot());
+        return result;
+    }
+
+    /** 保留正文，仅由列表位置表达本次排序。 */
+    private ProductMaterialDTO original(ProductItemMaterialEntity source) {
+        var result = new ProductMaterialDTO();
+        result.setId(source.getId());
+        result.setMaterialId(source.getMaterialId());
+        result.setSourceVersion(source.getSourceVersion());
+        result.setQuantity(source.getQuantity());
+        return result;
+    }
+
+    @Test
+    void lockedMaterialOrderCannotBeChangedByWholeItemOrChildSaves() {
+        var next = line(21L, 1);
+        var last = line(22L, 2);
+        when(links.selectList(any())).thenReturn(List.of(row, next, last));
+        var exchanged = List.of(original(next), original(row), original(last));
+        var across = List.of(original(last), original(next), original(row));
+        try (var auth = mockStatic(StpAdminUtil.class)) {
+            auth.when(() -> StpAdminUtil.hasPermission("material:item:query")).thenReturn(true);
+            row.setApprovedAt(LocalDateTime.now());
+            next.setConfirmedAt(LocalDateTime.now());
+            assertThrows(BusinessException.class, () -> service.save(10L, exchanged, new ArrayList<>()));
+            // 单个已确认行的绝对位置未变，但两侧的旧行不能跨过它。
+            row.setApprovedAt(null);
+            assertThrows(BusinessException.class, () -> service.saveChild(10L, across));
+            next.setConfirmedAt(null);
+            auth.when(() -> StpAdminUtil.hasPermission("material:item:query")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.save(10L, exchanged, new ArrayList<>()));
+            verify(links, never()).updateById(any(ProductItemMaterialEntity.class));
+        }
+    }
+
+    @Test
+    void insertionRemovalAndLocalReorderingKeepExistingMaterialApprovals() {
+        var locked = line(21L, 1);
+        var first = line(22L, 2);
+        var second = line(23L, 3);
+        locked.setApprovedAt(LocalDateTime.of(2026, 12, 31, 8, 0));
+        locked.setApprovedBy(5L);
+        locked.setConfirmedAt(LocalDateTime.of(2026, 12, 30, 9, 0));
+        locked.setConfirmedBy(6L);
+        var before = List.of(row, locked, first, second);
+        when(links.selectList(any())).thenReturn(before);
+        when(links.updateById(any(ProductItemMaterialEntity.class))).thenReturn(1);
+        when(links.deleteById(20L)).thenReturn(1);
+        try (var auth = mockStatic(StpAdminUtil.class)) {
+            auth.when(() -> StpAdminUtil.hasPermission("material:item:query")).thenReturn(true);
+            // 新增行不参与既有顺序比较，锁定行后的两条可编辑行可以互换。
+            var inserted = List.of(original(row), new ProductMaterialDTO(), original(locked), original(second), original(first));
+            ReflectionTestUtils.invokeMethod(service, "verifyLockedOrder", before, inserted, java.util.Set.of(30L));
+            assertTrue(service.save(10L, List.of(original(locked), original(second), original(first)), new ArrayList<>()));
+            verify(links).deleteById(20L);
+            var changed = org.mockito.ArgumentCaptor.forClass(ProductItemMaterialEntity.class);
+            verify(links, times(2)).updateById(changed.capture());
+            var moved = changed.getAllValues().getFirst();
+            assertEquals(locked.getId(), moved.getId());
+            assertEquals(0, moved.getSortOrder());
+            assertEquals(locked.getApprovedAt(), moved.getApprovedAt());
+            assertEquals(locked.getApprovedBy(), moved.getApprovedBy());
+            assertEquals(locked.getConfirmedAt(), moved.getConfirmedAt());
+            assertEquals(locked.getConfirmedBy(), moved.getConfirmedBy());
+        }
+    }
+
     @Test
     void approvedLineCannotBeUnconfirmedUntilSeparatelyRevoked() {
         when(fields.canView("productMaterialConfirmation", "approved")).thenReturn(true);

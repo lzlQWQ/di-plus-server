@@ -81,7 +81,8 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
         for (FieldAccess.Definition field : access.catalog()) {
             String key = field.fieldCode();
             boolean review = Set.of("approvedFlag", "designFlag", "quoteSubmittedFlag", "orderAllowedFlag",
-                    "orderAllowedTime", "partsApprovedFlag", "imagesApprovedFlag", "attachmentsApprovedFlag").contains(key);
+                    "orderAllowedTime", "partsApprovedFlag", "imagesApprovedFlag", "attachmentsApprovedFlag",
+                    "measurementsApprovedFlag", "craftsApprovedFlag").contains(key);
             if (!ITEM.equals(field.resourceCode()) || (!field.editable() && !review) || !access.canView(ITEM, key)) {
                 continue;
             }
