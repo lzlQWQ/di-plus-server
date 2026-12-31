@@ -350,6 +350,18 @@ class StockServiceTest {
             StockService.calculate(salereturn, target, rows);
             assertEquals(original.lotId, second.lotId);
             assertEquals(0, target.totalAmount.compareTo(new BigDecimal("17.50")));
+            // 审核和过账接受同值不同精度，但不会修正失配价格或阻塞撤回。
+            second.price = new BigDecimal("2.5000000000");
+            refs.verifyDistribution(salereturn, target, rows, "approve");
+            second.price = new BigDecimal("2.5000000001");
+            assertThrows(BusinessException.class, () -> refs.verifyDistribution(salereturn, target, rows, "approve"));
+            assertThrows(BusinessException.class, () -> refs.verifyDistribution(salereturn, target, rows, "post"));
+            assertEquals(new BigDecimal("2.5000000001"), second.price);
+            refs.verifyDistribution(salereturn, target, rows, "reverse");
+            second.price = null;
+            assertThrows(BusinessException.class, () -> refs.verifyDistribution(salereturn, target, rows, "post"));
+            refs.verifyDistribution(salereturn, target, rows, "save");
+            assertEquals(original.price, second.price);
             assertTrue(service.authorized(salereturn, "totalAmount"));
             // 原销售单价撤权后，不能透过退货行金额或单头合计反推。
             when(fields.canView(sale.resource, "price")).thenReturn(false);

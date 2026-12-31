@@ -1382,12 +1382,11 @@ public class StockService {
         // 普通列表无行，导出、推送和打印直接走原投影，不附加详情专用键。
         var out = project(k, List.of(read(k, id, true)), true, false).getFirst().fields();
         if (StockReferences.adminReferences() && out.get("lines") instanceof List<?> rows) {
-            for (var row : rows) {
-                // 此处只接受上方 project 自行组装的明细，未授权的行键或名称已被剔除。
-                @SuppressWarnings("unchecked")
-                var item = (Map<String, Object>) row;
-                StockReferences.displayHeads(k, item);
-            }
+            // 此处只接受上方 project 自行组装的明细，未授权的行键或名称已被剔除。
+            @SuppressWarnings("unchecked")
+            var items = (List<Map<String, Object>>) rows;
+            items.forEach(item -> StockReferences.displayHeads(k, item));
+            if (k == sale) references.displaySalePrices(k, out.get("customerId"), items);
         }
         return out;
     }

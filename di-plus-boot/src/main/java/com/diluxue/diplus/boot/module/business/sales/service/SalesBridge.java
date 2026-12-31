@@ -81,7 +81,7 @@ public class SalesBridge {
         var used = service.used(rows.stream().map(SalesLine::getId).toList(),null);
         var free = rows.stream().filter(row -> !Boolean.TRUE.equals(row.lineClosed))
                 .filter(row->row.quantity.compareTo(used.getOrDefault(row.id,BigDecimal.ZERO))>0).toList();
-        return render(docs,free,true);
+        return render(docs,free,true).stream().map(Match::option).toList();
     }
 
     /** 已停用订单仍可在权限内原样回显，返回不可用于绕过候选重新绑定。 */
@@ -128,8 +128,41 @@ public class SalesBridge {
         return result.stream().collect(Collectors.toMap(SalesLine::getId, SalesLine::getPrice));
     }
 
-    /** 按读取或操作范围定位单头 -> 复核客户和规格 -> 保留通过授权的真实行与单头对应关系。 */
+    /** 当前操作范围内的参考价，仅按客户与真实销售行取值，不能用于自动出库落单。 */
+    public record ReferencePrice(Long skuId, String po, BigDecimal price) {}
+
+    /**
+     * 校验销售字段与操作范围 -> 限定当前客户的已审或关闭单 -> 只给出有价原行。
+     * @param customerId 当前出库客户
+     * @param ids 已定位的直接或配货来源销售行
+     * @return 行键对应的参考信息，缺权时不妨碍正常销售录入
+     */
+    public Map<Long, ReferencePrice> referencePrices(Long customerId, Collection<Long> ids) {
+        if (customerId == null || ids == null || ids.isEmpty()
+                || !List.of("price", "po", "status").stream().allMatch(service::authorized)) return Map.of();
+        // 关联本人只读、未审、作废或跨客户的来源均不能作为操作参考，零价保留。
+        var prices = new HashMap<Long, ReferencePrice>();
+        for (var match : historyMatches(ids, false)) {
+            var doc = match.head();
+            var row = match.row();
+            if (customerId.equals(doc.customerId) && ("APPROVED".equals(doc.status) || "CLOSED".equals(doc.status))
+                    && row.price != null) {
+                prices.put(row.id, new ReferencePrice(row.skuId, row.po, row.price));
+            }
+        }
+        return prices;
+    }
+
+    /** 沿用原有对外选项，不把价格加入通用标签、导入选项或普通回显。 */
     private List<Option> historyOptions(Collection<Long> ids, boolean read) {
+        return historyMatches(ids, read).stream().map(Match::option).toList();
+    }
+
+    /** 键和来源与标签来自同一次验权，避免先读标签再二次查价时串行。 */
+    private record Match(Option option, SalesOrder head, SalesLine row) {}
+
+    /** 按读取或操作范围定位单头 -> 复核客户和规格 -> 保留通过授权的真实行与单头对应关系。 */
+    private List<Match> historyMatches(Collection<Long> ids, boolean read) {
         if (ids==null || ids.isEmpty() || !service.granted("sales:order:query")
                 || !List.of("customerId","skuId","number").stream().allMatch(service::authorized)) return List.of();
         var rows = lines.selectList(Wrappers.lambdaQuery(SalesLine.class).in(SalesLine::getId,ids));
@@ -141,12 +174,12 @@ public class SalesBridge {
         return render(docs.stream().filter(d->clients.contains(d.customerId)).toList(),rows,false);
     }
 
-    private List<Option> render(List<SalesOrder> docs,List<SalesLine> rows,boolean active) {
+    private List<Match> render(List<SalesOrder> docs,List<SalesLine> rows,boolean active) {
         if (rows.isEmpty() || docs.isEmpty()) return List.of();
         var heads = docs.stream().collect(Collectors.toMap(SalesOrder::getId,d->d));
         var products = service.products(rows.stream().map(SalesLine::getSkuId).distinct().toList(),null,active,false,false)
                 .stream().collect(Collectors.toMap(ProductCustomerPriceVO::getSkuId,p->service.identity(p).get("skuLabel").toString()));
-        List<Option> out = new ArrayList<>();
+        List<Match> out = new ArrayList<>();
         for (var row : rows) {
             var head = heads.get(row.orderId);
             if (head==null || !products.containsKey(row.skuId) || row.po!=null && !service.authorized("po")) continue;
@@ -154,7 +187,7 @@ public class SalesBridge {
                     + (service.authorized("shop") && head.shop!=null ? " · "+head.shop : "")
                     + (row.po==null ? "" : " · PO "+row.po);
             // 单头按该行已保存的 orderId 命中，不能按单号、店铺或规格反推。
-            out.add(new Option(row.id, label, row.skuId, head.id));
+            out.add(new Match(new Option(row.id, label, row.skuId, head.id), head, row));
         }
         return out;
     }

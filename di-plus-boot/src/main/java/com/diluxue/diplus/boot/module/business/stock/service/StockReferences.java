@@ -44,6 +44,7 @@ import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
+import com.diluxue.diplus.boot.module.business.sales.service.SalesBridge;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
@@ -87,7 +88,7 @@ public class StockReferences {
     @org.springframework.beans.factory.annotation.Autowired
     private com.diluxue.diplus.boot.module.business.stock.service.StockSkuCatalog skus;
     @org.springframework.beans.factory.annotation.Autowired
-    private com.diluxue.diplus.boot.module.business.sales.service.SalesBridge sales;
+    private SalesBridge sales;
     @org.springframework.beans.factory.annotation.Autowired
     private MpsService mps;
     @org.springframework.beans.factory.annotation.Autowired
@@ -235,18 +236,71 @@ public class StockReferences {
                 };
     }
 
+    /** 管理端可选参考价与实际出库单价分别受控，不能因缺价权拦住无价业务。 */
+    private boolean canQuoteSale(StockKind k, boolean allocated) {
+        // 只有明确的销售订单行才有来源价。经配货承接时还要核对配货的销售行与 PO。
+        return k == StockKind.sale && adminReferences() && see(k.resource, "price", "po")
+                && see("stockFinished", "po") && visible(k, "skuId")
+                && (allocated ? visible(k, "sourceLineId") && visible(StockKind.allocate, "salesLineId")
+                && sourceDimension(k, false, "po") : visible(k, "salesLineId"));
+    }
+
+    /** 复核精确规格，已取批次时还要复核原销售 PO。参考价不占用实际出库价。 */
+    private static void putSalePrice(Map<String, Object> out, SalesBridge.ReferencePrice source, boolean lot) {
+        if (source == null || source.skuId() == null || !source.skuId().toString().equals(out.get("skuId"))) return;
+        // 未指定 PO 的销售订单可以选任一符合条件的同规格批次。
+        if (lot && source.po() != null && !source.po().equals(out.get("po"))) return;
+        // 直销候选尚无目标批次，返回已授权的原行 PO 供选中时核对，不能从组合标签解析。
+        if (!lot && source.po() != null) out.put("salesOrderPo", source.po());
+        out.put("salesOrderPrice", source.price().stripTrailingZeros().toPlainString());
+    }
+
+    /** 仅当前详情使用，复用已获授权的配货行键，不把间接销售行键返回给客户端。 */
+    void displaySalePrices(StockKind k, Object customer, List<Map<String, Object>> rows) {
+        if (k != StockKind.sale || !(customer instanceof String id) || rows.isEmpty() || !adminReferences()) return;
+        boolean direct = canQuoteSale(k, false);
+        boolean allocated = canQuoteSale(k, true);
+        if (!direct && !allocated) return;
+        var sources = new HashMap<Long, List<Map<String, Object>>>();
+        // 从完成标签和主档权限裁剪的明细批量定位，两种来源互斥，不按单号或批次反推。
+        for (var row : rows) {
+            if (row.get("skuId") == null || row.get("lotId") == null) continue;
+            String line;
+            if (row.get("sourceLineId") instanceof String source) {
+                if (row.get("sourceDocumentId") == null || row.get("salesLineId") != null
+                        || !allocated
+                        || !(cached(k.resource + ".salePriceLine." + id, Long.valueOf(source)) instanceof String key)) continue;
+                line = key;
+            } else {
+                if (row.get("salesOrderId") == null || !(row.get("salesLineId") instanceof String key)
+                        || !direct) continue;
+                line = key;
+            }
+            sources.computeIfAbsent(Long.valueOf(line), ignored -> new ArrayList<>()).add(row);
+        }
+        if (sources.isEmpty()) return;
+        // 同一销售行可跨批次分多行，分别核对规格和 PO。
+        var prices = sales.referencePrices(Long.valueOf(id), sources.keySet());
+        sources.forEach((key, items) -> items.forEach(row -> putSalePrice(row, prices.get(key), true)));
+    }
+
     /** 核对转单权限和客户范围 -> 复用同批已验权销售行 -> 管理端附带该行实际所属的单头。 */
     List<Map<String, Object>> salesOptions(StockKind k, Long customer, Long skuId, String keyword) {
         require(granted(k.permission + "transfer") && visible(k, "salesLineId"));
         if (customer == null) return List.of();
         require(lookup(k, "customerId", Set.of(customer), null, true).containsKey(customer));
         // 销售桥已对单头、行及规格授权，选中值始终是销售行键。
-        return sales.options(customer, skuId, keyword, null).stream().map(o -> {
+        var options = sales.options(customer, skuId, keyword, null);
+        var prices = canQuoteSale(k, false)
+                ? sales.referencePrices(customer, options.stream().map(SalesBridge.Option::id).toList())
+                : Map.<Long, SalesBridge.ReferencePrice>of();
+        return options.stream().map(o -> {
             // 主键只随有权的销售标签回显，不把单头拼入标签。
             var out = option(o.id().toString(), o.label());
             out.put("skuId", o.skuId().toString());
             if (adminReferences() && o.orderId() != null && StringUtils.isNotBlank(o.label())) {
                 out.put("salesOrderId", o.orderId().toString());
+                putSalePrice(out, prices.get(o.id()), false);
             }
             return Collections.unmodifiableMap(out);
         }).toList();
@@ -1948,6 +2002,9 @@ public class StockReferences {
                 if (k == StockKind.salereturn) remember("allocatedSale", row.id, row.sourceLineId != null);
                 // 仅在直接及间接来源均获授权后，记住直接上游的真实单头。
                 if (StringUtils.isNotBlank(head.number)) rememberHead(k, "sourceDocumentId", row.id, head.id);
+                if (k == StockKind.sale && head.customerId != null && row.salesLineId != null) {
+                    rememberHead(k, "salePriceLine." + head.customerId, row.id, row.salesLineId);
+                }
                 labels.put(row.id, head.number + "#" + row.sequence);
             }
         }
@@ -2016,6 +2073,10 @@ public class StockReferences {
             // 配货承接的可销售量与客户可退量来自原行业务限额，库存可用量不能代替。
             var used = distributed(keys(rows, StockLine::getId), lookup.documentId());
             var parents = indirect(k, rows);
+            // 仅补充真实配货来源的销售单价，客户退货仍锁定销售出库实际价。
+            var prices = canQuoteSale(k, true)
+                    ? sales.referencePrices(lookup.parent(), keys(rows, StockLine::getSalesLineId))
+                    : Map.<Long, SalesBridge.ReferencePrice>of();
             // 复用真实批次的仓库、库位、商品、颜色与尺码授权，不扩大到其他批次。
             var batches = buildOptions(k, lookup.warehouseId(), null, keys(rows, StockLine::getLotId), adminReferences()).stream()
                     .collect(Collectors.toMap(item -> Long.valueOf(item.get("value").toString()), Function.identity()));
@@ -2053,7 +2114,10 @@ public class StockReferences {
                     out.put("label", name + SEP + out.get("styleName") + SEP + out.get("lotName"));
                     out.remove("available");
                     if (see(k.resource, "quantity", "available")) out.put("available", remaining.stripTrailingZeros().toPlainString());
-                    if (k == StockKind.salereturn && row.price != null && see(k.resource, "price") && see(k.source().resource, "price")) {
+                    if (row.salesLineId != null && out.containsKey("sourceDocumentId")) {
+                    putSalePrice(out, prices.get(row.salesLineId), true);
+                }
+                if (k == StockKind.salereturn && row.price != null && see(k.resource, "price") && see(k.source().resource, "price")) {
                         out.put("price", row.price.stripTrailingZeros().toPlainString());
                     }
                     result.add(out);
@@ -2114,6 +2178,11 @@ public class StockReferences {
             if (k == StockKind.salereturn && "save".equals(action)) {
                 row.lotId = source.lotId;
                 row.price = source.price;
+            } else if (k == StockKind.salereturn && Set.of("approve", "post").contains(action)) {
+                // 审核和过账只复核，不暗改已保存退货价，历史单仍可走退回或撤销。
+                StockService.check(row.price == null ? source.price == null
+                        : source.price != null && row.price.compareTo(source.price) == 0,
+                        "退货价与原出库单价不一致，请退回并重新保存");
             }
             require(source.lotId != null && source.lotId.equals(row.lotId));
             // 释放时不增加占用，正向核验不允许重复行或跨单超转。

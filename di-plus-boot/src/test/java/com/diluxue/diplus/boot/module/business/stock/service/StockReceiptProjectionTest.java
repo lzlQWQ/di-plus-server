@@ -129,6 +129,15 @@ class StockReceiptProjectionTest {
         var options = List.of(new SalesBridge.Option(11L, "销售单", 5L, 12L));
         when(sales.options(3L, 5L, null, null)).thenReturn(options);
         when(sales.historyOptions(Set.of(11L))).thenReturn(options);
+        // 配货单与直销单使用不同的销售行，同一 SKU 的参考价不可串用。
+        origin.salesLineId = 16L;
+        when(sales.operationLabels(Set.of(16L))).thenReturn(Map.of(16L, "原配货订单"));
+        var price = new SalesBridge.ReferencePrice(5L, null, new BigDecimal("19.0000000001"));
+        var free = new SalesBridge.ReferencePrice(5L, "PO-A", BigDecimal.ZERO);
+        lot.po = "PO-A";
+        when(sales.referencePrices(3L, Set.of(16L))).thenReturn(Map.of(16L, price));
+        when(sales.referencePrices(3L, List.of(11L))).thenReturn(Map.of(11L, free));
+        when(sales.referencePrices(3L, Set.of(11L, 16L))).thenReturn(Map.of(11L, free, 16L, price));
         // 使用实际库存引用服务组合授权，替换持久化和跨领域读取。
         var refs = new StockReferences(fields, scopes, resolver, styles, null, null, null, warehouses, null, null,
                 customers, lots, null, null, null, null, sourceLines, documents, null, null, null, null, null, null);
@@ -150,10 +159,20 @@ class StockReceiptProjectionTest {
             assertEquals("10", selected.get("sourceDocumentId"));
             assertEquals("6", selected.get("mpsLineId"));
             assertEquals("9007199254740993", selected.get("mpsId"));
-            assertEquals("12", refs.salesOptions(sale, 3L, 5L, null).getFirst().get("salesOrderId"));
+            assertEquals("19.0000000001", selected.get("salesOrderPrice"));
+            assertFalse(selected.containsKey("price"));
+            assertFalse(selected.containsKey("salesLineId"));
+            var salesOption = refs.salesOptions(sale, 3L, 5L, null).getFirst();
+            assertEquals("12", salesOption.get("salesOrderId"));
+            assertEquals("0", salesOption.get("salesOrderPrice"));
+            assertEquals("PO-A", salesOption.get("salesOrderPo"));
+            when(fields.canView(sale.resource, "price")).thenReturn(false);
+            assertFalse(refs.salesOptions(sale, 3L, 5L, null).getFirst().containsKey("salesOrderPrice"));
+            when(fields.canView(sale.resource, "price")).thenReturn(true);
             // 同单两行分别来自配货和独立直销，禁止串用对方的单头。
             var doc = new StockDocument();
             doc.id = 13L;
+            doc.customerId = 3L;
             when(documents.selectOne(any())).thenReturn(doc);
             var first = new StockLine();
             first.id = 14L;
@@ -165,6 +184,7 @@ class StockReceiptProjectionTest {
                 row.documentId = doc.id;
                 row.styleId = lot.styleId;
                 row.skuId = lot.skuId;
+                row.po = lot.po;
                 row.lotId = lot.id;
                 row.mpsLineId = lot.mpsLineId;
             }
@@ -181,6 +201,9 @@ class StockReceiptProjectionTest {
             assertEquals("12", direct.get("salesOrderId"));
             assertFalse(direct.containsKey("sourceDocumentId"));
             assertEquals("9007199254740993", direct.get("mpsId"));
+            assertEquals("19.0000000001", linked.get("salesOrderPrice"));
+            assertEquals("0", direct.get("salesOrderPrice"));
+            verify(sales).referencePrices(3L, Set.of(11L, 16L));
             // 候选及详情各一批，不能按库存行数增加制单查询。
             verify(mps, times(2)).historyLines(anySet());
             verify(sales).historyOptions(Set.of(11L));
@@ -210,6 +233,8 @@ class StockReceiptProjectionTest {
             assertFalse(refs.packingItemVisible(sale, 5L, 4L));
             var external = refs.sourceOptions(sale, lookup).getFirst();
             assertFalse(external.containsKey("sourceDocumentId"));
+            assertFalse(external.containsKey("salesOrderPrice"));
+            assertFalse(refs.salesOptions(sale, 3L, 5L, null).getFirst().containsKey("salesOrderPrice"));
             assertFalse(external.containsKey("mpsId"));
             assertFalse(refs.salesOptions(sale, 3L, 5L, null).getFirst().containsKey("salesOrderId"));
             assertTrue(refs.transportLotReferences(2L, Set.of(8L)).isEmpty());

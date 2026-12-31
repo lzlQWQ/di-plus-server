@@ -2,15 +2,18 @@ package com.diluxue.diplus.boot.module.business.sales.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
 import com.diluxue.diplus.boot.module.business.order.custom.dao.SalesSubItemDao;
 import com.diluxue.diplus.boot.module.business.order.custom.domain.entity.SalesSubItem;
 import com.diluxue.diplus.boot.module.business.order.custom.service.CustomOrderService;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO;
 import com.diluxue.diplus.boot.module.business.sales.dao.SalesLineDao;
+import com.diluxue.diplus.boot.module.business.sales.dao.SalesOrderDao;
 import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesLine;
 import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
@@ -49,6 +52,61 @@ class SalesReferenceKeysTest {
         value.setSkuId(id);
         value.setItemCode("DEMO");
         return value;
+    }
+
+    /** 参考价须逐一校验客户、原行、规格与操作范围，不能从同名行或本人只读资料取价。 */
+    @Test
+    void referencePricesOnlyUseVisibleOrderLinesInOperationScope() {
+        var customer = new CustomerArchiveEntity();
+        customer.setId(21L);
+        var doc = new SalesOrder();
+        doc.id = 9L;
+        doc.customerId = customer.getId();
+        doc.status = "APPROVED";
+        doc.number = "DEMO-9";
+        var row = new SalesLine();
+        row.id = 9007199254740993L;
+        row.orderId = doc.id;
+        row.skuId = 41L;
+        row.po = "PO-A";
+        row.seq = 1;
+        row.price = new BigDecimal("19.0000000001");
+        var rows = mock(SalesLineDao.class);
+        var docs = mock(SalesOrderDao.class);
+        var source = mock(SalesService.class);
+        when(source.granted("sales:order:query")).thenReturn(true);
+        when(source.authorized(anyString())).thenReturn(true);
+        when(rows.selectList(any())).thenReturn(List.of(row));
+        when(source.query(false)).thenAnswer(call -> Wrappers.lambdaQuery(SalesOrder.class));
+        when(docs.selectList(any())).thenReturn(List.of(doc));
+        when(source.clients(List.of(customer.getId()), null, false, false, false)).thenReturn(List.of(customer));
+        var sku = sku(row.skuId);
+        when(source.products(List.of(row.skuId), null, false, false, false)).thenReturn(List.of(sku));
+        when(source.identity(sku)).thenReturn(Map.of("skuLabel", "DEMO"));
+        var bridge = new SalesBridge(source, rows, docs);
+        var ids = List.of(row.id);
+        var expected = new SalesBridge.ReferencePrice(row.skuId, row.po, row.price);
+        assertEquals(Map.of(row.id, expected), bridge.referencePrices(21L, ids));
+        verify(source).query(false);
+        verify(source, never()).query(true);
+        assertTrue(bridge.referencePrices(22L, ids).isEmpty());
+        doc.status = "DRAFT";
+        assertTrue(bridge.referencePrices(21L, ids).isEmpty());
+        doc.status = "CLOSED";
+        row.price = BigDecimal.ZERO;
+        assertEquals(BigDecimal.ZERO, bridge.referencePrices(21L, ids).get(row.id).price());
+        row.price = null;
+        assertTrue(bridge.referencePrices(21L, ids).isEmpty());
+        row.price = BigDecimal.TEN;
+        for (String key : List.of("price", "po", "status", "customerId", "skuId", "number")) {
+            when(source.authorized(key)).thenReturn(false);
+            assertTrue(bridge.referencePrices(21L, ids).isEmpty());
+            when(source.authorized(key)).thenReturn(true);
+        }
+        when(source.products(List.of(row.skuId), null, false, false, false)).thenReturn(List.of());
+        assertTrue(bridge.referencePrices(21L, ids).isEmpty());
+        when(source.granted("sales:order:query")).thenReturn(false);
+        assertTrue(bridge.referencePrices(21L, ids).isEmpty());
     }
 
     /** 核对件码原权限、长主键精度、缺失来源及开放平台响应。 */
