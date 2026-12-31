@@ -3,7 +3,11 @@
 <mapper namespace="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemTechLineDao">
     <!-- 已移除关系仍表示文件受保护，必须有未移除且可见的技术来源才能放行。 -->
     <select id="fileAccess" resultType="int">
-        SELECT COALESCE(MAX(CASE WHEN r.deleted=0 AND p.id IS NOT NULL
+        <include refid="technicalFileAccessRows"/>
+    </select>
+    <sql id="technicalFileAccessRows">
+        SELECT <if test="!_parameter.containsKey('fileKey')">r.file_id,</if>
+            COALESCE(MAX(CASE WHEN r.deleted=0 AND p.id IS NOT NULL
         <choose>
             <when test="allowed != null and !allowed.isEmpty()">
                 AND CONCAT(r.group_code, '.', r.field_code) IN
@@ -11,12 +15,48 @@
             </when>
             <otherwise>AND 1=0</otherwise>
         </choose>
-        THEN 2 ELSE 1 END),0)
+        THEN 2 ELSE 1 END),0) AS access_level
         FROM file f
         JOIN product_item_tech_file r ON r.file_id=f.id
         LEFT JOIN product_item p ON p.id=r.item_id AND p.deleted=0 AND p.owner_set_id IS NULL
             <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.itemScope"/>
-        WHERE f.file_key=#{fileKey} AND f.deleted=0
+        WHERE f.deleted=0
+        <choose>
+            <when test="_parameter.containsKey('fileKey')">AND f.file_key=#{fileKey}</when>
+            <when test="_parameter.containsKey('sourceKeys')">
+                AND f.file_key IN <foreach collection="sourceKeys" item="key" open="(" separator="," close=")">#{key}</foreach>
+            </when>
+        </choose>
+        <if test="!_parameter.containsKey('fileKey')">GROUP BY r.file_id</if>
+    </sql>
+
+    <!-- 各组保留独立查看权限。同组任一有效来源即可，跨技术资料和款图两类时两边都必须放行。 -->
+    <sql id="fileSources">
+        <bind name="images" value="groups != null and groups.contains('images')"/>
+        <bind name="colors" value="groups != null and groups.contains('colors')"/>
+        <bind name="parts" value="groups != null and groups.contains('parts')"/>
+        <bind name="attachments" value="groups != null and groups.contains('attachments')"/>
+        FROM file
+        LEFT JOIN (<include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.imageAccessRows"/>) image_source ON image_source.file_id=file.id
+        LEFT JOIN (<include refid="technicalFileAccessRows"/>) tech_source ON tech_source.file_id=file.id
+    </sql>
+    <sql id="blockedFile">
+        (COALESCE(image_source.access_level,0)=1 OR COALESCE(tech_source.access_level,0)=1)
+    </sql>
+
+    <select id="queryFilePage" resultType="com.diluxue.diplus.base.module.support.file.domain.vo.FileVO">
+        SELECT file.* <include refid="fileSources"/>
+        <where>
+            <include refid="com.diluxue.diplus.base.module.support.file.dao.FileDao.pageFilters"/>
+            AND NOT <include refid="blockedFile"/>
+        </where>
+        <include refid="com.diluxue.diplus.base.module.support.file.dao.FileDao.pageSort"/>
+    </select>
+
+    <select id="blockedFileKeys" resultType="string">
+        SELECT file.file_key <include refid="fileSources"/>
+        WHERE file.file_key IN <foreach collection="sourceKeys" item="key" open="(" separator="," close=")">#{key}</foreach>
+        AND <include refid="blockedFile"/>
     </select>
 
     <update id="retireFiles">

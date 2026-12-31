@@ -1,7 +1,11 @@
 package com.diluxue.diplus.base.module.support.datachangelog;
 
 import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.module.support.datachangelog.aop.ProductItemAuditAccess;
+import com.diluxue.diplus.base.module.support.datachangelog.domain.vo.DataChangeLogVO;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
@@ -24,6 +28,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -124,6 +129,117 @@ class DataChangeLogIsolationTest {
             // 清除线程绑定的账号，避免影响后续测试。
             RequestUtil.remove();
         }
+    }
+
+    /** 当前款类、原归属和历史阶段同时参与分页、导出、详情及敏感表头检索。 */
+    @Test
+    void productScopeRestrictsHistoryBeforeCountingFilteringAndSorting() {
+        // 同时覆盖摘要、人员、排序及按款号过滤。
+        var query = new DataChangeLogQueryDTO();
+        query.setTargetDataId(11L);
+        query.setKeywords("正式款");
+        query.setOperatorUserName("历史人员");
+        var header = new PageParam.HeaderFilter();
+        header.setField("requestId");
+        header.setValue("记录");
+        query.setHeaderFilters(List.of(header));
+        var order = new PageParam.HeaderSort();
+        order.setField("changeSummary");
+        order.setAsc(true);
+        query.setHeaderSort(order);
+        // 全公司范围也必须有独立款类权限。
+        int type = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE;
+        for (var stage : ResolvedDataScope.ProductStage.values()) {
+            var scope = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 8L, List.of()).withProductStage(stage);
+            String condition = switch (stage) {
+                case FORMAL -> "p.design_flag = 0";
+                case DESIGN -> "p.design_flag = 1";
+                case BOTH -> "p.design_flag IN (0, 1)";
+                default -> "AND 1 = 0";
+            };
+            for (String method : List.of("queryPage", "queryExport", "itemAccess")) {
+                // 使用真实映射，保留每个入口的参数形态。
+                var args = Map.of("query", query, "scopes", Map.of(type, scope), "scope", scope,
+                        "id", 7L, "canQueryLocation", false);
+                String sql = MAPPER.getMappedStatement(DataChangeLogDao.class.getName() + "." + method)
+                        .getBoundSql(args).getSql().replaceAll("\\s+", " ");
+                assertTrue(sql.contains("p.owner_set_id IS NULL") && sql.contains("p.deleted = 0"), sql);
+                assertTrue(sql.contains(condition), sql);
+                if (stage == ResolvedDataScope.ProductStage.DESIGN || stage == ResolvedDataScope.ProductStage.FORMAL) {
+                    assertTrue(sql.contains("JSON_VALID(before_data)") && sql.contains("JSON_VALID(after_data)"), sql);
+                    assertTrue(sql.contains(stage == ResolvedDataScope.ProductStage.DESIGN ? "'true'" : "'false'"), sql);
+                    if (!"itemAccess".equals(method)) {
+                        assertTrue(sql.contains("THEN change_summary END ASC"), sql);
+                        assertTrue(sql.indexOf("JSON_VALID(before_data)", sql.indexOf("target_data_id = ?"))
+                                < sql.indexOf("INSTR(change_summary"), sql);
+                        assertTrue(sql.indexOf("JSON_VALID(before_data)", sql.indexOf("INSTR(change_summary")) > 0, sql);
+                    }
+                }
+            }
+        }
+        // 按原单读取的 DAO 没有款号范围，不能作为通用日志的旁路。
+        query.setBusinessType(type);
+        var history = MAPPER.getMappedStatement(DataChangeLogDao.class.getName() + ".queryByTarget")
+                .getBoundSql(Map.of("query", query));
+        assertEquals(type, history.getAdditionalParameter("itemType"));
+        assertTrue(history.getSql().contains("business_type NOT IN (?, ?, ?)"));
+    }
+
+    /** 撤权后整条日志不可见，历史无法证实同阶段时，普通详情、原文和下载均只保留通用操作和时间。 */
+    @Test
+    void productRawDetailAndExportCannotRevealPreviousStage() {
+        // 同一条历史记录含足以识别上一阶段的各类信息。
+        var original = new DataChangeLogEntity();
+        original.setId(7L);
+        original.setBusinessType(DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE);
+        original.setTargetDataId(11L);
+        original.setTargetDataName("另一阶段的编码");
+        original.setBeforeData("旧资料");
+        original.setAfterData("新资料");
+        original.setOperation("转款");
+        original.setChangeSummary("变更字段 9 个");
+        original.setOperatorUserName("历史操作人");
+        original.setRequestId("old-request");
+        original.setUrl("/old-route");
+        original.setOccurTime(java.time.LocalDateTime.of(2026, 12, 20, 10, 30));
+        // 生产服务复用相同的当前范围，分别模拟不可见和仅保留时间的结果。
+        var logs = mock(DataChangeLogDao.class);
+        var audit = mock(ProductItemAuditAccess.class);
+        var scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 8L, List.of())
+                .withProductStage(ResolvedDataScope.ProductStage.FORMAL);
+        when(audit.readScope()).thenReturn(scope);
+        when(logs.selectById(7L)).thenReturn(original);
+        var service = new DataChangeLogServiceImpl();
+        ReflectionTestUtils.setField(service, "baseMapper", logs);
+        ReflectionTestUtils.setField(service, "productItemAudit", audit);
+        assertEquals(UserErrorCode.DATA_NOT_EXIST, assertThrows(BusinessException.class,
+                () -> service.queryDetail(7L, true)).getErrorCode());
+        when(logs.itemAccess(7L, scope)).thenReturn(1);
+        for (boolean raw : List.of(false, true)) {
+            var result = service.queryDetail(7L, raw);
+            assertEquals(original.getOccurTime(), result.getOccurTime());
+            assertEquals("款号资料变更", result.getOperation());
+            assertEquals("款号资料变更", result.getChangeSummary());
+            assertNull(result.getBeforeData());
+            assertNull(result.getAfterData());
+            assertNull(result.getTargetDataName());
+            assertNull(result.getOperatorUserName());
+            assertNull(result.getRequestId());
+            assertNull(result.getUrl());
+        }
+        // 列表和导出同用清洗，投影标记缺失也不能回退为全量查看。
+        var full = new DataChangeLogVO();
+        full.setBusinessType(original.getBusinessType());
+        full.setOperation("转款");
+        full.setChangeSummary("旧摘要");
+        full.setOperatorUserName("历史操作人");
+        List<DataChangeLogVO> safe = ReflectionTestUtils.invokeMethod(service, "sanitizeList", List.of(full));
+        assertEquals("款号资料变更", safe.getFirst().getChangeSummary());
+        assertNull(safe.getFirst().getOperatorUserName());
+        org.mockito.Mockito.verify(audit, org.mockito.Mockito.never()).filter(org.mockito.Mockito.any());
+        when(logs.itemAccess(7L, scope)).thenReturn(2);
+        service.queryDetail(7L, true);
+        org.mockito.Mockito.verify(audit).filter(org.mockito.Mockito.any());
     }
 
     /**

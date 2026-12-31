@@ -9,6 +9,9 @@ import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.boot.module.business.archivesync.dao.ArchiveSyncDao;
 import com.diluxue.diplus.boot.module.business.archivesync.domain.dto.ArchiveSyncAddDTO.Change;
 import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.module.support.file.domain.dto.query.FileQueryDTO;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.DataChangeLogDetail;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.DataChangeLogFieldChange;
@@ -40,6 +43,9 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperatio
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.io.Resources;
 import java.util.Set;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -519,6 +525,74 @@ class ProductItemTechServiceTest {
         when(lines.exists(any())).thenReturn(true, false);
         assertThrows(BusinessException.class, () -> service.verifyPackParts(15L, Set.of(101L)));
         assertDoesNotThrow(() -> service.verifyPackParts(15L, Set.of(101L)));
+    }
+
+    /** 文件分页、内部签名及单件预览共用款号与纸样来源，内建款还须核验所属套装的独立阶段。 */
+    @Test
+    void filePageAndBatchKeysUseTheSameScopedBusinessRelations() throws Exception {
+        // 解析正式映射，不连接数据库。
+        var config = new MybatisConfiguration();
+        com.diluxue.diplus.boot.module.business.ExtensionSqlFixture.register(config);
+        for (String path : List.of("mapper/support/FileDao.xml", "mapper/business/product/item/ProductItemDao.xml",
+                "mapper/business/product/item/ProductItemTechLineDao.xml")) {
+            try (var stream = Resources.getResourceAsStream(path)) {
+                new XMLMapperBuilder(stream, config, path, config.getSqlFragments()).parse();
+            }
+        }
+        // 同一组内可以复用文件，两个资料类别必须分别判断，不把只有历史绑定的文件当作普通文件。
+        var scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 8L, List.of())
+                .withProductStage(ResolvedDataScope.ProductStage.DESIGN);
+        for (String name : List.of("queryFilePage", "blockedFileKeys")) {
+            var params = new java.util.HashMap<String, Object>();
+            params.put("scope", scope);
+            params.put("groups", Set.of("images", "attachments"));
+            params.put("allowed", Set.of("paper.picture"));
+            if ("queryFilePage".equals(name)) params.put("queryDTO", new FileQueryDTO());
+            else params.put("sourceKeys", Set.of("a.png", "b.png"));
+            var bound = config.getMappedStatement(ProductItemTechLineDao.class.getName() + "." + name, false).getBoundSql(params);
+            String sql = bound.getSql().replaceAll("\\s+", " ");
+            assertTrue(sql.contains("owner.design_flag = 1") && sql.contains("p.design_flag = 1"), sql);
+            assertTrue(sql.contains("product_item_attachment") && sql.contains("product_item_tech_file"), sql);
+            assertTrue(sql.contains("p.create_by = ?") && sql.contains("GROUP BY r.file_id"), sql);
+            assertTrue(sql.contains("image_source.access_level") && sql.contains("tech_source.access_level"), sql);
+            assertEquals(true, bound.getAdditionalParameter("images"));
+            assertEquals(false, bound.getAdditionalParameter("parts"));
+            if ("queryFilePage".equals(name)) {
+                assertTrue(sql.contains("file.folder_type NOT IN (13, 14)") && sql.contains("file.folder_type NOT IN (16, 17)"), sql);
+                assertTrue(sql.contains("AND NOT (COALESCE(image_source"), sql);
+            } else assertTrue(sql.contains("WHERE file.file_key IN"), sql);
+        }
+        // 保留单件来源的参数和投影，避免批量查询使原有下载 SQL 失效。
+        String single = config.getMappedStatement(ProductItemTechLineDao.class.getName() + ".fileAccess", false)
+                .getBoundSql(Map.of("fileKey", "a.png", "scope", scope, "allowed", Set.of("paper.picture"))).getSql();
+        assertTrue(single.contains("f.file_key=?") && single.contains("p.design_flag = 1"), single);
+        assertFalse(single.contains("GROUP BY r.file_id"));
+    }
+
+    /** 技术原件、款图和套装组成分别授权，查询权撤回后列表与签名都按空来源权限处理。 */
+    @Test
+    void filePageAndSigningRecheckCurrentGrants() {
+        allowTech();
+        // 仅能读款图和纸样图片，不能代取纸样原件。
+        var resolver = mock(DataScopeResolver.class);
+        ReflectionTestUtils.setField(service, "resolver", resolver);
+        var scope = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 8L, List.of())
+                .withProductStage(ResolvedDataScope.ProductStage.FORMAL);
+        when(resolver.read(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(scope);
+        when(fields.canView("productItem", "images")).thenReturn(true);
+        when(fields.canView("productItemTechPaper", "picture")).thenReturn(true);
+        var page = new com.baomidou.mybatisplus.extension.plugins.pagination.Page<>(1, 20);
+        var query = new FileQueryDTO();
+        var keys = Set.of("a.png", "b.png");
+        service.queryFilePage(page, query);
+        service.blockedFileKeys(keys);
+        verify(lines).queryFilePage(page, query, scope, Set.of("images"), Set.of("paper.picture"));
+        verify(lines).blockedFileKeys(keys, scope, Set.of("images"), Set.of("paper.picture"));
+        RequestUtil.getUserPermission().setPermissionList(List.of("product:item:techQuery"));
+        service.queryFilePage(page, query);
+        service.blockedFileKeys(keys);
+        verify(lines).queryFilePage(page, query, null, Set.of(), Set.of());
+        verify(lines).blockedFileKeys(keys, null, Set.of(), Set.of());
     }
 
     /** 技术原件独立授权。只授权图片 -> 原件下载拒绝 -> 撤回字段后无当前授权来源仍拒绝。 */

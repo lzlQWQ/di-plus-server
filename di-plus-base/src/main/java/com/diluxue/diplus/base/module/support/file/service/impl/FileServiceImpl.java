@@ -45,6 +45,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -71,6 +72,9 @@ public class FileServiceImpl extends ServiceImpl<FileDao, FileEntity> implements
     private SecurityFileService securityFileService;
     @Resource
     private SystemEnvironment systemEnvironment;
+    @Resource
+    @org.springframework.context.annotation.Lazy
+    private FileService.ProductFiles productFiles;
 
     /**
      * 上传文件并保存业务关联和可信上传人。
@@ -174,6 +178,10 @@ public class FileServiceImpl extends ServiceImpl<FileDao, FileEntity> implements
 
         // 查询数据库，并获取 file url
         HashSet<String> fileKeySet = new HashSet<>(fileKeyList);
+        // 先按业务来源批量核验，不能把不可见原件的名称或签名地址带给其他业务。
+        fileKeySet.removeIf(StringUtils::isBlank);
+        fileKeySet.removeAll(productFiles.blockedFileKeys(Set.copyOf(fileKeySet)));
+        if (fileKeySet.isEmpty()) return Lists.newArrayList();
         Map<String, FileVO> fileMap = super.baseMapper.selectByFileKeyList(fileKeySet)
                 .stream().collect(Collectors.toMap(FileVO::getFileKey, Function.identity()));
 
@@ -232,7 +240,11 @@ public class FileServiceImpl extends ServiceImpl<FileDao, FileEntity> implements
 
         // 按文件主键索引的文件展示对象映射，便于按入参顺序还原结果
         Map<Long, FileVO> fileMap = new HashMap<>(fileEntities.size());
+        // 原业务按主键取图也必须遵守来源授权，过滤后按入参顺序还原可见子集。
+        var keys = fileEntities.stream().map(FileEntity::getFileKey).filter(StringUtils::isNotBlank).collect(Collectors.toSet());
+        var blocked = productFiles.blockedFileKeys(keys);
         for (FileEntity fileEntity : fileEntities) {
+            if (StringUtils.isBlank(fileEntity.getFileKey()) || blocked.contains(fileEntity.getFileKey())) continue;
             // 将数据库文件实体复制为前端所需的展示对象
             FileVO fileVO = BeanUtil.copy(fileEntity, FileVO.class);
             // 读取实体的文件字节大小，用于补充与展示对象类型一致的字段
@@ -308,6 +320,9 @@ public class FileServiceImpl extends ServiceImpl<FileDao, FileEntity> implements
                 return ResponseDTO.userErrorParam("请从对应业务入口读取受保护附件");
             }
         }
+        // 内部签名同样检查款号来源，混合键只要有一个不可见就拒绝整批。
+        var keys = fileKeyArray.stream().filter(StringUtils::isNotBlank).map(String::trim).collect(Collectors.toSet());
+        if (!productFiles.blockedFileKeys(keys).isEmpty()) return ResponseDTO.userErrorParam("文件不存在");
         // 保存逐个合法对象键对应的访问地址列表
         List<String> fileUrlList = Lists.newArrayListWithCapacity(fileKeyArray.size());
         for (String rawFileKey : fileKeyArray) {
@@ -340,6 +355,9 @@ public class FileServiceImpl extends ServiceImpl<FileDao, FileEntity> implements
             return ResponseDTO.userErrorParam("请从对应业务入口读取受保护附件");
         }
         // 保存当前步骤的中间结果，供后续分页转换或响应封装使用
+        if (StringUtils.isBlank(fileKey) || !productFiles.blockedFileKeys(Set.of(fileKey)).isEmpty()) {
+            return ResponseDTO.userErrorParam("文件不存在");
+        }
         FileVO fileVO = super.baseMapper.getByFileKey(fileKey);
         if (fileVO == null) {
         // 调用协作组件完成当前资源处理，并将结果返回给调用方
@@ -394,7 +412,8 @@ public class FileServiceImpl extends ServiceImpl<FileDao, FileEntity> implements
      */
     public PageResult<FileVO> queryPage(FileQueryDTO queryDTO) {
         Page<?> page = PageUtil.convert2PageQuery(queryDTO);
-        List<FileVO> list = super.baseMapper.queryPage(page, queryDTO);
+        // 在分页与统计前校验当前可见的文件来源，禁止先查整页后过滤。
+        List<FileVO> list = productFiles.queryFilePage(page, queryDTO);
         return PageUtil.convert2PageResult(page, list);
     }
 

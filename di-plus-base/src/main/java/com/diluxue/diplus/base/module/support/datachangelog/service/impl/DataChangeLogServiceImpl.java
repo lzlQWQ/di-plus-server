@@ -491,11 +491,9 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
             result.setDetailUserId(result.getOperatorUserId());
         }
         if (DataChangeLogBusinessTypeEnum.PRODUCT_ITEM.equalsValue(result.getBusinessType())) {
-            if (!super.baseMapper.canReadItem(id, productItemAudit.readScope())) {
-                throw new BusinessException(UserErrorCode.DATA_NOT_EXIST);
-            }
-            productItemAudit.filter(result);
-            return result;
+            int access = super.baseMapper.itemAccess(id, productItemAudit.readScope());
+            if (access != 1 && access != 2) throw new BusinessException(UserErrorCode.DATA_NOT_EXIST);
+            return productHistory(result, access == 2);
         }
         if (DataChangeLogBusinessTypeEnum.MATERIAL_ITEM.equalsValue(result.getBusinessType())) {
             if (!super.baseMapper.canReadMaterial(id, materialItemAudit.readScope(), materialItemAudit.accessoryScope())) {
@@ -607,9 +605,9 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
      */
     private List<DataChangeLogVO> sanitizeList(List<DataChangeLogVO> list) {
         // 逐条剥离原始前后快照字段，仅保留摘要与结构化明细
-        list.forEach(item -> {
+        return list.stream().map(item -> {
             if (DataChangeLogBusinessTypeEnum.PRODUCT_ITEM.equalsValue(item.getBusinessType())) {
-                productItemAudit.filter(item);
+                return productHistory(item, Boolean.TRUE.equals(item.getProductHistoryVisible()));
             }
             if (DataChangeLogBusinessTypeEnum.MATERIAL_ITEM.equalsValue(item.getBusinessType())) {
                 materialItemAudit.filter(item);
@@ -622,8 +620,25 @@ public class DataChangeLogServiceImpl extends ServiceImpl<DataChangeLogDao, Data
             }
             item.setBeforeData(null);
             item.setAfterData(null);
-        });
-        return list;
+            return item;
+        }).toList();
+    }
+
+    /** 无法证明前后快照均可见时仅留日志定位、通用操作和时间，防止经原文、下载或接口路径还原历史。 */
+    private DataChangeLogVO productHistory(DataChangeLogVO row, boolean visible) {
+        if (visible) {
+            productItemAudit.filter(row);
+            return row;
+        }
+        var result = new DataChangeLogVO();
+        result.setId(row.getId());
+        result.setBusinessType(row.getBusinessType());
+        result.setTargetDataId(row.getTargetDataId());
+        result.setOperation("款号资料变更");
+        result.setChangeSummary("款号资料变更");
+        result.setOccurTime(row.getOccurTime());
+        result.setCreateTime(row.getCreateTime());
+        return result;
     }
 
     /**

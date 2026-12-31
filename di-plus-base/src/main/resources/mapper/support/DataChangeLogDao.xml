@@ -11,13 +11,46 @@
     </sql>
 
     <resultMap id="dataChangeLogVoMap" type="com.diluxue.diplus.base.module.support.datachangelog.domain.vo.DataChangeLogVO" autoMapping="true">
+        <result column="product_history_visible" property="productHistoryVisible"/>
         <result column="change_detail" property="changeDetail" typeHandler="com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler"/>
     </resultMap>
+
+    <!-- 只引用本映射内固定的前后快照列。超长被舍弃、截断、缺少阶段或不属于该阶段时均不读取明细。 -->
+    <sql id="snapshotStage">
+        CAST(JSON_UNQUOTE(JSON_EXTRACT(IF(JSON_VALID(${snapshot}), ${snapshot}, '{}'), '$.designFlag')) AS BINARY) =
+        <choose>
+            <when test="scope.productStage.name() == 'DESIGN'">'true'</when>
+            <otherwise>'false'</otherwise>
+        </choose>
+    </sql>
+
+    <!-- 新建可无前值，删除可无后值。单阶段读者须能确认所有有效快照，转款前后不同也只保留通用操作时间。 -->
+    <sql id="productHistory">
+        <choose>
+            <when test="scope != null and scope.productStage != null and scope.productStage.name() == 'BOTH'">1 = 1</when>
+            <when test="scope != null and scope.productStage != null and (scope.productStage.name() == 'FORMAL' or scope.productStage.name() == 'DESIGN')">
+                ((change_action = 1 AND before_data IS NULL OR <include refid="snapshotStage"><property name="snapshot" value="before_data"/></include>)
+                 AND (change_action = 3 AND after_data IS NULL OR <include refid="snapshotStage"><property name="snapshot" value="after_data"/></include>))
+            </when>
+            <otherwise>1 = 0</otherwise>
+        </choose>
+    </sql>
+
+    <!-- 对其他业务不额外限制。遮罩的明细不参与原文检索、人员查询和表头排序。 -->
+    <sql id="visibleHistory">
+        (business_type != #{itemType} OR <include refid="productHistory"/>)
+    </sql>
 
     <!-- 日志分页、统计、导出与详情统一限制到可查询的主款。内建款不通过日志绕过套装归属。 -->
     <sql id="visibleProduct">
         EXISTS (SELECT 1 FROM product_item p WHERE p.id = data_change_log.target_data_id
                 AND p.deleted = 0 AND p.owner_set_id IS NULL
+        <choose>
+            <when test="scope != null and scope.productStage != null and scope.productStage.name() == 'FORMAL'">AND p.design_flag = 0</when>
+            <when test="scope != null and scope.productStage != null and scope.productStage.name() == 'DESIGN'">AND p.design_flag = 1</when>
+            <when test="scope != null and scope.productStage != null and scope.productStage.name() == 'BOTH'">AND p.design_flag IN (0, 1)</when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
         <choose>
             <when test="scope != null and scope.kind != null and scope.kind.name() == 'ALL'"/>
             <when test="scope != null and scope.kind != null and scope.kind.name() == 'SELF' and scope.userId != null">
@@ -34,9 +67,11 @@
         )
     </sql>
 
-    <select id="canReadItem" resultType="boolean">
-        SELECT EXISTS(SELECT 1 FROM data_change_log WHERE id = #{id} AND deleted = 0
-            AND <include refid="visibleProduct"/>)
+    <select id="itemAccess" resultType="int">
+        <bind name="itemType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@PRODUCT_ITEM_VALUE"/>
+        SELECT COALESCE(MAX(CASE WHEN <include refid="productHistory"/> THEN 2 ELSE 1 END), 0)
+        FROM data_change_log WHERE id = #{id} AND deleted = 0 AND business_type = #{itemType}
+            AND <include refid="visibleProduct"/>
     </select>
 
     <!-- 软删除后保留变更记录，继续按原部门和创建人授权。 -->
@@ -155,7 +190,9 @@
         <bind name="materialScope" value="scopes == null ? null : scopes.get(materialType)"/>
         <bind name="accessoryScope" value="scopes == null ? null : scopes.get(accessoryType)"/>
         <bind name="warehouseScope" value="scopes == null ? null : scopes.get(warehouseType)"/>
-        SELECT <include refid="dataChangeLogColumns"/> FROM data_change_log
+        SELECT <include refid="dataChangeLogColumns"/>,
+            CASE WHEN <include refid="visibleHistory"/> THEN 1 ELSE 0 END AS product_history_visible
+        FROM data_change_log
         <where>
             deleted = 0
             <!-- 往来单位与客户档案变更日志受业务身份与字段权限隔离，禁止经通用日志列表与导出读取 -->
@@ -196,6 +233,11 @@
             <if test="query.targetDataId != null">
                 AND target_data_id = #{query.targetDataId}
             </if>
+            <if test="(query.keywords != null and query.keywords != '') or query.operatorUserId != null
+                or (query.operatorUserName != null and query.operatorUserName != '') or query.changeAction != null
+                or query.sourceType != null or (query.requestId != null and query.requestId != '')">
+                AND <include refid="visibleHistory"/>
+            </if>
             <if test="query.keywords != null and query.keywords != ''">
                 AND INSTR(change_summary, #{query.keywords})
             </if>
@@ -207,6 +249,9 @@
             <if test="query.startDate != null">AND ((occur_time &gt;= #{query.startDate}) OR (occur_time IS NULL AND create_time &gt;= #{query.startDate}))</if>
             <if test="query.endDate != null">AND ((occur_time &lt; DATE_ADD(#{query.endDate}, INTERVAL 1 DAY)) OR (occur_time IS NULL AND create_time &lt; DATE_ADD(#{query.endDate}, INTERVAL 1 DAY)))</if>
             <foreach collection="query.headerFilters" item="header" nullable="true">
+                <if test="header.field != 'businessType' and header.field != 'occurTime'">
+                    AND <include refid="visibleHistory"/>
+                </if>
                 <!-- 表头按界面中文和原编码均可查，所有分支限制在前置业务范围内。 -->
                 AND (INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
                     <choose>
@@ -227,7 +272,10 @@
         ORDER BY
         <if test="query.headerSort != null">
             <bind name="header" value="query.headerSort"/>
-            <include refid="queryPageHeaderColumn"/>
+            <choose>
+                <when test="header.field == 'businessType' or header.field == 'occurTime'"><include refid="queryPageHeaderColumn"/></when>
+                <otherwise>CASE WHEN <include refid="visibleHistory"/> THEN <include refid="queryPageHeaderColumn"/> END</otherwise>
+            </choose>
             <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
         </if>
         COALESCE(occur_time, create_time) DESC, id DESC
@@ -270,7 +318,9 @@
         <where>
             deleted = 0
             <include refid="warehouseTypes"/>
-            AND business_type NOT IN (#{warehouseType}, #{locationType})
+            <!-- 按原单查询缺少款号范围，只能通过带范围的日志分页和详情读取款号档案。 -->
+            <bind name="itemType" value="@com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum@PRODUCT_ITEM_VALUE"/>
+            AND business_type NOT IN (#{warehouseType}, #{locationType}, #{itemType})
             AND business_type = #{query.businessType}
             AND target_data_id = #{query.targetDataId}
             <if test="query.keywords != null and query.keywords != ''">

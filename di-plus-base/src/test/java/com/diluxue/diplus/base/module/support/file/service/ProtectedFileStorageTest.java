@@ -13,6 +13,7 @@ import com.diluxue.diplus.base.module.support.file.domain.dto.FileUploadDTO;
 import com.diluxue.diplus.base.module.support.file.domain.entity.FileEntity;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileUploadVO;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
+import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.base.module.support.file.service.impl.FileServiceImpl;
 import com.diluxue.diplus.base.module.support.securityprotect.service.SecurityFileService;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
@@ -237,6 +238,9 @@ class ProtectedFileStorageTest {
         // 初始化 FileEntity 的 MyBatis-Plus Lambda 元数据缓存，确保脱库单测可正常执行 lambdaQuery
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), FileEntity.class);
         FileServiceImpl fileService = new FileServiceImpl();
+        // 与生产入口相同，在签名和返回任何元数据前查询当前不可见的款号来源。
+        var productFiles = mock(FileService.ProductFiles.class);
+        ReflectionTestUtils.setField(fileService, "productFiles", productFiles);
         ReflectionTestUtils.setField(fileService, "baseMapper", fileDao);
         ReflectionTestUtils.setField(fileService, "entityClass", FileEntity.class);
         ReflectionTestUtils.setField(fileService, "mapperClass", FileDao.class);
@@ -311,5 +315,11 @@ class ProtectedFileStorageTest {
         assertEquals("http://localhost/upload/" + commonKey, idListResult.get(0).getFileUrl());
         assertNull(idListResult.get(1).getFileUrl());
         verify(storageSpy, never()).getFileUrl(protectedKey);
+
+        // 6. 原普通文件挂在不可见款号后，按文件主键猜测也不能继续读取其名称与访问地址。
+        when(productFiles.blockedFileKeys(Set.of(commonKey, protectedKey))).thenReturn(Set.of(commonKey));
+        var filtered = fileService.getFileListByIds(List.of(1L, 2L, 1L));
+        assertEquals(List.of(2L), filtered.stream().map(FileVO::getId).toList());
+        assertNull(filtered.getFirst().getFileUrl());
     }
 }

@@ -32,8 +32,8 @@ public interface DataChangeLogDao extends BaseMapper<DataChangeLogEntity> {
     boolean canReadMaterial(@Param("id") Long id, @Param("materialScope") ResolvedDataScope materialScope,
             @Param("accessoryScope") ResolvedDataScope accessoryScope);
 
-    /** 按与列表相同的权限范围核验单条变更详情。 */
-    boolean canReadItem(@Param("id") Long id, @Param("scope") ResolvedDataScope scope);
+    /** 款号当前不可见返回 0，仅可见操作时间返回 1，允许按字段权限读取变更返回 2。 */
+    int itemAccess(@Param("id") Long id, @Param("scope") ResolvedDataScope scope);
 
     /**
      * 按筛选条件与可见商户范围分页查询数据变更日志。

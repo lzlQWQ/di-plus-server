@@ -7,6 +7,8 @@ import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.boot.module.business.archivesync.dao.ArchiveSyncDao;
 import com.diluxue.diplus.boot.module.business.archivesync.domain.dto.ArchiveSyncAddDTO.Change;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.base.module.support.file.domain.dto.query.FileQueryDTO;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -54,7 +56,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @Slf4j
 @RequiredArgsConstructor
-public class ProductItemTechService {
+public class ProductItemTechService implements FileService.ProductFiles {
     private static final String ITEM = "productItem";
     private static final String CONFLICT = "技术资料已变化，请刷新后再保存";
 
@@ -681,21 +683,68 @@ public class ProductItemTechService {
         return output;
     }
 
-    /**
-     * 下载、签名及重新关联时复核技术文件归属。取得资料列查看权 -> 查询有效范围内的来源 -> 历史绑定或越权时拒绝。
-     * @param fileKey 文件服务提供的对象键，禁止传文件展示地址
-     * @throws BusinessException 没有可见来源
-     */
-    public void checkFileAccess(String fileKey) {
+    /** 未绑定请求身份的内部任务不取得任何款号授权，查询普通文件仍可正常工作。 */
+    private ResolvedDataScope fileReadScope() {
+        if (RequestUtil.getRequestUser() == null && RequestUtil.getOpenAccount() == null) return null;
+        return StpAdminUtil.hasPermission("product:item:query") ? resolver.read(DataScopeTypeEnum.PRODUCT_ITEM) : null;
+    }
+
+    /** 只收集真实文件来源字段。内建款还须能查看套装组成。 */
+    private Set<String> readableFileGroups(boolean query) {
+        if (!query) return Set.of();
+        // 所有键均来自固定的款号字段目录。
+        var groups = new HashSet<String>();
+        for (String group : List.of("images", "colors", "parts", "attachments")) {
+            if (fields.canView(ITEM, group)) groups.add(group);
+        }
+        return groups;
+    }
+
+    /** 纸样原件和各组图片分别授权，不能通过其他组的可见权限读取。 */
+    private Set<String> readableTechnicalFiles(boolean query) {
         // 未授予技术资料查询时保留空白名单，仍检查该文件是否存在历史归属。
         var allowed = new HashSet<String>();
-        if (StpAdminUtil.hasPermission("product:item:query") && StpAdminUtil.hasPermission("product:item:techQuery")) {
+        if (query && StpAdminUtil.hasPermission("product:item:techQuery")) {
             // 按技术组的实际列复用读投影规则，不允许用图片查看权下载纸样原件。
             for (var group : Group.values()) {
                 if (visible(group, "picture", null)) allowed.add(group.code + ".picture");
             }
             if (visible(Group.PAPER, "paperFile", null)) allowed.add(Group.PAPER.code + ".paperFile");
         }
+        return allowed;
+    }
+
+    /** 通用文件管理页按当前阶段及字段范围过滤，不能通过总数、文件名和业务键探查其他款号。 */
+    @Override
+    @Transactional(readOnly = true)
+    public List<FileVO> queryFilePage(Page<?> page, FileQueryDTO query) {
+        // 读取范围和两组字段必须使用同一请求的有效权限。
+        var scope = fileReadScope();
+        var result = lines.queryFilePage(page, query, scope, readableFileGroups(scope != null), readableTechnicalFiles(scope != null));
+        if (scope != null) RequestUtil.verifyCurrentSession();
+        return result;
+    }
+
+    /** 批量元数据、内部下载和签名前复核，已移除的关系不得退回普通文件权限。 */
+    @Override
+    @Transactional(readOnly = true)
+    public Set<String> blockedFileKeys(Set<String> sourceKeys) {
+        if (sourceKeys.isEmpty()) return Set.of();
+        // 只扫描本批文件，不按文件逐条查询来源。
+        var scope = fileReadScope();
+        var result = lines.blockedFileKeys(sourceKeys, scope, readableFileGroups(scope != null), readableTechnicalFiles(scope != null));
+        if (scope != null) RequestUtil.verifyCurrentSession();
+        return result;
+    }
+
+    /**
+     * 下载、签名及重新关联时复核技术文件归属。取得资料列查看权 -> 查询有效范围内的来源 -> 历史绑定或越权时拒绝。
+     * @param fileKey 文件服务提供的对象键，禁止传文件展示地址
+     * @throws BusinessException 没有可见来源
+     */
+    public void checkFileAccess(String fileKey) {
+        // 单件签名与批量文件列表采用同一技术组和列白名单。
+        var allowed = readableTechnicalFiles(StpAdminUtil.hasPermission("product:item:query"));
         // 查询时保留已移除绑定，退回普通文件权限只适用于从未绑定过的文件。
         int access = lines.fileAccess(fileKey, resolver.read(DataScopeTypeEnum.PRODUCT_ITEM), allowed);
         permit(access == 0 || access == 2);

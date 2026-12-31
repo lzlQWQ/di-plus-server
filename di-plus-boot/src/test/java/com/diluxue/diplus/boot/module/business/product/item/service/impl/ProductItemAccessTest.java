@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemPolicyService;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
+import com.diluxue.diplus.base.module.support.file.domain.entity.FileEntity;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
 
@@ -280,10 +281,11 @@ class ProductItemAccessTest {
         for (String key : List.of("productItemImage", "productItemAttachment")) {
             when(fields.canView(key, "approvedFlag")).thenReturn(true);
         }
-        var file = new FileVO();
+        // 行审核只取已绑定文件的存在性，预览列表没有任何授权返回。
+        var file = new FileEntity();
         file.setId(501L);
         var files = mock(FileService.class);
-        when(files.getFileListByIds(List.of(501L))).thenReturn(List.of(file));
+        when(files.listByIds(Set.of(501L))).thenReturn(List.of(file));
         ReflectionTestUtils.setField(service, "fileService", files);
         return storage;
     }
@@ -356,6 +358,7 @@ class ProductItemAccessTest {
         assertEquals(2, item.getVersion());
         verify(fields, never()).requireEdit("productItem", "images");
         verify(dao, never()).readAttachments(any(), any());
+        verify((FileService) ReflectionTestUtils.getField(service, "fileService"), never()).getFileListByIds(any());
     }
 
     /** 行操作无须正式编辑权，但所属套装转到不可见阶段后必须在读取文件前失败。 */

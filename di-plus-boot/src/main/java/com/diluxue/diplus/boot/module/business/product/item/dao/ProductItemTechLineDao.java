@@ -1,6 +1,9 @@
 package com.diluxue.diplus.boot.module.business.product.item.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.diluxue.diplus.base.module.support.file.domain.dto.query.FileQueryDTO;
+import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemTechLineEntity;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
@@ -21,6 +24,15 @@ public interface ProductItemTechLineDao extends BaseMapper<ProductItemTechLineEn
      */
     int fileAccess(@Param("fileKey") String fileKey, @Param("scope") ResolvedDataScope scope,
                    @Param("allowed") Set<String> allowed);
+
+    /** 沿用通用文件分页过滤条件，计数前按款号与技术资料可读组裁剪。 */
+    List<FileVO> queryFilePage(Page<?> page, @Param("queryDTO") FileQueryDTO query,
+                               @Param("scope") ResolvedDataScope scope, @Param("groups") Set<String> groups,
+                               @Param("allowed") Set<String> allowed);
+
+    /** 从候选对象键中批量取出只有历史关系或当前不可见的款号文件。 */
+    Set<String> blockedFileKeys(@Param("sourceKeys") Set<String> sourceKeys, @Param("scope") ResolvedDataScope scope,
+                                @Param("groups") Set<String> groups, @Param("allowed") Set<String> allowed);
 
     /**
      * 停用指定款号和分组的当前绑定，保留历史避免删除后退回通用权限。

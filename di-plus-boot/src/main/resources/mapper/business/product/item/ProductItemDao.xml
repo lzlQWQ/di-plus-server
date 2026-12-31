@@ -54,13 +54,30 @@
 
     <!-- 图片可能被多款复用。只要存在一个可见且有效的来源即可读取，历史绑定不能退化为未绑定文件。 -->
     <select id="imageAccess" resultType="int">
-        SELECT COALESCE(MAX(CASE WHEN r.readable = 1 AND r.deleted = 0 AND p.id IS NOT NULL
+        <include refid="imageAccessRows"/>
+    </select>
+    <!-- 单件访问及批量签名按真实文件键过滤。文件分页一次按文件主键聚合，避免逐行核查。 -->
+    <sql id="fileSourceFilter">
+        <choose>
+            <when test="_parameter.containsKey('fileKey')">
+                JOIN file f ON f.id=${sourceId} WHERE f.file_key=#{fileKey}
+            </when>
+            <when test="_parameter.containsKey('sourceKeys')">
+                JOIN file f ON f.id=${sourceId} WHERE f.file_key IN
+                <foreach collection="sourceKeys" item="key" open="(" separator="," close=")">#{key}</foreach>
+            </when>
+            <otherwise>WHERE ${sourceId} IS NOT NULL</otherwise>
+        </choose>
+    </sql>
+    <sql id="imageAccessRows">
+        SELECT <if test="!_parameter.containsKey('fileKey')">r.file_id,</if>
+            COALESCE(MAX(CASE WHEN r.readable = 1 AND r.deleted = 0 AND p.id IS NOT NULL
             AND (p.owner_set_id IS NULL OR (#{parts} AND EXISTS (
                 SELECT 1 FROM product_set_part link
                 JOIN product_item owner ON owner.id=link.set_item_id AND owner.deleted=0
                 WHERE link.child_item_id=p.id AND link.set_item_id=p.owner_set_id AND link.deleted=0
                   AND owner.set_flag=1
-                  <include refid="itemStage">
+                  <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.itemStage">
                       <property name="itemAlias" value="owner"/><property name="stageScope" value="scope"/>
                   </include>
                   <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.productSourceScope">
@@ -69,22 +86,31 @@
                   <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.productSourceScope">
                       <property name="sourceAlias" value="p"/>
                   </include>
-            ))) THEN 2 ELSE 1 END),0)
+            ))) THEN 2 ELSE 1 END),0) AS access_level
         FROM (
-            SELECT i.item_id, i.deleted, #{images} readable FROM product_item_image i
-            JOIN file f ON f.id=i.file_id WHERE f.file_key=#{fileKey}
+            SELECT i.file_id AS file_id, i.item_id, i.deleted, #{images} readable FROM product_item_image i
+            <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.fileSourceFilter">
+                <property name="sourceId" value="i.file_id"/>
+            </include>
             UNION ALL
-            SELECT c.item_id, c.deleted, #{colors} readable FROM product_item_color c
-            JOIN file f ON f.id=c.image_file_id WHERE f.file_key=#{fileKey}
+            SELECT c.image_file_id AS file_id, c.item_id, c.deleted, #{colors} readable FROM product_item_color c
+            <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.fileSourceFilter">
+                <property name="sourceId" value="c.image_file_id"/>
+            </include>
             UNION ALL
-            SELECT c.item_id, c.deleted, #{colors} readable FROM product_item_color c
-            JOIN file f ON f.id=c.garment_file_id WHERE f.file_key=#{fileKey}
+            SELECT c.garment_file_id AS file_id, c.item_id, c.deleted, #{colors} readable FROM product_item_color c
+            <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.fileSourceFilter">
+                <property name="sourceId" value="c.garment_file_id"/>
+            </include>
             UNION ALL
-            SELECT a.item_id, a.deleted, #{attachments} readable FROM product_item_attachment a
-            JOIN file f ON f.id=a.file_id WHERE f.file_key=#{fileKey}
+            SELECT a.file_id AS file_id, a.item_id, a.deleted, #{attachments} readable FROM product_item_attachment a
+            <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.fileSourceFilter">
+                <property name="sourceId" value="a.file_id"/>
+            </include>
         ) r
-        LEFT JOIN product_item p ON p.id=r.item_id AND p.deleted=0 <include refid="itemScope"/>
-    </select>
+        LEFT JOIN product_item p ON p.id=r.item_id AND p.deleted=0 <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.itemScope"/>
+        <if test="!_parameter.containsKey('fileKey')">GROUP BY r.file_id</if>
+    </sql>
 
     <!-- 技术资料正文维护显示顺序，归属关系仅按真实文件主键核对。 -->
     <select id="readAttachments" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemAttachmentVO">

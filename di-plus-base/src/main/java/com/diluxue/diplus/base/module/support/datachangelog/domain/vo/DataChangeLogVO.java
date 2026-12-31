@@ -36,6 +36,11 @@ public class DataChangeLogVO {
     @SchemaEnum(value = DataChangeLogBusinessTypeEnum.class, desc = "业务类型")
     private Integer businessType;
 
+    /** 仅供服务端复核历史变更使用，缺失时禁止返回原字段和操作详情。 */
+    @JsonIgnore
+    @Schema(hidden = true)
+    private Boolean productHistoryVisible;
+
     /** 业务数据名称快照。 */
     private String targetDataName;
 

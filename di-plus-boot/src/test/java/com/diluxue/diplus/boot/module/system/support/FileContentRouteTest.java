@@ -16,6 +16,8 @@ import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.module.support.file.dao.FileDao;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.base.module.support.file.service.IFileStorageService;
+import com.diluxue.diplus.base.module.support.file.domain.dto.query.FileQueryDTO;
+import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.base.module.support.file.service.impl.FileServiceImpl;
 import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
 import com.diluxue.diplus.boot.module.business.partner.archive.service.PartnerArchiveService;
@@ -37,6 +39,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -47,6 +50,7 @@ class FileContentRouteTest {
     private static final String KEY = "private/common/di-plus-demo/1.png";
     private final FileController controller = new FileController();
     private final FileServiceImpl service = new FileServiceImpl();
+    private final FileService.ProductFiles productFiles = mock(FileService.ProductFiles.class);
     private final FileDao dao = mock(FileDao.class);
     private final IFileStorageService storage = mock(IFileStorageService.class);
     private final PartnerArchiveService partners = mock(PartnerArchiveService.class);
@@ -55,12 +59,33 @@ class FileContentRouteTest {
 
     @BeforeEach void prepare() {
         ReflectionTestUtils.setField(service,"baseMapper",dao);
+        ReflectionTestUtils.setField(service,"productFiles",productFiles);
         ReflectionTestUtils.setField(service,"fileStorageService",storage);
         ReflectionTestUtils.setField(service,"systemEnvironment",new SystemEnvironment(false,"test",SystemEnvironmentEnum.DEV));
         ReflectionTestUtils.setField(controller,"fileService",service);
         ReflectionTestUtils.setField(controller,"partnerArchiveService",partners);
         ReflectionTestUtils.setField(controller,"customerArchiveService",customers);
         ReflectionTestUtils.setField(controller,"productItemService",items);
+    }
+
+    /** 文件管理不能仅靠文件查询权探查其他阶段的元数据，内部签名和下载也须先核验来源。 */
+    @Test
+    void hiddenProductKeysAreRejectedBeforeMetadataSigningOrDownload() {
+        // 部分普通文件与隐藏款号文件混合时，整批签名必须在访问存储前失败。
+        String ordinary = "common/visible.pdf";
+        when(productFiles.blockedFileKeys(Set.of(KEY))).thenReturn(Set.of(KEY));
+        when(productFiles.blockedFileKeys(Set.of(KEY, ordinary))).thenReturn(Set.of(KEY));
+        assertFalse(service.getUrl(ordinary + "," + KEY).getOk());
+        assertFalse(service.download(KEY, "").getOk());
+        assertTrue(service.getFileList(List.of(KEY)).isEmpty());
+        // 通用文件分页在业务 SQL 内完成范围过滤，不能先查原页再剔除。
+        var query = new FileQueryDTO();
+        query.setPageNum(1L);
+        query.setPageSize(20L);
+        query.setFileKey(KEY);
+        service.queryPage(query);
+        verify(productFiles).queryFilePage(any(), eq(query));
+        verifyNoInteractions(dao, storage);
     }
 
     @Test void multiSegmentDownloadUsesGeneralPermissionsAndExactPng() throws Exception {

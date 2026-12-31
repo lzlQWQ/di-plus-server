@@ -82,6 +82,7 @@ import com.diluxue.diplus.base.common.util.DateUtil;
 import com.diluxue.diplus.base.common.util.PageUtil;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.dict.service.DictService;
+import com.diluxue.diplus.base.module.support.file.domain.entity.FileEntity;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
@@ -1455,9 +1456,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     private void verifyFiles(Set<Long> ids) {
         ids.remove(null);
         if (!ids.isEmpty()) {
-            // 收集图片文件，避免相同文件重复请求。
-            List<FileVO> files = fileService.getFileListByIds(List.copyOf(ids));
-            check(files.size() == ids.size() && ids.equals(files.stream().map(FileVO::getId).collect(Collectors.toSet())),
+            // 审核只核对本组已锁定关系的文件是否存在，不签发预览链接，也不借用其他资料组的预览权。
+            List<FileEntity> files = fileService.listByIds(ids);
+            check(files.size() == ids.size() && ids.equals(files.stream().map(FileEntity::getId).collect(Collectors.toSet())),
                     "图片或技术附件不存在或已删除");
         }
     }

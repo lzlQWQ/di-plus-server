@@ -29,6 +29,7 @@ import com.diluxue.diplus.base.module.support.securityprotect.service.SecurityFi
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -43,6 +44,20 @@ import org.springframework.web.multipart.MultipartFile;
  * @date 2026-08-19
  */
 public interface FileService extends IService<FileEntity> {
+
+    /**
+     * 业务模块在通用分页和签名前按实际绑定批量鉴权，避免基础模块依赖业务服务。
+     *
+     * @author lzl
+     * @since 2026/12/31
+     */
+    interface ProductFiles {
+        /** 按真实业务来源过滤后再统计和分页，共享文件仅出现一次。 */
+        List<FileVO> queryFilePage(Page<?> page, FileQueryDTO query);
+
+        /** 仅返回有款号来源且当前无权访问的对象键，未绑定的普通文件不受影响。 */
+        Set<String> blockedFileKeys(Set<String> sourceKeys);
+    }
 
     /**
      * 文件上传（无子目录分组）。

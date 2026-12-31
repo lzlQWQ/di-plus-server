@@ -22,11 +22,8 @@
         </choose>
     </sql>
 
-    <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.file.domain.vo.FileVO">
-        SELECT *
-        FROM file
-        <where>
-            <include refid="publicFileCondition"/>
+    <sql id="pageFilters">
+            <include refid="com.diluxue.diplus.base.module.support.file.dao.FileDao.publicFileCondition"/>
             <!-- 排除往来单位与客户档案私有目录（folder_type IN (13, 14)），防止通用文件分页列表越权暴露 -->
             AND file.folder_type NOT IN (13, 14)
             <!-- 财务凭据及询价附件的名称和存储键仅从对应原单授权读取。 -->
@@ -63,16 +60,32 @@
                 AND DATE_FORMAT(file.create_time, '%Y-%m-%d') &lt;= #{queryDTO.createTimeEnd}
             </if>
             <foreach collection="queryDTO.headerFilters" item="header" nullable="true">
-                AND INSTR(CAST(<include refid="queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
+                AND INSTR(CAST(<include refid="com.diluxue.diplus.base.module.support.file.dao.FileDao.queryPageHeaderColumn"/> AS CHAR), #{header.term}) &gt; 0
             </foreach>
-        </where>
+    </sql>
+
+    <sql id="pageSort">
         ORDER BY
         <if test="queryDTO.headerSort != null">
             <bind name="header" value="queryDTO.headerSort"/>
-            <include refid="queryPageHeaderColumn"/>
+            <include refid="com.diluxue.diplus.base.module.support.file.dao.FileDao.queryPageHeaderColumn"/>
             <choose><when test="header.asc">ASC</when><otherwise>DESC</otherwise></choose>,
         </if>
         file.create_time DESC, id DESC
+    </sql>
+
+    <!-- 不带业务授权的通用查询不能返回任何已有款号绑定的文件，包括只剩历史关系的文件。 -->
+    <select id="queryPage" resultType="com.diluxue.diplus.base.module.support.file.domain.vo.FileVO">
+        SELECT *
+        FROM file
+        <where>
+            <include refid="pageFilters"/>
+            AND NOT EXISTS (SELECT 1 FROM product_item_image i WHERE i.file_id=file.id)
+            AND NOT EXISTS (SELECT 1 FROM product_item_color c WHERE c.image_file_id=file.id OR c.garment_file_id=file.id)
+            AND NOT EXISTS (SELECT 1 FROM product_item_attachment a WHERE a.file_id=file.id)
+            AND NOT EXISTS (SELECT 1 FROM product_item_tech_file t WHERE t.file_id=file.id)
+        </where>
+        <include refid="pageSort"/>
     </select>
 
     <select id="getByFileKey" resultType="com.diluxue.diplus.base.module.support.file.domain.vo.FileVO">
