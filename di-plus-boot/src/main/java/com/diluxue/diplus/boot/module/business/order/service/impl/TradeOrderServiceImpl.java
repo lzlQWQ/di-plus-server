@@ -1243,8 +1243,9 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         // 只收录已锁定订单的原行，增行即使同款也须检查。
         for (var prior : existing) originals.put(prior.getId(), prior);
         // 手建只允许一个主款。保留旧多款和有来源订单的原行关系，不把历史单强行合成一款。
-        boolean singleStyle = manualProduction || editingProduction && !transferred
-                && existing.stream().map(OrderLineEntity::getItemId).distinct().limit(2).count() == 1;
+        boolean verifyVariants = manualProduction || editingProduction && !transferred;
+        boolean singleStyle = verifyVariants && (manualProduction
+                || existing.stream().map(OrderLineEntity::getItemId).distinct().limit(2).count() == 1);
         // 新增、换款和重新配码必须核验真实来源。没有变更的历史配码不因档案后来停用而失去编辑备注的资格。
         var selected = new ArrayList<OrderLineEntity>();
         var newStyles = new HashSet<Long>();
@@ -1252,7 +1253,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             for (var line : list) {
                 var prior = originals.get(line.getId());
                 boolean newStyle = prior == null || !Objects.equals(prior.getItemId(), line.getItemId());
-                boolean newVariant = singleStyle && (newStyle || !Objects.equals(prior.getColor(), line.getColor())
+                boolean newVariant = verifyVariants && (newStyle || !Objects.equals(prior.getColor(), line.getColor())
                         || !Objects.equals(prior.getColorCode(), line.getColorCode())
                         || !Objects.equals(prior.getSizeName(), line.getSizeName()));
                 if (newStyle || newVariant) newStyles.add(line.getItemId());
@@ -1285,6 +1286,11 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             if (!selected.isEmpty() || itemVersion != null) {
                 refs.checkProductionSelection(styleId, itemVersion, selected);
             }
+        } else if (!selected.isEmpty()) {
+            // 历史多款没有共用档案版本。只按变动行所属款号分组，锁内逐款复核真实配码。
+            var groups = selected.stream().collect(Collectors.groupingBy(
+                    OrderLineEntity::getItemId, TreeMap::new, Collectors.toList()));
+            groups.forEach((styleId, variants) -> refs.checkProductionSelection(styleId, null, variants));
         }
         for (var l : list) {
             if (l.getItemName() == null) {
