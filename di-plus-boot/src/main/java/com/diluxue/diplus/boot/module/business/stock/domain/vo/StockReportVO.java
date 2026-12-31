@@ -124,7 +124,7 @@ public class StockReportVO {
     /** 单个批次的流水分页。 */
     public record Events(List<Event> list, long total) {}
 
-    /** 仅含账务动作及数量，不包含来源单号与人员标识。 */
+    /** 授权流水不包含来源主键或人员标识。仅管理端专账允许在动作旁附上已获授权的业务和单号。 */
     @Getter
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public static class Event {
@@ -134,6 +134,8 @@ public class StockReportVO {
         public String eventTime;
         /** 流水动作。 */
         public String actionName;
+        /** 专用台账的原单辅助文字。无权、断链、开放平台和导出均不携带。 */
+        public String movementSource;
         /** 变动数量。 */
         @JsonSerialize(converter = PlainQuantity.class)
         public BigDecimal delta;

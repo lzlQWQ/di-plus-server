@@ -52,6 +52,26 @@ public interface StockReportDao {
                                      @Param("size") int size);
 
     /**
+     * 执行流程：限定本页专账事件 -> 按增减方向核对物料和实际批次 -> 仅返回待授权的原行键。
+     * @param lotId 已核验的专账批次
+     * @param materialId 已核验的专账物料
+     * @param eventIds 本页的一段实存流水键，空集合不返回记录
+     * @return 原单候选，不含任何单号、人员和金额
+     */
+    List<DedicatedSource> dedicatedSources(@Param("lotId") Long lotId, @Param("materialId") Long materialId,
+                                           @Param("eventIds") Collection<Long> eventIds);
+
+    /**
+     * 专用库存内部反查投影，不进入流水的对外数据结构。
+     * @param eventId 当前流水主键
+     * @param recordId 库存明细主键
+     * @param kind 待核原单类别
+     * @author DiPlus
+     * @since 2026/12/31
+     */
+    record DedicatedSource(Long eventId, Long recordId, String kind) {}
+
+    /**
      * 按流水明细的相同口径统计笔数。
      *
      * @param lotId 已核准仓库和来源的批次主键，缺失时无记录

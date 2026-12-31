@@ -20,6 +20,7 @@ import com.diluxue.diplus.boot.module.business.stock.service.StockLots.Lot;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.Item;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.Product;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportSources.Sku;
+import com.diluxue.diplus.boot.module.business.supply.domain.bo.MaterialMovementBO;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService.Visible;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -69,6 +70,10 @@ public class StockReportService {
     private static final Set<String> STATUSES = Set.of("低于下限", "高于上限", "正常", "全部");
     @Autowired
     private StockReferences inventorySources;
+    /** 仅在管理端专账核实当前页原单，沿用库存单据的字段、数据范围及批次授权。 */
+    @Autowired
+    @Lazy
+    private StockService movementDocuments;
     private final StockReportSources sources;
     private final StockLots lots;
     private final StockReportDao dao;
@@ -244,8 +249,45 @@ public class StockReportService {
             if (!item.visible().contains("actionName")) event.actionName = null;
             if (!item.visible().contains("delta")) event.delta = null;
             if (!item.visible().contains("runningBalance")) event.runningBalance = null;
+            // 单号只可从本次请求的授权结果补入，不能继承复用对象的已有展示值。
+            event.movementSource = null;
+        }
+        // 普通台账、开放应用及导出仍只返回原授权动作、时间与数量。
+        if (!export && kind.materialKind() != null && StockReportSources.adminReferences()
+                && lot.dedicatedLedger() == kind && item.visible().containsAll(
+                        List.of("warehouseName", "itemCode", "itemName", "batch", "actionName", "delta"))) {
+            dedicatedLabels(kind, lot, list);
         }
         return new EventSheet(kind.eventFields.stream().filter(item.visible()::contains).toList(), list, count);
+    }
+
+    /**
+     * 执行流程：按本页事件键分段 -> 分专账原单类别验权 -> 按流水键回填已授权的文字。
+     * @param ledger 当前工具或易耗品台账
+     * @param lot 已通过建批、物料和仓库范围的专用批次
+     * @param events 已按本次字段权限裁剪的当前页流水
+     */
+    private void dedicatedLabels(StockReportKind ledger, Lot lot, List<StockReportVO.Event> events) {
+        // 仅按完整的数值主键关联，同秒过账、同一行多次冲销都不按日期或数量配对。
+        for (int start = 0; start < events.size(); start += MaterialMovementBO.LOOKUP_SIZE) {
+            var page = events.subList(start, Math.min(start + MaterialMovementBO.LOOKUP_SIZE, events.size()));
+            var byId = page.stream().filter(row -> row.id != null && row.actionName != null && row.delta != null)
+                    .collect(Collectors.toMap(row -> Long.valueOf(row.id), row -> row));
+            if (byId.isEmpty()) continue;
+            // 仅按所属专账的库存单类别反查。错误类别、删除和断链只保留原流水。
+            var groups = dao.dedicatedSources(lot.id, lot.materialId, byId.keySet()).stream()
+                    .filter(row -> byId.containsKey(row.eventId()) && row.recordId() != null && row.kind() != null)
+                    .collect(Collectors.groupingBy(StockReportDao.DedicatedSource::kind));
+            for (var kind : StockKind.values()) {
+                if (kind.dedicatedLedger() != ledger) continue;
+                var rows = groups.get(kind.name());
+                if (rows == null) continue;
+                // 同一行的过账和冲销单号一致，原单按行去重查询。
+                var ids = rows.stream().map(StockReportDao.DedicatedSource::recordId).distinct().toList();
+                var labels = movementDocuments.dedicatedMovementNumbers(kind, lot, ids);
+                for (var row : rows) byId.get(row.eventId()).movementSource = labels.get(row.recordId());
+            }
+        }
     }
 
     /** 列表和导出共同的数据管线。聚合前完成来源鉴权，聚合后再做零库存、预警和下钻过滤。 */

@@ -132,6 +132,68 @@ class MaterialMovementLabelsTest {
         verify(documents, never()).selectList(any());
     }
 
+    /** 当前专账与建批来源由服务端库存投影确定，原行和单头分别校验。 */
+    private StockLots.Lot dedicated(StockKind origin, Long id, Long warehouse) {
+        var batch = new StockLots.Lot();
+        batch.id = id;
+        batch.materialId = 31L;
+        batch.warehouseId = warehouse;
+        batch.origin = "stock";
+        batch.originKind = origin.name();
+        batch.originId = 81L;
+        return batch;
+    }
+
+    /** 两个专账各自支持入库、出库、盘点和调拨双向追溯，限定真实建批原单。 */
+    @Test
+    void verifiesDedicatedDocumentsAndTheirReceivingLot() {
+        var ids = List.of(22L);
+        for (var kind : StockKind.values()) {
+            if (kind.dedicatedLedger() == null) continue;
+            var origin = kind.dedicatedLedger() == StockReportKind.tool ? StockKind.toolin : StockKind.consumein;
+            // 入库使用建批原行，盘点、出库和调出均在已存在的源批。
+            var batch = dedicated(origin, kind.receipt() ? 22L : 21L, 41L);
+            var label = Map.of(22L, kind.title + " · 00012");
+            assertEquals(label, service.dedicatedMovementNumbers(kind, batch, ids));
+            if (kind.warehouseTransfer()) {
+                batch = dedicated(kind, 22L, 42L);
+                assertEquals(label, service.dedicatedMovementNumbers(kind, batch, ids));
+                when(references.canSeeWarehouse(41L)).thenReturn(false);
+                assertTrue(service.dedicatedMovementNumbers(kind, batch, ids).isEmpty());
+                when(references.canSeeWarehouse(41L)).thenReturn(true);
+            }
+            // 调入和入库必须指向实际建批单。不能用同仓同物料的另一张单替代。
+            if (kind.receipt() || kind.warehouseTransfer()) {
+                batch.originId = 900L;
+                assertTrue(service.dedicatedMovementNumbers(kind, batch, ids).isEmpty());
+            }
+        }
+    }
+
+    /** 专账之间、专账与普通库存之间不能串用批次或借原单号绕过字段及操作权限。 */
+    @Test
+    void rejectsOtherLedgerAndHiddenDedicatedDocumentFields() {
+        var batch = dedicated(StockKind.toolin, 21L, 41L);
+        var ids = List.of(22L);
+        lot.kind = "DedicatedLot";
+        assertTrue(service.materialMovementNumbers(StockKind.otherout, lot, ids).isEmpty());
+        assertTrue(service.materialMovementNumbers(StockKind.toolout, lot, ids).isEmpty());
+        assertTrue(service.dedicatedMovementNumbers(StockKind.consumeout, batch, ids).isEmpty());
+        assertTrue(service.dedicatedMovementNumbers(StockKind.otherout, batch, ids).isEmpty());
+        when(fields.canView(StockKind.toolcount.resource, "difference")).thenReturn(false);
+        when(fields.canView(StockKind.tooltransfer.resource, "targetWarehouseId")).thenReturn(false);
+        when(fields.canView(StockKind.toolout.resource, "number")).thenReturn(false);
+        for (var kind : List.of(StockKind.toolcount, StockKind.tooltransfer, StockKind.toolout)) {
+            assertTrue(service.dedicatedMovementNumbers(kind, batch, ids).isEmpty());
+        }
+        // 当前登录人失去库存原单的查询权限。
+        when(fields.canView(StockKind.toolout.resource, "number")).thenReturn(true);
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        assertTrue(service.dedicatedMovementNumbers(StockKind.toolout, batch, ids).isEmpty());
+        verify(lines, never()).selectList(any());
+        verify(documents, never()).selectList(any());
+    }
+
     /** 原行可见时还须复核物料档案与真实源批次。 */
     @Test
     void hidesMissingLotMaterialAndDocument() {

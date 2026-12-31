@@ -110,6 +110,30 @@
         LIMIT #{size} OFFSET #{offset}
     </select>
 
+    <!-- 专账只查本页真实流水。调拨原行同键产生出入两笔，源批与建批分别校验。盘差均记在原批。 -->
+    <select id="dedicatedSources" resultType="com.diluxue.diplus.boot.module.business.stock.dao.StockReportDao$DedicatedSource">
+        SELECT e.id AS eventId, e.record_id AS recordId, d.kind
+        FROM supply_event e
+        JOIN stock_line l ON l.id=e.record_id AND l.deleted=0 AND l.material_id=#{materialId} AND l.style_id IS NULL
+        JOIN stock_document d ON d.id=l.document_id AND d.deleted=0 AND d.reservation_hold_id IS NULL
+        WHERE e.lot_id=#{lotId}
+        <choose>
+            <when test="eventIds != null and eventIds.size() > 0">
+                AND e.id IN
+                <foreach collection="eventIds" item="id" open="(" close=")" separator=",">#{id}</foreach>
+            </when>
+            <otherwise>AND 1=0</otherwise>
+        </choose>
+          AND ((e.action_name IN ('stock-in','stock-revout') AND e.delta > 0)
+            OR (e.action_name IN ('stock-out','stock-revin') AND e.delta &lt; 0))
+          AND ((d.kind IN ('toolin','consumein','tooltransfer','consumetransfer')
+                AND e.action_name IN ('stock-in','stock-revin') AND l.id=e.lot_id)
+            OR (d.kind IN ('toolout','consumeout','tooltransfer','consumetransfer')
+                AND e.action_name IN ('stock-out','stock-revout') AND l.lot_id=e.lot_id)
+            OR (d.kind IN ('toolcount','consumecount') AND l.lot_id=e.lot_id))
+        ORDER BY e.event_time DESC, e.id DESC
+    </select>
+
     <select id="eventCount" resultType="long">
         SELECT COUNT(*)
         FROM supply_event e

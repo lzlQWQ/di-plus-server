@@ -218,6 +218,105 @@ class StockReportServiceTest {
         verifyNoInteractions(notes);
     }
 
+    /** 专用库存页面已经通过建批、真实物料与仓库可见性检查。 */
+    private Lot dedicatedBatch(StockReportKind kind, Set<String> keys, StockService movements) {
+        var inventory = mock(StockReferences.class);
+        ReflectionTestUtils.setField(service, "inventorySources", inventory);
+        ReflectionTestUtils.setField(service, "movementDocuments", movements);
+        var batch = lot(10L, "3");
+        batch.styleId = null;
+        batch.materialId = 7L;
+        batch.origin = "stock";
+        batch.originKind = kind == tool ? "toolin" : "consumein";
+        batch.originId = 80L;
+        var candidates = List.of(batch);
+        when(lots.dedicated(kind, null, List.of(10L), false)).thenReturn(candidates);
+        when(inventory.dedicatedSources(kind, candidates)).thenReturn(candidates);
+        when(sources.access(eq(kind), anyBoolean())).thenReturn(keys);
+        when(sources.warehouses(1L)).thenReturn(Map.of(1L, "一号仓"));
+        when(sources.items(eq(kind), eq(keys), anySet())).thenReturn(Map.of(new Product(7L, null),
+                new Item("辅料", "GJ-01", "样品", keys)));
+        return batch;
+    }
+
+    /** 同秒原单与冲销的数值主键超过前端精确整数范围，不能用浮点数或时间代替主键。 */
+    private StockReportVO.Event dedicatedEvent(long id, String action, String delta) {
+        var event = new StockReportVO.Event();
+        event.id = Long.toString(id);
+        event.actionName = action;
+        event.delta = new BigDecimal(delta);
+        event.eventTime = "2026-12-31 00:00:00";
+        return event;
+    }
+
+    /** 专账仅按本页流水关联原单。同一行冲销复用单号，其他专账、断链或越页候选均不能串入。 */
+    @Test
+    void dedicatedPageUsesEventKeysAndNeverPublishesInternalSourceIds() throws Exception {
+        var movements = mock(StockService.class);
+        var keys = Set.of("warehouseName", "itemCode", "itemName", "batch", "actionName", "delta", "eventTime");
+        var batch = dedicatedBatch(tool, keys, movements);
+        var first = 9_007_199_254_740_992L;
+        var events = List.of(dedicatedEvent(first + 2, "工具盘盈", "1"),
+                dedicatedEvent(first + 1, "工具调出冲销", "2.50"), dedicatedEvent(first, "工具调出", "-2.50"));
+        when(dao.eventCount(10L, null, null)).thenReturn(13L);
+        when(dao.events(10L, null, null, 3L, 3)).thenReturn(events);
+        when(dao.dedicatedSources(10L, 7L, Set.of(first, first + 1, first + 2))).thenReturn(List.of(
+                new StockReportDao.DedicatedSource(first, 91L, "tooltransfer"),
+                new StockReportDao.DedicatedSource(first + 1, 91L, "tooltransfer"),
+                new StockReportDao.DedicatedSource(first + 2, 92L, "consumecount"),
+                new StockReportDao.DedicatedSource(first + 3, 93L, "toolout")));
+        when(movements.dedicatedMovementNumbers(StockKind.tooltransfer, batch, List.of(91L)))
+                .thenReturn(Map.of(91L, "工具调拨单 · 00012"));
+        try {
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+            var result = service.events(tool, 10L, 2, 3, null, null, null);
+            assertEquals(13L, result.total());
+            assertNull(result.list().getFirst().movementSource);
+            assertEquals("工具调拨单 · 00012", result.list().get(1).movementSource);
+            assertEquals("工具调拨单 · 00012", result.list().getLast().movementSource);
+            assertEquals("工具调出冲销", result.list().get(1).actionName);
+            assertEquals(new BigDecimal("-2.50"), result.list().getLast().delta);
+            var json = new ObjectMapper().writeValueAsString(result);
+            assertFalse(json.contains("recordId") || json.contains("sourceKind") || json.contains("originId"));
+            verify(movements).dedicatedMovementNumbers(StockKind.tooltransfer, batch, List.of(91L));
+            verifyNoMoreInteractions(movements);
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 开放接口、应用代办、导出及任一关键列撤权时不反查，也不复用上次标签。 */
+    @Test
+    void dedicatedLabelsRequireManagementAndVisibleDimensions() throws Exception {
+        var movements = mock(StockService.class);
+        var keys = new HashSet<>(Set.of("warehouseName", "itemCode", "itemName", "batch", "actionName", "delta"));
+        dedicatedBatch(consume, keys, movements);
+        var event = dedicatedEvent(37L, "易耗品入库", "1");
+        event.movementSource = "失效的标签";
+        when(dao.eventCount(10L, null, null)).thenReturn(1L);
+        when(dao.events(eq(10L), isNull(), isNull(), eq(0L), anyInt())).thenReturn(List.of(event));
+        try {
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+            var open = service.events(consume, 10L, 1, 10, null, null, null);
+            assertFalse(new ObjectMapper().writeValueAsString(open).contains("movementSource"));
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+            var exported = service.exportEvents(consume, 10L, null, null, null);
+            assertNull(exported.rows().getFirst().movementSource);
+            assertEquals(List.of("actionName", "delta"), exported.columns());
+            keys.remove("batch");
+            var limited = service.events(consume, 10L, 1, 10, null, null, null).list().getFirst();
+            assertNull(limited.movementSource);
+            assertEquals("易耗品入库", limited.actionName);
+            keys.add("batch");
+            RequestUtil.setOpenAccount(7L);
+            assertNull(service.events(consume, 10L, 1, 10, null, null, null).list().getFirst().movementSource);
+            verify(dao, never()).dedicatedSources(any(), any(), any());
+            verifyNoInteractions(movements);
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
     /** 分组和批次分别复核。任何串仓、串组或预警来源不符的请求均不可写入。 */
     @Test
     void independentNotesCheckActualBatchAndGroup() {

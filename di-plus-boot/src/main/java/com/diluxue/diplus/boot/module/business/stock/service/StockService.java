@@ -1368,20 +1368,62 @@ public class StockService {
      * @return 已授权原行的库存业务名及单号
      */
     public Map<Long, String> materialMovementNumbers(StockKind kind, SupplyRecord lot, List<Long> recordIds) {
+        // 只有普通采购、加工或库存入库批次可走供货台账，专账镜像不参与。
+        if (lot == null || lot.id == null || !lot.id.equals(lot.lotId)
+                || !("Inbound".equals(lot.kind) || SupplyRecord.internalLot(lot.kind))
+                || !Set.of(transfer, frame, roll, otherin, otherout, count, adjust).contains(kind)) return Map.of();
+        // 入库原行建批，原行主键和镜像来源必须一致。
+        var target = SupplyRecord.STOCK_LOT.equals(lot.kind) && lot.id.equals(lot.sourceId)
+                && (kind == transfer || kind == frame || kind == roll || kind == otherin);
+        return movementNumbers(kind, new MovementLot(lot.id, lot.materialId, lot.warehouseId, target, null), recordIds);
+    }
+
+    /**
+     * 执行流程：复核台账类别及实际建批来源 -> 区分调入与原批 -> 沿用库存原单授权。
+     * @param kind 来源单据类型
+     * @param lot 已通过专账、仓库、物料分类及建批原单检查的批次
+     * @param recordIds 本页同类的候选原行键
+     * @return 仅当前专账内获准查看的业务及单号
+     */
+    Map<Long, String> dedicatedMovementNumbers(StockKind kind, StockLots.Lot lot, List<Long> recordIds) {
+        // 专账的建批来源只能是同一类别的入库或调拨原单，不能把普通物料或另一类专账带入。
+        if (lot == null || lot.id == null || lot.originId == null || lot.styleId != null || !"stock".equals(lot.origin)
+                || kind.dedicatedLedger() == null || kind.dedicatedLedger() != lot.dedicatedLedger()) return Map.of();
+        // 只有建批原单本身可以按原行主键匹配调入或入库流水。
+        var target = kind.name().equals(lot.originKind);
+        return movementNumbers(kind, new MovementLot(lot.id, lot.materialId, lot.warehouseId, target, lot.originId), recordIds);
+    }
+
+    /**
+     * 受授权的库存批次投影，只参与本次流水反查。
+     * @param id 批次键
+     * @param materialId 物料键
+     * @param warehouseId 实际仓库键
+     * @param target 是否允许匹配建批原行
+     * @param originId 专用台账建批单头，普通批次由镜像来源核对
+     */
+    private record MovementLot(Long id, Long materialId, Long warehouseId, boolean target, Long originId) {}
+
+    /**
+     * 执行流程：先校验原单字段 -> 复核明细及仓库范围 -> 按库存单据来源权限返回可见单号。
+     * @param kind 已在入口校验的库存单据类别
+     * @param lot 已校验台账归属的实际物料批次
+     * @param recordIds 一段原始库存行键
+     * @return 原行到可见单据标签的映射
+     */
+    private Map<Long, String> movementNumbers(StockKind kind, MovementLot lot, List<Long> recordIds) {
         // 台账明细不能替代原库存业务的查询、行组、状态、数量或编号权限。
         if (!StockReferences.adminReferences() || recordIds.isEmpty() || recordIds.size() > MaterialMovementBO.LOOKUP_SIZE
-                || lot.id == null || !lot.id.equals(lot.lotId) || lot.materialId == null || lot.warehouseId == null
-                || !Set.of(transfer, frame, roll, otherin, otherout, count, adjust).contains(kind)
+                || lot.materialId == null || lot.warehouseId == null
                 || !granted(kind.permission + "query") || !references.canSeeWarehouse(lot.warehouseId)
                 || !List.of("status", "number", "lines", "quantity", "warehouseId", "materialId")
                 .stream().allMatch(key -> authorized(kind, key))) return Map.of();
         // 调拨必须同时可看两仓。不得由单号反推无权查看的盘差、卷标或唯一码。
-        if (kind.lot() && !authorized(kind, "lotId") || kind == transfer && !authorized(kind, "targetWarehouseId")
-                || kind == count && !authorized(kind, "difference")
+        if (kind.lot() && !authorized(kind, "lotId") || kind.warehouseTransfer() && !authorized(kind, "targetWarehouseId")
+                || kind.stocktake() && !authorized(kind, "difference")
                 || (kind == roll || kind == frame) && !authorized(kind, "barcode")) return Map.of();
         // 目标批次以入库原行主键建账。源批次按明细上的实际 lot_id 定位，两者不靠批号文字匹配。
-        var target = SupplyRecord.STOCK_LOT.equals(lot.kind) && lot.id.equals(lot.sourceId)
-                && (kind == transfer || kind == frame || kind == roll || kind == otherin);
+        var target = lot.target;
         var query = Wrappers.lambdaQuery(StockLine.class)
                 .select(StockLine::getId, StockLine::getDocumentId, StockLine::getMaterialId, StockLine::getLotId,
                         StockLine::getStyleId, StockLine::getSalesLineId, StockLine::getSkuId,
@@ -1396,7 +1438,7 @@ public class StockService {
         var headers = criteria(kind).select(StockDocument::getId, StockDocument::getNumber,
                         StockDocument::getWarehouseId, StockDocument::getTargetWarehouseId)
                 .in(StockDocument::getId, rows.stream().map(StockLine::getDocumentId).distinct().toList())
-                .isNull(kind == transfer, StockDocument::getReservationHoldId)
+                .isNull(kind.warehouseTransfer(), StockDocument::getReservationHoldId)
                 .orderByDesc(StockDocument::getCreateTime, StockDocument::getId);
         var heads = documents.selectList(scoped(kind, headers, false));
         if (heads.isEmpty()) return Map.of();
@@ -1409,12 +1451,13 @@ public class StockService {
             // 调拨目标在调入仓，卷匹、装框形成的目标批仍归原仓。
             var head = parents.get(row.documentId);
             var incoming = lot.id.equals(row.id);
-            if (incoming && (!target || kind.columns.contains("batch") && !authorized(kind, "batch"))) continue;
+            if (incoming && (!target || lot.originId != null && !lot.originId.equals(head.id)
+                    || kind.columns.contains("batch") && !authorized(kind, "batch"))) continue;
             if (!incoming && (!kind.lot() || !lot.id.equals(row.lotId))) continue;
-            if (!lot.warehouseId.equals(incoming && kind == transfer ? head.targetWarehouseId : head.warehouseId)
+            if (!lot.warehouseId.equals(incoming && kind.warehouseTransfer() ? head.targetWarehouseId : head.warehouseId)
                     || !lot.materialId.equals(row.materialId) || row.styleId != null
                     || head.number == null || head.number.isBlank()) continue;
-            if (kind == transfer && (Objects.equals(head.warehouseId, head.targetWarehouseId)
+            if (kind.warehouseTransfer() && (Objects.equals(head.warehouseId, head.targetWarehouseId)
                     || !references.canSeeWarehouse(head.warehouseId) || !references.canSeeWarehouse(head.targetWarehouseId))) continue;
             if (references.label(kind, "materialId", row.materialId) == null || !sourceVisible(kind, row)) continue;
             result.put(row.id, kind.title + " · " + head.number);
