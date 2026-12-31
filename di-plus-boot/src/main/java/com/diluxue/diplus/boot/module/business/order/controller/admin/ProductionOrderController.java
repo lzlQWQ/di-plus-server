@@ -373,10 +373,10 @@ public class ProductionOrderController {
     @PostMapping
     @RepeatSubmit
     @SaCheckPermission(value = "order:productionorder:add", type = "admin")
-    @Operation(summary = "新增生产订单")
+    @Operation(summary = "新增生产订单", description = "先选择一个款号，多行共用同一 itemId。itemVersion 取选款时的款号版本。")
     public ResponseDTO<String> create(@Valid @RequestBody TradeOrderAddDTO input) {
-        // 服务层统一执行数据范围、关联和业务约束校验。
-        return ResponseDTO.ok(service.create(input));
+        // 手工制单与来源转产分开识别，不接受由客户端指定来源模式。
+        return ResponseDTO.ok(service.createManualProduction(input));
     }
 
     /**
@@ -409,7 +409,7 @@ public class ProductionOrderController {
     @PutMapping
     @RepeatSubmit
     @SaCheckPermission(value = "order:productionorder:update", type = "admin")
-    @Operation(summary = "编辑生产订单")
+    @Operation(summary = "编辑生产订单", description = "订单 version 必填。新增配码或更换款色码时可传当前款号的 itemVersion。")
     public ResponseDTO<Void> update(@Valid @RequestBody TradeOrderUpdateDTO input) {
         // 服务层统一执行数据范围、关联和业务约束校验。
         service.update(input);

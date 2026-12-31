@@ -796,6 +796,41 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.TRADE_ORDER_VALUE,
             action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "新建单据")
     public String create(TradeOrderAddDTO input) {
+        // 转产、导入与其他原单类型沿用各自的来源约束。
+        check(input.getItemVersion() == null, "仅手工生产订单可传选款版本");
+        return createOrder(input, false);
+    }
+
+    /**
+     * 手工建单和复制新单均以一个实际款号为主款。
+     * 执行流程：核对业务入口及主款唯一性 -> 复用原单建档和逐行授权 -> 锁内核对款号及配码。
+     *
+     * @param input 生产订单新增正文
+     * @return 新订单主键
+     */
+    @Override
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.TRADE_ORDER_VALUE,
+            action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "新建生产订单")
+    public String createManualProduction(TradeOrderAddDTO input) {
+        check(current() == PRODUCTION_ORDER, "当前入口不能手工建立生产订单");
+        // 先核对单一主款，再发号。未传版本的历史调用也不能提交空款或混款。
+        var lines = input.getLines();
+        check(lines != null && !lines.isEmpty() && lines.stream().allMatch(line -> line != null
+                && line.getItemId() != null && line.getItemId() > 0 && line.getItemId().equals(lines.getFirst().getItemId())),
+                "请先选择一个款号，同一生产订单的全部配码须属于该款号");
+        return createOrder(input, true);
+    }
+
+    /**
+     * 各来源共用主从保存、审批初态、扩展字段和审计事务。
+     * 执行流程：建立草稿 -> 合并受控字段 -> 校验并保存主从 -> 回填扩展列。
+     *
+     * @param input 建单正文
+     * @param manualProduction 是否由生产订单直接建单入口调用
+     * @return 新订单主键
+     */
+    private String createOrder(TradeOrderAddDTO input, boolean manualProduction) {
         // 申购可暂不指定供应商，必填改为申购类型。采购和生产仍必须具备往来单位新增权。
         fields.requireEdit("fabricPurchaseCreate", current().requisition() ? "requestType" : "partyId");
         var scope = resolver.resolve(current().scope);
@@ -824,7 +859,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                 ? snapshots.collectNewManualNodeIds(List.of(), input.getMilestones(), true) : Set.of();
         ApsPeriodVO lockedPeriod = production ? resolveAndLockPeriodForCreate(row, input, manualNodeIds) : null;
         ProductionSnapshots.MilestonePlan milestonePlan = snapshots.create(row, input, lockedPeriod, production);
-        save(row,null,list,List.of());
+        save(row, null, list, List.of(), manualProduction, input.getItemVersion());
         // 手工、导入、库存预警和计划等均在主从插入后按真实行键记草稿，异常与来源占用一起回滚。
         if (current() == FABRIC_PURCHASE || current() == ACCESSORY_PURCHASE) {
             selection.purchase(row, list, "DRAFT", input.getSelectionConfirmed(), input.getSelectionReason());
@@ -865,6 +900,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#input.id", operation = "修改单据")
     public void update(TradeOrderUpdateDTO input) {
         var old = read(input.getId(),input.getVersion());
+        check(current() == PRODUCTION_ORDER || input.getItemVersion() == null, "仅生产订单可传选款版本");
         check("DRAFT".equals(old.getStatus()),"仅未审核单据可修改");
         guardSample(old.getId(),false);
         if (current() == PRODUCTION_ORDER) ProductionReview.editable(old, input);
@@ -940,7 +976,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         }
         ApsPeriodVO lockedPeriod = production ? resolveAndLockPeriodForUpdate(row, old, input, manualNodeIds) : null;
         ProductionSnapshots.MilestonePlan milestonePlan = snapshots.update(row, old, input, lockedPeriod, production);
-        boolean changed = save(row,old,list,existing);
+        boolean changed = save(row, old, list, existing, false, input.getItemVersion());
         boolean extra = false;
         if (input.getLines() != null) {
             check(list != null && fields.canEdit("fabricPurchase","lines"), "无权修改明细或明细不适用于当前单据");
@@ -1130,7 +1166,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
      * @return 是否实际写入单据
      * @throws BusinessException 来源、下单许可、业务约束或版本校验失败
      */
-    private boolean save(TradeOrderEntity row, TradeOrderEntity old, List<OrderLineEntity> list, List<OrderLineEntity> existing) {
+    private boolean save(TradeOrderEntity row, TradeOrderEntity old, List<OrderLineEntity> list,
+                         List<OrderLineEntity> existing, boolean manualProduction, Integer itemVersion) {
         pageFields.validateRequired(current().resource, row, old);
         // 只有申购允许建议供应商留空，其他入口保留原始约束。
         check(current().requisition() || row.getPartyId() != null, "请补全往来单位");
@@ -1156,7 +1193,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         // 销售转产额外锁定外部单号；样单转产只锁定客户、配码及原始行。
         boolean editingProduction = old != null && current() == PRODUCTION_ORDER;
         boolean fromSales = editingProduction && orders.hasSalesOrigin(old.getId());
-        if (fromSales || editingProduction && orders.sampleOrigin(old.getId())!=null) {
+        boolean transferred = fromSales || editingProduction && orders.sampleOrigin(old.getId()) != null;
+        if (transferred) {
             var originals = existing.stream().collect(Collectors.toMap(OrderLineEntity::getId, line -> line));
             check(Objects.equals(row.getPartyId(), old.getPartyId())
                     && (!fromSales || Objects.equals(row.getExternalNo(), old.getExternalNo()))
@@ -1204,16 +1242,21 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         var originals = new HashMap<Long, OrderLineEntity>();
         // 只收录已锁定订单的原行，增行即使同款也须检查。
         for (var prior : existing) originals.put(prior.getId(), prior);
-        // 所有转产方式和反向制单最终按生产订单落库，采购和申购明细不属于款号。
+        // 手建只允许一个主款。保留旧多款和有来源订单的原行关系，不把历史单强行合成一款。
+        boolean singleStyle = manualProduction || editingProduction && !transferred
+                && existing.stream().map(OrderLineEntity::getItemId).distinct().limit(2).count() == 1;
+        // 新增、换款和重新配码必须核验真实来源。没有变更的历史配码不因档案后来停用而失去编辑备注的资格。
+        var selected = new ArrayList<OrderLineEntity>();
         var newStyles = new HashSet<Long>();
         if (current() == PRODUCTION_ORDER) {
             for (var line : list) {
-                // 同一原行的历史款号允许继续维护，换款或新增按实际提交的新主款校验。
                 var prior = originals.get(line.getId());
-                if (prior == null || !Objects.equals(prior.getItemId(), line.getItemId())) {
-                    // 多色多码的同一主款只需核验一次。
-                    newStyles.add(line.getItemId());
-                }
+                boolean newStyle = prior == null || !Objects.equals(prior.getItemId(), line.getItemId());
+                boolean newVariant = singleStyle && (newStyle || !Objects.equals(prior.getColor(), line.getColor())
+                        || !Objects.equals(prior.getColorCode(), line.getColorCode())
+                        || !Objects.equals(prior.getSizeName(), line.getSizeName()));
+                if (newStyle || newVariant) newStyles.add(line.getItemId());
+                if (newVariant) selected.add(line);
             }
         }
         // 无展示快照的历史行仍按原逻辑补全，并确保所有新引用都先通过来源权限与共享锁。
@@ -1221,6 +1264,11 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                 .map(OrderLineEntity::getItemId).collect(Collectors.toCollection(HashSet::new));
         // 已携带名称的内部转产行也不能略过主款来源校验。
         needed.addAll(newStyles);
+        // 明确传入版本时也要锁定该款号，防止只改订单其他字段时静默接受过期选择。
+        if (itemVersion != null) {
+            check(singleStyle, "多款历史订单或来源转产不接受单一款号版本");
+            needed.add(list.getFirst().getItemId());
+        }
         // 空款号不能进入后续批量查询。
         check(!needed.contains(null), "请选择物料或款号");
         // 先锁定合法来源再复核许可，失败由外层事务撤回整次转产。
@@ -1228,6 +1276,15 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         if (!newStyles.isEmpty()) {
             // 以目标类型判断例外，不沿用销售或样品来源的例外。
             itemPolicy.requireOrderable(PRODUCTION_ORDER.number, newStyles);
+        }
+        if (singleStyle) {
+            // 在合并已授权字段之后核对，防止利用只读款号、漏传旧行或复制行混入其他主款。
+            Long styleId = list.getFirst().getItemId();
+            check(styleId != null && list.stream().allMatch(line -> styleId.equals(line.getItemId())),
+                    "同一生产订单的全部配码须属于一个款号");
+            if (!selected.isEmpty() || itemVersion != null) {
+                refs.checkProductionSelection(styleId, itemVersion, selected);
+            }
         }
         for (var l : list) {
             if (l.getItemName() == null) {

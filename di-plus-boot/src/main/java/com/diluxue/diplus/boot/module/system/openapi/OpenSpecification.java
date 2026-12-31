@@ -1325,6 +1325,11 @@ public class OpenSpecification {
                         properties.remove(List.of("processingLineId", "processingNo"));
                     }
                     if (!purchase && name.startsWith("TradeOrder")) properties.remove(List.of("autoCloseOddments", "recheckedAt", "factoryFinancedAt"));
+                    // 选款版本仅供生产订单直接建单、换款或重新配码，其他来源使用自己的版本。
+                    if (!path.equals("/openapi/order/production-order")
+                            && (name.equals("TradeOrderAddDTO") || name.equals("TradeOrderUpdateDTO"))) {
+                        properties.remove("itemVersion");
+                    }
                     // 生产订单和申购原单共用模型，只有采购单能在原单填写选商依据，申购转单另用独立行模型。
                     if (!purchase && (name.startsWith("TradeOrder") || name.equals("OrderLineAddDTO"))) {
                         properties.remove(List.of("selectionConfirmed", "selectionReason", "selectionStamp"));
@@ -2161,6 +2166,11 @@ public class OpenSpecification {
                 line.put("quantity",10);
                 if (path.endsWith("/production-order") || path.endsWith("/production-order/mps") || path.endsWith("/production-order/sample-transfers")) {
                     if (path.endsWith("/mps")) body.put("externalNo", "DEMO-EXT-01");
+                    if (path.endsWith("/production-order")) {
+                        // 与款号详情中的当前许可、选款版本和实际配码保持一致。
+                        body.put("itemVersion", 1);
+                        line.put("itemId", "10001");
+                    }
                     line.put("color","藏青");
                     line.put("colorNameEn", "Navy");
                     line.put("sizeName","M");
@@ -2610,8 +2620,13 @@ public class OpenSpecification {
                         + "从生产订单转入时另授生产订单详情。按可见节点和人员汇总已审来源，达成率可超过 100%。";
                 case "PUT /openapi/sample/quote/labor-cost" -> "仅限已保存的报价草稿。工序用量必须为正、工价非负，"
                         + "各行相乘四舍五入至八位小数再汇总，覆盖工费并重算利润及币种。";
-                case "POST /openapi/order/production-order", "PUT /openapi/order/production-order",
-                        "POST /openapi/order/production-order/imports", "POST /openapi/order/production-order/imports/excel",
+                case "POST /openapi/order/production-order", "PUT /openapi/order/production-order" ->
+                        "直接新建或复制时先选一个真实款号，全部 lines 共用同一 itemId。可另授 GET /openapi/product/item/{id} 选款。"
+                        + "传选款时的 itemVersion，版本变化返回 30038。旧调用省略该值仍在锁内核对来源。编辑另传原单 id 和 version。"
+                        + "新增、换款、换色码时须有款号、款色、款码、规格及其启停查看权。color、sizeName 使用本款有效编码或名称，"
+                        + "同名颜色另传 colorCode。已有规格时只能使用启用的组合。相同色码可按不同 PO 或交期分行，数量为正整数。"
+                        + "公司启用 itemOrders 后，新建、新增行、换款或重新配码会检查下单许可。历史多款及来源转单沿用原有规则。";
+                case "POST /openapi/order/production-order/imports", "POST /openapi/order/production-order/imports/excel",
                         "POST /openapi/order/production-order/mps", "POST /openapi/sales/order/produce", "PUT /openapi/order/custom/produce" ->
                         "公司启用 itemOrders 时，新建生产订单、新增行或原行换款须逐款检查下单许可。样品和销售的免查设置不适用于生产订单。";
                 case "POST /openapi/sample/order", "PUT /openapi/sample/order", "PUT /openapi/project/design/transfer" ->

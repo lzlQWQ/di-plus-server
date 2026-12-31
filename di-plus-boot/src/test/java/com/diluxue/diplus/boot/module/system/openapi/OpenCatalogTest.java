@@ -1314,6 +1314,24 @@ class OpenCatalogTest {
                         .anyMatch(p -> "approvalOnly".equals(((Map<?, ?>) p).get("name"))), key);
             }
         }
+        // 选款版本与订单版本分别传递，不能随共享单据模型出现在采购或来源转产接口。
+        for (var verb : List.of("POST", "PUT")) {
+            var key = verb + " /openapi/order/production-order";
+            var request = (Map<?, ?>) operation(docs, key).get("x-request-example");
+            var body = (Map<?, ?>) request.get("body");
+            assertEquals(1, body.get("itemVersion"), key);
+            assertEquals("PUT".equals(verb), body.containsKey("version"), key);
+            var line = (Map<?, ?>) ((List<?>) body.get("lines")).getFirst();
+            assertEquals("10001", line.get("itemId"), key);
+            assertEquals("藏青", line.get("color"), key);
+            assertEquals("M", line.get("sizeName"), key);
+            assertTrue(docs.document(key).toString().contains("itemVersion"), key);
+        }
+        for (var path : List.of("fabric-purchase", "accessory-requisition", "production-order/mps",
+                "production-order/sample-transfers")) {
+            var key = "POST /openapi/order/" + path;
+            assertFalse(docs.document(key).toString().contains("itemVersion"), key);
+        }
         assertFalse(docs.document("POST /openapi/order/production-order").toString().contains("processingLineId"));
         assertFalse(docs.document("GET /openapi/order/accessory-requisition/{id}").toString().contains("processingLineId"));
         assertTrue(docs.document("POST /openapi/order/accessory-purchase").toString().contains("processingLineId"));
