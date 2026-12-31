@@ -132,6 +132,11 @@ public class PageRecords {
                     && PartnerArchiveService.isOpenRequest();
         }
 
+        /** 只由当前生效权限确定。设计款保留原普通编辑权限，正式款另验专权。 */
+        public boolean canEditFormal() {
+            return granted("product:item:editFormalItem");
+        }
+
         /** 调拨与盘点共用库存明细，但使用各自的分类权限。 */
         public boolean transferFabric() {
             // 不信任外部传入的类别或筛选值。
@@ -178,6 +183,10 @@ public class PageRecords {
      */
     private Schema schema(PageModule m, boolean reference) {
         require(granted(m.queryPermission()) && allowed(m.source,"query"));
+        // 撤销最后一项款类授权后，空选择、候选列、打印与工作簿也不得读出款号布局。
+        if (m.scope() == PRODUCT_ITEM || m == supplyBom || m == supplySubstitute) {
+            require(granted("product:item:queryFormalItem") || granted("product:item:queryDesignItem"));
+        }
         // 规格列表还受款号的规格组查看权约束。
         if (m.sku()) require(fields.canView(m.source, "skus"));
         // 规格基本列各自授权。未获款号关联权时不读取来源布局、选项和默认筛选，独立引用直接拒绝。

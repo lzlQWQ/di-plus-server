@@ -1,6 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.system.design.PageRecordDao">
+    <!-- itemAlias 和 stageScope 只能由固定 mapper 的 include 属性提供，严禁使用请求参数。 -->
+    <sql id="itemStage">
+        <choose>
+            <when test="${stageScope} != null and ${stageScope}.productStage != null and ${stageScope}.productStage.name() == 'FORMAL'">
+                AND ${itemAlias}.design_flag = 0
+            </when>
+            <when test="${stageScope} != null and ${stageScope}.productStage != null and ${stageScope}.productStage.name() == 'DESIGN'">
+                AND ${itemAlias}.design_flag = 1
+            </when>
+            <when test="${stageScope} != null and ${stageScope}.productStage != null and ${stageScope}.productStage.name() == 'BOTH'">
+                AND ${itemAlias}.design_flag IN (0, 1)
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+    </sql>
+
     <!-- 子款来源与款号服务 visible() 一致，仅允许基础记录范围。别名由下方固定 include 提供。 -->
     <sql id="productSourceScope">
         <choose>
@@ -33,6 +49,9 @@
                 AND (child.owner_set_id IS NULL OR child.owner_set_id=sp.set_item_id)
                 <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.productSourceScope">
                     <property name="sourceAlias" value="child"/>
+                </include>
+                <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.itemStage">
+                    <property name="itemAlias" value="child"/><property name="stageScope" value="scope"/>
                 </include>
             )
         </if>
@@ -205,7 +224,10 @@
             <when test="module == 'supplySchedule'">t.status='DRAFT' AND t.schedule_locked=0</when>
             <when test="table == 'sample_document' or table == 'supply_record' or table == 'trade_order' or table == 'finance_document' or table == 'sales_order' or table == 'mps_order'">t.status='DRAFT'</when>
             <!-- 工作簿和通用动态维护只走普通编辑。已审或已允许下单的款号不能从这里直接修改。 -->
-            <when test="source == 'productItem'">t.approved_flag=0 AND t.order_allowed_flag=0 AND t.quote_customer_id IS NULL</when>
+            <when test="source == 'productItem'">
+                t.approved_flag=0 AND t.order_allowed_flag=0 AND t.quote_customer_id IS NULL
+                <if test="!recordQuery.canEditFormal()">AND t.design_flag=1</if>
+            </when>
             <when test="source == 'productColor'">t.approved_flag=0</when>
             <when test="source == 'partnerSupplier'">EXISTS (SELECT 1 FROM partner_supplier ps WHERE ps.id=t.id AND ps.deleted=0 AND ps.check_state=0)</when>
             <when test="source == 'customer'">t.check_state=0</when>
@@ -258,6 +280,19 @@
         <if test="route"> JOIN product_item pi ON pi.id=t.item_id </if>
         <if test="style"> JOIN product_item pi ON pi.id=t.style_id AND pi.deleted=0 </if>
         WHERE 1=1
+        <!-- 真实款号的阶段与归属、本人关联范围取交集，不能被其后的 OR 条件放宽。 -->
+        <choose>
+            <when test="table == 'product_item'">
+                <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.itemStage">
+                    <property name="itemAlias" value="t"/><property name="stageScope" value="scope"/>
+                </include>
+            </when>
+            <when test="route or style">
+                <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.itemStage">
+                    <property name="itemAlias" value="pi"/><property name="stageScope" value="scope"/>
+                </include>
+            </when>
+        </choose>
         <!-- 日历不删除日期，未生成日期没有持久主键。 -->
         <if test="!route and table != 'basic_workday' and table != 'material_pricing'">AND t.deleted=0</if>
         <!-- 未携带套装主档和组成关系的入口只能访问独立款。内建款在原业务详情内读取。 -->
@@ -431,6 +466,11 @@
             <if test="table == 'material_item' or table == 'product_item'">
                 <bind name="scope" value="q.scope"/>
                 <bind name="style" value="q.style"/>
+                <if test="table == 'product_item'">
+                    <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.itemStage">
+                        <property name="itemAlias" value="t"/><property name="stageScope" value="scope"/>
+                    </include>
+                </if>
                 <choose>
                     <when test="scope != null">AND (<include refid="baseRange"/>)</when>
                     <otherwise>AND 1=0</otherwise>

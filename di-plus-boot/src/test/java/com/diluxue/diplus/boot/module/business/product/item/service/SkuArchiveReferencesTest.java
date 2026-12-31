@@ -161,8 +161,8 @@ class SkuArchiveReferencesTest {
     @Test
     void mappedQueriesValidateOwnershipAndActiveSources() throws IOException {
         var config = new MybatisConfiguration();
-        for (var name : List.of("ProductItemDao", "ProductSkuDao")) {
-            var path = "mapper/business/product/item/" + name + ".xml";
+        for (var path : List.of("mapper/system/design/PageRecordDao.xml", "mapper/business/product/item/ProductItemDao.xml",
+                "mapper/business/product/item/ProductSkuDao.xml")) {
             try (var input = Resources.getResourceAsStream(path)) {
                 new XMLMapperBuilder(input, config, path, config.getSqlFragments()).parse();
             }
