@@ -20,6 +20,8 @@ import com.diluxue.diplus.boot.module.business.order.domain.vo.MaterialPlanLineV
 import com.diluxue.diplus.boot.module.business.order.domain.vo.MaterialPlanVO;
 import com.diluxue.diplus.boot.module.business.order.service.OrderReferences;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
+import com.diluxue.diplus.boot.module.business.notice.dao.NoticeSourceDao;
+import com.diluxue.diplus.boot.module.business.notice.domain.entity.NoticeLine;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemPolicies;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import java.math.BigDecimal;
@@ -44,6 +46,7 @@ class MaterialPlanApprovalTest {
     private final ProductionBomDao bom = mock(ProductionBomDao.class);
     private final MaterialItemDao materials = mock(MaterialItemDao.class);
     private final DemandLedger ledger = mock(DemandLedger.class);
+    private final NoticeSourceDao noticeSourceDao = mock(NoticeSourceDao.class);
     private final OrderReferences refs = mock(OrderReferences.class);
     private final AutomationService settings = mock(AutomationService.class);
     private final FieldAccess fields = mock(FieldAccess.class);
@@ -60,6 +63,7 @@ class MaterialPlanApprovalTest {
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "plan-approval"), TradeOrderEntity.class);
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "plan-material"), MaterialItemEntity.class);
         ReflectionTestUtils.setField(service, "automation", settings);
+        ReflectionTestUtils.setField(service, "noticeSourceDao", noticeSourceDao);
         ReflectionTestUtils.setField(service, "materialItems", materials);
         ReflectionTestUtils.setField(service, "purchases", purchases);
         permissions.setPermissionList(List.of("order:productionorder:query", "order:productionorder:approve",
@@ -525,6 +529,42 @@ class MaterialPlanApprovalTest {
             assertFalse(row.planLocked());
             return null;
         });
+        verifyNoInteractions(purchases);
+    }
+
+    /** 只保护仍被通知或未过账领料引用的配码，全部退清后恢复原有净领退口径。 */
+    @Test
+    void pendingIssueProtectsWholePlanAndReferencedRowOnly() {
+        enableRows();
+        var grants = new java.util.ArrayList<>(permissions.getPermissionList());
+        grants.add("order:materialplan:unconfirm");
+        permissions.setPermissionList(grants);
+        row.setMaterialPlanApproved(true);
+        row.setMaterialConfirmedRows(Set.of("42:1", "42:2"));
+        var claim = new NoticeLine();
+        claim.bomId = 42L;
+        claim.styleLineId = 1L;
+        when(noticeSourceDao.pendingIssues(4L)).thenReturn(List.of(claim));
+        PRODUCTION_ORDER.withTarget(() -> {
+            assertThrows(BusinessException.class, () -> service.review(input, false));
+            assertThrows(BusinessException.class, () -> service.review(select(1), false));
+            verify(orders, never()).update(eq(row), any());
+            service.review(select(2), false);
+            assertEquals(Set.of("42:1"), row.getMaterialPlanRows());
+            // 另一个配码可单独撤审，但相同 BOM 仍有尚未处理的领料时不能解除来源行。
+            when(noticeSourceDao.pendingIssues(4L)).thenReturn(List.of());
+            service.review(select(1), false);
+            when(noticeSourceDao.pendingIssues(4L)).thenReturn(List.of(claim));
+            assertThrows(BusinessException.class, () -> service.confirm(select(1), false));
+            service.confirm(select(2), false);
+            assertEquals(Set.of("42:1"), row.getMaterialConfirmedRows());
+            when(noticeSourceDao.pendingIssues(4L)).thenReturn(List.of());
+            used.issued.put(new DemandLedger.Key(42L, "1"), BigDecimal.ZERO);
+            service.confirm(select(1), false);
+            assertFalse(row.planLocked());
+            return null;
+        });
+        verify(orders, times(4)).update(eq(row), any());
         verifyNoInteractions(purchases);
     }
 

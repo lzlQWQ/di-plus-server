@@ -12,6 +12,7 @@ import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeL
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
+import com.diluxue.diplus.boot.module.business.notice.dao.NoticeSourceDao;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
 import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
@@ -50,6 +51,8 @@ import static java.math.BigDecimal.ZERO;
 public class MaterialPlanService {
     @Resource
     private AutomationService automation;
+    @Resource
+    private NoticeSourceDao noticeSourceDao;
     @Resource
     private MaterialItemDao materialItems;
     @Resource
@@ -219,6 +222,7 @@ public class MaterialPlanService {
             check(used.pending.isEmpty() && used.purchased.isEmpty(), "请先释放计划关联申购和采购占用");
             check(used.offsets.isEmpty(), "请先释放计划关联库存及在途抵扣");
             check(used.issued.values().stream().allMatch(qty -> qty.signum() == 0), "请先释放计划关联领料");
+            check(noticeSourceDao.pendingIssues(row.getId()).isEmpty(), "请先释放计划关联的领料通知或待过账领料");
             check(orders.materialProcessingClaim(row.getId(), null) == null, "请先释放计划关联的物料加工");
             row.setMaterialPlanApproved(false);
             row.setMaterialPlanRows(Set.of());
@@ -268,6 +272,9 @@ public class MaterialPlanService {
         if (row.getMaterialConfirmedRows() != null) confirmations.addAll(row.getMaterialConfirmedRows());
         // 撤审或取消确认时仅保护所选行上的有效占用。
         var used = forward ? null : ledger.balances(Set.of(row.getId()), null, true);
+        // 通知转出后由领料接管，按配码一次性查全所有部门待处理占用，不按 BOM 整组扩大限制。
+        var pending = forward ? Set.<DemandLedger.Key>of() : noticeSourceDao.pendingIssues(row.getId()).stream()
+                .map(line -> new DemandLedger.Key(line.bomId, String.valueOf(line.styleLineId))).collect(Collectors.toSet());
         var changed = new ArrayList<MaterialPlanLineVO>();
         for (var line : all) {
             // 分摊账与审批使用完全相同的两级键。
@@ -281,6 +288,7 @@ public class MaterialPlanService {
                 continue;
             }
             if (used != null) {
+                check(!pending.contains(key), "请先释放所选需求关联的领料通知或待过账领料");
                 // 全额转拨后的原抵扣净量为零，但反拨仍会恢复该配码的占用。与整单撤审一样，先释放原抵扣。
                 check(!used.offsets.containsKey(key) && used.occupied(key).signum() == 0
                                 && used.issued.getOrDefault(key, ZERO).signum() == 0,

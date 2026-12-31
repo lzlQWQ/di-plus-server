@@ -6,6 +6,7 @@ import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationAllocationDao;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationLineDao;
@@ -28,6 +29,7 @@ import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEnti
 import com.diluxue.diplus.boot.module.business.order.domain.entity.ProductionBomEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.order.service.impl.MaterialPlanService;
+import com.diluxue.diplus.boot.module.business.order.service.impl.OrderBomPolicies;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import java.math.BigDecimal;
 import java.util.Arrays;
@@ -76,6 +78,7 @@ public class NoticeSource {
     private final CooperationAllocationDao allocations;
     private final MaterialItemDao materials;
     private final NoticeSourceDao usage;
+    private final AutomationService automation;
 
     /** 可供通知回显的来源单号、可选制单号和按稳定键组织的授权明细。 */
     public record Source(String label, String mpsLabel, Map<String, Demand> rows) {}
@@ -468,7 +471,17 @@ public class NoticeSource {
             return new Source(number, snapshot == null ? null : snapshot.number(), Map.of());
         }
         // 面料、辅料分别检查编码名称可见范围。
-        var candidates = headers.getFirst().getLines();
+        var header = headers.getFirst();
+        var candidates = header.getLines();
+        // 通知草稿已占领料额度。选择和持锁保存均按公司开关复核，不能将被裁剪的审核要求当作免审。
+        if (live && Boolean.TRUE.equals(automation.get(OrderBomPolicies.APPROVAL))) {
+            see("materialPlan", "approvalRequired", "approved");
+            if (!Boolean.TRUE.equals(header.getApproved())) {
+                // 仅单行已审且具备该状态查看权的配码可领，历史回读及逆向释放保留原入口。
+                see("materialPlanLine", "approved");
+                candidates = candidates.stream().filter(line -> Boolean.TRUE.equals(line.getApproved())).toList();
+            }
+        }
         var names = labels(archive, candidates.stream().map(row -> row.getItemId()).distinct().toList(), live);
         // 下拉标签按真实单内序号定位，避免撤权后可见行重排造成 Excel 误匹配。
         var positions = details.selectList(Wrappers.lambdaQuery(OrderLineEntity.class)

@@ -5,15 +5,30 @@
     <select id="lockPlan" resultType="long" useCache="false" flushCache="true">
         SELECT id FROM trade_order WHERE id=#{order} AND kind='PRODUCTION_ORDER' AND deleted=0 FOR UPDATE
     </select>
+    <!-- 仅保留尚未由领料单接管的生产通知，正常可领量和计划逆向检查使用同一组状态。 -->
+    <sql id="openPlanNotices">
+        FROM notice_document d JOIN notice_line l ON l.document_id=d.id
+        WHERE d.deleted=0 AND d.source_type='plan' AND d.source_id=#{order}
+          AND d.status IN ('DRAFT','APPROVED','ALLOCATED')
+    </sql>
+    <!-- 锁单后读取当前提交的占用。已过账按计划原有净领退检查，避免全部退清后仍被历史领料阻止。 -->
+    <select id="pendingIssues" useCache="false" flushCache="true"
+            resultType="com.diluxue.diplus.boot.module.business.notice.domain.entity.NoticeLine">
+        SELECT l.bom_id, l.style_line_id
+        <include refid="openPlanNotices"/>
+        UNION
+        SELECT s.bom_id, s.style_line_id
+        FROM supply_record s
+        WHERE s.order_id=#{order} AND s.deleted=0 AND s.kind='Issue'
+          AND s.bom_id IS NOT NULL AND s.style_line_id IS NOT NULL AND s.status IN ('DRAFT','APPROVED')
+    </select>
     <!-- 生产限额按 BOM 和成衣行算。转出后仅领料占用。作废的领料不占，冲销回已审仍占。 -->
     <select id="occupied" useCache="false" flushCache="true"
             resultType="com.diluxue.diplus.boot.module.business.notice.domain.entity.NoticeLine">
         SELECT claim.bom_id, claim.style_line_id, SUM(claim.quantity) AS quantity
         FROM (
             SELECT l.bom_id, l.style_line_id, l.quantity
-              FROM notice_document d JOIN notice_line l ON l.document_id=d.id
-             WHERE d.deleted=0 AND d.source_type='plan' AND d.source_id=#{order}
-               AND d.status IN ('DRAFT','APPROVED','ALLOCATED')
+              <include refid="openPlanNotices"/>
                <if test="except != null">AND d.id != #{except}</if>
                <if test="mps != null">AND d.mps_id=#{mps}</if>
             UNION ALL

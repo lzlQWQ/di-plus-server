@@ -30,7 +30,9 @@ import com.diluxue.diplus.boot.module.business.order.domain.entity.ProductionBom
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.MaterialPlanLineVO;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.MaterialPlanVO;
+import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
 import com.diluxue.diplus.boot.module.business.order.service.impl.MaterialPlanService;
+import com.diluxue.diplus.boot.module.business.order.service.impl.OrderBomPolicies;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import java.math.BigDecimal;
 import java.util.List;
@@ -67,10 +69,12 @@ class NoticeSourceTest {
     private final CooperationAllocationDao allocations = mock(CooperationAllocationDao.class);
     private final MaterialItemDao materials = mock(MaterialItemDao.class);
     private final NoticeSourceDao usage = mock(NoticeSourceDao.class);
+    private final AutomationService automation = mock(AutomationService.class);
+    private final MaterialPlanVO header = new MaterialPlanVO();
     /** 本次测试只模拟来源 DAO 与当前账号，使用实际的通知来源服务。 */
     private final NoticeSource service = new NoticeSource(fields, mock(DataScopeOperations.class), orders,
             details, bom, plans, mps, cooperation, lines, mock(CooperationReferences.class),
-            allocations, materials, usage);
+            allocations, materials, usage, automation);
     /** 生产订单 7 分配给制单 8，通知 2 正在编辑。 */
     private final NoticeDocument doc = new NoticeDocument();
 
@@ -129,7 +133,7 @@ class NoticeSourceTest {
         demand.setSpec("S");
         demand.setColorCode("C01");
         demand.setColor("天蓝");
-        var header = new MaterialPlanVO();
+        when(automation.get(OrderBomPolicies.APPROVAL)).thenReturn(false);
         header.setLines(List.of(demand));
         var page = new PageResult<MaterialPlanVO>();
         page.setList(List.of(header));
@@ -173,6 +177,66 @@ class NoticeSourceTest {
         when(usage.occupied(7L, null, 2L)).thenReturn(List.of(booked("9")));
         assertEquals(ONE, service.load(fabric, doc, true).rows().get("7/11/10").remaining());
         assertEquals(ZERO, NoticeSource.remaining(TEN, TEN, TEN, ZERO));
+    }
+
+    /** 开启审核时只允许逐行已审或整单已审来源，授权撤回不能被当作免审。 */
+    @Test void requireReviewedDemandWhenChoosingOrSavingButKeepHistory() {
+        when(automation.get(OrderBomPolicies.APPROVAL)).thenReturn(true);
+        var query = new OptionQuery("demand", "plan", 7L, 8L, null, null, null, 2L);
+        var line = header.getLines().getFirst();
+        header.setApproved(false);
+        line.setApproved(false);
+        assertTrue(service.options(fabric, query).isEmpty());
+        assertTrue(service.load(fabric, doc, true).rows().isEmpty());
+        assertTrue(service.load(fabric, doc, false).rows().containsKey("7/11/10"));
+        // 同一制单上的需求已审后可读，保存前撤审仍会在锁内拒绝。
+        line.setApproved(true);
+        assertEquals("3", service.options(fabric, query).getFirst().get("remaining"));
+        line.setApproved(false);
+        doc.lines = List.of(booked("1"));
+        var changed = service.load(fabric, doc, true);
+        assertThrows(BusinessException.class, () -> NoticeService.validateLines(doc, changed));
+        when(fields.canView("materialPlanLine", "approved")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.options(fabric, query));
+        // 历史整单审核不强求逐行状态查看，仍须核实单头审核权。
+        header.setApproved(true);
+        assertTrue(service.load(fabric, doc, true).rows().containsKey("7/11/10"));
+        when(fields.canView("materialPlan", "approvalRequired")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.load(fabric, doc, true));
+        when(automation.get(OrderBomPolicies.APPROVAL)).thenReturn(false);
+        assertTrue(service.load(fabric, doc, true).rows().containsKey("7/11/10"));
+    }
+
+    /** 无制单的辅料通知也按计划审批，但不放宽另一物料类别的候选。 */
+    @Test void accessorySourceUsesTheSameReviewGateWithoutUsingAnotherBatch() {
+        doc.mpsId = null;
+        var line = header.getLines().getFirst();
+        line.setAccessoryFlag(true);
+        line.setApproved(false);
+        when(automation.get(OrderBomPolicies.APPROVAL)).thenReturn(true);
+        assertTrue(service.load(NoticeKind.accessory, doc, true).rows().isEmpty());
+        line.setApproved(true);
+        assertEquals(new BigDecimal("5"), service.load(NoticeKind.accessory, doc, true).rows().get("7/11/10").remaining());
+        assertTrue(service.load(fabric, doc, true).rows().isEmpty());
+        verifyNoInteractions(mps);
+    }
+
+    /** 映射不连数据库。核对生产通知的接管状态和计划逆向所需的待过账领料范围。 */
+    @Test void pendingClaimsOnlyIncludeUntransferredNoticesAndOpenIssues() throws Exception {
+        var config = new MybatisConfiguration();
+        String path = "mapper/business/notice/NoticeSourceDao.xml";
+        try (var input = org.apache.ibatis.io.Resources.getResourceAsStream(path)) {
+            new org.apache.ibatis.builder.xml.XMLMapperBuilder(input, config, path, config.getSqlFragments()).parse();
+        }
+        var statement = config.getMappedStatement(NoticeSourceDao.class.getName() + ".pendingIssues");
+        var query = statement.getBoundSql(java.util.Map.of("order", 7L));
+        var sql = query.getSql();
+        assertTrue(sql.contains("d.source_type='plan'") && sql.contains("d.source_id=?"));
+        assertTrue(sql.contains("d.status IN ('DRAFT','APPROVED','ALLOCATED')"));
+        assertTrue(sql.contains("s.order_id=?") && sql.contains("s.kind='Issue'"));
+        assertTrue(sql.contains("s.status IN ('DRAFT','APPROVED')"));
+        assertFalse(sql.contains("TRANSFERRED") || sql.contains("POSTED"));
+        assertEquals(2, query.getParameterMappings().size());
     }
 
     /** 制单行与计划不一致 -> 拒绝跨批使用，禁止兜底成整单余量。 */
