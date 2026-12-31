@@ -1241,6 +1241,17 @@ public class PageDesignService implements DictService.ReferenceGuard {
         return labels;
     }
 
+    /** 与工作簿和引用入口共用款类门禁，不能通过空主键绕过。 */
+    static void requireProductStage() {
+        require(granted("product:item:queryFormalItem") || granted("product:item:queryDesignItem"));
+    }
+
+    /** 独立款号表单的目录允许仅有新增权的用户使用，仍须获准进入至少一个款类。 */
+    public Schema productItemSchema() {
+        requireProductStage();
+        return schema("productItem");
+    }
+
     /** 验证查询或新建入口 -> 过滤不可见列及选项 -> 返回授权后的页面与默认条件。 */
     public Schema schema(String resource) {
         // 日历按月生成，新增填写受生成操作授权。

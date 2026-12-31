@@ -185,7 +185,7 @@ public class PageRecords {
         require(granted(m.queryPermission()) && allowed(m.source,"query"));
         // 撤销最后一项款类授权后，空选择、候选列、打印与工作簿也不得读出款号布局。
         if (m.scope() == PRODUCT_ITEM || m == supplyBom || m == supplySubstitute) {
-            require(granted("product:item:queryFormalItem") || granted("product:item:queryDesignItem"));
+            PageDesignService.requireProductStage();
         }
         // 规格列表还受款号的规格组查看权约束。
         if (m.sku()) require(fields.canView(m.source, "skus"));

@@ -290,6 +290,29 @@ class PageDesignTest {
         }
     }
 
+    @Test void standaloneItemSchemaChecksStageBeforeLoadingOptionsAndSupportsAddOnly() {
+        var user = mock(RequestUser.class);
+        RequestUtil.setRequestUser(user);
+        try {
+            grant("product:item:query");
+            assertThrows(BusinessException.class, service::productItemSchema);
+            grant("product:item:add");
+            assertThrows(BusinessException.class, service::productItemSchema);
+            verify(dao, never()).pages();
+            grant("product:item:queryDesignItem");
+            assertThrows(BusinessException.class, service::productItemSchema);
+            grant("product:item:add", "product:item:queryDesignItem");
+            assertNotNull(service.productItemSchema());
+            grant("product:item:query", "product:item:queryFormalItem");
+            assertNotNull(service.productItemSchema());
+            grant("product:item:query");
+            assertThrows(BusinessException.class, service::productItemSchema);
+        } finally {
+            RequestUtil.setPermissionSource(null);
+            RequestUtil.setRequestUser(null);
+        }
+    }
+
     private void grant(String... points) {
         var permission = new UserPermission();
         permission.setPermissionList(List.of(points));

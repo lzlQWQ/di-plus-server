@@ -72,7 +72,7 @@ public class ProductItemController {
     @Operation(summary = "查询动态字段、选项和可用按钮")
     @OperateLog(recordResponseData = false)
     public ResponseDTO<PageDesignService.Schema> queryExtensions() {
-        return ResponseDTO.ok(pageDesign.schema("productItem"));
+        return ResponseDTO.ok(pageDesign.productItemSchema());
     }
 
     @jakarta.annotation.Resource
