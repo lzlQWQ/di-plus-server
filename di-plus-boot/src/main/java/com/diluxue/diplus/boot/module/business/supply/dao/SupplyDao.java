@@ -6,6 +6,7 @@ import com.diluxue.diplus.boot.module.business.cost.domain.bo.CostSourceBO;
 import com.diluxue.diplus.boot.module.business.material.control.domain.entity.MaterialOverageControlEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.schedule.domain.bo.ScheduleLineBO;
+import com.diluxue.diplus.boot.module.business.supply.domain.bo.MaterialMovementBO;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.domain.dto.InspectionSearchDTO;
 import java.math.BigDecimal;
@@ -280,6 +281,14 @@ public interface SupplyDao extends BaseMapper<SupplyRecord> {
     int event(@Param("id") Long id, @Param("row") SupplyRecord row, @Param("action") String action,
               @Param("delta") BigDecimal delta, @Param("user") Long user, @Param("time") java.time.LocalDateTime time);
     List<java.util.Map<String,Object>> history(@Param("id") Long id, @Param("lot") boolean lot);
+
+    /**
+     * 执行流程：读取已授权批次的非零流水 -> 按动作定位原行 -> 返回候选类型，单号由各业务按原范围复核。
+     * @param id 台账当前批次
+     * @param materialId 当前批次实际物料，限制跨业务重号
+     * @return 原顺序的流水，来源缺失时保留时间、动作和增减数
+     */
+    List<MaterialMovementBO> materialMovements(@Param("id") Long id, @Param("materialId") Long materialId);
 
     /**
      * 读取已过账领补退料及已审报工、验收。核算服务须逐笔复核原单、批次和价格权限，任何越界都不能少计成本。

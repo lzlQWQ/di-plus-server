@@ -7,6 +7,8 @@ import com.diluxue.diplus.boot.module.business.finance.tradefee.dao.TradeFeeDao;
 
 import com.diluxue.diplus.boot.module.business.stock.transport.service.TransportService;
 import com.diluxue.diplus.boot.module.business.supply.service.DeliverySignatureGuard;
+import com.diluxue.diplus.boot.module.business.supply.domain.bo.MaterialMovementBO;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 
 import com.diluxue.diplus.boot.module.business.order.service.impl.ProductionCloseService;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
@@ -1356,6 +1358,68 @@ public class StockService {
     /** 叠加导出权限 -> 复用本次工作簿独有的表头排序 -> 分页返回可见单据和明细。 */
     StockVO.Listing exportPage(StockKind k, Query input, List<Long> orderedIds) {
         return list(k, input, true, null, orderedIds);
+    }
+
+    /**
+     * 执行流程：校验库存业务和可见列 -> 复核原行、类别及双仓 -> 核验来源批次后返回单号。
+     * @param kind 由原库存行定位的业务
+     * @param lot 供货台账已核验仓库和物料的实存批次
+     * @param recordIds 该类去重后的原行键，最多一批
+     * @return 已授权原行的库存业务名及单号
+     */
+    public Map<Long, String> materialMovementNumbers(StockKind kind, SupplyRecord lot, List<Long> recordIds) {
+        // 台账明细不能替代原库存业务的查询、行组、状态、数量或编号权限。
+        if (!StockReferences.adminReferences() || recordIds.isEmpty() || recordIds.size() > MaterialMovementBO.LOOKUP_SIZE
+                || lot.id == null || !lot.id.equals(lot.lotId) || lot.materialId == null || lot.warehouseId == null
+                || !Set.of(transfer, frame, roll, otherin, otherout, count, adjust).contains(kind)
+                || !granted(kind.permission + "query") || !references.canSeeWarehouse(lot.warehouseId)
+                || !List.of("status", "number", "lines", "quantity", "warehouseId", "materialId")
+                .stream().allMatch(key -> authorized(kind, key))) return Map.of();
+        // 调拨必须同时可看两仓。不得由单号反推无权查看的盘差、卷标或唯一码。
+        if (kind.lot() && !authorized(kind, "lotId") || kind == transfer && !authorized(kind, "targetWarehouseId")
+                || kind == count && !authorized(kind, "difference")
+                || (kind == roll || kind == frame) && !authorized(kind, "barcode")) return Map.of();
+        // 目标批次以入库原行主键建账。源批次按明细上的实际 lot_id 定位，两者不靠批号文字匹配。
+        var target = SupplyRecord.STOCK_LOT.equals(lot.kind) && lot.id.equals(lot.sourceId)
+                && (kind == transfer || kind == frame || kind == roll || kind == otherin);
+        var query = Wrappers.lambdaQuery(StockLine.class)
+                .select(StockLine::getId, StockLine::getDocumentId, StockLine::getMaterialId, StockLine::getLotId,
+                        StockLine::getStyleId, StockLine::getSalesLineId, StockLine::getSkuId,
+                        StockLine::getMpsLineId, StockLine::getSourceLineId)
+                .in(StockLine::getId, recordIds).eq(StockLine::getMaterialId, lot.materialId)
+                .isNull(StockLine::getStyleId)
+                .and(q -> q.eq(StockLine::getLotId, lot.id).or(target).eq(target, StockLine::getId, lot.id))
+                .orderByAsc(StockLine::getSequence).orderByDesc(StockLine::getCreateTime, StockLine::getId);
+        var rows = lines.selectList(query);
+        if (rows.isEmpty()) return Map.of();
+        // 原单范围与库存列表一致，双仓均须在范围内。预留转拨只有占用变化，不属于实存流水。
+        var headers = criteria(kind).select(StockDocument::getId, StockDocument::getNumber,
+                        StockDocument::getWarehouseId, StockDocument::getTargetWarehouseId)
+                .in(StockDocument::getId, rows.stream().map(StockLine::getDocumentId).distinct().toList())
+                .isNull(kind == transfer, StockDocument::getReservationHoldId)
+                .orderByDesc(StockDocument::getCreateTime, StockDocument::getId);
+        var heads = documents.selectList(scoped(kind, headers, false));
+        if (heads.isEmpty()) return Map.of();
+        // 已冲销的历史单据按原行检查物料和源批次，不要求当前批次仍有余额。
+        var parents = heads.stream().collect(Collectors.toMap(StockDocument::getId, row -> row));
+        var accepted = rows.stream().filter(row -> parents.containsKey(row.documentId)).toList();
+        references.preload(kind, heads, accepted);
+        var result = new HashMap<Long, String>();
+        for (var row : accepted) {
+            // 调拨目标在调入仓，卷匹、装框形成的目标批仍归原仓。
+            var head = parents.get(row.documentId);
+            var incoming = lot.id.equals(row.id);
+            if (incoming && (!target || kind.columns.contains("batch") && !authorized(kind, "batch"))) continue;
+            if (!incoming && (!kind.lot() || !lot.id.equals(row.lotId))) continue;
+            if (!lot.warehouseId.equals(incoming && kind == transfer ? head.targetWarehouseId : head.warehouseId)
+                    || !lot.materialId.equals(row.materialId) || row.styleId != null
+                    || head.number == null || head.number.isBlank()) continue;
+            if (kind == transfer && (Objects.equals(head.warehouseId, head.targetWarehouseId)
+                    || !references.canSeeWarehouse(head.warehouseId) || !references.canSeeWarehouse(head.targetWarehouseId))) continue;
+            if (references.label(kind, "materialId", row.materialId) == null || !sourceVisible(kind, row)) continue;
+            result.put(row.id, kind.title + " · " + head.number);
+        }
+        return result;
     }
 
     /** 收发分析按原单业务日期和状态分批取数，继承列表的人员范围、仓库交集和详情逐行投影。 */

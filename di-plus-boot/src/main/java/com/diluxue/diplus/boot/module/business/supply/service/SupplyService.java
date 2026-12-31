@@ -49,6 +49,9 @@ import com.diluxue.diplus.boot.module.business.stock.service.StockReferences;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockLotDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.*;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.*;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService;
+import com.diluxue.diplus.boot.module.business.supply.domain.bo.MaterialMovementBO;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.quality.service.QualityPlanService;
@@ -123,6 +126,9 @@ public class SupplyService {
     private ObjectProvider<TransportService> transport;
     @Resource
     private ObjectProvider<StockService> inspectionStock;
+    /** 外协库存本身依赖供给单据，只有真实的外协流水需要反向复核。 */
+    @Resource
+    private ObjectProvider<CooperationService> movementCooperation;
     @Resource
     private ObjectProvider<StockLots> inspectionLots;
 
@@ -3572,7 +3578,7 @@ public class SupplyService {
                     .filter(event -> submissionVisible || !Set.of("submit", "unsubmit", "reject").contains(event.get("action")))
                     .map(x -> reservationHistory(x, k == Hold && r.reservationId != null && out.containsKey("reservationId")
                             && view(k, "allotDelta") && view(k, "quantity") ? r.quantity : null)).toList());
-            if (k==Inbound && view(k,"balance") && view(k,"quantity")) out.put("movements",dao.history(r.id,true));
+            if (k==Inbound && view(k,"balance") && view(k,"quantity")) out.put("movements", materialMovements(r, out));
         }
     }
 
@@ -6316,6 +6322,85 @@ public class SupplyService {
                 .map(SupplyRecord::getId).toList();
     }
 
+    /**
+     * 执行流程：核对已授权的实存批次 -> 按原单类别分段复核 -> 按原事件顺序补单号。
+     * @param lot 从台账或采购入库详情中读取的原批次
+     * @param visible 已按实际物料档案和当前操作人裁剪的展示信息
+     * @return 只含展示字段的流水，缺权、断链及未知类型保留原三列
+     */
+    List<Map<String, Object>> materialMovements(SupplyRecord lot, Map<String, Object> visible) {
+        // 详情只读当前记录的原流水，未落库的批次禁止扩大查询。
+        if (lot.id == null) return List.of();
+        // 不把采购单详情、开放应用、代办人的权限等同于台账和档案权限。
+        if (!includeReferences() || RequestUtil.getRequestUser() == null || !canReadLots()
+                || !view(Inbound, "quantity") || !view(Inbound, "balance") || lot.materialId == null
+                || !txt(lot.materialId).equals(visible.get("materialId")) || !lot.id.equals(lot.lotId)
+                || !Inbound.name().equals(lot.kind) && !SupplyRecord.internalLot(lot.kind)
+                || !includes(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY), lot.warehouseId)) {
+            return dao.history(lot.id, true);
+        }
+        // 过账与冲销共享原行，原行只查一次。不同业务的同号记录按原类别分开。
+        var events = dao.materialMovements(lot.id, lot.materialId);
+        var keys = events.stream().filter(event -> event.sourceKind() != null && event.recordId() != null)
+                .collect(Collectors.groupingBy(MaterialMovementBO::sourceKind,
+                        Collectors.mapping(MaterialMovementBO::recordId, Collectors.toCollection(LinkedHashSet::new))));
+        // 只对本批次实际出现的原单查询单号，避免按条回查或生成过长的 IN。
+        var labels = new HashMap<String, Map<Long, String>>();
+        keys.forEach((kind, records) -> {
+            var ids = List.copyOf(records);
+            var names = new HashMap<Long, String>();
+            for (int start = 0; start < ids.size(); start += MaterialMovementBO.LOOKUP_SIZE) {
+                var batch = ids.subList(start, Math.min(ids.size(), start + MaterialMovementBO.LOOKUP_SIZE));
+                names.putAll(movementNumbers(kind, lot, batch));
+            }
+            labels.put(kind, names);
+        });
+        // 只做投影，不合并同一秒发生的多笔过账和冲销。
+        return events.stream().map(event -> event.display(labels)).toList();
+    }
+
+    /**
+     * 执行流程：限定真实记账类别 -> 校验来源单字段 -> 在原操作范围内取当前批次的单号。
+     * @param source 由原流水动作及原行确定的来源单类别
+     * @param lot 已授权的台账批次
+     * @param ids 当前业务去重后的原行键
+     * @return 行键与可展示单号，内部批次编号不得冒充采购入库号
+     */
+    private Map<Long, String> movementNumbers(String source, SupplyRecord lot, List<Long> ids) {
+        // 库存单据须自行核验调拨两仓、面辅料类别和原批次。
+        for (var kind : List.of(StockKind.transfer, StockKind.frame, StockKind.roll, StockKind.otherin,
+                StockKind.otherout, StockKind.count, StockKind.adjust)) {
+            if (kind.name().equals(source)) {
+                return inspectionStock.getObject().materialMovementNumbers(kind, lot, ids);
+            }
+        }
+        // 外协退料沿用实际领料来源，不沿用任意一种领料单的权限。
+        for (var kind : List.of(CooperationKind.fabricpick, CooperationKind.accessorypick, CooperationKind.fabricissue,
+                CooperationKind.accessoryissue, CooperationKind.fabricin, CooperationKind.accessoryin, CooperationKind.refund)) {
+            if (kind.name().equals(source)) {
+                return movementCooperation.getObject().materialMovementNumbers(kind, lot, ids);
+            }
+        }
+        for (var kind : List.of(Inbound, Issue, Extra, Refund, Return)) {
+            // 采购入库须为同一原单。领料、补料、退料及退货还须可见对应的来源列。
+            if (!kind.name().equals(source) || kind == Inbound && !Inbound.name().equals(lot.kind)
+                    || !allowed(kind.permission + "query") || kind != Inbound && !view(kind, "sourceId")
+                    || !see(kind.resource, "number", "status", "warehouseId", "materialId", "batch", "quantity")) continue;
+            // 不按当前状态过滤历史原单。仅授予人员关联查看的记录不用于跨单反查。
+            var query = Wrappers.lambdaQuery(SupplyRecord.class)
+                    .select(SupplyRecord::getId, SupplyRecord::getNumber)
+                    .eq(SupplyRecord::getKind, kind.name()).eq(SupplyRecord::getLotId, lot.id)
+                    .eq(SupplyRecord::getWarehouseId, lot.warehouseId).eq(SupplyRecord::getMaterialId, lot.materialId)
+                    .eq(kind == Inbound, SupplyRecord::getId, lot.id).in(SupplyRecord::getId, ids)
+                    .orderByDesc(SupplyRecord::getCreateTime, SupplyRecord::getId);
+            // 只投影实际匹配的单号，不返回行键、客户、成本或经办人。
+            var documents = dao.selectList(scopes.query(query, kind.scope, SupplyRecord::getDepartmentId));
+            return documents.stream().filter(row -> !blank(row.number))
+                    .collect(Collectors.toMap(SupplyRecord::getId, row -> kind.title + " · " + row.number));
+        }
+        return Map.of();
+    }
+
     /** 批次库存按仓库授权读取。禁止借库存查询返回其他部门的采购及入库单头。 */
     public Map<String,Object> inventory(SupplyKind kind,Long id,String keyword,Long warehouseId,int page,int size) {
         return inventory(kind,id,keyword,warehouseId,page,size,null);
@@ -6417,7 +6502,7 @@ public class SupplyService {
             if (see(res,"purchaseUnitId")) text(row,kind,"unit",r.unit);
             if (view(kind,"balance")) {
                 text(row,kind,"balance",dao.balance(r.id));
-                if (detail) row.put("movements",dao.history(r.id,true));
+                if (detail) row.put("movements", materialMovements(r, row));
             }
             if (view(kind,"available")) text(row,kind,"available",available(r));
             records.add(row);

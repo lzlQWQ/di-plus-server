@@ -673,6 +673,30 @@
         INSERT INTO supply_event(id,record_id,record_version,action_name,lot_id,delta,operator_id,event_time)
         VALUES(#{id},#{row.id},#{row.version},#{action},#{row.lotId},#{delta},#{user},#{time})
     </insert>
+    <!-- 台账以已获授权的物料批次为边界。按事件域和原行主键定位，缺失、错料、错批、无效占用仍保留原流水。 -->
+    <select id="materialMovements" resultType="com.diluxue.diplus.boot.module.business.supply.domain.bo.MaterialMovementBO">
+        SELECT e.record_id AS recordId,
+               COALESCE(r.kind COLLATE utf8mb4_0900_as_cs, d.kind, h.kind) AS sourceKind,
+               e.action_name AS action, CAST(e.delta AS CHAR) AS delta,
+               DATE_FORMAT(e.event_time,'%Y-%m-%d %H:%i:%s') AS time
+        FROM supply_event e
+        LEFT JOIN supply_record r ON e.action_name IN ('post','reverse')
+            AND r.id=e.record_id AND r.deleted=0 AND r.lot_id=e.lot_id AND r.material_id=#{materialId}
+            AND r.kind IN ('Inbound','Issue','Extra','Return','Refund')
+        LEFT JOIN stock_line l ON e.action_name IN ('stock-in','stock-out','stock-revin','stock-revout')
+            AND l.id=e.record_id AND l.deleted=0 AND l.material_id=#{materialId} AND l.style_id IS NULL
+            AND (l.id=e.lot_id OR l.lot_id=e.lot_id)
+        LEFT JOIN stock_document d ON d.id=l.document_id AND d.deleted=0 AND d.reservation_hold_id IS NULL
+            AND d.kind IN ('transfer','roll','frame','count','adjust','otherin','otherout')
+        LEFT JOIN cooperation_line c ON e.action_name IN ('coop-post','coop-reverse')
+            AND c.id=e.record_id AND c.deleted=0 AND c.material_id=#{materialId} AND c.style_id IS NULL
+        LEFT JOIN cooperation_line p ON p.id=c.source_line_id AND p.deleted=0
+        LEFT JOIN cooperation_document h ON h.id=c.document_id AND h.deleted=0 AND h.source_id=p.document_id
+            AND (h.kind IN ('fabricin','accessoryin') OR
+                (h.kind IN ('fabricpick','accessorypick','fabricissue','accessoryissue','refund') AND c.stock_id=e.lot_id))
+        WHERE e.lot_id=#{id} AND e.delta != 0
+        ORDER BY e.event_time DESC,e.id DESC
+    </select>
     <select id="history" resultType="java.util.LinkedHashMap">
         SELECT action_name AS action, CAST(delta AS CHAR) AS delta, DATE_FORMAT(event_time,'%Y-%m-%d %H:%i:%s') AS time
         FROM supply_event WHERE <choose><when test="lot">lot_id=#{id} AND delta != 0</when><otherwise>record_id=#{id}</otherwise></choose>

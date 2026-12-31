@@ -3,6 +3,8 @@ package com.diluxue.diplus.boot.module.business.cooperation.service;
 import com.diluxue.diplus.boot.module.business.process.constant.ProcessEnums;
 import com.diluxue.diplus.boot.module.business.stock.service.ReceiptService;
 import com.diluxue.diplus.boot.module.business.supply.service.DeliverySignatureGuard;
+import com.diluxue.diplus.boot.module.business.supply.domain.bo.MaterialMovementBO;
+import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
 
 import com.diluxue.diplus.boot.module.business.basic.contract.service.BasicAgreementService;
@@ -14,6 +16,7 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
@@ -262,6 +265,65 @@ public class CooperationService {
             readableIssues(kind, rows).forEach(row -> result.add(row.id));
             if (rows.size() < 500) return result;
         }
+    }
+
+    /**
+     * 执行流程：核对真实外协批次 -> 裁剪来源和触发单 -> 按原行返回可见单号。
+     * @param kind 记入实存的领退料或加工入库类别
+     * @param lot 已按仓库、档案和批次授权的台账记录
+     * @param recordIds 原明细主键，每批不超过单据关联上限
+     * @return 仅保留仍有权限的原行和业务单号，不返回内部建批号
+     */
+    public Map<Long, String> materialMovementNumbers(CooperationKind kind, SupplyRecord lot, List<Long> recordIds) {
+        // 应用代办和在外损耗不参与仓库实存反查，原业务和明细字段必须同时可见。
+        if (RequestUtil.getInterfaceEntry() != ApiEntryEnum.ADMIN || RequestUtil.getOpenAccount() != null
+                || RequestUtil.getRequestUser() == null || recordIds.isEmpty() || recordIds.size() > MaterialMovementBO.LOOKUP_SIZE
+                || lot.id == null || !lot.id.equals(lot.lotId) || lot.materialId == null || lot.warehouseId == null
+                || !kind.pick() && kind != refund && kind != fabricin && kind != accessoryin
+                || !granted(kind.permission + "query") || !references.canSeeWarehouse(lot.warehouseId)
+                || !List.of("number", "status", "warehouseId", "lines", "sourceId", "sourceLineId", "materialId", "quantity")
+                .stream().allMatch(key -> authorized(kind, key))) return Map.of();
+        // 加工入库每次重过账会重新建批，必须命中该批保存的原行。领退料则沿用原库存批次。
+        var receipt = kind == fabricin || kind == accessoryin;
+        if (receipt && (!SupplyRecord.PROCESSED_LOT.equals(lot.kind) || lot.sourceId == null || !recordIds.contains(lot.sourceId))
+                || !receipt && !authorized(kind, "stockId")) return Map.of();
+        var query = Wrappers.lambdaQuery(CooperationLine.class)
+                .select(CooperationLine::getId, CooperationLine::getDocumentId, CooperationLine::getSourceLineId,
+                        CooperationLine::getMaterialId, CooperationLine::getStockId)
+                .in(CooperationLine::getId, recordIds).eq(CooperationLine::getMaterialId, lot.materialId)
+                .isNull(CooperationLine::getStyleId).eq(receipt, CooperationLine::getId, lot.sourceId)
+                .eq(!receipt, CooperationLine::getStockId, lot.id)
+                .orderByAsc(CooperationLine::getSeq).orderByDesc(CooperationLine::getCreateTime, CooperationLine::getId);
+        var rows = lines.selectList(query);
+        if (rows.isEmpty()) return Map.of();
+        // 原仓和原单按操作范围取交集，额外沿用加工领料的触发入库单权限。
+        var headers = criteria(kind).select(CooperationDocument::getId, CooperationDocument::getNumber,
+                        CooperationDocument::getSourceId, CooperationDocument::getWarehouseId, CooperationDocument::getAutoTriggerId)
+                .in(CooperationDocument::getId, rows.stream().map(CooperationLine::getDocumentId).distinct().toList())
+                .eq(CooperationDocument::getWarehouseId, lot.warehouseId)
+                .orderByDesc(CooperationDocument::getCreateTime, CooperationDocument::getId);
+        var heads = readableIssues(kind, documents.selectList(scoped(kind, headers, false)));
+        if (heads.isEmpty()) return Map.of();
+        // 单据来源和物料按已授权行批量核验，禁止退料借用其他类别领料单的权限。
+        var parents = heads.stream().collect(Collectors.toMap(CooperationDocument::getId, row -> row));
+        var accepted = rows.stream().filter(row -> parents.containsKey(row.documentId)).toList();
+        references.preload(kind, heads, accepted);
+        allocation.preload(kind, heads, accepted);
+        var labels = new HashMap<Long, String>();
+        for (var row : accepted) {
+            // 当前批、来源单和入库触发关系须同时成立。任何一层失权都保留原流水三列。
+            var doc = parents.get(row.documentId);
+            if (!lot.warehouseId.equals(doc.warehouseId) || !lot.materialId.equals(row.materialId)
+                    || !(receipt ? row.id.equals(lot.sourceId) : lot.id.equals(row.stockId))
+                    || doc.number == null || doc.number.isBlank()
+                    || references.label(kind, "materialId", row.materialId) == null
+                    || allocation.label(kind, "sourceId", doc.sourceId) == null
+                    || allocation.label(kind, "sourceLineId", row.sourceLineId) == null) continue;
+            if (kind == refund && (!allocation.dimension(kind, doc.sourceId, "materialId")
+                    || !allocation.dimension(kind, doc.sourceId, "stockId"))) continue;
+            labels.put(row.id, kind.title + " · " + doc.number);
+        }
+        return labels;
     }
 
     /** 子行只由已校验的单头主键读取。 */
