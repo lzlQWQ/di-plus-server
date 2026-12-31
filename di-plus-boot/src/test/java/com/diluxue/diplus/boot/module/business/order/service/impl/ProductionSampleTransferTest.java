@@ -4,7 +4,11 @@ import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.OrderLineAddDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.ProductionBomAddDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderAddDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.ProductionBomEntity;
+import java.math.BigDecimal;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.order.service.TradeOrderService;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
@@ -64,6 +68,59 @@ class ProductionSampleTransferTest {
         sequence.verify(target).create(input);
         sequence.verify(orders).claimSample(eq(7001L),eq(15L),eq(0),eq(9L),any());
         sequence.verify(pages).notifySuccess("productionOrder","create",List.of(7001L));
+    }
+
+    /** 勾选技术资料时先复核整组，部分不可用必须在新增、占用和通知之前失败。 */
+    @Test
+    void chosenSectionsAreVerifiedBeforeCreation() {
+        var sections = "productionBom,measurements";
+        doThrow(new IllegalStateException("技术资料已变化")).when(samples).lockForProduction(15L,0,input,sections);
+        assertThrows(IllegalStateException.class, () -> OrderKind.PRODUCTION_ORDER.withTarget(
+                () -> service.createFromSample(15L,0,input,sections)));
+        verify(samples).lockForProduction(15L,0,input,sections);
+        verifyNoInteractions(target,orders,pages);
+    }
+
+    /** 保存后用实际阶梯损耗复核，在建立关联与通知之前发生异常会回滚。 */
+    @Test
+    void checksActualLossBeforeClaimingSource() {
+        var snapshots = mock(ProductionSnapshots.class);
+        ReflectionTestUtils.setField(service, "snapshots", snapshots);
+        when(samples.lockForProduction(15L, 0, input, "productionBom")).thenReturn(true);
+        doThrow(new IllegalStateException("用量超限")).when(snapshots).checkSampleDemand(7001L, input);
+        assertThrows(IllegalStateException.class, () -> OrderKind.PRODUCTION_ORDER.withTarget(
+                () -> service.createFromSample(15L, 0, input, "productionBom")));
+        var sequence = inOrder(samples, target, snapshots);
+        sequence.verify(samples).lockForProduction(15L, 0, input, "productionBom");
+        sequence.verify(target).create(input);
+        sequence.verify(snapshots).checkSampleDemand(7001L, input);
+        verifyNoInteractions(orders, pages);
+    }
+
+    /** 两个相同配码合计 6 千亿件，原单耗和 0% 可保存，生效阶梯 70% 后超过 12 位。 */
+    @Test
+    void validatesAllPiecesUsingEffectiveTierWithoutChangingUnitConsumption() {
+        var line = new OrderLineAddDTO();
+        line.setQuantity(new BigDecimal("300000000000"));
+        input.setLines(List.of(line, line));
+        var original = new ProductionBomAddDTO();
+        original.setItemId(5L);
+        original.setMaterialId(7L);
+        original.setQuantity(BigDecimal.ONE);
+        original.setLossRate(BigDecimal.ZERO);
+        input.setProductionBom(List.of(original));
+        var row = new ProductionBomEntity();
+        row.setItemId(5L);
+        row.setMaterialId(7L);
+        row.setQuantity(new BigDecimal("1.00000000"));
+        assertDoesNotThrow(() -> ProductionSnapshots.verifySampleDemand(input, List.of(row)));
+        row.setLossRate(new BigDecimal("70"));
+        assertThrows(BusinessException.class, () -> ProductionSnapshots.verifySampleDemand(input, List.of(row)));
+        row.setLossRate(new BigDecimal("10"));
+        assertDoesNotThrow(() -> ProductionSnapshots.verifySampleDemand(input, List.of(row)));
+        assertEquals(BigDecimal.ONE, original.getQuantity());
+        row.setMaterialId(8L);
+        assertThrows(BusinessException.class, () -> ProductionSnapshots.verifySampleDemand(input, List.of(row)));
     }
 
     /** 来源异常不能落单，唯一占用失败不得产生成功通知。 */

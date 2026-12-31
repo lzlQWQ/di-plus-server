@@ -23,6 +23,7 @@ import com.diluxue.diplus.boot.module.business.order.domain.dto.*;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.*;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.*;
 import com.diluxue.diplus.boot.module.business.order.service.OrderReferences;
+import com.diluxue.diplus.boot.module.business.order.service.OrderRules;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSetPartVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSetSkuVO;
@@ -483,6 +484,33 @@ class ProductionSnapshots {
         sectionMeasurements.save(row.getId(), row.getMeasurements(), old == null ? null : old.getMeasurements());
         sectionRatioPlans.save(row.getId(), row.getRatioPlans(), old == null ? null : old.getRatioPlans());
         sectionMilestones.save(row.getId(), row.getMilestones(), old == null ? null : old.getMilestones());
+    }
+
+    /** 在当前转产事务内按写入顺序复核生产单快照，包含已应用的阶梯损耗。 */
+    void checkSampleDemand(Long orderId, TradeOrderAddDTO input) {
+        verifySampleDemand(input, sectionProductionBom.load(orderId));
+    }
+
+    /**
+     * 样单单耗适用于整款全部配码。按实际生产批量和已生效损耗复算，仍保存每件单耗。
+     * @param input 按原样单逐行核对过的生产订单
+     * @param saved 刚写入的本单用料快照，顺序与提交一致
+     */
+    static void verifySampleDemand(TradeOrderAddDTO input, List<ProductionBomEntity> saved) {
+        var submitted = input.getProductionBom();
+        check(!saved.isEmpty() && submitted.size() == saved.size(), "请完整带入样单用料");
+        // 重复色码、不同交期及不同 PO 的件数均计入整单，不按色码去重。
+        var total = input.getLines().stream().map(OrderLineAddDTO::getQuantity).reduce(BigDecimal.ZERO, BigDecimal::add);
+        for (int index = 0; index < saved.size(); index++) {
+            var current = saved.get(index);
+            var original = submitted.get(index);
+            check(original.getItemId().equals(current.getItemId()) && original.getMaterialId().equals(current.getMaterialId())
+                    && positive(current.getQuantity()) && original.getQuantity().compareTo(current.getQuantity()) == 0,
+                    "样单用料与生产订单不一致，请重新核对");
+            var planned = OrderRules.plannedQuantity(total, current.getQuantity(), current.getLossRate());
+            check(positive(planned) && planned.precision() - planned.scale() <= 12,
+                    "按整单生产件数和生效损耗率计算的用料数量超出可用范围");
+        }
     }
 
     /** 只在所属生产订单删除成功后清理。 */

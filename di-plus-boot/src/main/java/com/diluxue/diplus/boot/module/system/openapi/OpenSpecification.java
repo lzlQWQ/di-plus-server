@@ -505,7 +505,9 @@ public class OpenSpecification {
                     sampleTransfer()) {
                 // 普通详情读取与可写来源的适用范围不同。
                 op.put("description", op.get("description") + "。forTransfer=true 仅取有操作权限的已审核来源。"
-                        + (sampleKind == SampleKind.order ? "另验评审、排期、借样或报价至少一项查询及新增权。"
+                        + (sampleKind == SampleKind.order ? "另验评审、排期、借样、报价的查询及新增权或样单转产权限。"
+                        + "转产预览中的 sampleTechnical 仅返回能完整带入的 productionBom、measurements。"
+                        + "应用另须获准样单转产和生产订单新增，用料按实际类型核验面辅料详情，尺寸核验款号详情。"
                         : sampleKind == SampleKind.schedule ? "另验进度或产能至少一项查询及新增权。" : "工资候选排除已占用行。"));
             }
             if (sampleKind == SampleKind.review && path.endsWith("/evidence-export")) {
@@ -2745,7 +2747,9 @@ public class OpenSpecification {
                         "POST /openapi/sales/order/imports", "POST /openapi/sales/order/imports/excel" ->
                         "启用 itemOrders 且未启用 imsOrders 时，新建销售订单、新增行或原行换款须检查下单许可。同款换色码不重新检查。";
                 case "POST /openapi/order/production-order/sample-transfers" -> "启用 itemOrders 时，样品订单即使免查，转生产仍须检查款号下单许可。"
-                        + "查询参数传已审样品订单主键及最新版本。"
+                        + "查询参数传已审样品订单主键及最新版本。可选的 sampleSections 指定 productionBom、measurements 或二者用英文逗号分隔。"
+                        + "从 forTransfer=true 的 sampleTechnical 预览取对应整组，去掉只读 materialLabel 后按原序写入正文。"
+                        + "尺寸须另填 sizeUnit，用料 quantity 为每件单耗，命中生产阶梯时以生效损耗率复算整单用量。"
                         + "正文与新增生产订单一致，保留原客户、款号和全部配码，数量可放大。另授 GET /openapi/sample/order/{id} 和 POST /openapi/order/production-order。";
                 case "GET /openapi/order/production-order/snapshots" -> "套装传 childItemId 时复核当前套装组成及子款范围，仅返回子款用料，不带尺寸。";
                 case "POST /openapi/order/material-plan/reservations" -> "传生产订单主键、版本及 1 至 500 个不重复的物料计划行。"
@@ -3104,6 +3108,12 @@ public class OpenSpecification {
                     if (!sampleTransfer()) return;
                     example = true;
                 }
+            }
+            if (path.equals("/openapi/order/production-order/sample-transfers") && name.equals("sampleSections")) {
+                // 参数示例独立展示。正文示例未填技术资料时不将可选组拼入请求地址。
+                type = Json.mapper().valueToTree(Map.of("type", "string", "enum", List.of("productionBom", "measurements",
+                        "productionBom,measurements", "measurements,productionBom")));
+                example = "productionBom,measurements";
             }
             if (pathValue && sampleKind!=null && name.equals("field")) {
                 example=sampleKind.headers.stream().filter(f->f.endsWith("Id")).findFirst().orElse("employeeId");
@@ -3686,7 +3696,17 @@ public class OpenSpecification {
             columns.forEach(k->line.put(k,sampleKind != null ? str : documentProperty(k)));
             if (sampleKind != null && !path.endsWith("/page")) {
                 // 样品订单转单前返回占用状态，排期转进度时提供可追溯的工作标识。
-                if (output && sampleKind == SampleKind.order) props.put("productionBlocked", Map.of("type", "boolean", "readOnly", true));
+                if (output && sampleKind == SampleKind.order) {
+                    props.put("productionBlocked", Map.of("type", "boolean", "readOnly", true));
+                    if (path.endsWith("/{id}")) {
+                        props.put("sampleTechnical", Map.of("type", "object", "readOnly", true,
+                                "description", "仅转产预览。未授权、为空或无法完整映射的组省略，materialLabel 仅供展示。",
+                                "properties", Map.of(
+                                "productionBom", stringRows("itemId", "materialId", "materialLabel", "quantity", "usageName",
+                                        "specName", "lossRate", "remark"),
+                                "measurements", stringRows("itemId", "position", "sizeCode", "value", "tolerance", "remark"))));
+                    }
+                }
                 if (output && sampleKind == SampleKind.schedule) line.put("taskCode", Map.of("type", "string", "readOnly", true));
                 // 每种附加明细只接受该类单据自身的字段，报价金额由服务器重算。
                 sampleKind.sections().forEach((section, keys) -> {

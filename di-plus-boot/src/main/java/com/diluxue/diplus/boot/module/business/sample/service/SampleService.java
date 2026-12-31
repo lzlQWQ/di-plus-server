@@ -1193,18 +1193,133 @@ public class SampleService {
      * @param input 生产订单新增正文
      */
     public void lockForProduction(Long id, Integer version, TradeOrderAddDTO input) {
+        lockForProduction(id, version, input, null);
+    }
+
+    /**
+     * 先按普通转产复核来源和全部配码，再按选择重建生产技术资料并校验固定列。
+     * @param id 样品订单主键
+     * @param version 样单预览版本
+     * @param input 生产订单新增正文
+     * @param sampleSections 用户明确选择的样单技术组
+     * @return 是否带入样单用料，供生产端按最终生效的阶梯损耗核对整单用量
+     */
+    public boolean lockForProduction(Long id, Integer version, TradeOrderAddDTO input, String sampleSections) {
+        var selected = SampleProductionSections.selected(sampleSections);
+        require(selected.stream().allMatch(this::canTransferGroup));
         // 新增所用字段必须在两端均可见且目标可填，禁止绕过预览直接改挂。
-        require(granted(order.permission+"transferProduction") && granted("order:productionorder:query")
-                && granted("order:productionorder:add") && List.of("lines","partyId").stream().allMatch(key ->
-                fields.canView("productionOrder",key) && fields.canEdit("productionOrderCreate",key))
-                && List.of("itemId","color","sizeName","quantity").stream().allMatch(key ->
-                fields.canView("productionOrderLine",key) && fields.canEdit("productionOrderLineCreate",key)));
+        require(canTransferProduction());
         // 同一样单最多一张有效生产订单，已作废或删除的历史关系不计入。
         var source = productionSource(id,true);
         check(Objects.equals(source.version,version), "样品订单版本已变化，请刷新后再转产");
         check(!documents.productionTaken(id), "样品订单已转产，请先核对已有生产订单");
         // 生产数量可以放大，款色、尺码及每个配码的重复行数必须保持一致。
         checkProductionLines(source,children(id),input);
+        if (!selected.isEmpty()) {
+            var preview = productionSections(source, selected, true);
+            require(canTransferProduction());
+            SampleProductionSections.verify(selected, preview, input);
+        }
+        return selected.contains(SampleProductionSections.BOM);
+    }
+
+    /**
+     * 转产时按样单、主款、物料的顺序复核；预览时不占用任何记录。
+     * 所选组必须全部可查看且可新增。未授权、无数据或无法无损转换的组不出现在预览中。
+     * @param doc 已审核且在当前范围内的样单
+     * @param selected 允许尝试读取的技术组
+     * @param lock 提交时复核范围并锁定来源档案
+     * @return 仅包含固定映射及已授权物料显示名的技术资料
+     */
+    private Map<String, List<Map<String, String>>> productionSections(SampleDocument doc, Set<String> selected, boolean lock) {
+        var result = new LinkedHashMap<String, List<Map<String, String>>>();
+        // 开放应用取得样单详情权限后，还需能建生产单并实际执行转产。
+        if (!productionRoute("POST /openapi/order/production-order/sample-transfers")
+                || !productionRoute("POST /openapi/order/production-order")) return result;
+        if (lock) require(documents.lockStyle(doc.styleId, resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)) != null);
+        var bom = SampleProductionSections.BOM;
+        var measurements = SampleProductionSections.MEASUREMENTS;
+        boolean carrySizes = selected.contains(measurements) && canTransferGroup(measurements)
+                && productionRoute("GET /openapi/product/item/{id}");
+        if (selected.contains(bom) && canTransferGroup(bom)) {
+            var rows = details(doc.id, "materials");
+            if (!rows.isEmpty()) {
+                var labels = productionMaterialLabels(rows, lock);
+                var materials = SampleProductionSections.materials(doc.styleId, rows, labels);
+                if (!materials.isEmpty()) result.put(bom, materials);
+            }
+        }
+        if (carrySizes && canTransferGroup(measurements)) {
+            var rows = details(doc.id, "measurements");
+            if (!rows.isEmpty()) {
+                var enabled = sizes.selectList(Wrappers.lambdaQuery(ProductItemSizeEntity.class)
+                        .eq(ProductItemSizeEntity::getItemId, doc.styleId).eq(ProductItemSizeEntity::getDisabledFlag, false));
+                var mapped = SampleProductionSections.measurements(doc.styleId, rows, enabled);
+                if (!mapped.isEmpty()) result.put(measurements, mapped);
+            }
+        }
+        // 下游开放接口可以进一步收窄字段权，最终响应及提交均以交集为准。
+        result.keySet().removeIf(key -> !canTransferGroup(key));
+        return result;
+    }
+
+    /** 来源预览及保存共用两端字段检查，下游应用授权收窄后再次复核。 */
+    private boolean canTransferProduction() {
+        return authorized(order,"status") && granted(order.permission+"transferProduction")
+                && granted("order:productionorder:query") && granted("order:productionorder:add")
+                && fields.canView("productionOrder","lines") && fields.canEdit("productionOrderCreate","lines")
+                && fields.canView("productionOrder","partyId") && fields.canEdit("productionOrderCreate","partyId")
+                && List.of("styleId","customerId","lines","color","size","quantity").stream().allMatch(key -> authorized(order,key))
+                && List.of("itemId","color","sizeName","quantity").stream().allMatch(key ->
+                fields.canView("productionOrderLine",key) && fields.canEdit("productionOrderLineCreate",key));
+    }
+
+    /** 检查本次请求已生效的样单关联字段及目标新增权限。 */
+    private boolean canTransferGroup(String key) {
+        return SampleProductionSections.canCarry(key, fields, column -> authorized(order, column));
+    }
+
+    /** 分面料和辅料查询，复核档案范围、状态、规格字段及授权，禁止用一种类型的查询权读取另一种。 */
+    private Map<Long, String> productionMaterialLabels(List<SampleDetail> rows, boolean lock) {
+        var ids = rows.stream().map(SampleDetail::getMaterialId).collect(Collectors.toSet());
+        if (ids.contains(null) || rows.size() > 1000) return Map.of();
+        if (lock) require(documents.lockMaterials(ids).size() == ids.size());
+        var withSpec = rows.stream().filter(row -> row.spec != null && !row.spec.isBlank())
+                .map(SampleDetail::getMaterialId).collect(Collectors.toSet());
+        var byType = new EnumMap<MaterialArchive, List<MaterialItemEntity>>(MaterialArchive.class);
+        for (var type : MaterialArchive.values()) {
+            if (!materialAllowed(type)) continue;
+            var query = Wrappers.lambdaQuery(MaterialItemEntity.class)
+                    .select(MaterialItemEntity::getId, MaterialItemEntity::getCode, MaterialItemEntity::getName)
+                    .eq(MaterialItemEntity::getAccessoryFlag, type.accessory()).eq(MaterialItemEntity::getDisabledFlag, false)
+                    .in(MaterialItemEntity::getId, ids);
+            var visible = materials.selectList(scopes.query(query, type.scope, MaterialItemEntity::getDepartmentId));
+            if (visible.isEmpty()) continue;
+            if (!productionRoute(type.accessory() ? "GET /openapi/material/accessory/{id}" : "GET /openapi/material/item/{id}")
+                    || !materialAllowed(type)) return Map.of();
+            byType.put(type, visible);
+        }
+        var labels = new HashMap<Long, String>();
+        for (var type : byType.keySet()) {
+            if (!materialAllowed(type)) return Map.of();
+            for (var material : byType.get(type)) {
+                if (withSpec.contains(material.getId()) && !fields.canView(type.resource, "specifications")) return Map.of();
+                labels.put(material.getId(), material.getCode() + " · " + material.getName());
+            }
+        }
+        return labels;
+    }
+
+    /** 可选资料缺开放授权时跳过，已失效的会话仍须中断；提交时由整组比对拒绝缺项。 */
+    private static boolean productionRoute(String key) {
+        try {
+            RequestUtil.requireOpenRoute(key);
+            return true;
+        } catch (BusinessException ex) {
+            if (RequestUtil.getOpenAccount() == null || ex.getErrorCode() != UserErrorCode.NO_PERMISSION) throw ex;
+            RequestUtil.verifyCurrentSession();
+            return false;
+        }
     }
 
     /**
@@ -1243,13 +1358,7 @@ public class SampleService {
         var possible=targets.stream().filter(target -> granted(target.permission+"query") && granted(target.permission+"add")
                 && authorized(target,"status") && authorized(target,"lines") && fields.canEdit(target.resource+"Create","lines")
                 && target.required.stream().allMatch(key -> authorized(target,key) && fields.canEdit(target.resource+"Create",key))).toList();
-        boolean production=k==order && granted(order.permission+"transferProduction")
-                && granted("order:productionorder:query") && granted("order:productionorder:add")
-                && fields.canView("productionOrder","lines") && fields.canEdit("productionOrderCreate","lines")
-                && fields.canView("productionOrder","partyId") && fields.canEdit("productionOrderCreate","partyId")
-                && List.of("styleId","customerId","lines","color","size","quantity").stream().allMatch(key -> authorized(order,key))
-                && List.of("itemId","color","sizeName","quantity").stream().allMatch(key ->
-                fields.canView("productionOrderLine",key) && fields.canEdit("productionOrderLineCreate",key));
+        boolean production=k==order && canTransferProduction();
         require((production || !possible.isEmpty()) && authorized(k,"status"));
         var doc=read(k,id,false);
         check(APPROVED.equals(doc.status),"请重新选择已审核的来源");
@@ -1269,6 +1378,17 @@ public class SampleService {
                         .isNull(ProductItemEntity::getOwnerSetId);
                 var style=styles.selectOne(scopes.query(query,DataScopeTypeEnum.PRODUCT_ITEM,ProductItemEntity::getDepartmentId));
                 if (style!=null) {
+                    var technical = productionSections(doc, SampleProductionSections.GROUPS, false);
+                    if (RequestUtil.getOpenAccount() != null) {
+                        // 开放路径的字段交集可能比首次取样单时更窄，先重新裁剪单头再装配配码和预览。
+                        require(canTransferProduction());
+                        head = headers(k, List.of(doc), false).getFirst();
+                        require(head.containsKey("styleId") && head.containsKey("customerId"));
+                    }
+                    if (!technical.isEmpty()) {
+                        permitted.add("sampleTechnical");
+                        head.put("sampleTechnical", technical);
+                    }
                     permitted.addAll(List.of("styleId","lines"));
                     if (fields.canView("productionOrder","partyId") && fields.canEdit("productionOrderCreate","partyId"))
                         permitted.addAll(List.of("customerId","customerName"));

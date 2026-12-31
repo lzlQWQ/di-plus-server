@@ -67,6 +67,17 @@ public interface TradeOrderService {
      * @return 生产订单主键
      */
     String createFromSample(Long sampleOrderId, Integer sampleOrderVersion, TradeOrderAddDTO input);
+
+    /**
+     * 按已审样单的可选技术组转产，未选择的资料仍由用户按生产订单权限填写。
+     * @param sampleOrderId 样品订单主键
+     * @param sampleOrderVersion 预览时版本
+     * @param input 生产订单新增正文
+     * @param sampleSections 英文逗号分隔的技术组，不带资料时省略
+     * @return 已绑定来源的生产草稿主键
+     */
+    String createFromSample(Long sampleOrderId, Integer sampleOrderVersion, TradeOrderAddDTO input, String sampleSections);
+
     /** 以独立制单正文反建新生产订单并同步审核两张单据。 */
     String createWithMps(TradeOrderAddDTO input);
     void update(TradeOrderUpdateDTO input);

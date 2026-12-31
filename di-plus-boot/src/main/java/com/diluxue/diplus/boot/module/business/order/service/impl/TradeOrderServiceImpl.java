@@ -752,12 +752,26 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     @Override
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public String createFromSample(Long sampleOrderId, Integer sampleOrderVersion, TradeOrderAddDTO input) {
+        return createFromSample(sampleOrderId, sampleOrderVersion, input, null);
+    }
+
+    /** 锁内核对所选技术组，再通过原新增服务保存快照和转产时的样单版本。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public String createFromSample(Long sampleOrderId, Integer sampleOrderVersion, TradeOrderAddDTO input, String sampleSections) {
         // 目标按实际控制器固定，应用必须另获目标建单权。
         check(current()==PRODUCTION_ORDER, "样品转产仅支持生产订单");
         RequestUtil.requireOpenRoute("POST /openapi/order/production-order");
-        sampleService.lockForProduction(sampleOrderId,sampleOrderVersion,input);
+        boolean sampleBom = false;
+        if (sampleSections == null) {
+            sampleService.lockForProduction(sampleOrderId, sampleOrderVersion, input);
+        } else {
+            sampleBom = sampleService.lockForProduction(sampleOrderId, sampleOrderVersion, input, sampleSections);
+        }
         // 通过代理保留原有单据审计、动态列及明细保存，同一事务失败全部回滚。
         var id = self.getObject().create(input);
+        // 新增时可能命中整单件数阶梯，须按最终生效的损耗率复核，失败时连同生产单一起回滚。
+        if (sampleBom) snapshots.checkSampleDemand(Long.valueOf(id), input);
         RequestUtil.verifyCurrentSession();
         check(orders.claimSample(Long.valueOf(id),sampleOrderId,sampleOrderVersion,
                 RequestUtil.getRequestUserId(),DateUtil.now())==1, "样单转产占用失败，请刷新核对");

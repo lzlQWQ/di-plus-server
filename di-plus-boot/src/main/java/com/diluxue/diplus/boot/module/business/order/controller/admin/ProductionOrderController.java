@@ -36,6 +36,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -383,6 +384,7 @@ public class ProductionOrderController {
      * 执行流程：核对双端操作权和新增字段 -> 锁定样单 -> 保存生产订单并建立唯一占用。
      * @param sampleOrderId 已审样品订单主键
      * @param sampleOrderVersion 预览时版本
+     * @param sampleSections 可选的整组技术资料，productionBom 和 measurements 以英文逗号分隔
      * @param input 生产订单新增正文，件数按实际生产批量填写
      * @return 生产订单主键
      */
@@ -390,12 +392,13 @@ public class ProductionOrderController {
     @RepeatSubmit
     @SaCheckPermission(value = {"sample:order:query", "sample:order:transferProduction",
             "order:productionorder:query", "order:productionorder:add"}, type = "admin")
-    @Operation(summary = "按已审样品订单创建生产订单草稿")
+    @Operation(summary = "按已审样品订单创建生产订单草稿", description = "可按 sampleSections 选用已审样单的订单用料和分码尺寸，未传沿用普通转产。")
     public ResponseDTO<String> createFromSample(@RequestParam @Positive Long sampleOrderId,
                                                  @RequestParam @PositiveOrZero Integer sampleOrderVersion,
+                                                 @RequestParam(required = false) @Size(max = 40) String sampleSections,
                                                  @Valid @RequestBody TradeOrderAddDTO input) {
         // 将来源与预览版本作为定位参数，沿用新增正文原有的字段过滤及必填检查。
-        return ResponseDTO.ok(service.createFromSample(sampleOrderId, sampleOrderVersion, input));
+        return ResponseDTO.ok(service.createFromSample(sampleOrderId, sampleOrderVersion, input, sampleSections));
     }
 
     /**
