@@ -36,6 +36,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.*;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 import static com.diluxue.diplus.boot.module.system.design.PageDesignDao.Choice;
 
@@ -44,6 +45,9 @@ import static com.diluxue.diplus.boot.module.system.design.PageDesignDao.Choice;
 @lombok.extern.slf4j.Slf4j
 @RequiredArgsConstructor
 public class PageDesignService implements DictService.ReferenceGuard {
+    /** 公司人员默认条件只保存这个占位符，实际筛选时再按执行身份解析。 */
+    private static final String SELF_FILTER = "@me";
+
     /** 受控公司参数加入同一权限目录，不能由页面设计创建或变更执行逻辑。 */
     @Autowired
     private ObjectProvider<AutomationRegistry> automationRegistry;
@@ -303,22 +307,51 @@ public class PageDesignService implements DictService.ReferenceGuard {
         Appearance withFlows(Map<String,Flow> bindings) {
             return new Appearance(order,hidden,formHidden,buttons,requiredFields,clientOnlyFields,aliases,bindings,valueRules,preset);
         }
-        Appearance runtime(java.util.function.Predicate<String> visible,List<Visible> dynamic,List<Visible> staff,Set<String> allowedBase) {
-            if(flows.isEmpty() && valueRules.isEmpty() && preset==null)return this;
-            var keys=new HashSet<String>();
-            allowedBase.forEach(k->keys.add("base:"+k));
-            for (var group:List.of(dynamic,staff)) for(var item:group){
-                var f=item.field();
-                if(!f.searchable()) continue;
-                if(preset!=null && f.choice() && !f.person() && !item.options().stream().map(Choice::id).toList()
-                        .containsAll(preset.values().getOrDefault(f.code(),List.of()))) continue;
+        /**
+         * 步骤一 -> 无需裁剪时复用原布局，否则按可查字段核对默认值和固定栏 ->
+         * 步骤二 -> 员工目录不含本人时仅移除该默认值，保留其他可查员工 ->
+         * 步骤三 -> 隐去绑定目标和未授权校验规则，返回独立的运行时布局。
+         *
+         * @param visible 当前业务字段查看权
+         * @param dynamic 已授权的主表和明细动态列
+         * @param staff 内置人员筛选列
+         * @param allowedBase 允许使用的单据条件
+         * @return 按本次读取身份裁剪的布局，不改公司原方案
+         */
+        Appearance runtime(Predicate<String> visible, List<Visible> dynamic, List<Visible> staff, Set<String> allowedBase) {
+            // 未设置附加规则和筛选时没有需要按身份处理的内容。
+            if (flows.isEmpty() && valueRules.isEmpty() && preset == null) return this;
+            // 固定栏按字段授权保留。
+            var keys = new HashSet<String>();
+            // 原模板不可变，仅收集能用于本次查询的默认值。
+            var defaults = new LinkedHashMap<String, List<String>>();
+            // 单据条件和动态列使用不同命名空间。
+            allowedBase.forEach(k -> keys.add("base:" + k));
+            // 主表、明细、内置人员共用同一份请求内员工目录。
+            for (var group : List.of(dynamic, staff)) for (var item : group) {
+                // 只有当前仍允许参与筛选的列可以保留原条件。
+                var f = item.field();
+                if (!f.searchable()) continue;
+                // 原公司条件只读，字典出现失效选项时沿用原有整项裁剪规则。
+                var selected = preset == null ? null : preset.values().get(f.code());
+                if (selected != null && f.choice() && !f.person()
+                        && !item.options().stream().map(Choice::id).toList().containsAll(selected)) continue;
+                // 本人无权时仍可固定该列并选择其他已授权员工，不能回显历史人员主键。
                 keys.add(f.code());
+                if (selected != null && (!f.person() || selected.equals(List.of(SELF_FILTER)) && selfAvailable(item.options()))) {
+                    defaults.put(f.code(), selected);
+                }
             }
-            var result=new HashMap<String,Flow>();
-            flows.forEach((name,flow)->result.put(name,new Flow(flow.kind(),"",flow.trigger())));
-            var rules=new LinkedHashMap<String,FieldRule>();
-            valueRules.forEach((key,rule)->{ if(visible.test(key)) rules.put(key,rule); });
-            return new Appearance(order,hidden,formHidden,buttons,requiredFields,clientOnlyFields,aliases,result,rules,preset==null?null:preset.limited(keys::contains));
+            // 过滤固定栏和单据默认值，保留原公司方案供其他执行身份读取。
+            var current = preset == null ? null : new FilterPreset(preset.pins(), defaults, preset.base()).limited(keys::contains);
+            // 运行时仅需流程类型及触发点，禁止将目标配置发给业务端。
+            var result = new HashMap<String, Flow>();
+            flows.forEach((name, flow) -> result.put(name, new Flow(flow.kind(), "", flow.trigger())));
+            // 原业务校验规则同样按当前用户的字段查看权裁剪。
+            var rules = new LinkedHashMap<String, FieldRule>();
+            valueRules.forEach((key, rule) -> { if (visible.test(key)) rules.put(key, rule); });
+            // 重建运行态外观，未参与本次裁剪的布局设置原样保留。
+            return new Appearance(order, hidden, formHidden, buttons, requiredFields, clientOnlyFields, aliases, result, rules, current);
         }
         Appearance without(Set<String> removed) {
             return new Appearance(order.stream().filter(k -> !removed.contains(k)).toList(),
@@ -746,7 +779,62 @@ public class PageDesignService implements DictService.ReferenceGuard {
         return dao.dictionaries().stream().filter(c -> !DictManager.isIsolatedDictCode(c.code())).toList();
     }
 
-    /** 原子发布。历史字段的类型、来源和永久键不可变，有数据只能停用。 */
+    /**
+     * 筛选设置按整份方案发布，不能把权限裁剪后的缺项当作主动清除。
+     * 步骤一 -> 无旧方案时直接使用新方案，否则逐项识别原有人员列 ->
+     * 步骤二 -> 无列权时还原旧固定位置，无本人候选时还原旧本人默认值 ->
+     * 步骤三 -> 返回合并方案，停用、删除和关闭筛选的字段仍由发布末尾统一移除。
+     *
+     * @param resource 当前业务资源
+     * @param before 已核对版本的原发布定义
+     * @param submitted 当前操作者提交的公司方案
+     * @return 保留当前操作者无法编辑的人员条件的新方案，不接受客户端补造被隐藏的值
+     */
+    private FilterPreset retainHiddenPeople(String resource, Publication before, FilterPreset submitted) {
+        // 只从服务端已发布配置还原，首次发布无需合并。
+        var saved = before.appearance().preset();
+        if (saved == null) return submitted;
+        // 保留本次提交中的固定栏顺序，隐藏项按原位置插回。
+        var pins = new ArrayList<>(submitted.pins());
+        // 不改动输入模板，以下仅补充未能下发的旧人员默认值。
+        var values = new LinkedHashMap<>(submitted.values());
+        // 固定栏与默认值允许分别设置，按原固定栏顺序处理被隐藏的项目。
+        var keys = new LinkedHashSet<>(saved.pins());
+        keys.addAll(saved.values().keySet());
+        for (var code : keys) {
+            // 仅识别服务端登记的内置人员列和原设计的人员类型，文本中的同名占位符按普通值处理。
+            boolean readable;
+            if (code.startsWith("person_")) {
+                // 内置列的权限字段和父组与筛选入口完全相同。
+                var name = code.substring("person_".length());
+                if (!staffFields(resource).containsKey(name)) continue;
+                readable = staffFilter(resource, name) != null;
+            } else {
+                // 动态人员列还须核对明细所属组的授权。
+                var field = before.fields().stream().filter(f -> f.person() && f.code().equals(code)).findFirst();
+                if (field.isEmpty()) continue;
+                readable = visible(resource, field.get());
+            }
+            // 仅列本身不可见时才还原固定位置，能看列但看不到本人时仍允许调整固定栏。
+            int position = saved.pins().indexOf(code);
+            if (!readable && position >= 0 && !pins.contains(code)) pins.add(Math.min(position, pins.size()), code);
+            // 无权默认值只从旧方案保留，已获权的账号可以主动清空。
+            if (!values.containsKey(code) && List.of(SELF_FILTER).equals(saved.values().get(code))
+                    && (!readable || !selfAvailable(staff()))) {
+                values.put(code, saved.values().get(code));
+            }
+        }
+        // 提交内容仍在发布入口逐项授权，恢复的项目也计入公司方案上限。
+        return new FilterPreset(pins, values, submitted.base());
+    }
+
+    /**
+     * 步骤一 -> 核对设计权、版本及字段归属 -> 步骤二 -> 未提交方案则保留原值，变更时逐项授权并合并不可见人员条件 ->
+     * 步骤三 -> 复核动作和删除约束，原子发布并刷新本次请求的定义。
+     * @param resource 已登记的页面资源
+     * @param input 包含原版本及设计变动的发布内容
+     * @throws BusinessException 权限、字段或版本不满足要求时拒绝整批发布
+     */
     @Transactional(rollbackFor = Exception.class)
     public void publish(String resource, Publication input) {
         var rights = PageDesignRights.current(resource);
@@ -810,8 +898,10 @@ public class PageDesignService implements DictService.ReferenceGuard {
         if(preset==null) appearance=appearance.withPreset(oldPreset);
         else if(!preset.equals(oldPreset)) {
             require(rights.layout() && allowed(resource,"query"));
-            check(preset.pins().size()<=20 && new HashSet<>(preset.pins()).size()==preset.pins().size()
-                    && preset.values().size()<=20,"常用筛选和默认条件各限 20 项，不可重复");
+            // 原方案中的隐藏人员条件也占用限额，避免受限账号通过局部提交超过公司上限。
+            var merged = retainHiddenPeople(resource, before, preset);
+            check(merged.pins().size() <= 20 && new HashSet<>(merged.pins()).size() == merged.pins().size()
+                    && merged.values().size() <= 20, "常用筛选和默认条件各限 20 项，不可重复");
             require(baseFilters(resource).containsAll(preset.base().keySet()));
             preset.base().forEach((key,value)->{
                 check(!value.isBlank() && value.length()<=120,"单据默认值为空或超过 120 字");
@@ -875,16 +965,22 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 check(start==null && end==null || start!=null && end!=null && start.compareTo(end)<=0,"请指定有效的排产日期区间");
             }
             for(String code:preset.pins()) require(searchField(resource,before,code).searchable());
-            int length=0;
             for(var entry:preset.values().entrySet()){
                 var f=searchField(resource,before,entry.getKey());
                 var values=entry.getValue();
                 require(f.searchable() && !values.isEmpty());
-                if(f.person()) check(values.equals(List.of("@me")),"全公司人员默认条件仅支持本人");
-                else normalize(f,values,true);
-                length+=entry.getKey().length()+values.toString().length()+8;
+                // 公司人员筛选只能指定本人，发布人与普通查询共用可见员工目录。
+                if (f.person()) {
+                    check(values.equals(List.of(SELF_FILTER)), "全公司人员默认条件仅支持本人");
+                    require(selfAvailable(staff()));
+                } else normalize(f,values,true);
             }
-            check(length<=5000,"默认筛选条件过长");
+            // 用最终保存的键和值核算长度，包含各项原有的 JSON 分隔符预算。
+            int length = merged.values().entrySet().stream()
+                    .mapToInt(entry -> entry.getKey().length() + entry.getValue().toString().length() + 8).sum();
+            check(length <= 5000, "默认筛选条件过长");
+            // 仅合并服务端旧值，不信任提交内容中夹带的无权字段。
+            appearance = appearance.withPreset(merged);
         }
         rights.verify(before, fields, input.actions(), appearance);
         // 独立子资源不可从主档发布请求绕过查询权限。未改动的其他分组仍允许原样提交。
@@ -1210,6 +1306,20 @@ public class PageDesignService implements DictService.ReferenceGuard {
     }
 
     /**
+     * 步骤一 -> 读取执行人主键，无有效身份时不启用本人 -> 步骤二 -> 在当前已授权且姓名有效的目录中按主键精确匹配。
+     * @param people 按员工查询权、姓名权和员工数据范围裁剪的目录
+     * @return 是否可以为当前身份使用本人筛选
+     */
+    private static boolean selfAvailable(List<Choice> people) {
+        // 代办按实际执行身份匹配，同名、其他部门的员工不能代替本人。
+        var user = RequestUtil.getRequestUserId();
+        if (user == null || user <= 0) return false;
+        // 保持长主键原文，不能按选项顺序或姓名判断身份。
+        var id = user.toString();
+        return people.stream().anyMatch(choice -> id.equals(choice.id()));
+    }
+
+    /**
      * 单次请求内共用的员工姓名范围与已授权姓名目录，确保筛选范围与展示裁剪使用同一份员工集合。
      *
      * @param scope 本次员工姓名目录对应的数据权限范围
@@ -1240,8 +1350,10 @@ public class PageDesignService implements DictService.ReferenceGuard {
             return saved;
         // 从数据权限解析器读取当前操作者真实的员工姓名范围，不接收请求参数传入的范围
         var scope=staffResolver.employeeNameScope();
-        // 按同一员工范围查询目录并封装范围与目录对，保证筛选 peopleScope 与可见 ID 集合同源
-        var directory=new StaffDirectory(scope,dao.staff(scope));
+        // 旧数据可能仅含制表符或全角空格，和引用、工作簿一样，空白姓名不能作为人员候选或筛选依据。
+        var people = dao.staff(scope).stream().filter(choice -> choice.label() != null && !choice.label().isBlank()).toList();
+        // 本次请求的显示与筛选使用同一批有效姓名及员工范围。
+        var directory = new StaffDirectory(scope, people);
         // 请求上下文可用时缓存本组合对象，供本请求后续回填、引用和筛选共享
         if(ctx!=null) ctx.setAttribute(key,directory,RequestAttributes.SCOPE_REQUEST);
         return directory;
@@ -1842,9 +1954,25 @@ public class PageDesignService implements DictService.ReferenceGuard {
         return value;
     }
 
+    /**
+     * 步骤一 -> 检查数量，仅在人员查询时将本人解析为执行人主键 ->
+     * 步骤二 -> 人员按授权目录整组核对，字典按绑定目录核对，其余类型仅规范化 -> 步骤三 -> 返回去重后的原序值。
+     * @param f 已核权的字段定义
+     * @param raw 输入的原始值
+     * @param filter 是否为查询条件，写入不接受人员占位符
+     * @return 可供查询或保存的规范值
+     * @throws BusinessException 身份无效、人员越界或值不符合字段要求时拒绝
+     */
     private List<String> normalize(Field f, List<String> raw, boolean filter) {
+        // 筛选单选列时也可选多个候选，实际单选录入只允许一个值。
         check(raw!=null && raw.size()<=(f.multiple() || filter && f.choice() ? 100 : 1),"字段值数量不正确");
-        var values = raw.stream().map(v -> filter && f.person() && "@me".equals(v) ? RequestUtil.getRequestUserId().toString() : canonical(f.kind(),v)).distinct().toList();
+        // 未认证或失效的执行身份不能借占位符查询，其他业务类型的同名文本不作替换。
+        boolean useSelf = filter && f.person() && raw.contains(SELF_FILTER);
+        // 必须使用发起查询的执行身份，未登录时明确拒绝。
+        var user = useSelf ? RequestUtil.getRequestUserId() : null;
+        if (useSelf) require(user != null && user > 0);
+        // 本人与显式主键合并去重后仍须通过下方整项授权，不能静默删掉其中一人。
+        var values = raw.stream().map(v -> useSelf && SELF_FILTER.equals(v) ? user.toString() : canonical(f.kind(),v)).distinct().toList();
         if (f.person()) {
             require(canSelectStaff() && staffIds().containsAll(values));
         } else if (f.choice() && !values.isEmpty()) {

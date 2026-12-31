@@ -949,6 +949,180 @@ class PageDesignTest {
         } finally { RequestUtil.setPermissionSource(null); RequestUtil.setRequestUser(null); }
     }
 
+    /**
+     * 步骤一 -> 准备同时使用本人默认值的主表、明细、内置人员及普通文本列 ->
+     * 步骤二 -> 绑定可维护布局的执行身份和字段权，返回可由用例切换范围的员工目录解析器。
+     * @return 由各阶段分别设置员工姓名范围的解析器
+     */
+    private DataScopeResolver prepareSelfDefaults() {
+        // 普通文本中的 @me 是原文，不能按人员过滤或替换。
+        var page = new PageDesignDao.Page(RESOURCE, 1, """
+                {"fields":[
+                  {"code":"ext_123","name":"跟单","kind":"USERS","anchor":"name","active":true,"searchable":true},
+                  {"code":"ext_234","name":"确认人","kind":"USER","anchor":"rows.colors","active":true,"searchable":true},
+                  {"code":"ext_345","name":"关键词","kind":"TEXT","anchor":"code","active":true,"searchable":true}],
+                 "actions":[],"appearance":{"order":[],"hidden":[],"formHidden":[],"buttons":[],
+                 "preset":{"pins":["ext_123","ext_234","person_technologistId","ext_345"],
+                  "values":{"ext_123":["@me"],"ext_234":["@me"],"person_technologistId":["@me"],"ext_345":["@me"]}}}}
+                """);
+        // 设计、运行时和保存预检必须使用同一份原件。
+        when(dao.pages()).thenReturn(List.of(page));
+        when(dao.current(RESOURCE)).thenReturn(page);
+        // 两名同名员工按主键 17 与 18 区分，本次执行人为 17。
+        var user = mock(RequestUser.class);
+        when(user.getUserId()).thenReturn(17L);
+        RequestUtil.setRequestUser(user);
+        // 除用户姓名目录与测试涉及的业务列外不授予额外权限。
+        grant("product:item:query", "system:user:query", "design:productItem:edit",
+                "design:productItem:layout", "design:productItem:publish");
+        for (var code : List.of(KEY, "ext_234", "ext_345", "technologistId", "colors")) {
+            when(access.canView(RESOURCE, code)).thenReturn(true);
+        }
+        when(access.canEdit(RESOURCE, KEY + "_new")).thenReturn(true);
+        when(access.canView("systemUser", "realName")).thenReturn(true);
+        // 逐请求独立模拟真实数据范围，仍由服务执行筛选、授权及序列化。
+        var resolver = mock(DataScopeResolver.class);
+        ReflectionTestUtils.setField(service, "staffResolver", resolver);
+        return resolver;
+    }
+
+    /**
+     * 步骤一 -> 按全部、其他部门、本人无有效姓名、恢复本人和部门四个请求读取同一公司方案 ->
+     * 步骤二 -> 有权时校验本人替换、合法混选和去重，失权时仅裁剪对应条件并拒绝越权查询 ->
+     * 步骤三 -> 核对员工权撤回、恢复及无登录身份，确保运行时从未改写原方案。
+     * @throws AssertionError 本人权限、可见候选、固定栏、原值或查询结果与预期不符时失败
+     */
+    @Test
+    void selfDefaultsFollowTheVisibleDirectoryAndRecoverWithoutRewritingTheCompanyTemplate() {
+        // 隔离请求级缓存，每个独立身份阶段仅允许查询一次员工目录。
+        var previous = RequestContextHolder.getRequestAttributes();
+        try {
+            // 从数据库布局独立解码原件，防止拿已裁剪后的对象与自身比较。
+            var resolver = prepareSelfDefaults();
+            var original = decode(dao.current(RESOURCE)).appearance().preset();
+            // 同名不同主键不能相互代替，空白姓名也不能形成可选的本人。
+            var me = new PageDesignDao.Choice("17", "同名", "同名");
+            var other = new PageDesignDao.Choice("18", "同名", "同名");
+            var blank = new PageDesignDao.Choice("17", "　\t", "未提供姓名");
+            // 固定人员、动态人员和明细人员分别核验，不把其他类型中的同名文本当占位符。
+            var personKeys = List.of(KEY, "ext_234", "person_technologistId");
+            for (var kind : List.of(ResolvedDataScope.Kind.ALL, ResolvedDataScope.Kind.DEPARTMENTS,
+                    ResolvedDataScope.Kind.SELF, ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS)) {
+                // 仅指定其他部门时账号不在目录中，仅本人阶段模拟历史姓名为空白。
+                var scope = new ResolvedDataScope(kind, 17L, kind == ResolvedDataScope.Kind.DEPARTMENTS
+                        || kind == ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS ? List.of(9L) : List.of());
+                var available = kind == ResolvedDataScope.Kind.ALL || kind == ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS;
+                var directory = available ? List.of(other, me) : kind == ResolvedDataScope.Kind.SELF ? List.of(blank) : List.of(other);
+                // 新请求应按最新范围回读，不继承上一个阶段的姓名或默认值。
+                RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+                when(resolver.employeeNameScope()).thenReturn(scope);
+                when(dao.staff(scope)).thenReturn(directory);
+                // 固定栏只依赖字段可查，其他部门的合法员工和普通文本条件必须保留。
+                var schema = service.schema(RESOURCE);
+                var current = schema.appearance().preset();
+                assertEquals(original.pins(), current.pins());
+                assertEquals(available ? original.values() : Map.of("ext_345", List.of("@me")), current.values());
+                assertEquals(kind == ResolvedDataScope.Kind.SELF ? List.of() : directory, schema.staffFilters().getFirst().options());
+                assertEquals(List.of("@me"), service.filters(RESOURCE, "{\"ext_345\":[\"@me\"]}").getFirst().values());
+                // 直接查询不能依赖前端裁剪，即使与有权员工混选也不能丢弃失权项继续执行。
+                for (var code : personKeys) {
+                    var mine = "{\"" + code + "\":[\"@me\"]}";
+                    var mixed = "{\"" + code + "\":[\"@me\",\"18\",\"17\"]}";
+                    if (available) {
+                        // 本人与显式主键去重，保持原顺序。
+                        assertEquals(List.of("17"), service.filters(RESOURCE, mine).getFirst().values());
+                        assertEquals(List.of("17", "18"), service.filters(RESOURCE, mixed).getFirst().values());
+                    } else {
+                        // 没有可选本人的账号仍可使用目录内其他人的真实主键。
+                        assertThrows(BusinessException.class, () -> service.filters(RESOURCE, mine));
+                        assertThrows(BusinessException.class, () -> service.filters(RESOURCE, mixed));
+                        if (kind == ResolvedDataScope.Kind.DEPARTMENTS) {
+                            assertEquals(List.of("18"), service.filters(RESOURCE, mine.replace("@me", "18")).getFirst().values());
+                        }
+                    }
+                }
+                // 针对真实主键的写入不可使用查询占位符。
+                assertThrows(BusinessException.class, () -> service.validatePatch(RESOURCE, null, Map.of(KEY, List.of("@me")), true));
+                verify(dao, times(1)).staff(scope);
+            }
+            // 同一请求内已有完整目录时，撤掉姓名权也要立即移除对应固定栏，复权后从原模板恢复。
+            when(access.canView("systemUser", "realName")).thenReturn(false);
+            assertEquals(List.of("ext_345"), service.schema(RESOURCE).appearance().preset().pins());
+            when(access.canView("systemUser", "realName")).thenReturn(true);
+            assertEquals(original, service.schema(RESOURCE).appearance().preset());
+            // 丢失执行身份时拒绝直接查询，不能抛出空指针异常或返回原始主键。
+            RequestUtil.setRequestUser(null);
+            assertThrows(BusinessException.class, () -> service.filters(RESOURCE, "{\"ext_123\":[\"@me\"]}"));
+            verify(dao, never()).publish(any(), anyInt(), any(), any());
+        } finally {
+            // 归还请求上下文，清除测试登录态。
+            RequestContextHolder.setRequestAttributes(previous);
+            RequestUtil.remove();
+        }
+    }
+
+    /**
+     * 步骤一 -> 以受限发布人拒绝伪造本人、他人和多项公司默认请求 ->
+     * 步骤二 -> 修改普通文本并验证未下发的人员默认和固定栏仍完整 ->
+     * 步骤三 -> 恢复本人可见性后允许明确清除并重新设置，最后清理请求。
+     * @throws AssertionError 未授权输入被接受、隐藏旧值丢失或有权修改被阻断时失败
+     */
+    @Test
+    void limitedPublisherCanChangeOtherDefaultsWithoutErasingHiddenSelfFilters() {
+        // 模拟先缩小后恢复的多个请求，隔离授权目录和版本缓存。
+        var previous = RequestContextHolder.getRequestAttributes();
+        try {
+            var resolver = prepareSelfDefaults();
+            // 受限发布人只看到另一部门的同名员工，并失去明细组查看权。
+            var departments = new ResolvedDataScope(ResolvedDataScope.Kind.DEPARTMENTS, 17L, List.of(9L));
+            when(resolver.employeeNameScope()).thenReturn(departments);
+            when(dao.staff(departments)).thenReturn(List.of(new PageDesignDao.Choice("18", "同名", "同名")));
+            when(access.canView(RESOURCE, "colors")).thenReturn(false);
+            RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+            // 设计入口从不下发公司默认，筛选设置页依据运行时可见方案进行整份提交。
+            var before = service.design(RESOURCE).page();
+            var current = service.schema(RESOURCE).appearance().preset();
+            assertNull(before.appearance().preset());
+            assertEquals(List.of(KEY, "person_technologistId", "ext_345"), current.pins());
+            assertEquals(Map.of("ext_345", List.of("@me")), current.values());
+            // 禁止在缺少本人条件时写入不合法的占位符、明文身份或混合名单。
+            for (var invalid : List.of(List.of("@me"), List.of("18"), List.of("@me", "18"), List.of("@ME"))) {
+                var preset = new FilterPreset(current.pins(), Map.of(KEY, invalid), Map.of());
+                assertThrows(BusinessException.class, () -> service.publish(RESOURCE, new Publication(1,
+                        before.fields(), List.of(), before.appearance().withPreset(preset))));
+            }
+            // 前述拒绝不能改变数据库，合法修改保留隐藏人员条件和原始固定位置。
+            verify(dao, never()).publish(any(), anyInt(), any(), any());
+            var saved = ArgumentCaptor.forClass(String.class);
+            when(dao.publish(eq(RESOURCE), anyInt(), saved.capture(), eq(17L))).thenReturn(1);
+            var changed = new FilterPreset(current.pins(), Map.of("ext_345", List.of("新条件")), Map.of());
+            service.publish(RESOURCE, new Publication(1, before.fields(), List.of(), before.appearance().withPreset(changed)));
+            // 使用实际序列化的发布内容作为后续请求基线，检查复权后可恢复完整条件。
+            var updated = new PageDesignDao.Page(RESOURCE, 2, saved.getValue());
+            when(dao.pages()).thenReturn(List.of(updated));
+            var self = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 17L, List.of());
+            when(resolver.employeeNameScope()).thenReturn(self);
+            when(dao.staff(self)).thenReturn(List.of(new PageDesignDao.Choice("17", "同名", "同名")));
+            when(access.canView(RESOURCE, "colors")).thenReturn(true);
+            RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(new MockHttpServletRequest()));
+            var restored = service.schema(RESOURCE).appearance().preset();
+            assertEquals(List.of(KEY, "ext_234", "person_technologistId", "ext_345"), restored.pins());
+            assertEquals(Map.of(KEY, List.of("@me"), "ext_234", List.of("@me"),
+                    "person_technologistId", List.of("@me"), "ext_345", List.of("新条件")), restored.values());
+            // 复权后明确移除本人条件须能生效，随后可以合法重新发布相同模板。
+            service.publish(RESOURCE, new Publication(2, before.fields(), List.of(), before.appearance().withPreset(changed)));
+            var cleared = new PageDesignDao.Page(RESOURCE, 3, saved.getValue());
+            assertEquals(changed, decode(cleared).appearance().preset());
+            when(dao.pages()).thenReturn(List.of(cleared));
+            service.publish(RESOURCE, new Publication(3, before.fields(), List.of(), before.appearance().withPreset(restored)));
+            assertEquals(restored, decode(new PageDesignDao.Page(RESOURCE, 4, saved.getValue())).appearance().preset());
+        } finally {
+            // 不将动态目录或执行身份留给下一用例。
+            RequestContextHolder.setRequestAttributes(previous);
+            RequestUtil.remove();
+        }
+    }
+
     /** 列表、锁定读和版本更新使用相同的来源、审核及身份限制。 */
     @Test void archiveWorkspaceUsesNativeSourceGuardsOnlyForOpenRequests() throws Exception {
         var configuration = new MybatisConfiguration();
