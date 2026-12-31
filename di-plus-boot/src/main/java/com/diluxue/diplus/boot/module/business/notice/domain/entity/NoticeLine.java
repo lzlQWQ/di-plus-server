@@ -36,6 +36,24 @@ public class NoticeLine extends BaseEntity implements DetailColumn {
     public Long bomId;
     /** 生产单款色码行，与清单行共同确定计划需求。 */
     public Long styleLineId;
+    /** 库存物料来源固定到原可用批次。 */
+    public Long stockLotId;
+    /** 款号 BOM 来源的用料行，区别于生产订单用料行。 */
+    public Long itemMaterialId;
+    /** 独立来源对应的批次或款号用料行版本。 */
+    public Integer sourceRevision;
+    /** 选取库存物料时的批号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String sourceBatch;
+    /** 选取来源时的物料规格。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String sourceSpec;
+    /** 选取来源时的物料色号。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String sourceColor;
+    /** 出库采用的库存单位。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public String sourceUnit;
     /** 核验来源后提取的面料或辅料档案。 */
     public Long materialId;
     /** 本次申领的数量，不超过来源剩余额度。 */

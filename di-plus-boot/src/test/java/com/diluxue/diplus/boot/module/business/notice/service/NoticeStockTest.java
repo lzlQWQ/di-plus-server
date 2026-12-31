@@ -55,7 +55,8 @@ class NoticeStockTest {
     /** 被测配库实现，使用真实数量计算与选批逻辑。 */
     private final com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao orders =
             mock(com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao.class);
-    private final NoticeStock stock = new NoticeStock(lots, supply, cooperation, claims, ids, fields,orders);
+    private final NoticeIndependent independent = mock(NoticeIndependent.class);
+    private final NoticeStock stock = new NoticeStock(lots, supply, cooperation, claims, ids, fields, orders, independent);
 
     /** 历史十位精度库存只能向下分配八位，不得因舍入挤占其他通知。 */
     @Test
@@ -352,6 +353,35 @@ class NoticeStockTest {
         when(claims.updateById(claim)).thenReturn(1);
         stock.transfer(NoticeKind.fabric, doc, source());
         assertEquals(101L, claim.targetId);
+    }
+
+    /** 独立通知在全部锁内校验后只建立其他出库追溯，禁止退回生产和外协逻辑。 */
+    @Test
+    void independentTransferChecksTheOriginalLotAndUsesOnlyOtherOutbound() {
+        doc.sourceType = "stock";
+        doc.sourceId = doc.warehouseId;
+        red.version = 0;
+        var key = "stock/" + red.id + "/0";
+        NoticeService.bind(doc, first, key);
+        var demand = new Demand(key, red.batch, first.materialId, "棉布", red.spec, red.color, red.unit,
+                first.quantity, null, red.batch);
+        var source = new Source("本仓", null, Map.of(key, demand));
+        when(independent.eligible(eq(NoticeKind.fabric), same(doc), any())).thenReturn((d, l) -> false);
+        assertThrows(BusinessException.class, () -> stock.transfer(NoticeKind.fabric, doc, source));
+        verify(independent, never()).transfer(any(), any());
+        when(independent.eligible(eq(NoticeKind.fabric), same(doc), any())).thenReturn(NoticeIndependent::matches);
+        when(independent.transfer(doc, claim)).thenReturn(610L);
+        when(claims.updateById(claim)).thenReturn(1);
+        stock.transfer(NoticeKind.fabric, doc, source);
+        assertEquals("otherout", claim.targetKind);
+        assertEquals(610L, claim.targetId);
+        when(independent.target(610L)).thenReturn(Map.of("number", "OUT1", "status", "POSTED"));
+        assertEquals("OUT1", stock.target(claim));
+        assertTrue(stock.posted(claim));
+        assertThrows(BusinessException.class, () -> stock.transfer(NoticeKind.fabric, doc, source));
+        verify(independent, times(1)).transfer(any(), any());
+        verify(supply, never()).execute(any(), any(), any());
+        verifyNoInteractions(cooperation);
     }
 
     /** 转单前可用数变少 -> 禁止生成下游 -> 恢复额度后只生成一次生产领料。 */

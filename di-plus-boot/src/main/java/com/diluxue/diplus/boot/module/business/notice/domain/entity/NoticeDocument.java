@@ -42,9 +42,9 @@ public class NoticeDocument extends BaseEntity implements PageDesignService.Row 
     /** 开单日期，按照业务日历记载。 */
     @TableField("biz_date")
     public LocalDate date;
-    /** 订单计划、外协加工或物料加工来源，见 {@link NoticeKind.Source}。 */
+    /** 订单计划、加工或独立领用来源，见 {@link NoticeKind.Source}。 */
     public String sourceType;
-    /** 生产订单或外协来源单头主键。 */
+    /** 生产或加工单头主键，独立领用为发料仓或款号主键。 */
     public Long sourceId;
     /** 生产制单，未选时按生产订单核验需求。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)

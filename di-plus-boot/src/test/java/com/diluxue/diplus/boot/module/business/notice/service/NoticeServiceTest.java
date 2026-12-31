@@ -36,6 +36,40 @@ import static org.mockito.Mockito.*;
  * @since 2026/12/28
  */
 class NoticeServiceTest {
+    /** 独立领用的真实来源和版本必须一起持久化，切换来源后清空原有语义。 */
+    @Test
+    void independentSourcesDoNotBorrowOrderKeysOrAutomation() {
+        var doc = new NoticeDocument();
+        doc.sourceType = "stock";
+        doc.sourceId = doc.warehouseId = 17L;
+        var line = new NoticeLine();
+        for (String key : List.of("12", "17/12/0", "style/12/0", "stock/00/1", "stock/9/-1",
+                "stock/9223372036854775808/1", "stock/12/2147483648")) {
+            assertThrows(BusinessException.class, () -> NoticeService.bind(doc, line, key));
+        }
+        NoticeService.bind(doc, line, "stock/9007199254740993/0");
+        assertEquals(9007199254740993L, line.stockLotId);
+        assertEquals("stock/9007199254740993/0", NoticeService.demandKey(doc, line));
+        line.sourceBatch = "批次甲";
+        doc.sourceType = "style";
+        NoticeService.bind(doc, line, "style/7/2");
+        assertEquals(7L, line.itemMaterialId);
+        assertEquals(2, line.sourceRevision);
+        assertNull(line.sourceBatch);
+        assertNull(line.stockLotId);
+        assertEquals("style/7/2", NoticeService.demandKey(doc, line));
+        doc.sourceType = "plan";
+        NoticeService.bind(doc, line, "17/8/9");
+        assertNull(line.itemMaterialId);
+        assertNull(line.sourceRevision);
+        for (String action : List.of("autoAllot", "autoIssue", "forceOut", "forceReview", "split", "countResidue")) {
+            assertThrows(BusinessException.class, () -> NoticeService.checkIndependentAction(action));
+        }
+        for (String action : List.of("approve", "unapprove", "allocate", "release", "transfer", "void", "delete")) {
+            assertDoesNotThrow(() -> NoticeService.checkIndependentAction(action));
+        }
+    }
+
     /** 按实际 GET 参数绑定，过滤中文状态和来源，同时使用数量数值排序。 */
     @Test
     void bindsHeadersAndRejectsUnknownDuplicateOrHiddenColumns() {

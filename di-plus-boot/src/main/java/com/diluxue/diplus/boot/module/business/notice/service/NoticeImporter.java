@@ -226,6 +226,9 @@ public class NoticeImporter extends AbstractExcelImporter<NoticeImportDTO, Notic
                     if (option != null) {
                         // 每张制单有独立上限。跨制单共用的生产用量由业务事务统一复核。
                         String scope = doc.getValues().get("sourceType") + ":" + doc.getValues().get("mpsId") + ":" + option.get("value");
+                        if (NoticeKind.Source.independent(doc.getValues().get("sourceType"))) {
+                            scope = doc.getValues().get("warehouseId") + ":" + scope;
+                        }
                         var available = new BigDecimal(option.get("remaining").toString());
                         if (claimed.merge(scope, amount, BigDecimal::add).compareTo(available) > 0) {
                             errors.add(number, "quantity", "本批累计超过来源可用量，请核对通知数量");
@@ -325,7 +328,12 @@ public class NoticeImporter extends AbstractExcelImporter<NoticeImportDTO, Notic
         Long source = child ? Long.valueOf(header.get("sourceId")) : null;
         Long mps = "demand".equals(key) && header.containsKey("mpsId") ? Long.valueOf(header.get("mpsId")) : null;
         // 单号选择器按文本检索，明细、制单和仓库可按来源一次复用全量候选。
-        var query = new NoticeController.OptionQuery(key, type, source, mps, null, null,
+        Long warehouse = null;
+        if ("demand".equals(key) && NoticeKind.Source.independent(type)) {
+            if (!header.containsKey("warehouseId")) return null;
+            warehouse = Long.valueOf(header.get("warehouseId"));
+        }
+        var query = new NoticeController.OptionQuery(key, type, source, mps, warehouse, null,
                 "sourceId".equals(key) ? label : null, null);
         // 仅匹配完整标签，不允许用主键猜测不可见记录。
         var matched = choices.computeIfAbsent(query, q -> service.options(kind, q)).stream()

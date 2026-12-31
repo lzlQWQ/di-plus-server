@@ -49,6 +49,31 @@ import static org.mockito.Mockito.*;
  * @since 2026/12/28
  */
 class StockServiceTest {
+
+    /** 领料通知生成的其他出库拒绝手工改写和删除，其他独立出库仍可正常编辑。 */
+    @Test
+    void protectsOnlyOtherOutboundReferencesOwnedByNotices() {
+        var mapper = mock(com.diluxue.diplus.boot.module.business.notice.dao.NoticeAllocationDao.class);
+        var allocation = new com.diluxue.diplus.boot.module.business.notice.domain.entity.NoticeAllocation();
+        if (TableInfoHelper.getTableInfo(allocation.getClass()) == null) {
+            TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "notice-issue"), allocation.getClass());
+        }
+        allocation.targetId = 72L;
+        when(mapper.selectList(any())).thenReturn(List.of(allocation));
+        var service = new StockService(null, null, null, null, null, null, null, null, null, null, null, null);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "noticeAllocations", mapper);
+        var doc = new StockDocument();
+        doc.kind = otherout.name();
+        doc.id = allocation.targetId;
+        assertThrows(BusinessException.class, () -> org.springframework.test.util.ReflectionTestUtils
+                .invokeMethod(service, "checkManualEdit", doc));
+        assertThrows(BusinessException.class, () -> org.springframework.test.util.ReflectionTestUtils
+                .invokeMethod(service, "transitionLocked", otherout, "delete", doc));
+        when(mapper.selectList(any())).thenReturn(List.of());
+        org.springframework.test.util.ReflectionTestUtils.invokeMethod(service, "checkManualEdit", doc);
+        verify(mapper, times(3)).selectList(any());
+    }
+
     /** 预筛取得交接键 -> 交接字段失权则整单不计数 -> 报工失权不得再进入明细查询。 */
     @Test
     void receiptUsageExcludesHiddenDispatchBeforeCounting() {

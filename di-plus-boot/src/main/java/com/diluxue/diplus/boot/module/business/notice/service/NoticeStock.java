@@ -67,6 +67,8 @@ class NoticeStock {
     private final FieldAccess fields;
     /** 仅旧采购行没有色号时复核其原色名。 */
     private final OrderLineDao orders;
+    /** 独立来源校验后只允许转入其他出库。 */
+    private final NoticeIndependent independent;
 
     /** 不允许借另一个物料入口选择批次。 */
     static MaterialArchive archive(NoticeKind k) {
@@ -119,6 +121,7 @@ class NoticeStock {
     BiPredicate<Demand, SupplyRecord> eligible(NoticeKind k, NoticeDocument doc, Collection<SupplyRecord> lots) {
         // 生产通知没有外协原料行，沿用生产领料的原始来源校验。
         if (NoticeKind.Source.plan.name().equals(doc.sourceType)) return this::compatible;
+        if (NoticeKind.Source.independent(doc.sourceType)) return independent.eligible(k, doc, lots);
         // 外协加工不允许使用物料加工的专属采购，面辅料按通知类别选对应目标。
         var material = NoticeKind.Source.material.name().equals(doc.sourceType);
         // 目标单据类型与实际转领料一致，候选不能提前替代转单的权限检查。
@@ -131,6 +134,7 @@ class NoticeStock {
     /** 可用数只做选批提示，提交后重新锁定。 */
     List<Map<String,Object>> options(NoticeKind k, NoticeDocument doc, Demand demand, String keyword) {
         access(k);
+        if (NoticeKind.Source.independent(doc.sourceType)) return independent.options(k, doc, demand, keyword);
         var result = new ArrayList<Map<String,Object>>();
         // 一次性核对本页全部候选，避免逐个批次查询加工链。
         var candidates = supply.cooperationLots(archive(k),doc.warehouseId,demand.materialId(),keyword);
@@ -302,7 +306,10 @@ class NoticeStock {
         var candidates = new java.util.TreeSet<Long>();
         for (var row : doc.lines) needs.put(row.id,source.rows().get(NoticeService.demandKey(doc,row)));
         var materials = doc.lines.stream().map(row -> row.materialId).distinct().toList();
-        if (manual==null) {
+        if (manual == null && "stock".equals(doc.sourceType)) {
+            // 库存领用必须锁原批次，不能按同名同规格改配另一个批次。
+            doc.lines.forEach(line -> candidates.add(line.stockLotId));
+        } else if (manual==null) {
             // 查询该仓所有已过账候选，不能用界面的分页上限截断真实库存。
             var filter = Wrappers.lambdaQuery(SupplyRecord.class).select(SupplyRecord::getId)
                     .eq(SupplyRecord::getWarehouseId,doc.warehouseId).eq(SupplyRecord::getStatus,"POSTED")
@@ -323,7 +330,7 @@ class NoticeStock {
                 require(manual==null);
                 continue;
             }
-            if (!"plan".equals(doc.sourceType) && (lot.unit==null || !lot.unit.equals(lots.cooperationUnit(lot.materialId)))) {
+            if (!"plan".equals(doc.sourceType) && !NoticeKind.Source.independent(doc.sourceType) && (lot.unit==null || !lot.unit.equals(lots.cooperationUnit(lot.materialId)))) {
                 check(manual==null,"加工领料的库存单位与物料采购单位不符");
                 continue;
             }
@@ -383,10 +390,11 @@ class NoticeStock {
     void transfer(NoticeKind k, NoticeDocument doc, Source source) {
         access(k);
         // 整单目标一致，开放应用的通知转单授权不能替代对应领料入口的新增路由。
-        var kind = NoticeKind.Source.plan.name().equals(doc.sourceType) ? null
+        boolean direct = NoticeKind.Source.independent(doc.sourceType);
+        var kind = direct || NoticeKind.Source.plan.name().equals(doc.sourceType) ? null
                 : CooperationKind.valueOf(k.name() + (NoticeKind.Source.process.name().equals(doc.sourceType) ? "pick" : "issue"));
-        RequestUtil.requireOpenRoute(kind == null ? "POST /openapi/supply/" + SupplyKind.Issue.name()
-                : "POST /openapi/cooperation/" + kind.name());
+        RequestUtil.requireOpenRoute(direct ? "POST /openapi/stock/otherout"
+                : kind == null ? "POST /openapi/supply/" + SupplyKind.Issue.name() : "POST /openapi/cooperation/" + kind.name());
         var rows = claims(doc.id);
         var lines = new HashMap<Long,NoticeLine>();
         var needs = new HashMap<Long,Demand>();
@@ -408,10 +416,15 @@ class NoticeStock {
             pool.put(row.lotId,lot);
             free.put(row.lotId,supply.availableForStock(lot,null));
         }
-        verify(doc.lines,needs,rows.stream().map(row -> new Allocation(row.lineId,row.lotId,row.quantity)).toList(),pool,free,this::compatible);
+        // 锁内复查本仓普通物料归属及指定批次，避免把库存来源转为另一张单的物料。
+        BiPredicate<Demand, SupplyRecord> match = direct ? independent.eligible(k, doc, pool.values()) : this::compatible;
+        verify(doc.lines,needs,rows.stream().map(row -> new Allocation(row.lineId,row.lotId,row.quantity)).toList(),pool,free,match);
         for (var row : rows) {
             var line = lines.get(row.lineId);
-            if (kind == null) {
+            if (direct) {
+                row.targetKind = "otherout";
+                row.targetId = independent.transfer(doc, row);
+            } else if (kind == null) {
                 row.targetKind=SupplyKind.Issue.name();
                 var patch = new LinkedHashMap<>(Map.of("bizDate",doc.date.toString(),"sourceId",row.lotId.toString(),
                         "quantity",row.quantity.stripTrailingZeros().toPlainString(),"demand",NoticeService.demandKey(doc,line)));
@@ -443,6 +456,7 @@ class NoticeStock {
     boolean posted(NoticeAllocation row) {
         if (row.targetId == null) return false;
         // 读取目标必须同时满足应用路径、账号、字段和目标记录范围。
+        if ("otherout".equals(row.targetKind)) return "POSTED".equals(independent.target(row.targetId).get("status"));
         boolean production = "Issue".equals(row.targetKind);
         RequestUtil.requireOpenRoute("GET /openapi/" + (production ? "supply/" : "cooperation/") + row.targetKind + "/{id}");
         var target = production ? supply.detail(SupplyKind.Issue,row.targetId)
@@ -453,6 +467,7 @@ class NoticeStock {
     /** 目标业务单号仅从该业务的受限详情获取。 */
     String target(NoticeAllocation row) {
         if (row.targetId==null) return null;
+        if ("otherout".equals(row.targetKind)) return (String) independent.target(row.targetId).get("number");
         var target = "Issue".equals(row.targetKind) ? supply.detail(SupplyKind.Issue,row.targetId)
                 : cooperation.detail(CooperationKind.valueOf(row.targetKind),row.targetId);
         return (String)target.get("number");

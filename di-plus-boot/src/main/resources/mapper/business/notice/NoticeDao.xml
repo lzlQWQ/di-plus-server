@@ -17,10 +17,12 @@
     <select id="activeTargets" resultType="boolean" flushCache="true" useCache="false">
         SELECT EXISTS(SELECT 1 FROM notice_allocation a
         LEFT JOIN supply_record s ON a.target_kind='Issue' AND s.id=a.target_id AND s.kind='Issue'
-        LEFT JOIN cooperation_document c ON a.target_kind!='Issue' AND c.id=a.target_id AND c.kind=a.target_kind
+        LEFT JOIN stock_document d ON a.target_kind='otherout' AND d.id=a.target_id AND d.kind='otherout' AND d.deleted=0
+        LEFT JOIN cooperation_document c ON a.target_kind NOT IN ('Issue','otherout') AND c.id=a.target_id AND c.kind=a.target_kind
         WHERE a.document_id=#{id} AND
         ((a.target_kind='Issue' AND (s.id IS NULL OR s.status NOT IN ('VOID','REVERSED')))
-          OR (a.target_kind!='Issue' AND (c.id IS NULL OR c.status!='VOID')) OR a.target_id IS NULL))
+          OR (a.target_kind='otherout' AND (d.id IS NULL OR d.status!='VOID'))
+          OR (a.target_kind NOT IN ('Issue','otherout') AND (c.id IS NULL OR c.status!='VOID')) OR a.target_id IS NULL))
     </select>
     <!-- 删除和作废均释放关联，必须显式核对原类型。只允许已锁定通知使用其持久化的盘点键。 -->
     <select id="countReleased" resultType="boolean" flushCache="true" useCache="false">

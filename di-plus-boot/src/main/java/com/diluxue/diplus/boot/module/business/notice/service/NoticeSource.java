@@ -79,13 +79,21 @@ public class NoticeSource {
     private final MaterialItemDao materials;
     private final NoticeSourceDao usage;
     private final AutomationService automation;
+    /** 独立领用只经原仓库和款号授权选料。 */
+    private final NoticeIndependent independent;
 
     /** 可供通知回显的来源单号、可选制单号和按稳定键组织的授权明细。 */
     public record Source(String label, String mpsLabel, Map<String, Demand> rows) {}
 
     /** 需求行额按来源口径计算，领料实际核对真实物料、规格、色号和单位。 */
     public record Demand(String key, String label, Long materialId, String materialLabel,
-                         String spec, String color, String unit, BigDecimal remaining, String colorName) {
+                         String spec, String color, String unit, BigDecimal remaining, String colorName, String batch) {
+        /** 原生产需求仍按原色名核对历史采购行，不指定库存批号。 */
+        public Demand(String key, String label, Long materialId, String materialLabel,
+                      String spec, String color, String unit, BigDecimal remaining, String colorName) {
+            this(key, label, materialId, materialLabel, spec, color, unit, remaining, colorName, null);
+        }
+
         /** 对没有色名快照的外协工单 -> 保留空色名，禁止用档案猜测。 */
         public Demand(String key, String label, Long materialId, String materialLabel,
                       String spec, String color, String unit, BigDecimal remaining) {
@@ -137,6 +145,19 @@ public class NoticeSource {
         // 来源类型也参与筛选，必须同时可见。
         grant(kind.permission + "query");
         see(kind.resource, "sourceType", "sourceId");
+        if (NoticeKind.Source.independent(type)) {
+            grant("stock:otherout:query");
+            grant("basic:warehouse:query");
+            see(kind.resource, "warehouseId");
+            see("basicWarehouse", "code", "name");
+            see("stockOtherout", "warehouseId", "status");
+            RequestUtil.requireOpenRoute("GET /openapi/stock/otherout/options/{field}");
+            if ("style".equals(type)) {
+                grant("product:item:query");
+                see("productItem", "code", "designFlag", "materials", "disabledFlag");
+            }
+            return;
+        }
         if (PLAN.equals(type)) {
             // 原始单号和状态不能由订单物料计划权限替代。
             grant("order:materialplan:query");
@@ -205,6 +226,10 @@ public class NoticeSource {
     public void requireSource(NoticeKind kind, String type, Long id) {
         // 不允许无条件查询来试探授权。
         access(kind, type);
+        if (NoticeKind.Source.independent(type)) {
+            require(id != null && independent.headers(kind, type, List.of(id), null, false, false).containsKey(id));
+            return;
+        }
         require(id != null && (PLAN.equals(type) ? !production(id, null, false).isEmpty()
                 : !external(CooperationKind.valueOf(type), id, null, false).isEmpty()));
     }
@@ -226,6 +251,12 @@ public class NoticeSource {
         // 历史来源不以当前可领状态筛选。
         access(kind, doc.sourceType);
         require(doc.sourceId != null);
+        if (NoticeKind.Source.independent(doc.sourceType)) {
+            NoticeIndependent.checkHeader(doc);
+            var label = independent.headers(kind, doc.sourceType, List.of(doc.sourceId), null, false, false).get(doc.sourceId);
+            require(label != null);
+            return new Source(label, null, Map.of());
+        }
         if (PLAN.equals(doc.sourceType)) {
             // 先查原生产单，防止从制单反查不可见生产订单。
             var orders = production(doc.sourceId, null, false);
@@ -265,7 +296,9 @@ public class NoticeSource {
                 var batch = group.subList(start, Math.min(group.size(), start + LIMIT));
                 var ids = batch.stream().map(doc -> doc.sourceId).distinct().toList();
                 // 同一批只属于一种来源，不在生产和外协之间复用相同数值主键。
-                var labels = type == NoticeKind.Source.plan
+                var labels = NoticeKind.Source.independent(type.name())
+                        ? independent.headers(kind, type.name(), ids, null, false, false)
+                        : type == NoticeKind.Source.plan
                         ? productionBatch(ids, null, false).stream()
                             .collect(Collectors.toMap(TradeOrderEntity::getId, TradeOrderEntity::getOrderNo))
                         : externalBatch(CooperationKind.valueOf(type.name()), ids, null, false).stream()
@@ -322,6 +355,11 @@ public class NoticeSource {
         // 仅对当前可见的业务标签做匹配。
         var keyword = StringUtils.trimToEmpty(query.keyword());
         if ("sourceId".equals(query.field())) {
+            if (NoticeKind.Source.independent(query.sourceType())) {
+                var ids = query.sourceId() == null ? null : List.of(query.sourceId());
+                return independent.headers(kind, query.sourceType(), ids, keyword, true, false).entrySet().stream()
+                        .map(entry -> option(entry.getKey(), entry.getValue())).toList();
+            }
             // 生产订单含待审调整的不允许产生新占量。
             if (PLAN.equals(query.sourceType())) return production(query.sourceId(), keyword, true).stream()
                     .map(h -> option(h.getId(), h.getOrderNo())).toList();
@@ -351,6 +389,7 @@ public class NoticeSource {
         doc.sourceType = query.sourceType();
         doc.sourceId = query.sourceId();
         doc.mpsId = query.mpsId();
+        doc.warehouseId = query.warehouseId();
         // 先按可见物料、需求标签过滤，再提供候选；已转或无可领数量留给历史详情显示。
         return read(kind, doc, false, true).rows().values().stream().filter(row -> row.remaining().signum() > 0)
                 .filter(row -> Strings.CI.contains(row.label(), keyword)
@@ -390,6 +429,15 @@ public class NoticeSource {
         var archive = MaterialArchive.of(kind == NoticeKind.accessory);
         grant(archive.permission + "query");
         see(archive.resource, "code", "name");
+        if (NoticeKind.Source.independent(doc.sourceType)) {
+            grant("supply:inbound:inventory");
+            see("stockOtherout", "lines", "lotId", "materialId", "quantity", "available", "spec", "color", "unit");
+            see("supplyInbound", "warehouseId", "materialId", "batch", "quantity", "available", "spec", "color", "unit");
+            see(archive.resource, "colors", "specifications", "purchaseUnitId");
+            see(kind.resource, "lines", "demand", "quantity", "materialId", "spec", "color", "unit", "lotId", "allocations");
+            if (live) see(kind.resource, "remaining");
+            return independent.read(kind, doc, lock, live, ids -> labels(archive, ids, live));
+        }
         if (PLAN.equals(doc.sourceType)) {
             // 计划详情允许查看，生成占用必须额外授权。
             if (live) grant("order:materialplan:transfer");

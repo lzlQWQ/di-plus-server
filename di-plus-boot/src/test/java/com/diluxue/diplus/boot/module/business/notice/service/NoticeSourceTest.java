@@ -74,7 +74,7 @@ class NoticeSourceTest {
     /** 本次测试只模拟来源 DAO 与当前账号，使用实际的通知来源服务。 */
     private final NoticeSource service = new NoticeSource(fields, mock(DataScopeOperations.class), orders,
             details, bom, plans, mps, cooperation, lines, mock(CooperationReferences.class),
-            allocations, materials, usage, automation);
+            allocations, materials, usage, automation, mock(NoticeIndependent.class));
     /** 生产订单 7 分配给制单 8，通知 2 正在编辑。 */
     private final NoticeDocument doc = new NoticeDocument();
 
@@ -320,7 +320,19 @@ class NoticeSourceTest {
         assertThrows(BusinessException.class, () -> service.requireHeaderAccess(fabric, true));
         when(fields.canView("cooperationProcess", "number")).thenReturn(false);
         when(fields.canView("cooperationMaterial", "number")).thenReturn(false);
+        // 原三类来源均不可见时，仍能按获授权的库存或款号来源筛选。
+        service.requireHeaderAccess(fabric, false);
+        when(fields.canView("productItem", "materials")).thenReturn(false);
+        service.requireHeaderAccess(fabric, false);
+        // 库存和款号领用都必须能查看原仓及其他出库，最后一类撤权后也不能查询表头。
+        when(fields.canView("stockOtherout", "status")).thenReturn(false);
         assertThrows(BusinessException.class, () -> service.requireHeaderAccess(fabric, false));
+        when(fields.canView("stockOtherout", "status")).thenReturn(true);
+        when(fields.canView("basicWarehouse", "code")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.requireHeaderAccess(fabric, false));
+        when(fields.canView("basicWarehouse", "code")).thenReturn(true);
+        service.requireHeaderAccess(fabric, false);
+        assertThrows(BusinessException.class, () -> service.requireHeaderAccess(fabric, true));
     }
 
     /** 批量单据有同一生产来源 -> 严格排除撤权、串单和其他档案记录。 */

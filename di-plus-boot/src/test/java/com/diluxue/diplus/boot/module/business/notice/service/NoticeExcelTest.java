@@ -81,6 +81,22 @@ class NoticeExcelTest {
         importer = new NoticeImporter(VALIDATORS.getValidator(), service, access, design).forKind(KIND);
     }
 
+    /** 独立领料导入只认完整标签，逐仓反查原用料键，避免同款跨仓错误复用。 */
+    @Test
+    void independentDemandLooksUpTheAuthorizedWarehouse() {
+        var input = request();
+        input.getRows().getFirst().getData().setSourceType("款号 BOM");
+        doReturn(List.of(Map.of("value", "style/82/0", "label", "MO01 · 第1行 · 用料1", "remaining", "5"),
+                Map.of("value", "style/83/2", "label", "MO01 · 第1行 · 用料2", "remaining", "30")))
+                .when(service).options(eq(KIND), argThat(q -> q != null && "demand".equals(q.field())
+                        && "style".equals(q.sourceType()) && Long.valueOf(71).equals(q.warehouseId())));
+        assertEquals(2, importer.importRows(input).getSavedCount());
+        verify(service).importBatch(eq(KIND), argThat(batch -> batch.size() == 1
+                && "style".equals(batch.getFirst().getValues().get("sourceType"))
+                && "style/82/0".equals(batch.getFirst().getLines().getFirst().getValues().get("demand"))
+                && "style/83/2".equals(batch.getFirst().getLines().getLast().getValues().get("demand"))));
+    }
+
     /** 模拟两个不连续的物理行 -> 准备同组两条不同需求。 */
     private ExcelImportRequestDTO<NoticeImportDTO> request() {
         // 空白行不参与合单。

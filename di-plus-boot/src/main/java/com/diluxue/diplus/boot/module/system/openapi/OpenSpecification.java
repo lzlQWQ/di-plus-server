@@ -621,16 +621,17 @@ public class OpenSpecification {
             } else if (notice != null && !path.contains("/row-fields/")) {
                 // 配库和生成下游领料不能按通知重复记库存。
                 op.put("description", op.get("description") + "。按品类、来源和仓库逐项授权。"
-                        + (path.endsWith("/options") ? "先确定 sourceType，按 sourceId 取 demand。选批时传已审核通知 id 及本单明细 demand，另验配库权限。"
+                        + (path.endsWith("/options") ? "先确定 sourceType，按 sourceId 取 demand。库存 stock 和款号 BOM style 另传 warehouseId，库存的 sourceId 须等于该仓。选批时传已审核通知 id 及本单明细 demand，另验配库权限。"
                         : path.contains("/import") ? "按 groupKey 分单。来源类型用中文，关联列填完整可见标签。仅导入草稿。"
                         : path.contains("/transitions/") ? "传通知 id 和最新 version。配库未传 allocations 时自动分配，取消配库释放占用。"
-                        + "转领料需目标新增及转单权限，转单后由下游接管占用。通知不直接过账。"
-                        : "按 sourceType 区分生产订单 plan、外协加工 process 和物料加工 material。"
+                        + "生产和加工领料需目标新增及转单权限。库存和款号 BOM 按配库行生成其他出库草稿，须有目标查询及新增权限。转单后由下游接管占用，通知不直接过账。"
+                        : "按 sourceType 区分生产订单 plan、外协加工 process、物料加工 material、库存物料 stock 和款号 BOM style。"
                         + "demand 原样带回选项 value，切勿自行拼接。仅生产订单可限定 mpsId。"));
             }
             if (notice != null && path.endsWith("/transitions/transfer")) {
                 op.put("description", op.get("description") + "。生产订单须授权 POST /openapi/supply/Issue，外协加工须授权 POST /openapi/cooperation/"
-                        + notice.name() + "pick，物料加工须授权 POST /openapi/cooperation/" + notice.name() + "issue。");
+                        + notice.name() + "pick，物料加工须授权 POST /openapi/cooperation/" + notice.name() + "issue。"
+                        + "库存和款号 BOM 须授权 POST /openapi/stock/otherout，不能自动审核或过账。");
             }
             if (batchTransition()) {
                 op.put("description", op.get("description") + "。rows 传 1 至 50 组不同单据的 id 和 version，禁止携带 values 或 extensions。逐单校验，失败整批回滚，成功按原顺序返回主键。");
@@ -984,7 +985,8 @@ public class OpenSpecification {
                         + "样单来源核验 sample:order:query、sampleId、sampleLineId、样单编号、状态、明细、数量、款号及 productItem.name。";
                 case qualityPlan -> "已关联品牌或分类时，分别核验 qualityPlan.brandId 或 qualityPlan.categoryId、对应档案的查询、名称及数据范围。";
                 case noticeFabric, noticeAccessory -> "取值须能查看 sourceType、sourceId。生产来源须同时核验订单物料计划与生产订单，指定制单时还须能查看对应制单。"
-                        + "外协加工和物料加工分别核验对应来源单的查询、编号、状态及数据范围。";
+                        + "外协加工和物料加工分别核验对应来源单的查询、编号、状态及数据范围。"
+                        + "库存和款号 BOM 须有其他出库选批、原仓、物料及库存查询权，款号还须核验阶段、款号查询及其用料字段。";
                 case supplyFabricDelivery, supplyAccessoryDelivery -> "取值须能查询对应采购单及物料档案，并能查看采购单号、状态、明细中的物料、名称与数量，以及物料编码和名称。";
                 case supplyFabricQuality, supplyAccessoryQuality -> "取值核验对应物料档案的查询、编码、名称及数据范围。独立物料检验不要求采购来源，关联采购、送货、收货或入库的检验按实际来源继续核验。";
                 case cooperationMaterial -> "关联生产订单的加工单另按原生产订单范围核验。";
@@ -3812,6 +3814,8 @@ public class OpenSpecification {
                 }
                 if (stock != null) {
                     // 实时库存仅属于候选项，单据只展示保存的商品维度和计算结果。
+                    if (stock == StockKind.otherout) props.put("manualEditLocked", Map.of("type", "boolean", "readOnly", true,
+                            "description", "领料通知转出的其他出库单禁止改写和删除"));
                     if (stock == StockKind.transfer) props.put("manualEditLocked", Map.of("type", "boolean", "readOnly", true,
                             "description", "智能调拨单据禁止手工修改或反审核"));
                     if (stock == StockKind.selfin && path.endsWith("/{id}")) line.put("skuPinned", Map.of("type", "boolean", "readOnly", true));
@@ -4246,6 +4250,9 @@ public class OpenSpecification {
          * @return 当前库存入口的调用说明
          */
         private String stockNotes() {
+            if (stock == StockKind.otherout) {
+                return "manualEditLocked=true 表示由领料通知转出，禁止改写和删除。须在其他出库单审核、过账，已过账先冲销再作废。";
+            }
             if (stock == StockKind.transfer && (path.endsWith("/page") || path.endsWith("/{id}") || path.endsWith("/transitions/unapprove"))) {
                 return "按单据及调出、调入仓范围查询。manualEditLocked=true 表示智能调拨，不可手工修改和反审核，已过账单须先冲销再作废。";
             }

@@ -28,6 +28,8 @@ import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO.D
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO.ScanBatch;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO.Transition;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.boot.module.business.notice.dao.NoticeAllocationDao;
+import com.diluxue.diplus.boot.module.business.notice.domain.entity.NoticeAllocation;
 import com.diluxue.diplus.boot.module.business.notice.service.NoticeService;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockController.Lookup;
 import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockController.Query;
@@ -210,6 +212,9 @@ public class StockService {
     /** 手动审核、过账时按需回查领料通知，避免两个业务服务在启动时互相构造。 */
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.beans.factory.ObjectProvider<NoticeService> notices;
+    /** 仅核实其他出库是否受上游通知约束，不读取或回传通知单号。 */
+    @Autowired
+    private NoticeAllocationDao noticeAllocations;
     /** 同仓调拨由抵扣单发起，手动过账时再核验两端订单与抵扣单。 */
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.beans.factory.ObjectProvider<com.diluxue.diplus.boot.module.business.supply.service.SupplyService> reservations;
@@ -492,6 +497,7 @@ public class StockService {
 
     /** 自动创建的调拨只接受状态流转。主表、工作簿和动态字段入口都以锁后的真实来源判定。 */
     private void checkManualEdit(StockDocument doc) {
+        if (otherout.name().equals(doc.kind)) requireIndependentEdit(doc.id);
         if (count.name().equals(doc.kind)) {
             check(reservations.getObject().inspectionCountIds(List.of(doc.id)).isEmpty(), "复检盘点单不能改写，请先作废再复检");
         }
@@ -536,6 +542,36 @@ public class StockService {
     private List<StockLine> children(long id) {
         return lines.selectList(Wrappers.lambdaQuery(StockLine.class)
                 .eq(StockLine::getDocumentId, id).orderByAsc(StockLine::getSequence));
+    }
+
+    /** 有权的其他出库列表按批核实上游关系，仅返回命中的本单主键。 */
+    private Set<Long> independentTargets(Collection<Long> ids) {
+        if (ids.isEmpty()) return Set.of();
+        return noticeAllocations.selectList(Wrappers.lambdaQuery(NoticeAllocation.class)
+                        .select(NoticeAllocation::getTargetId).eq(NoticeAllocation::getTargetKind, otherout.name())
+                        .in(NoticeAllocation::getTargetId, ids)).stream()
+                .map(NoticeAllocation::getTargetId).collect(Collectors.toSet());
+    }
+
+    /** 通知转出的其他出库按原单审核、过账、冲销、作废，禁止换批或删除追溯。 */
+    private void requireIndependentEdit(Long id) {
+        check(independentTargets(List.of(id)).isEmpty(), "通知转出的其他出库单不能改写或删除，请按原单作废");
+    }
+
+    /**
+     * 独立通知按其他出库的选批规则核验整仓或指定批次，不借用生产领料或入库权限。
+     * @param warehouseId 本次真实发料仓
+     * @param selected 已选批次主键，空引用表示按整仓查可用物料
+     * @return 已按原入口、物料、仓库和库存字段裁剪的批次，不含价格
+     */
+    public List<Map<String, Object>> noticeLots(Long warehouseId, Set<Long> selected) {
+        require(otherout, "query");
+        RequestUtil.requireOpenRoute("GET /openapi/stock/otherout/options/{field}");
+        require(warehouseId != null && List.of("warehouseId", "lotId", "quantity", "available", "materialId",
+                "spec", "color", "unit").stream().allMatch(field -> authorized(otherout, field)));
+        if (selected != null && selected.isEmpty()) return List.of();
+        return references.inboundOptions(otherout, warehouseId, selected).stream()
+                .filter(row -> row.get("materialId") != null && row.get("available") != null).toList();
     }
 
     /** 核对字段和父级选项 -> 到来源模块查授权范围内的候选。 */
@@ -1006,6 +1042,8 @@ public class StockService {
         // 只向已有状态查看权的操作者返回锁定布尔值，不泄露理化来源。
         var physicalCounts = k == count && !docs.isEmpty() && authorized(k, "status")
                 ? Set.copyOf(documents.physicalCounts(docs.stream().map(StockDocument::getId).toList())) : Set.<Long>of();
+        var noticeTargets = k == otherout && authorized(k, "status")
+                ? independentTargets(docs.stream().map(StockDocument::getId).toList()) : Set.<Long>of();
         var inspectionCounts = k == count && !docs.isEmpty() && authorized(k, "status") && reservations != null
                 ? reservations.getObject().inspectionCountIds(docs.stream().map(StockDocument::getId).toList()) : Set.<Long>of();
         boolean submitFirst = k == count && authorized(k, "status") && countAutomation != null
@@ -1020,7 +1058,7 @@ public class StockService {
             if (submitFirst && out.containsKey("status")) out.put("submitRequired", true);
             if (inspectionCounts.contains(doc.id)) out.put("manualEditLocked", true);
             if (lockedMerges.contains(doc.id)) out.put("manualEditLocked", true);
-            if (physicalCounts.contains(doc.id)) out.put("manualEditLocked", true);
+            if (physicalCounts.contains(doc.id) || noticeTargets.contains(doc.id)) out.put("manualEditLocked", true);
             // 操作限制随状态权限返回，不暴露通知主键、来源单号或审批人。
             if (k == transfer && (doc.noticeAllotId != null || doc.reservationHoldId != null || doc.allocationOriginId != null)
                     && out.containsKey("status")) {
@@ -2675,6 +2713,8 @@ public class StockService {
 
     /** 已锁定原单 -> 复核来源和状态 -> 登记库存或恢复占用 -> 按版本持久化并审计。 */
     private String transitionLocked(StockKind k, String action, StockDocument doc) {
+        // 反审仍保留草稿占用，作废才释放原批次。删除会丢失通知所必需的追溯。
+        if (k == otherout && "delete".equals(action)) requireIndependentEdit(doc.id);
         // 持久化及审计均须使用加锁后核对的原状态。
         String previous = doc.status;
         // 已装箱的单据必须先由装箱服务完成扫码核量，同事务过账或回退。

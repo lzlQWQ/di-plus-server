@@ -87,7 +87,16 @@ public enum NoticeKind {
         /** 外协加工单的用料行。 */
         process("外协加工"),
         /** 物料加工单的用料行。 */
-        material("物料加工");
+        material("物料加工"),
+        /** 先选发料仓，再绑定该仓可领的原物料批次。 */
+        stock("库存物料"),
+        /** 选款后按款号用料行确定物料和规格，不占生产订单需求。 */
+        style("款号 BOM");
+
+        /** 独立领用只转其他出库，不占用生产、加工或制单的需求。 */
+        public static boolean independent(String type) {
+            return stock.name().equals(type) || style.name().equals(type);
+        }
 
         /** 来源中文展示文案。 */
         public final String title;

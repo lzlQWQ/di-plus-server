@@ -277,7 +277,13 @@ public class NoticeService {
             check(demand!=null,"来源已失效，请刷新");
             return stock.options(k,doc,demand,q.keyword());
         }
-        if ("demand".equals(q.field())) require(authorized(k,"remaining"));
+        if ("demand".equals(q.field())) {
+            require(authorized(k,"remaining"));
+            if (NoticeKind.Source.independent(q.sourceType())) {
+                if (doc == null) require(k, "add");
+                require(authorized(k, "warehouseId") && authorized(k, "lotId") && authorized(k, "lines"));
+            }
+        }
         if (doc!=null && "demand".equals(q.field())) {
             require(k,"update");
             check(DRAFT.equals(doc.status),"请先选择可编辑草稿");
@@ -653,7 +659,7 @@ public class NoticeService {
                     yield n;
                 }
                 case "sourceType" -> {
-                    check(Set.of("plan","process","material").contains(text),"不支持该来源类型");
+                    check(Set.of("plan","process","material","stock","style").contains(text),"不支持该来源类型");
                     yield text;
                 }
                 default -> {
@@ -668,6 +674,7 @@ public class NoticeService {
 
     /** 只允许使用当前来源类型的稳定键，生产行由订单、BOM、款色码共同标识。 */
     static String demandKey(NoticeDocument doc,NoticeLine row) {
+        if (NoticeKind.Source.independent(doc.sourceType)) return NoticeIndependent.key(doc, row);
         return "plan".equals(doc.sourceType) ? doc.sourceId+"/"+row.bomId+"/"+row.styleLineId
                 : String.valueOf(row.sourceLineId);
     }
@@ -676,6 +683,15 @@ public class NoticeService {
     static void bind(NoticeDocument doc,NoticeLine row,String value) {
         check(value!=null && value.length()<=64,"请选择来源行");
         String[] keys=value.split("/",-1);
+        if (!value.equals(demandKey(doc, row))) NoticeIndependent.reset(row);
+        if (NoticeKind.Source.independent(doc.sourceType)) {
+            try {
+                NoticeIndependent.bind(doc, row, keys);
+                return;
+            } catch (NumberFormatException invalid) {
+                throw new BusinessException(UserErrorCode.PARAM_ERROR, "无效的独立领用来源行");
+            }
+        }
         boolean plan="plan".equals(doc.sourceType);
         check(keys.length==(plan?3:1) && (!plan || keys[0].equals(doc.sourceId.toString())),"明细与来源单不匹配");
         for (String key:keys) check(key.matches("[1-9][0-9]{0,18}"),"请重新选择来源行");
@@ -744,6 +760,7 @@ public class NoticeService {
             check(demand!=null && used.add(key),"来源明细已失效、重复或没有权限");
             check(row.quantity!=null && row.quantity.signum()>0 && row.quantity.compareTo(demand.remaining())<=0,
                     "第 "+row.sortOrder+" 行数量必须为正且不能超过来源剩余量");
+            if (NoticeKind.Source.independent(doc.sourceType)) NoticeIndependent.retain(row, demand);
             row.materialId=demand.materialId();
             total=total.add(row.quantity);
         }
@@ -832,9 +849,11 @@ public class NoticeService {
         check(doc.date!=null && doc.sourceId!=null && doc.sourceType!=null && doc.warehouseId!=null,"请填写开单日期、来源和发料仓");
         check(doc.dueDate==null || !doc.dueDate.isBefore(doc.date),"需料日期不能早于开单日期");
         check(doc.mpsId==null || "plan".equals(doc.sourceType),"只有生产订单可选制单");
+        if (NoticeKind.Source.independent(doc.sourceType)) NoticeIndependent.checkHeader(doc);
         var old=add ? List.<NoticeLine>of() : children(doc.id);
         if (!add && (!Objects.equals(before.sourceType,doc.sourceType) || !Objects.equals(before.sourceId,doc.sourceId)
-                || !Objects.equals(before.mpsId,doc.mpsId))) {
+                || !Objects.equals(before.mpsId,doc.mpsId) || NoticeKind.Source.independent(doc.sourceType)
+                && !Objects.equals(before.warehouseId, doc.warehouseId))) {
             check(input.getLines()!=null && input.getLines().stream().allMatch(row->row.getValues().containsKey("demand")),
                     "变更来源时请重新选择每一条明细");
             old.forEach(row->allowReplacement(k,row));
@@ -1047,6 +1066,12 @@ public class NoticeService {
         }
     }
 
+    /** 独立领用只允许本仓的常规审核、配库、转其他出库与对应的撤销动作。 */
+    static void checkIndependentAction(String action) {
+        check(Set.of("approve", "unapprove", "allocate", "release", "transfer", "void", "delete").contains(action),
+                "独立领用请按本仓审核、配库和转其他出库办理");
+    }
+
     /** 明确状态迁移，已转单不允许直接反审或释放批次。 */
     static String next(String old,String action) {
         var target=switch (action) {
@@ -1084,6 +1109,8 @@ public class NoticeService {
         check(Objects.equals(input.version(),doc.version),"通知已变化，请刷新");
         String old=doc.status;
         String target=next(old,action);
+        // 独立领用没有订单、加工或申请单额度，不触发跨仓调拨及自动、强制发料。
+        if (NoticeKind.Source.independent(doc.sourceType)) checkIndependentAction(action);
         doc.lines=children(doc.id);
         if ("split".equals(action)) return split(k,doc,input);
         if ("undoSplit".equals(action)) return undoSplit(k,doc);
