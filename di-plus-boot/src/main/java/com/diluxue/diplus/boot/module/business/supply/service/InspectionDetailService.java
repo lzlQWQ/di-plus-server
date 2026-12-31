@@ -67,12 +67,8 @@ class InspectionDetailService {
 
     /** 优先使用已生效的区间版本，没有覆盖时沿用原字码。 */
     AqlVO rule(BigDecimal quantity, String sampling, String quality, LocalDate date) {
-        check(quantity != null && quantity.stripTrailingZeros().scale() <= 0
-                && quantity.compareTo(BigDecimal.TWO) >= 0 && quantity.compareTo(BigDecimal.valueOf(99999999)) <= 0,
-                "AQL 批量应为 2～99999999 的整数，超出范围请改用全检");
-        check(sampling != null && Set.of("I", "II", "III").contains(sampling)
-                && quality != null && Set.of("1.0", "1.5", "2.5", "4.0", "6.5", "10").contains(quality),
-                "请选择抽样水平和接收质量限");
+        check(validBatch(quantity), "AQL 批量应为 2～99999999 的整数，超出范围请改用全检");
+        check(validTier(sampling, quality), "请选择抽样水平和接收质量限");
         var rule = dao.versionRule(quantity.intValueExact(), sampling, quality, date == null ? LocalDate.now() : date);
         if (rule == null) {
             var rules = dao.matchRule(quantity.intValueExact(), sampling, quality);
@@ -81,10 +77,45 @@ class InspectionDetailService {
         } else {
             require(QualityPlanService.canViewAql(fields));
         }
+        check(rule != null && validThresholds(rule.aqlSample(), rule.aqlAc(), rule.aqlRe()),
+                "抽样判定参数异常，请核对抽样配置");
         check(rule.aqlSample() <= quantity.intValueExact(), "应抽数量大于批量，请改用全检");
-        check(rule.aqlSample() > 0 && rule.aqlAc() >= 0 && rule.aqlAc() + 1 == rule.aqlRe()
-                && rule.aqlRe() <= rule.aqlSample(), "抽样判定参数异常，请核对抽样配置");
         return rule;
+    }
+
+    /** 规则和历史快照共用整数批量范围，避免截断小数。 */
+    private static boolean validBatch(BigDecimal quantity) {
+        return quantity != null && quantity.stripTrailingZeros().scale() <= 0
+                && quantity.compareTo(BigDecimal.TWO) >= 0 && quantity.compareTo(BigDecimal.valueOf(99999999)) <= 0;
+    }
+
+    /** 同时核验一般检验水平和接收质量限。 */
+    private static boolean validTier(String sampling, String quality) {
+        return sampling != null && Set.of("I", "II", "III").contains(sampling)
+                && quality != null && Set.of("1.0", "1.5", "2.5", "4.0", "6.5", "10").contains(quality);
+    }
+
+    /** 接收数和拒收数必须相邻，且均在样本容量内。先限定上界再相加。 */
+    private static boolean validThresholds(Integer sample, Integer ac, Integer re) {
+        return sample != null && ac != null && re != null && ac >= 0 && ac < sample && re == ac + 1;
+    }
+
+    /** 校验已保存的档位与实抽实测量，不按今天的规则重算旧单。 */
+    private static boolean validSnapshot(SupplyRecord row) {
+        return InspectionType.SAMPLE.equalsValue(row.inspectionType)
+                && validTier(row.samplingLevel, row.qualityLevel) && validBatch(row.quantity)
+                && validThresholds(row.aqlSample, row.aqlAc, row.aqlRe) && row.aqlSample <= row.quantity.intValueExact()
+                && row.sampleQuantity != null && row.sampleQuantity.compareTo(BigDecimal.valueOf(row.aqlSample)) == 0
+                && row.rejected != null && row.rejected.stripTrailingZeros().scale() <= 0
+                && row.rejected.signum() >= 0 && row.rejected.compareTo(row.sampleQuantity) <= 0;
+    }
+
+    /** 旧式手工抽检没有档位。已留存任一档位字段时必须完整，缺项不能默认为接收。 */
+    private static void verifySnapshot(SupplyRecord row) {
+        if (row.samplingLevel != null || row.qualityLevel != null || row.aqlSample != null
+                || row.aqlAc != null || row.aqlRe != null) {
+            check(validSnapshot(row), "抽样档位或实抽记录不完整，请核对抽样依据与不合格数");
+        }
     }
 
     /** 保留旧检验方式和历史阈值，仅变更抽样依据后重新取配置。 */
@@ -110,11 +141,13 @@ class InspectionDetailService {
         check(row.sampleQuantity != null && row.sampleQuantity.compareTo(BigDecimal.valueOf(row.aqlSample)) == 0,
                 "实抽数量须与 AQL 规则的应抽数量一致");
         check(row.rejected != null && row.rejected.stripTrailingZeros().scale() <= 0, "AQL 不合格数须为整数");
+        verifySnapshot(row);
     }
 
     /** 接收与拒收依据不合格品数量判定，不重复累计同一件上的多个缺陷。 */
     static String result(SupplyRecord row) {
-        return row.rejected.compareTo(BigDecimal.valueOf(row.aqlRe)) >= 0 ? "拒收" : "接收";
+        if (!validSnapshot(row)) return null;
+        return row.rejected.compareTo(BigDecimal.valueOf(row.aqlAc)) <= 0 ? "接收" : "拒收";
     }
 
     /** 取已授权检验集合 -> 批量读取逐卷实测 -> 仅返回匹数，不携带卷号或实测数值。 */
@@ -435,6 +468,8 @@ class InspectionDetailService {
 
     /** 锁定主单后按保存的明细复核，提交、审核不采信客户端补丁。 */
     void verifySaved(SupplyRecord row, Supplier<String> sourceRoll) {
+        // 未登记额外理化或疵点明细的抽检单也要复核主单档位。
+        if (SupplyKind.AccessoryQuality.name().equals(row.kind)) verifySnapshot(row);
         var detail = find(row.id);
         if (detail == null) return;
         // 提交与审核按锁定主单的类型复核绑定行；旧手工行不反查同名参数。

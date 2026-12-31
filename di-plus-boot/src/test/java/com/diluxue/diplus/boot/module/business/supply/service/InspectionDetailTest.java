@@ -96,6 +96,9 @@ class InspectionDetailTest {
         // 关联项目在页面展示时保留完整主键和零版本。
         var row = sample();
         row.kind = SupplyKind.AccessoryQuality.name();
+        row.aqlSample = 20;
+        row.aqlAc = 1;
+        row.aqlRe = 2;
         var output = new HashMap<String, Object>();
         service.project(SupplyKind.AccessoryQuality, row, output);
         assertTrue(output.get("tests").toString().contains("\"criterionId\":\"9007199254740993012\""));
@@ -169,6 +172,52 @@ class InspectionDetailTest {
         var rule = new AqlVO(20, 1, 2);
         when(dao.matchRule(100, "II", "2.5")).thenReturn(List.of(rule, rule));
         assertThrows(BusinessException.class, () -> service.rule(sample().quantity, "II", "2.5"));
+    }
+
+    @Test
+    void malformedThresholdsAreBusinessErrorsBeforeUnboxing() {
+        for (var rule : List.of(new AqlVO(null, 1, 2), new AqlVO(20, null, 2), new AqlVO(20, 1, null),
+                new AqlVO(20, 1, 3), new AqlVO(20, 20, 21), new AqlVO(20, Integer.MAX_VALUE, Integer.MIN_VALUE))) {
+            when(dao.matchRule(100, "II", "2.5")).thenReturn(List.of(rule));
+            assertThrows(BusinessException.class, () -> service.rule(sample().quantity, "II", "2.5"));
+        }
+    }
+
+    @Test
+    void approvalVerifiesFrozenThresholdsEvenWithoutDetailRowsAndKeepsManualHistory() {
+        var row = sample();
+        row.kind = SupplyKind.AccessoryQuality.name();
+        row.aqlSample = 20;
+        row.aqlAc = 1;
+        row.aqlRe = 2;
+        service.verifySaved(row, () -> null);
+        assertEquals("接收", InspectionDetailService.result(row));
+        row.rejected = BigDecimal.TWO;
+        service.verifySaved(row, () -> null);
+        assertEquals("拒收", InspectionDetailService.result(row));
+        for (String invalid : List.of("-1", "1.25", "21")) {
+            row.rejected = new BigDecimal(invalid);
+            assertNull(InspectionDetailService.result(row));
+            assertThrows(BusinessException.class, () -> service.verifySaved(row, () -> null));
+        }
+        row.rejected = BigDecimal.ONE;
+        row.aqlRe = 3;
+        assertNull(InspectionDetailService.result(row));
+        assertThrows(BusinessException.class, () -> service.verifySaved(row, () -> null));
+        assertThrows(BusinessException.class, () -> service.configure(SupplyKind.AccessoryQuality, row, sample()));
+        row.aqlRe = null;
+        assertNull(InspectionDetailService.result(row));
+        assertThrows(BusinessException.class, () -> service.verifySaved(row, () -> null));
+        row.aqlRe = 2;
+        row.sampleQuantity = BigDecimal.TEN;
+        assertThrows(BusinessException.class, () -> service.verifySaved(row, () -> null));
+        row.samplingLevel = row.qualityLevel = null;
+        assertThrows(BusinessException.class, () -> service.verifySaved(row, () -> null));
+        row.aqlSample = row.aqlAc = row.aqlRe = null;
+        service.verifySaved(row, () -> null);
+        assertNull(InspectionDetailService.result(row));
+        verify(dao, never()).matchRule(anyInt(), anyString(), anyString());
+        verify(dao, never()).versionRule(anyInt(), anyString(), anyString(), any());
     }
 
     @Test
