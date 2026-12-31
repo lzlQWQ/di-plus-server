@@ -453,6 +453,8 @@ public class WebhookService {
                 case "reopen" -> module==PageModule.sampleProgress ? "重开" : "恢复余量";
                 case "approve" -> "审核";
                 case "unapprove" -> "反审核";
+                case "allowCut" -> "允许开裁";
+                case "cancelCut" -> "取消开裁";
                 case "post" -> "过账";
                 case "reverse" -> "冲销";
                 case "disable" -> "停用";

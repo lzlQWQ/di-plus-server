@@ -47,6 +47,8 @@ public class MpsAudit {
         refreshBom("刷新用料·", DataChangeLogActionEnum.UPDATE),
         approve("审核", DataChangeLogActionEnum.UPDATE),
         unapprove("反审核", DataChangeLogActionEnum.UPDATE),
+        allowCut("允许开裁·", DataChangeLogActionEnum.UPDATE),
+        cancelCut("取消开裁·", DataChangeLogActionEnum.UPDATE),
         close("结案", DataChangeLogActionEnum.UPDATE),
         reopen("撤销结案", DataChangeLogActionEnum.UPDATE),
         delete("删除", DataChangeLogActionEnum.DELETE),
@@ -63,16 +65,26 @@ public class MpsAudit {
      * 按核验后的单头定位审计记录 -> 取最近摘要 -> 仅投影时间和动作。
      *
      * @param id 已授权的单头主键
+     * @param canSeeCut 可查看开裁许可时才返回实际开裁动作
      * @return 最近的单据操作，查询失败交由统一异常链处理
      */
-    List<MpsVO.History> history(Long id) {
+    List<MpsVO.History> history(Long id, boolean canSeeCut) {
         // 固定日志类型与目标，不允许调用方附带其他日志条件。
         var query = new DataChangeLogQueryDTO();
         query.setBusinessType(DataChangeLogBusinessTypeEnum.MPS_ORDER_VALUE);
         query.setTargetDataId(id);
         // 不透传系统审计实体中的操作者身份或请求上下文。
         return logs.queryByTarget(new Page<>(1, HISTORY_LIMIT, false), query).stream()
-                .map(row -> new MpsVO.History(row.getOccurTime(), row.getOperation())).toList();
+                .map(row -> new MpsVO.History(row.getOccurTime(), summary(row.getOperation(), canSeeCut))).toList();
+    }
+
+    /** 隐藏许可字段时仅保留通用修改摘要，不通过时间线推断允许或取消。 */
+    static String summary(String operation, boolean canSeeCut) {
+        if (!canSeeCut && operation != null
+                && (operation.startsWith(Operation.allowCut.title) || operation.startsWith(Operation.cancelCut.title))) {
+            return "修改生产制单";
+        }
+        return operation;
     }
 
     /**

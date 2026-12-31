@@ -8,6 +8,7 @@ import com.diluxue.diplus.boot.module.business.mps.domain.dto.MpsQueryDTO;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -16,6 +17,8 @@ import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocume
 import com.diluxue.diplus.boot.module.business.cost.dao.MpsCostDao;
 import com.diluxue.diplus.boot.module.business.cost.service.MpsCostPolicies;
 import com.diluxue.diplus.boot.module.business.cost.service.MpsCostService;
+import com.diluxue.diplus.boot.module.business.cutting.service.CuttingPolicies;
+import com.diluxue.diplus.boot.module.business.cutting.service.CuttingService;
 import com.diluxue.diplus.boot.module.business.finished.dao.FinishedInspectionDao;
 import com.diluxue.diplus.boot.module.business.mps.dao.MpsLineDao;
 import com.diluxue.diplus.boot.module.business.mps.dao.MpsOrderDao;
@@ -35,6 +38,7 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.math.BigDecimal;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
@@ -205,6 +209,184 @@ class MpsPermissionTest {
             assertThrows(BusinessException.class, () -> service.rowWorkbook(7L, "steps", true));
             assertThrows(BusinessException.class, () -> service.rowWorkbook(7L, "steps", false));
             verifyNoInteractions(orders, lines, production);
+        }
+    }
+
+    /** 专权和字段独立校验，隐藏开裁动作摘要，配置只在管理端按批读取。 */
+    @Test
+    void cutAllowanceHintsAndHistoryRespectCurrentGrants() {
+        // 审核人员仅可审单，许可专员仅有允许开裁的写权限。
+        var viewer = permissions("mps:order:query", "product:item:query", "order:productionorder:query", "mps:order:approve");
+        // 允许和取消须分别授权，保留查询来源的基本权限。
+        var operator = permissions("mps:order:query", "product:item:query", "order:productionorder:query", "mps:order:allowCut");
+        // 未授权时禁止进入取单环节，单号和版本仅用于构造合法请求。
+        var input = new MpsUpdateDTO.Transition(7L, 4);
+        // 页面包含已允许、尚未允许和已被字段投影裁剪三类制单。
+        var rows = List.<Map<String,Object>>of(new LinkedHashMap<>(Map.of("cutAllowedFlag", true)),
+                new LinkedHashMap<>(Map.of("cutAllowedFlag", false)), new LinkedHashMap<>());
+        try (var request = mockStatic(RequestUtil.class)) {
+            // 浏览器直访没有应用身份。Long 型账户未指定时模拟框架会返回 0，误入代办分支。
+            request.when(RequestUtil::getOpenAccount).thenReturn(null);
+            request.when(RequestUtil::getUserPermission).thenReturn(viewer);
+            request.when(RequestUtil::getInterfaceEntry).thenReturn(ApiEntryEnum.ADMIN);
+            // 审核不能替代允许或取消，未获允许权也看不到公司开关。
+            service.appendCutRequirement(rows);
+            assertThrows(BusinessException.class, () -> service.transition("allowCut", input));
+            assertThrows(BusinessException.class, () -> service.transition("cancelCut", input));
+            verifyNoInteractions(orders, automation);
+            request.when(RequestUtil::getUserPermission).thenReturn(operator);
+            assertThrows(BusinessException.class, () -> service.transition("cancelCut", input));
+            // 即使代办入口使用管理端路由且人员有专权，也不能查出公司配置。
+            request.when(RequestUtil::getOpenAccount).thenReturn(8L);
+            service.appendCutRequirement(rows);
+            verifyNoInteractions(automation);
+            request.when(RequestUtil::getOpenAccount).thenReturn(null);
+            // 开裁查看权撤回时不查开关，恢复后同页只查一次。
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            when(fields.canView("mpsOrder", "cutAllowedFlag")).thenReturn(false, true);
+            service.appendCutRequirement(rows);
+            verifyNoInteractions(automation);
+            when(automation.get(CuttingPolicies.CUT_REQUIRED)).thenReturn(true);
+            service.appendCutRequirement(rows);
+            assertEquals(true, rows.get(0).get("cutAllowanceRequired"));
+            assertEquals(true, rows.get(1).get("cutAllowanceRequired"));
+            assertFalse(rows.get(2).containsKey("cutAllowanceRequired"));
+            verify(automation).get(CuttingPolicies.CUT_REQUIRED);
+        }
+        // 原业务姓名和内容不参与摘要，许可隐藏后两个方向采用同样的受控文案。
+        for (var op : List.of("允许开裁·生产制单", "取消开裁·套装子款制单")) {
+            assertEquals(op, MpsAudit.summary(op, true));
+            assertEquals("修改生产制单", MpsAudit.summary(op, false));
+        }
+        assertEquals("审核生产制单", MpsAudit.summary("审核生产制单", false));
+    }
+
+    /** 在开放入口回读制单投影，确认返回布尔值，撤权后省略原键，不能外发公司设置。 */
+    @Test
+    void openProjectionDropsHiddenAllowanceAndNeverReturnsCompanySwitch() {
+        var rights = permissions("mps:order:query", "product:item:query", "order:productionorder:query", "mps:order:allowCut");
+        var doc = new MpsOrder();
+        doc.id = 12L;
+        doc.status = MpsService.APPROVED;
+        doc.cutAllowedFlag = false;
+        var owner = new TradeOrderEntity();
+        try (var request = mockStatic(RequestUtil.class)) {
+            request.when(RequestUtil::getUserPermission).thenReturn(rights);
+            request.when(RequestUtil::getInterfaceEntry).thenReturn(ApiEntryEnum.OPEN_API);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            // 使用同一记录的真实单头投影，不能把未允许变成字符串或与缺失权限混淆。
+            Map<String,Object> row = org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+                    service, "output", doc, owner, false, false);
+            assertNotNull(row);
+            service.appendCutRequirement(List.of(row));
+            assertEquals(Boolean.FALSE, row.get("cutAllowedFlag"));
+            assertFalse(row.containsKey("cutAllowanceRequired"));
+            when(fields.canView("mpsOrder", "cutAllowedFlag")).thenReturn(false);
+            doc.cutAllowedFlag = true;
+            Map<String,Object> hidden = org.springframework.test.util.ReflectionTestUtils.invokeMethod(
+                    service, "output", doc, owner, false, false);
+            assertNotNull(hidden);
+            assertFalse(hidden.containsKey("cutAllowedFlag"));
+            verifyNoInteractions(automation);
+        }
+    }
+
+    /** 使用真实状态流转，分别覆盖正量、版本、停用、下游占用、撤审及解除。 */
+    @Test
+    void cutAllowanceUsesLockedApprovedMpsAndDoesNotImplicitlyRevoke() {
+        var rights = permissions("mps:order:query", "order:productionorder:query", "product:item:query",
+                "mps:order:allowCut", "mps:order:cancelCut", "mps:order:unapprove");
+        try (var request = mockStatic(RequestUtil.class)) {
+            request.when(RequestUtil::getUserPermission).thenReturn(rights);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 7L, List.of()));
+            // 只替换已验权的来源查找和下游 DAO，继续执行版本、状态、开关及最终写入校验。
+            var mps = spy(service);
+            var cutting = mock(CuttingService.class);
+            org.springframework.test.util.ReflectionTestUtils.setField(mps, "cutting", cutting);
+            var doc = new MpsOrder();
+            doc.id = 5L;
+            doc.productionId = 17L;
+            doc.version = 3;
+            doc.totalQuantity = BigDecimal.TEN;
+            doc.cutAllowedFlag = false;
+            doReturn(doc).when(mps).get(5L, true);
+            var input = new MpsUpdateDTO.Transition(5L, 3);
+            // 草稿、已结案、作废或过期版本不能操作。
+            for (var status : List.of("DRAFT", "CLOSED", "VOID")) {
+                doc.status = status;
+                assertThrows(BusinessException.class, () -> mps.transition("allowCut", input));
+                assertThrows(BusinessException.class, () -> mps.transition("cancelCut", input));
+            }
+            doc.status = MpsService.APPROVED;
+            assertThrows(BusinessException.class, () -> mps.transition("allowCut", new MpsUpdateDTO.Transition(5L, 2)));
+            when(fields.canView("mpsOrder", "cutAllowedFlag")).thenReturn(false, true);
+            assertThrows(BusinessException.class, () -> mps.transition("allowCut", input));
+            when(fields.canView("productionOrderLine", "quantity")).thenReturn(false, true);
+            assertThrows(BusinessException.class, () -> mps.transition("allowCut", input));
+            verifyNoInteractions(automation, orders, audit, cutting);
+            // 开关默认关闭，开启后仍需有效的正整数件数和生产订单。
+            when(automation.get(CuttingPolicies.CUT_REQUIRED)).thenReturn(false, true);
+            assertThrows(BusinessException.class, () -> mps.transition("allowCut", input));
+            for (var amount : List.of(BigDecimal.ZERO, BigDecimal.ONE.negate(), new BigDecimal("1.5"))) {
+                doc.totalQuantity = amount;
+                assertThrows(BusinessException.class, () -> mps.transition("allowCut", input));
+            }
+            doc.totalQuantity = new BigDecimal("10.00000000");
+            when(production.selectOne(any())).thenReturn(null, new TradeOrderEntity());
+            assertThrows(BusinessException.class, () -> mps.transition("allowCut", input));
+            verifyNoInteractions(orders, audit, cutting);
+            when(orders.update(eq(doc), any())).thenReturn(1);
+            assertEquals("5", mps.transition("allowCut", input));
+            assertTrue(doc.cutAllowedFlag);
+            assertEquals(MpsService.APPROVED, doc.status);
+            verify(audit).record(doc, "allowCut", MpsService.APPROVED);
+            // 模拟写入后增加版本，旧请求、重复允许和绕过取消的反审核都被拒绝。
+            doc.version = 4;
+            var current = new MpsUpdateDTO.Transition(5L, 4);
+            assertThrows(BusinessException.class, () -> mps.transition("cancelCut", input));
+            assertThrows(BusinessException.class, () -> mps.transition("allowCut", current));
+            assertThrows(BusinessException.class, () -> mps.transition("unapprove", current));
+            verifyNoInteractions(cutting);
+            // 公司后来停用开裁许可，取消仍独立检查跨部门有效裁剪占用。
+            clearInvocations(automation);
+            doThrow(new BusinessException("已有裁剪计划")).doNothing().when(cutting).requireMpsFree(5L, false);
+            assertThrows(BusinessException.class, () -> mps.transition("cancelCut", current));
+            assertTrue(doc.cutAllowedFlag);
+            assertEquals("5", mps.transition("cancelCut", current));
+            assertFalse(doc.cutAllowedFlag);
+            assertEquals(MpsService.APPROVED, doc.status);
+            verify(audit).record(doc, "cancelCut", MpsService.APPROVED);
+            assertThrows(BusinessException.class, () -> mps.transition("cancelCut", current));
+            verify(orders, times(2)).update(eq(doc), any());
+            verify(cutting, times(2)).requireMpsFree(5L, false);
+            verifyNoInteractions(automation);
+        }
+    }
+
+    /** 许可列用中文筛选，撤回字段权后不能沿用原查询或排序。 */
+    @Test
+    void cutAllowanceHeaderUsesAuthorizedBooleanText() {
+        var query = new MpsQueryDTO();
+        var filter = new PageParam.HeaderFilter();
+        filter.setField("cutAllowedFlag");
+        filter.setValue("是");
+        query.setHeaderFilters(List.of(filter));
+        var sort = new PageParam.HeaderSort();
+        sort.setField("cutAllowedFlag");
+        sort.setAsc(true);
+        query.setHeaderSort(sort);
+        try (var current = mockStatic(FieldAccess.class)) {
+            current.when(FieldAccess::current).thenReturn(fields);
+            when(fields.canView("mpsOrder", "cutAllowedFlag")).thenReturn(true);
+            var wrapper = Wrappers.lambdaQuery(MpsOrder.class);
+            query.applyHeaders(wrapper, service::authorized);
+            var sql = wrapper.getSqlSegment();
+            assertTrue(sql.contains("cut_allowed_flag") && sql.contains("是") && sql.contains("否"), sql);
+            when(fields.canView("mpsOrder", "cutAllowedFlag")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> query.applyHeaders(Wrappers.lambdaQuery(MpsOrder.class), service::authorized));
+            query.setHeaderFilters(null);
+            assertThrows(BusinessException.class, () -> query.applyHeaders(Wrappers.lambdaQuery(MpsOrder.class), service::authorized));
         }
     }
 

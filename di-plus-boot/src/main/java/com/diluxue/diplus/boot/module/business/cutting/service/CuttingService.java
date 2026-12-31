@@ -356,6 +356,19 @@ public class CuttingService implements PageRecords.ReferenceSource {
         return result;
     }
 
+    /**
+     * 选单与新建均使用当前配置。开关开启时先复核许可查看权，防止通过候选数量猜测隐藏状态。
+     *
+     * @return 本次新建是否须有制单开裁许可
+     * @throws BusinessException 许可受控且当前人不能查看时拒绝
+     */
+    private boolean cutAllowanceRequired() {
+        // 未启用时不增加历史用户的权限依赖。
+        boolean required = automation.get(CuttingPolicies.CUT_REQUIRED);
+        require(!required || mps.authorized("cutAllowedFlag"));
+        return required;
+    }
+
     /** 读取已审制单 -> 按制单行匹配已审排产 -> 批量扣除全部有效计划。 */
     @Transactional(readOnly = true)
     public List<CuttingVO.Source> sources(CuttingDTO.Search input) {
@@ -364,12 +377,15 @@ public class CuttingService implements PageRecords.ReferenceSource {
         RequestUtil.requireOpenRoute("GET /openapi/mps/order/executions");
         if (scheduleAllowed()) RequestUtil.requireOpenRoute("GET /openapi/supply/Schedule/{id}");
         require(see(RESOURCE, "quantity", "cutDate"));
+        // 必须先过滤开裁许可再取前一百张，否则未许可制单可能挤掉可用来源。
+        boolean required = cutAllowanceRequired();
         // 来源只接受制单范围内已审头，支持按完整制单号缩小选择范围。
         var ids = mps.visibleOrderIds(false);
         if (ids.isEmpty()) return List.of();
         var docs = orders.selectList(Wrappers.lambdaQuery(MpsOrder.class)
                 .select(MpsOrder::getId, MpsOrder::getNumber, MpsOrder::getVersion)
                 .in(MpsOrder::getId, ids).eq(MpsOrder::getStatus, MpsService.APPROVED)
+                .eq(required, MpsOrder::getCutAllowedFlag, true)
                 .eq(input.mpsId() != null, MpsOrder::getId, input.mpsId())
                 .like(input.keyword() != null && !input.keyword().isBlank(), MpsOrder::getNumber, input.keyword())
                 .orderByDesc(MpsOrder::getCreateTime, MpsOrder::getId).last("LIMIT 100")).stream()
@@ -517,6 +533,8 @@ public class CuttingService implements PageRecords.ReferenceSource {
         check(ref != null && (schedule == null || ref.productionLineId.equals(schedule.productionId)), "制单配码与排产不匹配");
         var item = mps.executionLine(input.mpsLineId(), ref.productionLineId, true);
         var doc = mps.get(item.orderId, true);
+        // 手工、批量及排产自动创建都走这里。持有制单锁复查许可，排产版本不能替代制单许可。
+        if (cutAllowanceRequired()) check(Boolean.TRUE.equals(doc.cutAllowedFlag), "请先在生产制单允许开裁，再重新选单");
         check(input.sourceVersion().equals(schedule == null ? doc.version : schedule.version), "来源版本已变化，请重新选择");
         // 传入选择来源时的可裁量，成功后重放旧请求不能再占用一次。
         var used = plans.selectList(claims(List.of(item.id)).last(LOCK));

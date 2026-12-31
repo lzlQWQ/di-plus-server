@@ -14,6 +14,7 @@ import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
+import com.diluxue.diplus.boot.module.business.cutting.service.CuttingPolicies;
 import com.diluxue.diplus.boot.module.business.cutting.service.CuttingService;
 import jakarta.annotation.Resource;
 import org.springframework.context.annotation.Lazy;
@@ -72,7 +73,8 @@ import static java.math.BigDecimal.ZERO;
 @Slf4j
 @RequiredArgsConstructor
 public class MpsService {
-    public static final List<String> TRANSITIONS = List.of("approve","unapprove","close","reopen","void","delete");
+    public static final List<String> TRANSITIONS = List.of("approve","unapprove","allowCut","cancelCut",
+            "close","reopen","void","delete");
     public static final String DRAFT = "DRAFT", APPROVED = "APPROVED", CLOSED = "CLOSED", VOID = "VOID";
     private static final String RESOURCE = "mpsOrder", ORDER = "productionOrder", LINE = "productionOrderLine";
     /** 全单下达、反向制单及工作簿整单建档均需填写的字段。 */
@@ -1337,6 +1339,8 @@ public class MpsService {
         if (authorized("itemId") && doc.splitItemId != null) put(values,"splitItemId",doc.splitItemId);
         show(values,"number",doc.number);
         show(values,"status",doc.status);
+        // 许可始终使用布尔值，字段撤权后列表、详情、导出和通知都不生成此键。
+        if (authorized("cutAllowedFlag") && doc.cutAllowedFlag != null) values.put("cutAllowedFlag", doc.cutAllowedFlag);
         show(values,"date",doc.date);
         show(values,"dueDate",doc.dueDate);
         show(values,"remark",doc.remark);
@@ -1418,17 +1422,40 @@ public class MpsService {
                 .map(d -> output(d,parents.get(d.productionId),detail,references)).toList();
     }
 
+    /**
+     * 只向能操作允许开裁的管理端用户提示公司开关。复核入口和字段 -> 每批读取一次 -> 追加到可见记录。
+     *
+     * @param rows 按当前人范围和字段权限投影后的制单
+     */
+    void appendCutRequirement(List<Map<String,Object>> rows) {
+        // 开放平台、导出、打印及外部通知不需要公司设置，不能由该提示推断许可。
+        if (rows.isEmpty() || RequestUtil.getInterfaceEntry() != ApiEntryEnum.ADMIN || RequestUtil.getOpenAccount() != null
+                || !granted("mps:order:query") || !granted("mps:order:allowCut") || !authorized("productionId")
+                || !authorized("status") || !authorized("cutAllowedFlag")
+                || !authorized("totalQuantity")) return;
+        // 使用当前设置提示操作，真正执行时在来源锁下重新检查。
+        boolean required = automation.get(CuttingPolicies.CUT_REQUIRED);
+        for (var row : rows) {
+            if (row.containsKey("cutAllowedFlag")) row.put("cutAllowanceRequired", required);
+        }
+    }
+
     /** 已授权头行投影。 */
     public MpsVO.Listing page(MpsQueryDTO input) {
         var page = search(input,false);
-        return new MpsVO.Listing(page.getTotal(), render(page.getRecords(),false,false).stream().map(MpsVO::new).toList(),
-                reverseOrderEnabled());
+        // 单页只读取一次与操作有关的公司参数。
+        var rows = render(page.getRecords(),false,false);
+        appendCutRequirement(rows);
+        return new MpsVO.Listing(page.getTotal(), rows.stream().map(MpsVO::new).toList(), reverseOrderEnabled());
     }
 
     /** 详情及外部应用访问相同授权结果。 */
     public Map<String,Object> detail(Long id) {
         // 管理端详情才显示实际来源键。代理应用和旧开放契约沿用原来的可见列。
-        return detail(id, RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null);
+        var values = detail(id, RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null);
+        // 只对交互详情补充操作提示，外部通知直接调用下方私有投影。
+        appendCutRequirement(List.of(values));
+        return values;
     }
 
     /** 按制单主键复核范围 -> 查询单头及明细 -> 根据调用入口追加合法材料引用。 */
@@ -1482,7 +1509,7 @@ public class MpsService {
     public List<MpsVO.History> history(Long id) {
         require("history");
         permit(authorized("status"));
-        return audit.history(get(id,false).id);
+        return audit.history(get(id,false).id, authorized("cutAllowedFlag"));
     }
 
     private MpsOrder init(Long productionId) {
@@ -1499,6 +1526,8 @@ public class MpsService {
             default -> false;
         });
         doc.status = DRAFT;
+        // 普通下达、批量下达和自动生成均须另行取得许可。
+        doc.cutAllowedFlag = false;
         doc.version = 0;
         doc.deleted = false;
         return doc;
@@ -1827,6 +1856,7 @@ public class MpsService {
         var target = switch (action) {
             case "approve" -> DRAFT.equals(previous) ? APPROVED : null;
             case "unapprove" -> APPROVED.equals(previous) ? DRAFT : null;
+            case "allowCut", "cancelCut" -> APPROVED.equals(previous) ? APPROVED : null;
             case "close" -> APPROVED.equals(previous) ? CLOSED : null;
             case "reopen" -> CLOSED.equals(previous) ? APPROVED : null;
             case "void" -> DRAFT.equals(previous) ? VOID : null;
@@ -1883,6 +1913,33 @@ public class MpsService {
         log.info("生产制单 - 同步订单结案状态, count: {}", affected.size());
     }
 
+    /**
+     * 在制单锁下变更许可。已审制单 -> 复核正量与当前开关或检查有效裁剪 -> 仅变更许可标记。
+     *
+     * @param doc 已锁定并复核状态和版本的制单
+     * @param allowing 允许开裁为真，取消开裁为假
+     * @throws BusinessException 已重复操作、缺少字段权、来源失效或已有裁剪计划时拒绝
+     */
+    private void changeCutAllowance(MpsOrder doc, boolean allowing) {
+        // 开裁操作使用专权，普通制单修改权不能写入该字段。
+        permit(authorized("cutAllowedFlag"));
+        if (allowing) {
+            // 允许前复核本次有效的公司配置、制单数量和在制生产来源。
+            permit(authorized("totalQuantity"));
+            check(automation.get(CuttingPolicies.CUT_REQUIRED), "公司未启用制单开裁许可");
+            check(Boolean.FALSE.equals(doc.cutAllowedFlag), "开裁许可已变化，请刷新后重试");
+            check(doc.totalQuantity != null && doc.totalQuantity.signum() > 0 && doc.totalQuantity.stripTrailingZeros().scale() <= 0,
+                    "制单数量必须为正整数才能允许开裁");
+            parent(doc.productionId, true, true);
+        } else {
+            // 即使公司已停用开关也可撤回旧许可。全部部门的未作废计划均会阻止撤回。
+            check(Boolean.TRUE.equals(doc.cutAllowedFlag), "开裁许可已变化，请刷新后重试");
+            cutting.requireMpsFree(doc.id, false);
+        }
+        // 统一流转入口负责会话复查、版本更新和成功后的审计。
+        doc.cutAllowedFlag = allowing;
+    }
+
     /** 手动动作。禁止指定联动来源 -> 复用制单状态及下游保护校验。 */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String transition(String action,MpsUpdateDTO.Transition input) {
@@ -1907,7 +1964,10 @@ public class MpsService {
         check(Objects.equals(input.version(),doc.version),EXPIRED);
         var previous = doc.status;
         var target = next(previous,action);
-        if ("approve".equals(action)) {
+        if ("allowCut".equals(action) || "cancelCut".equals(action)) {
+            // 审核状态不变，许可变化仍按原版本推进并单独记账。
+            changeCutAllowance(doc, "allowCut".equals(action));
+        } else if ("approve".equals(action)) {
             permit(authorized("quantity") && authorized("productionLineId"));
             var owner = parent(doc.productionId,true,true);
             var current = children(doc.id);
@@ -1935,6 +1995,11 @@ public class MpsService {
                     "联动结案的制单请从生产订单撤销结案");
             doc.closedByProduction = false;
         } else {
+            // 不能通过反审核隐式取消许可，许可撤权用户只看到通用冲突提示。
+            if ("unapprove".equals(action)) {
+                check(!Boolean.TRUE.equals(doc.cutAllowedFlag), authorized("cutAllowedFlag")
+                        ? "请先取消开裁再反审核" : "此制单当前不能反审核，请联系有权限的人员处理");
+            }
             // 同一把制单锁串行化下游新增和本次来源失效操作。
             requireUnused(doc.id, "delete".equals(action));
         }

@@ -135,7 +135,7 @@ public class WebhookPayload {
             // 制单按已保存的工艺和生产资料快照映射，实时可用数不对外发送。
             authorized=mps.getObject()::authorized;
             labels=Map.of("productionId","productionNo","operationId","operationName");
-            sections.put("",List.of("number","status","productionId","date","dueDate","totalQuantity","remark",
+            sections.put("",List.of("number","status","cutAllowedFlag","productionId","date","dueDate","totalQuantity","remark",
                     "productionRemark","packingRemark","createTime","updateTime"));
             sections.put("lines",List.of("productionLineId","itemId","itemCode","itemName","po","color","sizeName","quantity","lineRemark"));
             sections.put("steps",List.of("operationId","operationCode","workHours","price","stepRemark"));

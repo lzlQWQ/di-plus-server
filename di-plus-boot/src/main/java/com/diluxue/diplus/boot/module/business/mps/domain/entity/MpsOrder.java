@@ -63,6 +63,9 @@ public class MpsOrder extends BaseEntity implements PageDesignService.Row {
     /** 仅供生产订单撤销结案精确定位本次联动单据，不能由用户指定。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     public Boolean closedByProduction;
+    /** 只由独立开裁动作变更，结案与撤销结案保留原值。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public Boolean cutAllowedFlag;
     /** 乐观锁版本。 */
     @Version
     public Integer version;

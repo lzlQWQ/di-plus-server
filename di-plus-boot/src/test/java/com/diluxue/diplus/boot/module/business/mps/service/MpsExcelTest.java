@@ -43,6 +43,23 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * @since 2026/12/28
  */
 class MpsExcelTest {
+    /** 覆盖许可的布尔值到中文文本的映射，隐藏许可后表头和数据均不得保留该列。 */
+    @Test
+    void cutAllowanceIsReadOnlyTextAndDisappearsWithFieldAccess() {
+        // 两个状态均须显式映射，缺失键不能伪装成未允许。
+        var docs = List.of(Map.<String,Object>of("cutAllowedFlag", true, "number", "ZD-01"),
+                Map.<String,Object>of("cutAllowedFlag", false, "number", "ZD-02"),
+                Map.<String,Object>of("number", "ZD-03"));
+        var visible = MpsExcelVO.assemble(docs, List.of(), key -> true);
+        assertEquals("是", visible.rows().get(0).get("cutAllowedFlag"));
+        assertEquals("否", visible.rows().get(1).get("cutAllowedFlag"));
+        assertFalse(visible.rows().get(2).containsKey("cutAllowedFlag"));
+        // 拿到上游旧快照也按最新查看权组装。
+        var hidden = MpsExcelVO.assemble(docs, List.of(), key -> !"cutAllowedFlag".equals(key));
+        assertEquals(visible.columns().size() - 1, hidden.columns().size());
+        assertTrue(hidden.rows().stream().noneMatch(row -> row.containsKey("cutAllowedFlag")));
+    }
+
     /** 模拟含两名成员的动态人员原值或经预裁剪的数据，验证未预裁剪兜底整格隐藏与预裁剪省略键留空两条链路均不露姓名和主键。 */
     private static final Map<String, Object> ORDER = Map.of(
             "number", "ZD-Demo", "status", "APPROVED", "totalQuantity", "30.00000000",

@@ -27,7 +27,7 @@ import lombok.Setter;
  */
 @Getter
 @Setter
-@PageParam.Headers(resource = "mpsOrder", value = {"number", "status", "productionNo:productionId",
+@PageParam.Headers(resource = "mpsOrder", value = {"number", "status", "cutAllowedFlag", "productionNo:productionId",
         "date", "dueDate", "totalQuantity", "remark", "createTime", "updateTime"})
 public class MpsQueryDTO extends ExtensionQuery {
     /** 按制单号搜索。 */
@@ -80,6 +80,7 @@ public class MpsQueryDTO extends ExtensionQuery {
                 "number", MpsOrder::getNumber, "date", MpsOrder::getDate, "dueDate", MpsOrder::getDueDate,
                 "totalQuantity", MpsOrder::getTotalQuantity, "remark", MpsOrder::getRemark,
                 "createTime", MpsOrder::getCreateTime, "updateTime", MpsOrder::getUpdateTime), Map.of(
+                "cutAllowedFlag", "(CASE cut_allowed_flag WHEN 1 THEN '是' WHEN 0 THEN '否' END)",
                 "status", "(CASE status WHEN 'DRAFT' THEN '草稿' WHEN 'APPROVED' THEN '已审核'"
                         + " WHEN 'CLOSED' THEN '已结案' WHEN 'VOID' THEN '已作废' END)",
                 "productionNo", "(SELECT p.order_no FROM trade_order p WHERE p.id = mps_order.production_id"

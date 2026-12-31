@@ -29,7 +29,8 @@ public record MpsExcelVO(List<Map<String, String>> rows, List<DynamicColumn> col
     private static final int MAX_ROWS = 1_048_575;
     /** 固定展示列按单头、配码、工序排序，关联只允许使用服务端文字，不接收主键。 */
     private static final List<Map.Entry<String, String>> HEAD = List.of(
-            Map.entry("number", "制单号"), Map.entry("status", "状态"), Map.entry("productionNo", "生产订单"),
+            Map.entry("number", "制单号"), Map.entry("status", "状态"), Map.entry("cutAllowedFlag", "允许开裁"),
+            Map.entry("productionNo", "生产订单"),
             Map.entry("date", "开单日期"), Map.entry("dueDate", "交期"), Map.entry("totalQuantity", "总件数"),
             Map.entry("productionRemark", "生产要求"), Map.entry("packingRemark", "包装要求"),
             Map.entry("remark", "备注"), Map.entry("createTime", "创建时间"), Map.entry("updateTime", "修改时间"));
@@ -195,6 +196,11 @@ public record MpsExcelVO(List<Map<String, String>> rows, List<DynamicColumn> col
         // 单据数据由业务服务投影，非法状态和数值不伪装成有效工作表。
         return switch (key) {
             case "status" -> Status.valueOf(text).label;
+            case "cutAllowedFlag" -> switch (text) {
+                case "true" -> "是";
+                case "false" -> "否";
+                default -> throw new IllegalArgumentException("开裁许可状态无效");
+            };
             case "createTime", "updateTime" -> text.replace('T', ' ');
             case "quantity", "orderQuantity", "available", "used", "totalQuantity", "workHours", "price" ->
                     new BigDecimal(text).stripTrailingZeros().toPlainString();

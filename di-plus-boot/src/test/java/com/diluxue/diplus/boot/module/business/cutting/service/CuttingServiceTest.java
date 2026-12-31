@@ -9,6 +9,17 @@ import com.diluxue.diplus.boot.module.business.cutting.domain.vo.CuttingVO;
 import com.diluxue.diplus.boot.module.business.cutting.domain.dto.CuttingDTO;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.exc.MismatchedInputException;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
+import com.diluxue.diplus.boot.module.business.mps.dao.MpsLineDao;
+import com.diluxue.diplus.boot.module.business.mps.dao.MpsOrderDao;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsLine;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
+import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import org.springframework.beans.factory.ObjectProvider;
 import com.diluxue.diplus.boot.module.business.mps.domain.vo.MpsFields;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
 import java.math.BigDecimal;
@@ -199,6 +210,7 @@ class CuttingServiceTest {
         var fields = new FieldAccess(MpsFields.Edit.class, MpsFields.Create.class,
                 CuttingVO.class, CuttingVO.Bundle.class, CuttingVO.Source.class, CuttingVO.Create.class,
                 CuttingService.Ticket.class, CuttingService.Excess.class);
+        assertFalse(fields.definition("mpsOrder", "cutAllowedFlag").editable());
         assertTrue(fields.definition("cuttingPlanCreate", "actualQty").editable());
         assertTrue(fields.definition("cuttingPlan", "actualQty").editable());
         assertFalse(fields.definition("cuttingPlan", "ticketStatus").editable());
@@ -214,6 +226,138 @@ class CuttingServiceTest {
         assertFalse(CuttingService.canCreate(new ResolvedDataScope(Kind.SELF, 1L, List.of(), 3L), 2L));
         assertTrue(CuttingService.canCreate(new ResolvedDataScope(Kind.DEPARTMENTS, 1L, List.of(2L)), 2L));
         assertTrue(CuttingService.canCreate(new ResolvedDataScope(Kind.SELF, 1L, List.of(), 2L), 2L));
+    }
+
+    /** 只登记本用例所需的映射，允许选单及锁定条件在不访问数据库时生成。 */
+    private static void cutSourceMappings() {
+        for (var type : List.of(MpsOrder.class, MpsLine.class, SupplyRecord.class, CuttingEntity.class)) {
+            if (TableInfoHelper.getTableInfo(type) == null) {
+                TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), type.getName()), type);
+            }
+        }
+    }
+
+    /** 开关默认关闭。开启后只有可查看许可的经办人能选单，数据库必须在截断前过滤。 */
+    @Test
+    void sourceListFiltersCutAllowanceBeforeApplyingLimit() {
+        cutSourceMappings();
+        var key = CuttingPolicies.CUT_REQUIRED;
+        assertTrue(new CuttingPolicies().keys().contains(key));
+        assertFalse(key.parse(key.defaultValue()));
+        // 记录实际交给 DAO 的条件，无需模拟整个配码和排产结果集。
+        var orders = mock(MpsOrderDao.class);
+        var clauses = new ArrayList<String>();
+        when(orders.selectList(any())).thenAnswer(call -> {
+            LambdaQueryWrapper<MpsOrder> query = call.getArgument(0);
+            clauses.add(query.getSqlSegment());
+            return List.of();
+        });
+        var mps = mock(MpsService.class);
+        when(mps.visibleOrderIds(false)).thenReturn(List.of(5L));
+        when(mps.authorized(anyString())).thenReturn(true);
+        when(mps.authorized("cutAllowedFlag")).thenReturn(false);
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var automation = mock(AutomationService.class);
+        when(automation.get(key)).thenReturn(false, true);
+        var service = new CuttingService(null, null, mps, null, orders, null, fields, null, null, null, automation, null,
+                null, null, null, null, null);
+        var rights = mock(UserPermission.class);
+        var operator = mock(RequestUser.class);
+        when(rights.getPermissionList()).thenReturn(List.of("cutting:plan:query", "mps:order:query"));
+        var search = new CuttingDTO.Search(null, 5L);
+        try (var session = mockStatic(RequestUtil.class)) {
+            session.when(RequestUtil::getRequestUser).thenReturn(operator);
+            session.when(RequestUtil::getUserPermission).thenReturn(rights);
+            // 停用时无许可查看权也能按原方式查询。开启后不能透过选单判断隐藏许可。
+            assertTrue(service.sources(search).isEmpty());
+            assertFalse(clauses.getFirst().contains("cut_allowed_flag"));
+            assertThrows(BusinessException.class, () -> service.sources(search));
+            assertEquals(1, clauses.size());
+            when(mps.authorized("cutAllowedFlag")).thenReturn(true);
+            assertTrue(service.sources(search).isEmpty());
+            var sql = clauses.getLast();
+            assertTrue(sql.contains("cut_allowed_flag") && sql.indexOf("cut_allowed_flag") < sql.indexOf("LIMIT 100"), sql);
+        }
+    }
+
+    /** 选单之后撤销许可，手工、批量和排产转入均须在锁定实际制单后拒绝，不能先占用件数。 */
+    @Test
+    void everyCreatePathRechecksCurrentCutAllowanceUnderMpsLock() {
+        cutSourceMappings();
+        var plans = mock(CuttingDao.class);
+        var mps = mock(MpsService.class);
+        var lines = mock(MpsLineDao.class);
+        var supplies = mock(SupplyDao.class);
+        var fields = mock(FieldAccess.class);
+        var scopes = mock(DataScopeOperations.class, invocation -> "query".equals(invocation.getMethod().getName())
+                ? invocation.getArgument(0) : RETURNS_DEFAULTS.answer(invocation));
+        var resolver = mock(DataScopeResolver.class);
+        var automation = mock(AutomationService.class);
+        // 经由代理调用真实 create，不能只验证传参而遗漏自动转入对许可的复核。
+        @SuppressWarnings("unchecked")
+        ObjectProvider<CuttingService> self = mock(ObjectProvider.class);
+        var service = new CuttingService(plans, null, mps, lines, null, supplies, fields, scopes, resolver, null, automation,
+                null, self, null, null, null, null);
+        when(self.getObject()).thenReturn(service);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canEdit(anyString(), anyString())).thenReturn(true);
+        when(mps.authorized(anyString())).thenReturn(true);
+        when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(Kind.ALL, 7L, List.of()));
+        when(automation.get(CuttingPolicies.CUT_REQUIRED)).thenReturn(true);
+        when(automation.get(CuttingPolicies.ENABLED)).thenReturn(true);
+        // 关联排产版本不同于制单，旧排产版本仍然正确不能作为允许开裁的凭证。
+        var doc = new MpsOrder();
+        doc.id = 5L;
+        doc.version = 3;
+        doc.status = MpsService.APPROVED;
+        doc.cutAllowedFlag = false;
+        var item = new MpsLine();
+        item.id = 8L;
+        item.orderId = doc.id;
+        item.productionLineId = 11L;
+        item.quantity = BigDecimal.TEN;
+        var schedule = new SupplyRecord();
+        schedule.id = 17L;
+        schedule.mpsLineId = item.id;
+        schedule.productionId = item.productionLineId;
+        schedule.quantity = BigDecimal.TEN;
+        schedule.version = 9;
+        schedule.bizDate = LocalDate.of(2026, 12, 31);
+        when(lines.selectOne(any())).thenReturn(item);
+        when(supplies.selectOne(any())).thenReturn(schedule);
+        when(mps.executionLine(8L, 11L, true)).thenReturn(item);
+        when(mps.get(5L, true)).thenReturn(doc);
+        var input = new CuttingDTO(null, null, 8L, null, 3, 9, null, schedule.bizDate, 1, null, null, null, null, null, null, null);
+        var other = new CuttingDTO(null, null, 9L, null, 3, 1, null, schedule.bizDate, 1, null, null, null, null, null, null, null);
+        var rights = mock(UserPermission.class);
+        var operator = mock(RequestUser.class);
+        when(operator.getDepartmentId()).thenReturn(7L);
+        when(rights.getPermissionList()).thenReturn(List.of("cutting:plan:query", "cutting:plan:add", "cutting:plan:batch",
+                "mps:order:query", "supply:schedule:query"));
+        try (var session = mockStatic(RequestUtil.class)) {
+            session.when(RequestUtil::getRequestUser).thenReturn(operator);
+            session.when(RequestUtil::getUserPermission).thenReturn(rights);
+            assertThrows(BusinessException.class, () -> service.create(input));
+            assertThrows(BusinessException.class, () -> service.createBatch(new CuttingDTO.Batch(List.of(other, input))));
+            assertThrows(BusinessException.class, () -> service.fromSchedule(schedule));
+            verify(mps, times(3)).get(5L, true);
+            verify(automation, times(3)).get(CuttingPolicies.CUT_REQUIRED);
+            verifyNoInteractions(plans);
+            // 有许可但查看权已撤销，仍不能使用缓存中的选择。
+            doc.cutAllowedFlag = true;
+            when(mps.authorized("cutAllowedFlag")).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.create(input));
+            verifyNoInteractions(plans);
+            // 恢复权限或关闭开关后进入余量检查。故意传旧余量阻止发号与写入。
+            when(mps.authorized("cutAllowedFlag")).thenReturn(true);
+            assertThrows(BusinessException.class, () -> service.create(input));
+            doc.cutAllowedFlag = false;
+            when(automation.get(CuttingPolicies.CUT_REQUIRED)).thenReturn(false);
+            assertThrows(BusinessException.class, () -> service.create(input));
+            verify(plans, times(2)).selectList(any());
+            verifyNoMoreInteractions(plans);
+        }
     }
 
     /** 按制单和排产各自占用的剩余量取较小值。 */

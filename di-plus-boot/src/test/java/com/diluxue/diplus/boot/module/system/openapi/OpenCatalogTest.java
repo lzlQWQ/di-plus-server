@@ -1795,7 +1795,22 @@ class OpenCatalogTest {
         assertEquals(false, split.get("autoApprove"));
         assertTrue(operation(docs, "GET /openapi/pageFields/mpsOrder/extensions")
                 .get("x-response-example").toString().contains("rows.steps"));
-        for (String action : List.of("approve", "unapprove", "void", "delete", "close", "reopen")) {
+        // 公司开关仅作为管理端按钮提示。应用可查许可，但不能在保存请求中写入。
+        for (String suffix : List.of("/page", "/{id}")) {
+            var example = operation(docs, "GET " + mps + suffix).get("x-response-example").toString();
+            assertTrue(example.contains("cutAllowedFlag=false"));
+            assertFalse(example.contains("cutAllowanceRequired"));
+        }
+        assertFalse(stockRequest(docs, mps).containsKey("cutAllowedFlag"));
+        for (String action : List.of("allowCut", "cancelCut")) {
+            String target = mps + "/transitions/" + action;
+            assertEquals(Set.of("id", "version"), stockRequest(docs, target).keySet());
+            assertTrue(operation(docs, "POST " + target).get("description").toString().contains("cutAllowedFlag"));
+        }
+        for (String key : List.of("GET /openapi/cutting/plan/sources", "POST /openapi/cutting/plan", "POST /openapi/cutting/plan/batches")) {
+            assertTrue(operation(docs, key).get("description").toString().contains("mpsToCut"));
+        }
+        for (String action : List.of("approve", "unapprove", "void", "delete", "close", "reopen", "allowCut", "cancelCut")) {
             // 任一动作授权不可替代其他动作。
             verifyGrants(routes, "POST " + mps + "/transitions/" + action, Set.of("mps:order:query", "mps:order:" + action,
                     "order:productionorder:query", "product:item:query"));

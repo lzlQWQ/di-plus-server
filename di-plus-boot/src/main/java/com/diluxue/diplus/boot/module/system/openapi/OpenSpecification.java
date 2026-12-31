@@ -433,6 +433,12 @@ public class OpenSpecification {
                 String constraints = warehouseActionNotes();
                 if (!constraints.isEmpty()) op.put("description", op.get("description") + "。" + constraints);
             }
+            // 许可只限制选单和新建，不连带改变已生成计划或工票。
+            if (path.equals("/openapi/cutting/plan/sources") || path.equals("/openapi/cutting/plan/batches")
+                    || path.equals("/openapi/cutting/plan") && verb.equals("POST")) {
+                op.put("description", op.get("description") + "。公司启用 mpsToCut 时须有 mpsOrder.cutAllowedFlag 查看权，"
+                        + "仅可选已允许开裁的已审制单。单笔、批量及排产自动转入均在新建时复核，失败整笔回滚。");
+            }
             if ((stock != null || report != null) && !path.contains("/row-fields/")) {
                 // 按库存业务说明字段来源、仓库范围和账本约束。
                 op.put("description", op.get("description") + "。" + stockNotes()
@@ -625,6 +631,12 @@ public class OpenSpecification {
                         + (path.endsWith("/candidates") ? "occupied 为 true 的组成已占用。partId 是套装组成键。"
                         : "productionVersion 传生产订单当前版本。partIds 选组成键，省略时尝试全部组成。billGenType 为 1 编码、2 名称、3 序号。"
                         + "autoApprove 为 true 时另验审核权限和审核接口授权。返回生成的制单主键数组。"));
+            } else if (mps && (path.endsWith("/transitions/allowCut") || path.endsWith("/transitions/cancelCut"))) {
+                op.put("description", op.get("description") + "。只传制单 id 和最新 version。须有独立动作权限，并能查看状态与 cutAllowedFlag。"
+                        + "仅限已审核制单，变更后状态仍为 APPROVED，版本递增，成功返回原制单主键。"
+                        + (path.endsWith("/allowCut")
+                        ? "公司启用 mpsToCut 后可允许开裁，须能查看正件数并复核生产订单有效。"
+                        : "有未作废裁剪计划时不能取消开裁。公司关闭开关后仍可取消此前的许可。"));
             } else if (mps && (path.endsWith("/transitions/close") || path.endsWith("/transitions/reopen"))) {
                 op.put("description", op.get("description") + "。传制单主键和最新版本。启用结案归集时另验成本试算接口及归集权限，归集不等于确认成本。");
             } else if (mps && !path.contains("/row-fields/")) {
@@ -638,7 +650,7 @@ public class OpenSpecification {
                         + "新建预览有批量和按色下达权且可查看款号、颜色及来源色号时返回 lines[].colorCode，无色号为空串，按 itemId、colorCode、color 组合分单。"
                         : path.endsWith("/executions") ? "仅列可用的已审制单。按生产订单 productionId 或生产行 productionLineId 查找。lines[].id 是制单行键，quantity 是下达量，剩余额度由下游复核。"
                         : path.endsWith("/operations") ? "须能新增或编辑制单，并有工序查询及关联字段查看权。工价与工时按授权返回。"
-                        : path.contains("/transitions/") ? "传制单 id、最新 version。撤审不释放数量，草稿作废或删除释放。"
+                        : path.contains("/transitions/") ? "传制单 id、最新 version。反审核前须先取消已有开裁许可。撤审不释放数量，草稿作废或删除释放。"
                         : "productionVersion 取生产订单版本，按 productionLineId 分次下达，不得超过 available。"
                         + "工序按 operationId 选用。配码和工序的动态列分别传 lines[].rowExtensions、steps[].rowExtensions，工作簿分组为 lines 和 steps。"
                         + "仅草稿可改，带回 id、version 和保留行主键。"));
@@ -3911,6 +3923,8 @@ public class OpenSpecification {
                 // 返回时标签需要关联数据可见，不能将标签设为必填字段。
                 if (mps) {
                     props.put("productionNo", str);
+                    props.put("cutAllowedFlag", Map.of("type", "boolean", "readOnly", true,
+                            "description", "允许开裁。按字段权限返回，仅由允许开裁或取消开裁动作变更"));
                     props.put("splitItemId", Map.of("type", "string", "readOnly", true, "description", "拆单子款主键"));
                     for (String key : List.of("itemId", "itemCode", "itemName", "po", "color", "sizeName", "orderQuantity", "used", "available")) line.put(key, str);
                 } else if (notice != null) {
@@ -4522,6 +4536,8 @@ public class OpenSpecification {
                 head.put("productionVersion", 2);
                 if (output) {
                     head.put("productionNo", "DEMO-MO-01");
+                    // 普通新增和修改请求均不得带入许可。
+                    head.put("cutAllowedFlag", false);
                     line.putAll(Map.of("itemCode", "DEMO-KH-01", "po", "海外", "color", "藏青", "sizeName", "M"));
                 }
                 // 修改示例仅更新配码，不重新传入或删除已保存工序。

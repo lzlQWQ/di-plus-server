@@ -723,6 +723,8 @@ public class OpenRoutes implements SmartInitializingSingleton {
         return switch (action) {
             case "approve" -> "审核";
             case "unapprove" -> "反审核";
+            case "allowCut" -> "允许开裁";
+            case "cancelCut" -> "取消开裁";
             case "delete" -> "删除";
             case "void" -> "作废";
             case "allocate" -> "配库";

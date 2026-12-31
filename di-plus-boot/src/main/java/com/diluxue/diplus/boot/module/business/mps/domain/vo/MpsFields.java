@@ -57,6 +57,9 @@ public final class MpsFields {
         /** 状态。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "状态", editable = false, order = 140)
         private Boolean status;
+        /** 普通编辑、下达和导入均不得写入开裁许可。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "允许开裁", editable = false, order = 145)
+        private Boolean cutAllowedFlag;
         /** 总件数。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "总件数", editable = false, order = 150)
         private Boolean totalQuantity;
