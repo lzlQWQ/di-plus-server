@@ -33,6 +33,7 @@ import com.diluxue.diplus.boot.module.business.aps.node.domain.entity.ApsNodeEnt
 import com.diluxue.diplus.boot.module.business.partner.factory.dao.PartnerFactoryDao;
 import com.diluxue.diplus.boot.module.business.partner.factory.service.PartnerFactoryTypeService;
 import com.diluxue.diplus.boot.module.business.product.route.dao.ProductItemRouteDao;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.business.process.constant.ProcessEnums;
 import com.diluxue.diplus.boot.module.business.process.outsource.controller.admin.ProcessOutsourceController;
 import com.diluxue.diplus.boot.module.business.process.outsource.dao.ProcessOutsourceDao;
@@ -221,7 +222,8 @@ class ProcessOutsourceServiceTest {
                 dataChangeLogDao,
                 auditEventPublisher,
                 auditUsers,
-                productItemRouteDao
+                productItemRouteDao,
+                mock(DataScopeResolver.class)
         );
         ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "apsNodeDao", apsNodeDao);
@@ -816,7 +818,7 @@ class ProcessOutsourceServiceTest {
         when(processOutsourceDao.selectByIdsForUpdate(List.of(OUTSOURCE_ID_1, OUTSOURCE_ID_2)))
                 .thenReturn(List.of(r1, r2));
         when(partnerFactoryDao.selectReferencingFactoryNamesByProcessId(anyLong(), anyInt())).thenReturn(List.of());
-        when(productItemRouteDao.selectReferencingItemCodesByOutsourceIds(anyCollection(), anyInt())).thenReturn(List.of());
+        when(productItemRouteDao.selectReferencingItemCodesByOutsourceIds(anyCollection(), anyInt(), any())).thenReturn(List.of());
         when(apsNodeDao.existsByExternalProcessIds(List.of(OUTSOURCE_ID_1, OUTSOURCE_ID_2))).thenReturn(true);
 
         assertEquals(UserErrorCode.PARAM_ERROR,

@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.order.custom.service;
 
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import java.util.List;
@@ -16,6 +17,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 定制与通知的状态约束、换算精度及重复请求。 */
 class CustomOrderServiceTest {
+    /** 全部门与全部款类独立判断，明细动态条件不可绕开隐藏销售行。 */
+    @Test void detailFilterRequiresAllSourceRowsAndBothStages() {
+        // 仅在两项业务范围齐备时允许筛选，不把旧范围当作双权。
+        var all = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 11L, List.of());
+        var self = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 11L, List.of());
+        for (var stage : ResolvedDataScope.ProductStage.values()) {
+            var items = all.withProductStage(stage);
+            assertEquals(stage == ResolvedDataScope.ProductStage.BOTH, CustomOrderService.allowsDetailFilter(all, items));
+            assertFalse(CustomOrderService.allowsDetailFilter(self, items));
+            assertFalse(CustomOrderService.allowsDetailFilter(all, self.withProductStage(stage)));
+        }
+        assertFalse(CustomOrderService.allowsDetailFilter(all, null));
+    }
+
     /** 核对三类原单的新旧动作 -> 隐藏未授权类型 -> 保留无关历史文字。 */
     @Test void historyUsesVisibleKindWithoutChangingUnrelatedEntries() {
         // 三种单据共用审计入口，动作前只出现本单对应的类型。

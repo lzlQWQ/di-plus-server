@@ -4,9 +4,12 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.MybatisXMLMapperBuilder;
 import com.baomidou.mybatisplus.core.config.GlobalConfig;
 import com.baomidou.mybatisplus.core.toolkit.GlobalConfigUtils;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.order.dao.ProductionMilestoneDao;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
+import com.diluxue.diplus.boot.module.business.product.route.dao.ProductItemRouteDao;
+import com.diluxue.diplus.boot.module.business.sample.dao.SampleDocumentDao;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.reflect.Proxy;
@@ -123,6 +126,67 @@ class OrderArchiveReferenceTest {
         // 依次解析两份正式订单域 Mapper XML，检验命名空间与 SQL 语法合法性
         parseMapper(TRADE_ORDER_MAPPER_XML);
         parseMapper(PRODUCTION_MILESTONE_MAPPER_XML);
+    }
+
+    /** 执行流程：绑定实际共用锁映射 -> 核对各款类和本人部门交集 -> 确认物料不受款类限制。 */
+    @Test
+    void itemLockRequiresResolvedStageAndKeepsMaterialScopeSeparate() {
+        // 订单、库存和合作使用同一查询，不能仅检查调用前的可见列表。
+        var lock = statement(TradeOrderDao.class, "lockItems");
+        var args = new HashMap<String, Object>();
+        args.put("ids", List.of(42L));
+        args.put("product", true);
+        args.put("itemScope", null);
+        assertTrue(normalize(lock.getBoundSql(args).getSql()).contains("AND 1 = 0"));
+        for (var stage : ResolvedDataScope.ProductStage.values()) {
+            // 旧范围未解析款类、无授权、单授权和双授权必须走各自条件。
+            args.put("itemScope", new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 11L, List.of()).withProductStage(stage));
+            String sql = normalize(lock.getBoundSql(args).getSql()).replace(" ", "");
+            assertTrue(sql.contains(switch (stage) {
+                case FORMAL -> "ANDp.design_flag=0";
+                case DESIGN -> "ANDp.design_flag=1";
+                case BOTH -> "ANDp.design_flagIN(0,1)";
+                default -> "AND1=0";
+            }), sql);
+            assertTrue(sql.endsWith("FORSHARE"), sql);
+        }
+        // 本人和部门的并集必须整体与款类求交，不能让本人分支跳过限制。
+        args.put("itemScope", new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 11L, List.of(12L))
+                .withProductStage(ResolvedDataScope.ProductStage.FORMAL));
+        String scoped = normalize(lock.getBoundSql(args).getSql()).replace(" ", "");
+        assertTrue(scoped.contains("AND(p.department_idIN(?)ORp.create_by=?)ANDp.design_flag=0"), scoped);
+        args.put("product", false);
+        String material = normalize(lock.getBoundSql(args).getSql());
+        assertTrue(material.contains("material_item"), material);
+        assertFalse(material.contains("design_flag") || material.contains("department_id"), material);
+    }
+
+    /** 执行流程：装载共享款号片段 -> 核对样单和路线锁 -> 核对删除反查始终命中且不回显无权主键。 */
+    @Test
+    void sampleAndRouteUseStageScopeBeforeProjectionAndLock() throws IOException {
+        // 使用正式的款号阶段片段，未装载的跨域反查与本组 SQL 无关。
+        parseMapper("mapper/system/design/PageRecordDao.xml");
+        parseMapper("mapper/business/product/item/ProductItemDao.xml");
+        parseMapper("mapper/business/product/ProductItemRouteDao.xml");
+        parseMapper("mapper/business/sample/SampleDocumentDao.xml");
+        var scope = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 11L, List.of())
+                .withProductStage(ResolvedDataScope.ProductStage.DESIGN);
+        var sample = configuration.getMappedStatement(SampleDocumentDao.class.getName() + ".lockStyle", false);
+        String locked = normalize(sample.getBoundSql(Map.of("id", 42L, "scope", scope)).getSql()).replace(" ", "");
+        assertTrue(locked.contains("ANDp.design_flag=1") && locked.endsWith("FORSHARE"), locked);
+        // 内建子款和外部关联款走不同归属分支，两支都核对实际款类。
+        var route = configuration.getMappedStatement(ProductItemRouteDao.class.getName() + ".selectVisibleItems", false);
+        String children = normalize(route.getBoundSql(Map.of("itemIds", List.of(42L), "scope", scope,
+                "parentId", 11L, "lock", true)).getSql()).replace(" ", "");
+        assertTrue(children.contains("p.owner_set_id=?ANDp.design_flag=1"), children);
+        assertTrue(children.contains("p.owner_set_idISNULLANDp.design_flag=1") && children.endsWith("FORSHARE"), children);
+        // 隐藏关联不删除有效引用；左联只控制可回显的款号，不得将主键作为备用标签。
+        var lookup = configuration.getMappedStatement(ProductItemRouteDao.class.getName()
+                + ".selectReferencingItemCodesByPartIds", false);
+        String referenced = normalize(lookup.getBoundSql(Map.of("partIds", List.of(42L), "scope", scope, "limit", 10))
+                .getSql()).replace(" ", "");
+        assertTrue(referenced.contains("LEFTJOINproduct_item") && referenced.contains("ANDp.design_flag=1WHEREr.deleted=0"), referenced);
+        assertTrue(referenced.contains("COALESCE(p.code,'')") && !referenced.contains("CAST(r.item_id"), referenced);
     }
 
     /**

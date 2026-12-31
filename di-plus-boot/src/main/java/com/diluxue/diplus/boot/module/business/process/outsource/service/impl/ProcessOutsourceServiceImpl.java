@@ -53,6 +53,8 @@ import com.diluxue.diplus.boot.module.business.process.outsource.domain.vo.Proce
 import com.diluxue.diplus.boot.module.business.process.outsource.domain.vo.ProcessOutsourceLogVO;
 import com.diluxue.diplus.boot.module.business.process.outsource.domain.vo.ProcessOutsourceVO;
 import com.diluxue.diplus.boot.module.business.process.outsource.service.ProcessOutsourceService;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -159,6 +161,7 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
     private final AuditEventPublisher auditEventPublisher;
     private final UserService auditUsers;
     private final ProductItemRouteDao productItemRouteDao;
+    private final DataScopeResolver dataScopeResolver;
 
     /**
      * 按加工类型、查询区与表头条件分页查询外发工序列表，并批量补齐关联名称、明细与审计人姓名。
@@ -600,10 +603,19 @@ public class ProcessOutsourceServiceImpl extends ServiceImpl<ProcessOutsourceDao
                         "批量删除", String.valueOf(row.getId()));
             }
         }
-        // 反向引用锁检：存在未删除款工艺路线引用待删外发工序时整批拒绝并提示关联款号
+        // 始终核验全量反向引用，仅有实际款号查询和编码查看权时向联表传递当前范围。
+        var itemScope = hasOperationPermission("product:item:query") && fieldAccess.canView("productItem", FIELD_CODE)
+                ? dataScopeResolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM) : null;
+        // 款号不在可见范围内时仍命中锁定的工艺路线，不能因此放行删除。
         List<String> refRouteItemCodes = productItemRouteDao.selectReferencingItemCodesByOutsourceIds(
-                sortedIds, MAX_CONFLICT_FACTORY_NAMES);
+                sortedIds, MAX_CONFLICT_FACTORY_NAMES, itemScope);
         if (refRouteItemCodes != null && !refRouteItemCodes.isEmpty()) {
+            // 只要有一个受限来源就统一提示，错误日志也不写入隐藏款号。
+            if (refRouteItemCodes.stream().anyMatch(StringUtils::isBlank)) {
+                throw businessError(UserErrorCode.PARAM_ERROR, "外发工序已被工艺路线引用，无法删除",
+                        "批量删除", String.valueOf(sortedIds.size()));
+            }
+            // 仅展示权限范围内的原始业务编码。
             String itemSummary = String.join(EXPORT_JOIN_SEPARATOR, refRouteItemCodes);
             throw businessError(UserErrorCode.PARAM_ERROR,
                     "外发工序已被款号【" + itemSummary + "】的工艺路线引用，无法删除",

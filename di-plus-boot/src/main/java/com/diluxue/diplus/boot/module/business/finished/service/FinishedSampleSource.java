@@ -78,7 +78,7 @@ class FinishedSampleSource {
         return candidates.stream().filter(doc -> permitted.contains(doc.styleId)).map(SampleDocument::getId).toList();
     }
 
-    /** 持有来源锁后重新校验配码归属和件数，禁止使用其他样品单的行或客户。 */
+    /** 执行流程：锁定样单并核对行 -> 写入时按范围锁定真实款号 -> 仅首次记录样品快照。 */
     SampleDocument verify(FinishedInspection doc, boolean lock, boolean active, boolean read) {
         permit(allowed());
         if (lock) permit(documents.lock(doc.sampleId) != null);
@@ -89,8 +89,9 @@ class FinishedSampleSource {
                 .eq(SampleLine::getDocumentId, source.id).eq(SampleLine::getId, doc.sampleLineId));
         check(line != null && line.quantity != null && line.quantity.signum() > 0 &&
                 (doc.lineQuantity == null || doc.lineQuantity.compareTo(line.quantity) == 0), "请核对样品配码和数量");
-        if (lock && active) permit(documents.lockStyle(source.styleId) != null);
-        var style = styles.selectOne(styleScope().eq(ProductItemEntity::getId, source.styleId));
+        // 写入和预览都在款号范围内读取；实际办理时同一查询加锁，避免转款后仍使用旧的成功校验。
+        var style = styles.selectOne(styleScope().eq(ProductItemEntity::getId, source.styleId)
+                .last(lock && active, "FOR SHARE"));
         permit(style != null);
         if (doc.id == null) {
             permit(samples.authorized(order, "customerId") && samples.authorized(order, "size"));
@@ -112,12 +113,20 @@ class FinishedSampleSource {
                 "washValue", "approvedFlag").stream().allMatch(key -> fields.canView("productItemTechGrade", key));
     }
 
-    /** 样品采用已审核的分码尺寸，制单只补同款同码、同部位同尺寸的洗后标准，绝不覆盖冻结的生产标准。 */
+    /** 执行流程：核对来源款号 -> 仅读取已审尺寸版本 -> 填入样品标准或补充同款同码的洗后标准，保留生产快照。 */
     void captureGrade(FinishedInspection doc, Long styleId, Set<String> sizes, boolean lock) {
         boolean sample = doc.sampleId != null;
         if (sample) doc.lines = new ArrayList<>();
         if (styleId == null || sizes.isEmpty()) return;
-        if (lock && !sample) permit(documents.lockStyle(styleId) != null);
+        // 样单已在 verify 中取锁；制单不依赖样单，单独对本次引用的真实款号做范围内当前读。
+        if (!sample) {
+            // 成品检验可引用制单子款，沿用其真实主键与操作范围，不按款名重绑。
+            var item = Wrappers.lambdaQuery(ProductItemEntity.class)
+                    .select(ProductItemEntity::getId).eq(ProductItemEntity::getId, styleId);
+            // 限定执行人和款类后才允许读取已审分码信息。
+            permit(styles.selectOne(scopes.query(item, PRODUCT_ITEM, ProductItemEntity::getDepartmentId)
+                    .last(lock, "FOR SHARE")) != null);
+        }
         var version = versions.selectOne(Wrappers.lambdaQuery(ProductItemTechVersionEntity.class)
                 .eq(ProductItemTechVersionEntity::getItemId, styleId)
                 .eq(ProductItemTechVersionEntity::getGroupCode, "grade"));

@@ -103,8 +103,18 @@ public class SampleQueryDTO extends ExtensionQuery {
                         case "size" -> "sample_document.quote_size";
                         default -> "CONCAT(s.code,' · ',s.name)";
                     };
-                    labels.put(key,"(SELECT "+value+" FROM product_item s WHERE s.id=sample_document.style_id "
-                            +"AND s.deleted=0 AND s.owner_set_id IS NULL AND "+scope(resolve.apply(DataScopeTypeEnum.PRODUCT_ITEM),false)+")");
+                    // 表头排序、模糊查询及色码快照使用同一个授权范围，ALL 仍需核验阶段。
+                    ResolvedDataScope itemScope = resolve.apply(DataScopeTypeEnum.PRODUCT_ITEM);
+                    // 仅从后端已解析的款类枚举生成固定表达式，空范围或未解析阶段返回空投影。
+                    String stage = itemScope == null ? "1=0" : switch (itemScope.productStage()) {
+                        case FORMAL -> "s.design_flag=0";
+                        case DESIGN -> "s.design_flag=1";
+                        case BOTH -> "s.design_flag IN (0,1)";
+                        default -> "1=0";
+                    };
+                    // 本人与部门的并集整体和阶段相交，不能依靠明细筛选探测隐藏款号。
+                    labels.put(key, "(SELECT " + value + " FROM product_item s WHERE s.id=sample_document.style_id "
+                            + "AND s.deleted=0 AND s.owner_set_id IS NULL AND " + scope(itemScope, false) + " AND " + stage + ")");
                 }
                 case "customerId" -> labels.put(key,"(SELECT s.name FROM customer_archive s WHERE s.id=sample_document.customer_id AND s.deleted=0)");
                 case "employeeId" -> labels.put(key,"(SELECT s.real_name FROM `user` s WHERE s.id=sample_document.employee_id "

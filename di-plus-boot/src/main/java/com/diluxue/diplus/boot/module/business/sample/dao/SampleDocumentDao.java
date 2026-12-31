@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.sample.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDocument;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleService.Option;
 import org.apache.ibatis.annotations.*;
@@ -38,9 +39,13 @@ public interface SampleDocumentDao extends BaseMapper<SampleDocument> {
     @Select("SELECT id FROM sample_document WHERE id=#{id} AND kind IN ('progress','capacity') AND deleted=0 AND status='APPROVED' FOR UPDATE")
     Long lockWork(Long id);
 
-    /** 共享锁保护档案在提交前仍存在，范围由业务查询校验。 */
-    @Select("SELECT id FROM product_item WHERE id=#{id} AND deleted=0 FOR SHARE")
-    Long lockStyle(Long id);
+    /**
+     * 共享锁定本次引用的款号，以锁内真实款类与原有部门范围判定。
+     * @param id 来自已授权业务单据或档案的实际款号主键
+     * @param scope 服务端解析的款号操作范围，不支持只读关联
+     * @return 当前可用的主键，无权或失效时返回空，由调用方拒绝
+     */
+    Long lockStyle(@Param("id") Long id, @Param("scope") ResolvedDataScope scope);
 
     /** 按稳定的人员主键顺序锁定全部员工。 */
     @Select("<script>SELECT id FROM `user` WHERE deleted=0 AND id IN "

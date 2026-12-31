@@ -41,29 +41,9 @@
         <result column="update_time" property="updateTime"/>
     </resultMap>
 
-    <!-- 款号 PRODUCT_ITEM 数据范围条件片段（表别名固定为 p） -->
+    <!-- 所有路线查询均以 p 为真实来源，部门、本人、款类共同限制分页和明细。 -->
     <sql id="productItemScope">
-        <choose>
-            <when test="scope != null and scope.kind != null and scope.kind.name() == 'ALL'"/>
-            <when test="scope != null and scope.kind != null and scope.kind.name() == 'SELF' and scope.userId != null">
-                AND p.create_by = #{scope.userId}
-            </when>
-            <when test="scope != null and scope.kind != null and scope.departmentIds != null and !scope.departmentIds.isEmpty()
-                    and (scope.kind.name() == 'DEPARTMENTS' or (scope.kind.name() == 'SELF_OR_DEPARTMENTS' and scope.userId != null))">
-                AND (
-                    p.department_id IN
-                    <foreach collection="scope.departmentIds" item="dep" open="(" separator="," close=")">
-                        #{dep}
-                    </foreach>
-                    <if test="scope.kind.name() == 'SELF_OR_DEPARTMENTS'">
-                        OR p.create_by = #{scope.userId}
-                    </if>
-                )
-            </when>
-            <otherwise>
-                AND 1 = 0
-            </otherwise>
-        </choose>
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.itemScope"/>
     </sql>
 
     <!-- 款工艺路线明细行查询列 -->
@@ -249,10 +229,35 @@
           <include refid="productItemScope"/>
     </select>
 
+    <!-- 仅在已校验父款持有此子款时沿用父款部门，内建子款自身仍必须满足款类范围。 -->
+    <select id="selectVisibleItems" useCache="false" flushCache="true"
+            resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity">
+        SELECT p.id, p.code, p.name, p.set_flag, p.owner_set_id
+        FROM product_item p
+        WHERE p.deleted = 0 AND p.id IN
+        <foreach collection="itemIds" item="itemId" open="(" separator="," close=")">#{itemId}</foreach>
+        <choose>
+            <when test="scope == null or (lock and scope.links != null)">AND 1 = 0</when>
+            <when test="parentId != null">
+                AND ((p.owner_set_id = #{parentId}
+                    <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.itemStage">
+                        <property name="itemAlias" value="p"/>
+                        <property name="stageScope" value="scope"/>
+                    </include>
+                ) OR (p.owner_set_id IS NULL <include refid="productItemScope"/>))
+            </when>
+            <otherwise><include refid="productItemScope"/></otherwise>
+        </choose>
+        ORDER BY p.id
+        <if test="lock">FOR SHARE</if>
+    </select>
+
+    <!-- 无权查看时保留引用命中，使用空串触发统一提示，不回退到来源主键。 -->
     <select id="selectReferencingItemCodesByOutsourceIds" resultType="java.lang.String">
-        SELECT DISTINCT COALESCE(p.code, CAST(r.item_id AS CHAR)) AS item_code
+        SELECT DISTINCT COALESCE(p.code, '') AS item_code
         FROM product_item_route r
         LEFT JOIN product_item p ON p.id = r.item_id AND p.deleted = 0
+            <include refid="productItemScope"/>
         WHERE r.deleted = 0
           AND r.outsource_id IN
           <foreach collection="outsourceIds" item="outsourceId" open="(" separator="," close=")">
@@ -264,9 +269,10 @@
     </select>
 
     <select id="selectReferencingItemCodesByPartIds" resultType="java.lang.String">
-        SELECT DISTINCT COALESCE(p.code, CAST(r.item_id AS CHAR)) AS item_code
+        SELECT DISTINCT COALESCE(p.code, '') AS item_code
         FROM product_item_route r
         LEFT JOIN product_item p ON p.id = r.item_id AND p.deleted = 0
+            <include refid="productItemScope"/>
         WHERE r.deleted = 0
           AND r.part_id IN
           <foreach collection="partIds" item="partId" open="(" separator="," close=")">

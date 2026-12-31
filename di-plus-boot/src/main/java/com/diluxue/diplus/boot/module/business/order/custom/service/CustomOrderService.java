@@ -3,6 +3,7 @@ package com.diluxue.diplus.boot.module.business.order.custom.service;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -835,6 +836,19 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
         return active.stream().map(TradeOrderEntity::getId).toList();
     }
 
+    /**
+     * 执行流程：确认两项来源均有全量操作范围 -> 确认款号同时覆盖两个阶段。
+     * @param salesScope 执行人的销售单范围
+     * @param itemScope 执行人的款号范围
+     * @return 是否可使用独立于销售行的明细动态条件
+     */
+    static boolean allowsDetailFilter(ResolvedDataScope salesScope, ResolvedDataScope itemScope) {
+        // 只读关联或未解析阶段不能补足来源范围。
+        return salesScope != null && salesScope.links() == null && salesScope.kind() == ResolvedDataScope.Kind.ALL
+                && itemScope != null && itemScope.links() == null && itemScope.kind() == ResolvedDataScope.Kind.ALL
+                && itemScope.productStage() == ResolvedDataScope.ProductStage.BOTH;
+    }
+
     /** 统一查询筛选和导出，明细动态字段先复核来源权限。 */
     private Page<CustomOrder> search(CustomOrderQueryDTO input,boolean exporting) {
         permit(granted("order:custom:query"));
@@ -865,9 +879,9 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
                     .map(v -> v.field().code()).collect(Collectors.toSet());
             if (design.filters(RESOURCE,input.getExtensionFilter()).stream().anyMatch(v -> detail.contains(v.code()))) {
                 permit(view("lines") && view("skuId") && view("salesId") && view("salesLineId"));
-                // 将销售范围、款号范围在数据库分页前收敛，权限不完整时拒绝跨来源的明细筛选。
-                permit(resolver.resolve(DataScopeTypeEnum.SALES_ORDER).kind().name().equals("ALL")
-                        && resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM).kind().name().equals("ALL"));
+                // 明细动态条件在整单上匹配，未获全部部门和双阶段时不能借查询结果反推隐藏销售行。
+                permit(allowsDetailFilter(resolver.resolve(DataScopeTypeEnum.SALES_ORDER),
+                        resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)));
             }
             design.restrict(q,RESOURCE,input.getExtensionFilter());
         }

@@ -876,7 +876,7 @@ public class ProcessCategoryServiceImpl extends ServiceImpl<ProcessCategoryDao, 
         return submitted;
     }
 
-    /** 新建时校验关联款号权限、数据范围、启用态及全局独占约束。 */
+    /** 执行流程：校验款号来源权限 -> 在操作范围和阶段内依次加共享锁 -> 核实启用态及全局独占。 */
     private List<Long> validateNewItemIds(List<Long> ids, Long excludeCategoryId, String action) {
         if (ids.isEmpty()) {
             return List.of();
@@ -885,8 +885,10 @@ public class ProcessCategoryServiceImpl extends ServiceImpl<ProcessCategoryDao, 
         LambdaQueryWrapper<ProductItemEntity> wrapper = Wrappers.lambdaQuery(ProductItemEntity.class)
                 .select(ProductItemEntity::getId, ProductItemEntity::getDisabledFlag)
                 .in(ProductItemEntity::getId, ids);
+        // 锁内核对本次新增关系的真实阶段，保证来源转款与绑定不能穿插。
         List<ProductItemEntity> visible = productItemDao.selectList(
-                dataScopeOperations.query(wrapper, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId));
+                dataScopeOperations.query(wrapper, DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId)
+                        .orderByAsc(ProductItemEntity::getId).last("FOR SHARE"));
         if (visible.size() != ids.size()) {
             throw businessError(UserErrorCode.PARAM_ERROR, "所选款号不存在、已删除或超出当前数据权限范围", action, String.valueOf(ids.size()));
         }
@@ -899,14 +901,15 @@ public class ProcessCategoryServiceImpl extends ServiceImpl<ProcessCategoryDao, 
         return ids;
     }
 
-    /** 编辑显式提交款号集合时校验新增款号范围/启用态/全局独占，并保留当前操作者不可见的历史旧款号。 */
+    /** 执行流程：锁定原可见款号 -> 校验新增项 -> 将不可见历史关系按原顺序合并，避免前端漏传时误清。 */
     private List<Long> mergeUpdatedItemIds(Long categoryId, List<Long> original, List<Long> submitted) {
         requireOperationPermission(PERM_ITEM_QUERY, "缺少款号查询权限，无法修改关联款号");
         // 先定位原值中当前操作者不可见的款号，合并时自动原样保留避免误清
         Set<Long> visibleOriginalIds = original.isEmpty() ? Set.of()
                 : productItemDao.selectList(dataScopeOperations.query(
                         Wrappers.lambdaQuery(ProductItemEntity.class).select(ProductItemEntity::getId).in(ProductItemEntity::getId, original),
-                        DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId))
+                        DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId)
+                        .orderByAsc(ProductItemEntity::getId).last("FOR SHARE"))
                 .stream().map(ProductItemEntity::getId).collect(Collectors.toSet());
 
         Set<Long> originalSet = new HashSet<>(original);

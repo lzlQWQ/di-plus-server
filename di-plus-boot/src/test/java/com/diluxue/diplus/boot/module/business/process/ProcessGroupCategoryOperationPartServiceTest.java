@@ -590,7 +590,7 @@ class ProcessGroupCategoryOperationPartServiceTest {
         ProcessPartServiceImpl service = new ProcessPartServiceImpl(
                 fieldAccess, bizNoUtil, mock(UserService.class), opDao,
                 mock(DataChangeLogDao.class), mock(AuditEventPublisher.class),
-                mock(ProductItemRouteDao.class));
+                mock(ProductItemRouteDao.class), mock(DataScopeResolver.class));
         ReflectionTestUtils.setField(service, "pageFields", org.mockito.Mockito.mock(PageDesignService.class));
         ReflectionTestUtils.setField(service, "baseMapper", partDao);
         ReflectionTestUtils.setField(service, "entityClass", ProcessPartEntity.class);

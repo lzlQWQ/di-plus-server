@@ -25,6 +25,7 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperatio
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -102,6 +103,26 @@ class MpsSuitService {
         var result = items.selectList(q).stream().collect(Collectors.toMap(ProductItemEntity::getId, Function.identity()));
         check(result.keySet().containsAll(keys), "生产来源或套装子款已停用、不可见，请核对款号档案");
         return result;
+    }
+
+    /**
+     * 执行流程：剔除本单冻结且未改变的组成 -> 新增关系按实际子款加锁核权 -> 复核内建归属。
+     * @param existing 本单既有且仍使用的原始快照，含原套装用量及规格对照
+     * @param retained 合并后拟写入的组成，新增子款或新增规格对照都需当前授权
+     */
+    void lockChangedParts(List<SuitPart> existing, List<SuitPart> retained) {
+        // 按完整记录比较，未请求变动的旧快照不因当前款类或用量变化而重绑。
+        var original = new HashSet<>(existing);
+        var changed = retained.stream().filter(part -> !original.contains(part)).toList();
+        if (changed.isEmpty()) return;
+        // 沿用实际拆套校验，新增引用必须同时满足原始范围、当前阶段和启用状态。
+        var children = styles(changed.stream().map(SuitPart::childItemId).distinct().toList(), true);
+        for (var part : changed) {
+            // 内建子款只允许引用本套装；外部普通款允许被多个已授权套装复用。
+            var child = children.get(part.childItemId());
+            check(Boolean.FALSE.equals(child.getSetFlag()) && (child.getOwnerSetId() == null
+                    || child.getOwnerSetId().equals(part.setItemId())), "套装子款已失效，请核对款号档案");
+        }
     }
 
     /**

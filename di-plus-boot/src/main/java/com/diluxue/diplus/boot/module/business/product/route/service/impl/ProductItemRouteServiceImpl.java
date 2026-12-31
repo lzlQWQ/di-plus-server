@@ -298,7 +298,7 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
         Map<Long, ProductItemRouteEntity> toDeleteById = validateDeleteItems(deleteItems, existingById);
 
         // 预加载当前款号有效可见套装子款与本款未删除款色集合，避免逐行重复查库
-        Map<Long, ProductItemEntity> validSubItems = loadValidVisibleSubItems(item, scope);
+        Map<Long, ProductItemEntity> validSubItems = loadValidVisibleSubItems(item, scope, true);
         Set<Long> validColorIds = loadActiveItemColorIds(itemId);
 
         // 计算默认递增排序号起点，供未提交序号的新增行分配
@@ -539,7 +539,7 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
                 && fieldAccess.canView(RESOURCE_PRODUCT_ITEM, FIELD_ITEM_PARTS)
                 && Boolean.TRUE.equals(targetItem.getSetFlag());
         Set<Long> targetValidSubItemIds = canCopySubItem
-                ? loadValidVisibleSubItems(targetItem, scope).keySet()
+                ? loadValidVisibleSubItems(targetItem, scope, true).keySet()
                 : Set.of();
 
         // 预加载源款色 ID -> 色号 与 目标款色 色号 -> ID 映射，实现跨款按色号精准映射
@@ -671,7 +671,8 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
         Long itemId = input.getItemId();
         log.info("{} - 审核款工艺路线开始, itemId: {}", BIZ_NAME, itemId);
         ResolvedDataScope scope = resolveItemScope();
-        loadVisibleItem(itemId, scope, "审核款工艺路线");
+        // 审撤与转款并发时，先按真实阶段锁住款号，再按原版本和前置状态写审核头。
+        lockVisibleItem(itemId, scope, "审核款工艺路线");
 
         ProductItemRouteHeaderEntity header = productItemRouteHeaderDao.selectHeaderForUpdate(itemId);
         if (header == null) {
@@ -746,7 +747,8 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
         Long itemId = input.getItemId();
         log.info("{} - 撤消审核款工艺路线开始, itemId: {}", BIZ_NAME, itemId);
         ResolvedDataScope scope = resolveItemScope();
-        loadVisibleItem(itemId, scope, "撤消审核款工艺路线");
+        // 审撤与转款并发时，先按真实阶段锁住款号，再按原版本和前置状态写审核头。
+        lockVisibleItem(itemId, scope, "撤消审核款工艺路线");
 
         ProductItemRouteHeaderEntity header = productItemRouteHeaderDao.selectHeaderForUpdate(itemId);
         if (header == null) {
@@ -938,7 +940,7 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
         boolean canViewSubItem = fieldAccess.canView(RESOURCE_ROUTE, FIELD_SUB_ITEM_ID)
                 && fieldAccess.canView(RESOURCE_PRODUCT_ITEM, FIELD_ITEM_PARTS);
         Map<Long, ProductItemEntity> visibleSubItemMap = canViewSubItem && Boolean.TRUE.equals(item.getSetFlag())
-                ? loadValidVisibleSubItems(item, scope)
+                ? loadValidVisibleSubItems(item, scope, false)
                 : Map.of();
 
         // 依据 productItem.colors 与 productItemRoute.colorIds 双重授权准备本款款色映射（绝不依赖 productColor）
@@ -1254,12 +1256,20 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
         target.setVersion(existing.getVersion());
         target.setDeleted(existing.getDeleted());
 
-        // 子款号合并（仅变更且非空时校验套装归属与可见子款）
+        // 失去子款范围后，原单的隐藏关系可能以空值回传，编辑其他列时保留历史键。
         Long nextSubItemId = existing.getSubItemId();
         if (rowInput.isSubmitted(FIELD_SUB_ITEM_ID) && canWriteSubItem()) {
-            nextSubItemId = rowInput.getSubItemId();
-            if (nextSubItemId != null && !Objects.equals(nextSubItemId, existing.getSubItemId())) {
-                verifySubItem(item, nextSubItemId, validSubItems, "保存款工艺路线");
+            if (nextSubItemId != null && !validSubItems.containsKey(nextSubItemId)) {
+                // 不允许改挂看不到的历史子款，新值不返回旧款号或其他来源信息。
+                if (rowInput.getSubItemId() != null && !Objects.equals(nextSubItemId, rowInput.getSubItemId())) {
+                    throw businessError(UserErrorCode.NO_PERMISSION, "当前子款不可修改，请重新核对权限",
+                            "保存款工艺路线", String.valueOf(item.getId()));
+                }
+            } else {
+                nextSubItemId = rowInput.getSubItemId();
+                if (nextSubItemId != null && !Objects.equals(nextSubItemId, existing.getSubItemId())) {
+                    verifySubItem(item, nextSubItemId, validSubItems, "保存款工艺路线");
+                }
             }
         }
         target.setSubItemId(nextSubItemId);
@@ -1836,19 +1846,15 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
         return dataScopeResolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
     }
 
-    /** 只读加载处于 PRODUCT_ITEM 数据范围内的款号主档，不存在或越界统一报 DATA_NOT_EXIST。 */
+    /** 执行流程：在同一条查询内核对款类和原始部门范围 -> 缺失与越界统一拒绝 -> 返回授权款号摘要。 */
     private ProductItemEntity loadVisibleItem(Long itemId, ResolvedDataScope scope, String action) {
-        List<Long> visibleIds = super.baseMapper.selectVisibleItemIds(List.of(itemId), scope);
-        if (visibleIds == null || !visibleIds.contains(itemId)) {
+        // 不能在查过可见主键以后再无条件按 ID 读一次款号。
+        List<ProductItemEntity> items = super.baseMapper.selectVisibleItems(List.of(itemId), scope, null, false);
+        if (items.isEmpty()) {
             throw businessError(UserErrorCode.DATA_NOT_EXIST, "款号不存在或超出数据范围",
                     action, String.valueOf(itemId));
         }
-        ProductItemEntity item = productItemDao.selectById(itemId);
-        if (item == null) {
-            throw businessError(UserErrorCode.DATA_NOT_EXIST, "款号不存在或超出数据范围",
-                    action, String.valueOf(itemId));
-        }
-        return item;
+        return items.get(0);
     }
 
     /** 悲观锁定处于 PRODUCT_ITEM 数据范围内的目标款号。 */
@@ -1861,8 +1867,14 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
         return locked.get(0);
     }
 
-    /** 加载指定套装款号的有效且当前用户可见的子款集合（内建子款随父款归属，外部子款额外校验 PRODUCT_ITEM 范围）。 */
-    private Map<Long, ProductItemEntity> loadValidVisibleSubItems(ProductItemEntity parentItem, ResolvedDataScope scope) {
+    /**
+     * 执行流程：确认父款为套装 -> 按有效组成加载本款的子款范围 -> 新引用加锁，回显只读 -> 恢复原有组成顺序。
+     * @param parentItem 已验证范围和阶段的款号
+     * @param scope 操作人的原始款号范围
+     * @param lock 为保存和复制校验引用时锁定实际目标
+     * @return 当前可见且归属合法的子款，按套装顺序排列
+     */
+    private Map<Long, ProductItemEntity> loadValidVisibleSubItems(ProductItemEntity parentItem, ResolvedDataScope scope, boolean lock) {
         if (!Boolean.TRUE.equals(parentItem.getSetFlag())) {
             return Map.of();
         }
@@ -1881,34 +1893,15 @@ public class ProductItemRouteServiceImpl extends ServiceImpl<ProductItemRouteDao
         if (orderedChildIds.isEmpty()) {
             return Map.of();
         }
-        List<ProductItemEntity> children = productItemDao.selectList(Wrappers.lambdaQuery(ProductItemEntity.class)
-                .select(ProductItemEntity::getId, ProductItemEntity::getOwnerSetId,
-                        ProductItemEntity::getCode, ProductItemEntity::getName)
-                .in(ProductItemEntity::getId, orderedChildIds));
-        Map<Long, ProductItemEntity> childById = children == null
-                ? Map.of()
-                : children.stream().collect(Collectors.toMap(ProductItemEntity::getId, Function.identity()));
-
-        // 外部子款需额外通过 PRODUCT_ITEM 数据范围校验；内建子款（ownerSetId == parentId）随已验父款可见
-        List<Long> externalChildIds = new ArrayList<>();
-        for (Long childId : orderedChildIds) {
-            ProductItemEntity child = childById.get(childId);
-            if (child != null && !Objects.equals(child.getOwnerSetId(), parentItem.getId())) {
-                externalChildIds.add(childId);
-            }
-        }
-        Set<Long> visibleExternalIds = externalChildIds.isEmpty()
-                ? Set.of()
-                : new HashSet<>(safeList(super.baseMapper.selectVisibleItemIds(externalChildIds, scope)));
-
+        // 仅内建子款沿用所属父款部门，外部子款独立核对范围，两者都核对真实阶段。
+        Map<Long, ProductItemEntity> childById = super.baseMapper
+                .selectVisibleItems(orderedChildIds, scope, parentItem.getId(), lock).stream()
+                .collect(Collectors.toMap(ProductItemEntity::getId, Function.identity()));
+        // SQL 为避免死锁按主键排序，界面仍按有效组成的稳定顺序展示。
         Map<Long, ProductItemEntity> result = new LinkedHashMap<>();
         for (Long childId : orderedChildIds) {
-            ProductItemEntity child = childById.get(childId);
-            if (child == null) {
-                continue;
-            }
-            if (Objects.equals(child.getOwnerSetId(), parentItem.getId()) || visibleExternalIds.contains(childId)) {
-                result.put(childId, child);
+            if (childById.containsKey(childId)) {
+                result.put(childId, childById.get(childId));
             }
         }
         return result;
