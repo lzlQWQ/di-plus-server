@@ -69,7 +69,7 @@
     <!-- 列表、详情、候选和导出共用款号范围。内建款通过套装明细访问，不在此独立公开。 -->
     <sql id="conditions">
         AND p.owner_set_id IS NULL
-        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.scope"/>
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.itemScope"/>
         <if test="candidates">
             AND p.disabled_flag = 0 AND c.disabled_flag = 0 AND z.disabled_flag = 0
             AND ((p.split_brand_flag = 0 <if test="prices">AND s.item_brand_id IS NULL</if>)
@@ -251,6 +251,9 @@
                 AND <choose><when test="bySku">s.id</when><otherwise>r.id</otherwise></choose> IN
                 <foreach collection="ids" item="key" open="(" separator="," close=")">#{key}</foreach>
                 <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.scope"/>
+                <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.itemStage">
+                    <property name="itemAlias" value="h"/><property name="stageScope" value="itemScope"/>
+                </include>
             </when>
             <otherwise>SELECT NULL AS row_id, NULL AS source_id WHERE 1 = 0</otherwise>
         </choose>

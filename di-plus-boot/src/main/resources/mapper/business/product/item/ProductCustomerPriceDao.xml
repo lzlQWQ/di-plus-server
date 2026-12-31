@@ -22,7 +22,7 @@
         s.deleted = 0 AND (s.item_brand_id IS NULL OR b.id IS NOT NULL)
         <!-- 无子款号读权时在分页和取价前排除非空子款，防止同款色码误选。 -->
         <if test="!visibility.subItem">AND s.sub_item_code = ''</if>
-        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.scope"/>
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.itemScope"/>
     </sql>
 
     <sql id="enabled">

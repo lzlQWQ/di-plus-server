@@ -9,6 +9,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductBar
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPriceVO;
 import com.diluxue.diplus.boot.module.business.product.label.domain.vo.ProductLabelVO;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageModule;
 import lombok.RequiredArgsConstructor;
@@ -119,6 +120,8 @@ public class SkuArchiveReferences {
         if (ids.isEmpty()) return;
         // 各主档的独立范围不能沿用款号或打印单的范围。
         var scope = scopes.resolve(source.scope());
+        // 规格来源按款号 h 复核阶段，颜色、尺码、品牌 p 仍按各自范围复核。
+        var itemScope = scopes.read(DataScopeTypeEnum.PRODUCT_ITEM);
         // 客户价和条码打印明细持有规格键，条码、价格及其候选持有款内行键。
         boolean bySku = "productCustomerPrice".equals(target) || "productLabelLine".equals(target);
         // 一次请求内仅按所属标准档案索引键，避免多行重复查询同一来源。
@@ -127,7 +130,7 @@ public class SkuArchiveReferences {
         for (int start = 0; start < ids.size(); start += BATCH) {
             // 显式限定该批数目；同名、已删或已停用的档案均不能补位。
             var batch = ids.subList(start, Math.min(start + BATCH, ids.size()));
-            for (var link : dao.archiveKeys(source, bySku, batch, scope)) {
+            for (var link : dao.archiveKeys(source, bySku, batch, scope, itemScope)) {
                 index.put(link.rowId(), link.sourceId());
             }
         }

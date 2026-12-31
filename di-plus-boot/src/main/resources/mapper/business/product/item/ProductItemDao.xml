@@ -39,6 +39,30 @@
         </choose>
     </sql>
 
+    <!-- itemAlias 和 stageScope 只能由固定 mapper 的 include 属性提供，严禁使用请求参数。 -->
+    <sql id="itemStage">
+        <choose>
+            <when test="${stageScope} != null and ${stageScope}.productStage != null and ${stageScope}.productStage.name() == 'FORMAL'">
+                AND ${itemAlias}.design_flag = 0
+            </when>
+            <when test="${stageScope} != null and ${stageScope}.productStage != null and ${stageScope}.productStage.name() == 'DESIGN'">
+                AND ${itemAlias}.design_flag = 1
+            </when>
+            <when test="${stageScope} != null and ${stageScope}.productStage != null and ${stageScope}.productStage.name() == 'BOTH'">
+                AND ${itemAlias}.design_flag IN (0, 1)
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+    </sql>
+
+    <!-- 真实款号 p 在归属（含关联只读）之外校验阶段，标准档案仍只使用原 scope。 -->
+    <sql id="itemScope">
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.scope"/>
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.itemStage">
+            <property name="itemAlias" value="p"/><property name="stageScope" value="scope"/>
+        </include>
+    </sql>
+
     <!-- 图片可能被多款复用。只要存在一个可见且有效的来源即可读取，历史绑定不能退化为未绑定文件。 -->
     <select id="imageAccess" resultType="int">
         SELECT COALESCE(MAX(CASE WHEN r.readable = 1 AND r.deleted = 0 AND p.id IS NOT NULL
@@ -47,6 +71,9 @@
                 JOIN product_item owner ON owner.id=link.set_item_id AND owner.deleted=0
                 WHERE link.child_item_id=p.id AND link.set_item_id=p.owner_set_id AND link.deleted=0
                   AND owner.set_flag=1
+                  <include refid="itemStage">
+                      <property name="itemAlias" value="owner"/><property name="stageScope" value="scope"/>
+                  </include>
                   <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.productSourceScope">
                       <property name="sourceAlias" value="owner"/>
                   </include>
@@ -67,7 +94,7 @@
             SELECT a.item_id, a.deleted, #{attachments} readable FROM product_item_attachment a
             JOIN file f ON f.id=a.file_id WHERE f.file_key=#{fileKey}
         ) r
-        LEFT JOIN product_item p ON p.id=r.item_id AND p.deleted=0 <include refid="scope"/>
+        LEFT JOIN product_item p ON p.id=r.item_id AND p.deleted=0 <include refid="itemScope"/>
     </select>
 
     <!-- 技术资料正文维护显示顺序，归属关系仅按真实文件主键核对。 -->
@@ -75,12 +102,12 @@
         SELECT a.file_id, a.version, a.approved_flag FROM product_item_attachment a
         JOIN product_item p ON p.id=a.item_id AND p.deleted=0
         WHERE a.item_id=#{itemId} AND a.deleted=0
-        <include refid="scope"/>
+        <include refid="itemScope"/>
         ORDER BY a.file_id
     </select>
     <select id="hasApprovedFiles" resultType="boolean">
         SELECT EXISTS (SELECT 1 FROM product_item p WHERE p.id=#{itemId} AND p.deleted=0
-            <include refid="scope"/>
+            <include refid="itemScope"/>
             AND (EXISTS (SELECT 1 FROM product_item_image i
                          WHERE i.item_id=p.id AND i.deleted=0 AND i.approved_flag=1)
               OR EXISTS (SELECT 1 FROM product_item_attachment a
@@ -102,7 +129,7 @@
         <if test="images">d.update_by=#{actor}, d.update_time=#{time},</if>
         d.version=d.version+1
         WHERE d.item_id=#{item.id} AND d.deleted=0 AND p.version=#{item.version}
-        <include refid="scope"/>
+        <include refid="itemScope"/>
         <if test="!whole">AND d.approved_flag != #{approve}</if>
         <choose>
             <when test="images">
@@ -126,7 +153,7 @@
         SET a.deleted=1, a.version=a.version+1
         WHERE a.item_id=#{itemId} AND a.deleted=0 AND a.approved_flag=0
         AND a.file_id IN <foreach collection="ids" item="key" open="(" separator="," close=")">#{key}</foreach>
-        <include refid="scope"/>
+        <include refid="itemScope"/>
     </update>
     <insert id="bindAttachments">
         INSERT INTO product_item_attachment (item_id,file_id) VALUES
@@ -216,7 +243,7 @@
                 </otherwise>
             </choose>
         </foreach>
-        <include refid="scope"/>
+        <include refid="itemScope"/>
         <if test="q.keyword != null and q.keyword != ''">
             AND (INSTR(p.code, #{q.keyword}) OR INSTR(p.name, #{q.keyword}))
         </if>
@@ -266,7 +293,7 @@
     <select id="lockItems" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity">
         SELECT p.* FROM product_item p
         WHERE p.deleted = 0 AND p.id IN <foreach collection="ids" item="key" open="(" close=")" separator=",">#{key}</foreach>
-        <include refid="scope"/>
+        <include refid="itemScope"/>
         ORDER BY p.id FOR UPDATE
     </select>
 
@@ -374,7 +401,7 @@
             </when>
             <otherwise>AND 1=0</otherwise>
         </choose>
-        <include refid="scope"/>
+        <include refid="itemScope"/>
         ORDER BY d.item_id, d.primary_flag DESC, d.id
     </select>
 
@@ -389,14 +416,14 @@
     <select id="lockSkus" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSkuEntity">
         SELECT s.* FROM product_sku s JOIN product_item p ON p.id = s.item_id AND p.deleted = 0
         WHERE s.deleted = 0 AND p.id IN <foreach collection="ids" item="key" open="(" close=")" separator=",">#{key}</foreach>
-        <include refid="scope"/> ORDER BY s.id FOR UPDATE
+        <include refid="itemScope"/> ORDER BY s.id FOR UPDATE
     </select>
 
     <!-- 审计只比较规格身份和版本，不取原始金额、条码和来源关系。 -->
     <select id="skuRevisions" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSkuEntity">
         SELECT s.id, s.version FROM product_sku s JOIN product_item p ON p.id = s.item_id AND p.deleted = 0
         WHERE s.deleted = 0 AND p.id = #{id}
-        <include refid="scope"/> ORDER BY s.id
+        <include refid="itemScope"/> ORDER BY s.id
     </select>
 
     <!-- 对照审计仅比较可见行的版本，不读取实际子规格或条码。 -->
@@ -407,7 +434,10 @@
         JOIN product_set_part sp ON sp.id=m.part_id AND sp.set_item_id=p.id AND sp.deleted=0
         JOIN product_item child ON child.id=sp.child_item_id AND child.deleted=0 AND child.set_flag=0
         WHERE p.id=#{id} AND m.deleted=0 AND (child.owner_set_id IS NULL OR child.owner_set_id=p.id)
-        <include refid="scope"/>
+        <include refid="itemScope"/>
+        <include refid="itemStage">
+            <property name="itemAlias" value="child"/><property name="stageScope" value="scope"/>
+        </include>
         <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.productSourceScope">
             <property name="sourceAlias" value="child"/>
         </include>
@@ -428,7 +458,7 @@
         UPDATE product_item p
         SET deleted = 1, version = version + 1, update_by = #{actor}, update_time = #{now}
         WHERE p.id = #{id} AND p.deleted = 0 AND p.version = #{version}
-        <include refid="scope"/>
+        <include refid="itemScope"/>
     </update>
 
     <!-- 按状态读取款号品牌明细，恢复时显式查找历史唯一键 -->
@@ -436,7 +466,7 @@
         SELECT d.* FROM product_item_brand d
          JOIN product_item p ON p.id = d.item_id
         WHERE d.item_id = #{owner} AND d.deleted = #{deleted} AND p.deleted = 0
-        <include refid="scope"/>
+        <include refid="itemScope"/>
         ORDER BY d.create_time DESC, d.id DESC
     </select>
 
@@ -447,7 +477,7 @@
         SET d.deleted = #{deleted}, d.version = d.version + 1,
             d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}, d.primary_flag = 0
         WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.deleted != #{deleted} AND d.version = #{row.version}
-        <include refid="scope"/>
+        <include refid="itemScope"/>
     </update>
 
     <!-- 按状态读取款号客户明细，恢复时显式查找历史唯一键 -->
@@ -455,7 +485,7 @@
         SELECT d.* FROM product_item_customer d
          JOIN product_item p ON p.id = d.item_id
         WHERE d.item_id = #{owner} AND d.deleted = #{deleted} AND p.deleted = 0
-        <include refid="scope"/>
+        <include refid="itemScope"/>
         ORDER BY d.primary_flag DESC, d.create_time DESC, d.id DESC
     </select>
 
@@ -465,7 +495,7 @@
          JOIN product_item p ON p.id = d.item_id AND p.deleted = 0
         WHERE d.deleted = 0 AND d.item_id IN
         <foreach collection="owners" item="id" open="(" close=")" separator=",">#{id}</foreach>
-        <include refid="scope"/>
+        <include refid="itemScope"/>
         ORDER BY d.primary_flag DESC, d.create_time DESC, d.id DESC
     </select>
 
@@ -476,7 +506,7 @@
         SET d.deleted = #{deleted}, d.version = d.version + 1,
             d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}, d.primary_flag = 0
         WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.deleted != #{deleted} AND d.version = #{row.version}
-        <include refid="scope"/>
+        <include refid="itemScope"/>
     </update>
 
     <!-- 限定原款号归属、有效态与行版本，条件更新客户款号、客户款名与主客户标记 -->
@@ -490,7 +520,7 @@
             d.update_by = #{row.updateBy},
             d.update_time = #{row.updateTime}
         WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.deleted = 0 AND d.version = #{row.version}
-        <include refid="scope"/>
+        <include refid="itemScope"/>
     </update>
 
     <!-- 按状态读取款色明细，恢复时显式查找历史唯一键 -->
@@ -498,7 +528,7 @@
         SELECT d.* FROM product_item_color d
          JOIN product_item p ON p.id = d.item_id
         WHERE d.item_id = #{owner} AND d.deleted = #{deleted} AND p.deleted = 0
-        <include refid="scope"/>
+        <include refid="itemScope"/>
         ORDER BY d.sort_order, d.create_time DESC, d.id DESC
     </select>
 
@@ -509,7 +539,7 @@
         SET d.deleted = #{deleted}, d.version = d.version + 1,
             d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}
         WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.deleted != #{deleted} AND d.version = #{row.version}
-        <include refid="scope"/>
+        <include refid="itemScope"/>
     </update>
 
     <!-- 按状态读取款码明细，恢复时显式查找历史唯一键 -->
@@ -517,7 +547,7 @@
         SELECT d.* FROM product_item_size d
          JOIN product_item p ON p.id = d.item_id
         WHERE d.item_id = #{owner} AND d.deleted = #{deleted} AND p.deleted = 0
-        <include refid="scope"/>
+        <include refid="itemScope"/>
         ORDER BY d.sort_order, d.create_time DESC, d.id DESC
     </select>
 
@@ -528,7 +558,7 @@
         SET d.deleted = #{deleted}, d.version = d.version + 1,
             d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}
         WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.deleted != #{deleted} AND d.version = #{row.version}
-        <include refid="scope"/>
+        <include refid="itemScope"/>
     </update>
 
     <!-- 在分页之后取缩略图，图片数量不改变款号总数和页边界。 -->
@@ -542,7 +572,7 @@
             JOIN file f ON f.id = d.file_id AND f.deleted = 0
             WHERE d.deleted = 0 AND d.item_id IN
             <foreach collection="owners" item="id" open="(" close=")" separator=",">#{id}</foreach>
-            <include refid="scope"/>
+            <include refid="itemScope"/>
         ) ranked
         WHERE rn = 1
     </select>
@@ -552,7 +582,7 @@
         SELECT d.* FROM product_item_image d
          JOIN product_item p ON p.id = d.item_id
         WHERE d.item_id = #{owner} AND d.deleted = #{deleted} AND p.deleted = 0
-        <include refid="scope"/>
+        <include refid="itemScope"/>
         ORDER BY d.sort_order, d.create_time DESC, d.id DESC
     </select>
 
@@ -566,7 +596,7 @@
             d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}
         WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.deleted != #{deleted} AND d.version = #{row.version}
         AND d.file_id=#{row.fileId} AND d.approved_flag=0
-        <include refid="scope"/>
+        <include refid="itemScope"/>
     </update>
 
     <!-- 按状态读取套装组成明细，恢复时显式查找历史唯一键 -->
@@ -574,7 +604,7 @@
         SELECT d.* FROM product_set_part d
          JOIN product_item p ON p.id = d.set_item_id
         WHERE d.set_item_id = #{owner} AND d.deleted = #{deleted} AND p.deleted = 0
-        <include refid="scope"/>
+        <include refid="itemScope"/>
         ORDER BY d.sort_order, d.create_time DESC, d.id DESC
     </select>
 
@@ -585,7 +615,7 @@
         SET d.deleted = #{deleted}, d.version = d.version + 1,
             d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}, d.primary_flag = 0
         WHERE d.id = #{row.id} AND d.set_item_id = #{row.setItemId} AND d.deleted != #{deleted} AND d.version = #{row.version}
-        <include refid="scope"/>
+        <include refid="itemScope"/>
     </update>
 
     <!-- 按状态读取套装规格对照明细，恢复时显式查找历史唯一键 -->
@@ -593,7 +623,7 @@
         SELECT d.* FROM product_set_sku d
          JOIN product_sku s ON s.id = d.set_sku_id AND s.deleted = 0 JOIN product_item p ON p.id = s.item_id
         WHERE d.set_sku_id = #{owner} AND d.deleted = #{deleted} AND p.deleted = 0
-        <include refid="scope"/>
+        <include refid="itemScope"/>
         ORDER BY d.create_time DESC, d.id DESC
     </select>
 
@@ -604,7 +634,7 @@
         SET d.deleted = #{deleted}, d.version = d.version + 1,
             d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}
         WHERE d.id = #{row.id} AND d.set_sku_id = #{row.setSkuId} AND d.deleted != #{deleted} AND d.version = #{row.version}
-        <include refid="scope"/>
+        <include refid="itemScope"/>
     </update>
 
     <!-- 批量读取同款全部规格对照 -->
@@ -613,7 +643,7 @@
         JOIN product_sku s ON s.id = m.set_sku_id AND s.deleted = 0
         JOIN product_item p ON p.id = s.item_id AND p.deleted = 0
         WHERE p.id = #{id} AND m.deleted = 0
-        <include refid="scope"/>
+        <include refid="itemScope"/>
         ORDER BY m.create_time DESC, m.id DESC
     </select>
     <!-- 主款、内建款各自的历史唯一键独立，锁定时绝不扩大创建或恢复范围。 -->
@@ -624,7 +654,7 @@
             <when test="row.ownerSetId != null">AND p.owner_set_id = #{row.ownerSetId}</when>
             <otherwise>AND p.owner_set_id IS NULL</otherwise>
         </choose>
-        <include refid="scope"/>
+        <include refid="itemScope"/>
         FOR UPDATE
     </select>
 
@@ -633,7 +663,7 @@
         SET deleted = 0, version = version + 1, update_by = #{actor}, update_time = #{now},
             order_allowed_flag = 0, order_allowed_time = NULL
         WHERE p.id = #{id} AND p.deleted = 1 AND p.version = #{version}
-        <include refid="scope"/>
+        <include refid="itemScope"/>
     </update>
     <!-- 分类白名单来自服务端，保留停用状态以便旧值回显和保存校验。 -->
     <select id="optionRows" resultType="com.diluxue.diplus.base.module.support.dict.domain.vo.DictDataVO">
@@ -658,7 +688,7 @@
     <select id="materialTargets" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity">
         SELECT p.id,p.version,p.code,p.name FROM product_item p
         WHERE p.deleted=0 AND p.owner_set_id IS NULL AND p.disabled_flag=0
-        <include refid="scope"/>
+        <include refid="itemScope"/>
         AND EXISTS (SELECT 1 FROM product_item_material r WHERE r.item_id=p.id AND r.deleted=0
                     AND r.material_id=#{id}
                     <if test="version != null">AND r.source_version &lt; #{version}</if>)
@@ -667,7 +697,7 @@
     <select id="materialRevisions" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemMaterialEntity">
         SELECT r.id,r.version FROM product_item_material r JOIN product_item p ON p.id=r.item_id
         WHERE p.id=#{id} AND p.deleted=0 AND r.deleted=0
-        <include refid="scope"/>
+        <include refid="itemScope"/>
     </select>
     <!-- 只记录可见组成的版本变化。独立款有自己的日志，内建子款附在所属套装。 -->
     <select id="partRevisions" resultType="string">
@@ -676,7 +706,10 @@
         JOIN product_item p ON p.id=d.set_item_id AND p.deleted=0 AND p.set_flag=1
         JOIN product_item child ON child.id=d.child_item_id AND child.deleted=0
         WHERE p.id=#{id} AND d.deleted=0 AND (child.owner_set_id IS NULL OR child.owner_set_id=p.id)
-        <include refid="scope"/>
+        <include refid="itemScope"/>
+        <include refid="itemStage">
+            <property name="itemAlias" value="child"/><property name="stageScope" value="scope"/>
+        </include>
         <include refid="com.diluxue.diplus.boot.module.system.design.PageRecordDao.productSourceScope">
             <property name="sourceAlias" value="child"/>
         </include>
@@ -689,7 +722,7 @@
     </select>
     <select id="canCopyMaterial" resultType="boolean">
         SELECT EXISTS(SELECT 1 FROM product_item p
-            WHERE p.id=#{id} AND p.deleted=0 AND p.owner_set_id IS NULL <include refid="scope"/>)
+            WHERE p.id=#{id} AND p.deleted=0 AND p.owner_set_id IS NULL <include refid="itemScope"/>)
     </select>
     <select id="factoryViews" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemFactoryVO">
         SELECT d.item_id, d.factory_id, d.factory_item_code, a.code AS factory_code, a.name AS factory_name
@@ -699,14 +732,14 @@
         JOIN partner_factory f ON f.id = a.id AND f.deleted = 0
         WHERE d.deleted = 0 AND d.item_id IN
         <foreach collection="owners" item="id" open="(" close=")" separator=",">#{id}</foreach>
-        <include refid="scope"/>
+        <include refid="itemScope"/>
         ORDER BY d.id
     </select>
 
     <select id="factoryHistory" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemFactoryEntity">
         SELECT d.* FROM product_item_factory d JOIN product_item p ON p.id = d.item_id AND p.deleted = 0
         WHERE d.item_id = #{owner}
-        <include refid="scope"/>
+        <include refid="itemScope"/>
         ORDER BY d.factory_id
     </select>
 
@@ -715,7 +748,7 @@
         SET d.factory_item_code = #{row.factoryItemCode}, d.deleted = #{row.deleted}, d.version = d.version + 1,
             d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}
         WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.version = #{row.version}
-        <include refid="scope"/>
+        <include refid="itemScope"/>
     </update>
     <!-- 删除校验只返回是否占用，覆盖所有未删除单据，不返回跨范围的单号。 -->
     <select id="usedByOrder" resultType="boolean" flushCache="true" useCache="false">

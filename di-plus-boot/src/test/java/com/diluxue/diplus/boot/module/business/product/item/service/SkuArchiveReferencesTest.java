@@ -37,6 +37,7 @@ import static org.mockito.Mockito.*;
 class SkuArchiveReferencesTest {
     /** 只准读取当前用户创建的标准档案，检验 SQL 使用的别名。 */
     private static final ResolvedDataScope OWN = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 113L, List.of());
+    private static final ResolvedDataScope ITEM = OWN.withProductStage(ResolvedDataScope.ProductStage.DESIGN);
     private final ProductSkuDao dao = mock(ProductSkuDao.class);
     private final DataScopeResolver scopes = mock(DataScopeResolver.class);
     private final FieldAccess fields = mock(FieldAccess.class);
@@ -46,6 +47,7 @@ class SkuArchiveReferencesTest {
     @BeforeEach
     void allow() {
         when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(scopes.read(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(ITEM);
         when(scopes.resolve(DataScopeTypeEnum.PRODUCT_COLOR)).thenReturn(OWN);
         when(scopes.resolve(DataScopeTypeEnum.PRODUCT_SIZE)).thenReturn(OWN);
         when(scopes.resolve(DataScopeTypeEnum.PRODUCT_BRAND)).thenReturn(OWN);
@@ -69,9 +71,9 @@ class SkuArchiveReferencesTest {
         manual.setSizeName("S");
         manual.setItemSizeId(9L);
         // 模拟手工尺码没有标准键，另三个档案主键与款内键均不同。
-        when(dao.archiveKeys(PageModule.productColor, false, List.of(1L), OWN)).thenReturn(List.of(new ArchiveKey(1L, 31L)));
-        when(dao.archiveKeys(PageModule.productSize, false, List.of(1L, 9L), OWN)).thenReturn(List.of(new ArchiveKey(1L, 32L)));
-        when(dao.archiveKeys(PageModule.productBrand, false, List.of(1L), OWN)).thenReturn(List.of(new ArchiveKey(1L, 33L)));
+        when(dao.archiveKeys(PageModule.productColor, false, List.of(1L), OWN, ITEM)).thenReturn(List.of(new ArchiveKey(1L, 31L)));
+        when(dao.archiveKeys(PageModule.productSize, false, List.of(1L, 9L), OWN, ITEM)).thenReturn(List.of(new ArchiveKey(1L, 32L)));
+        when(dao.archiveKeys(PageModule.productBrand, false, List.of(1L), OWN, ITEM)).thenReturn(List.of(new ArchiveKey(1L, 33L)));
         try (var permissions = mockStatic(StpAdminUtil.class)) {
             permissions.when(() -> StpAdminUtil.hasPermission(anyString())).thenReturn(true);
             service.barcodes(List.of(row, manual));
@@ -93,8 +95,8 @@ class SkuArchiveReferencesTest {
         var line = new ProductLabelVO.Line();
         line.setId(99L);
         line.setSkuId(81L);
-        when(dao.archiveKeys(PageModule.productColor, true, List.of(81L), OWN)).thenReturn(List.of(new ArchiveKey(81L, 31L)));
-        when(dao.archiveKeys(PageModule.productSize, true, List.of(81L), OWN)).thenReturn(List.of(new ArchiveKey(81L, 32L)));
+        when(dao.archiveKeys(PageModule.productColor, true, List.of(81L), OWN, ITEM)).thenReturn(List.of(new ArchiveKey(81L, 31L)));
+        when(dao.archiveKeys(PageModule.productSize, true, List.of(81L), OWN, ITEM)).thenReturn(List.of(new ArchiveKey(81L, 32L)));
         when(fields.canView("productCustomerPrice", "colorName")).thenReturn(false);
         when(fields.canView("productPrice", "itemBrandId")).thenReturn(false);
         when(fields.canView("productLabelLine", "sizeName")).thenReturn(false);
@@ -108,8 +110,8 @@ class SkuArchiveReferencesTest {
         assertEquals(32L, price.getSizeId());
         assertNull(line.getSizeId());
         assertEquals(31L, line.getColorId());
-        verify(dao).archiveKeys(PageModule.productColor, true, List.of(81L), OWN);
-        verify(dao).archiveKeys(PageModule.productSize, true, List.of(81L), OWN);
+        verify(dao).archiveKeys(PageModule.productColor, true, List.of(81L), OWN, ITEM);
+        verify(dao).archiveKeys(PageModule.productSize, true, List.of(81L), OWN, ITEM);
         verifyNoMoreInteractions(dao);
     }
 
@@ -144,14 +146,14 @@ class SkuArchiveReferencesTest {
             row.setItemColorId(id == 502 ? 1L : id);
             return row;
         }).toList();
-        when(dao.archiveKeys(PageModule.productColor, false, List.of(501L), OWN))
+        when(dao.archiveKeys(PageModule.productColor, false, List.of(501L), OWN, ITEM))
                 .thenReturn(List.of(new ArchiveKey(501L, 987L)));
         try (var permissions = mockStatic(StpAdminUtil.class)) {
             permissions.when(() -> StpAdminUtil.hasPermission("product:color:query")).thenReturn(true);
             service.prices(rows);
         }
         assertEquals(987L, rows.get(500).getColorId());
-        verify(dao, times(2)).archiveKeys(eq(PageModule.productColor), eq(false), anyList(), eq(OWN));
+        verify(dao, times(2)).archiveKeys(eq(PageModule.productColor), eq(false), anyList(), eq(OWN), eq(ITEM));
         verifyNoMoreInteractions(dao);
     }
 
@@ -167,8 +169,9 @@ class SkuArchiveReferencesTest {
         }
         var statement = config.getMappedStatement(ProductSkuDao.class.getName() + ".archiveKeys", false);
         for (var origin : List.of(PageModule.productColor, PageModule.productSize, PageModule.productBrand)) {
-            var sql = statement.getBoundSql(Map.of("ids", List.of(1L, 2L), "source", origin, "bySku", true, "scope", OWN))
+            var sql = statement.getBoundSql(Map.of("ids", List.of(1L, 2L), "source", origin, "bySku", true, "scope", OWN, "itemScope", ITEM))
                     .getSql().replaceAll("\\s+", " ");
+            assertTrue(sql.contains("h.design_flag = 1") && !sql.contains("p.design_flag"), sql);
             assertTrue(sql.contains("s.item_id = h.id") && sql.contains("p.create_by = ?"), sql);
             assertTrue(sql.contains("r.deleted = 0") && sql.contains("p.deleted = 0") && sql.contains("p.disabled_flag = 0"), sql);
             assertTrue(sql.contains("s.id IN") && !sql.contains("FOR UPDATE"), sql);
@@ -182,11 +185,12 @@ class SkuArchiveReferencesTest {
             }
             // 尚无规格的候选只按款内键查找，禁止按名称或顺序补位。
             var local = statement.getBoundSql(Map.of("ids", List.of(7L), "source", origin, "bySku", false, "scope", OWN)).getSql();
+            assertTrue(local.contains("1 = 0"), local);
             assertTrue(local.contains("r.id") && !local.contains("product_sku"), local);
         }
         var empty = statement.getBoundSql(Map.of("ids", List.of(), "source", PageModule.productColor, "bySku", false, "scope", OWN)).getSql();
         assertTrue(empty.contains("WHERE 1 = 0"));
-        var unrelated = statement.getBoundSql(Map.of("ids", List.of(1L), "source", PageModule.productLabel, "bySku", true, "scope", OWN)).getSql();
+        var unrelated = statement.getBoundSql(Map.of("ids", List.of(1L), "source", PageModule.productLabel, "bySku", true, "scope", OWN, "itemScope", ITEM)).getSql();
         assertTrue(unrelated.contains("WHERE 1 = 0"));
     }
 }

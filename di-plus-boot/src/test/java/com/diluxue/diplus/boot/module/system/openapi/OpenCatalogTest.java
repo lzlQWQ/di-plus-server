@@ -2401,6 +2401,16 @@ class OpenCatalogTest {
                             && Boolean.FALSE.equals(parameter.get("required"))
                             && "boolean".equals(mapper.valueToTree(parameter.get("schema")).path("type").asText())), suffix);
         }
+        // 两类查询范围在运行时独立求交，不能用静态路由权限要求所有查询同时具备两权。
+        for (String suffix : List.of("page", "{id}", "exports")) {
+            String description = operation(docs, "GET /openapi/product/item/" + suffix).get("description").toString();
+            assertTrue(description.contains("product:item:queryFormalItem") && description.contains("product:item:queryDesignItem"), suffix);
+        }
+        assertTrue(operation(docs, "POST /openapi/product/item").get("description").toString().contains("initialDesignFlag"));
+        assertTrue(operation(docs, "PUT /openapi/product/item/corrections").get("description").toString()
+                .contains("product:item:editFormalItem"));
+        assertFalse(operation(docs, "PUT /openapi/product/item/order-allowances").get("description").toString()
+                .contains("product:item:editFormalItem"));
         // 选款条件使用同一查询协议。只在首次建档允许选择阶段，编辑与强改不能代替正式转款。
         for (String suffix : List.of("page", "exports")) {
             var parameters = (List<?>) operation(docs, "GET /openapi/product/item/" + suffix).get("parameters");

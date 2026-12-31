@@ -827,7 +827,8 @@ public class ProductItemTechService {
         var rows = buildDefaultRows(previous, additions, sizes);
         if (rows.size() == previous.size()) return;
         request.setRows(rows);
-        update(itemId, Group.CONSUMPTION.code, request);
+        // 自动分码只接收同事务内已核权的新用料。建档时没有需要编辑的旧款。
+        saveGroup(itemId, Group.CONSUMPTION.code, request, true);
     }
 
     /** 已限定款码的用料仅带到对应的一码。既有方案只传行主键，避免混入无权读取的字段。 */
@@ -859,6 +860,11 @@ public class ProductItemTechService {
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0]", operation = "修改款号技术资料")
     public ProductItemTechVO update(Long itemId, String code, ProductItemTechUpdateDTO input) {
+        return saveGroup(itemId, code, input, false);
+    }
+
+    /** 专用保存重新锁定主档并核权，自动分码的主档正文已由建档或用料服务核验。 */
+    private ProductItemTechVO saveGroup(Long itemId, String code, ProductItemTechUpdateDTO input, boolean defaultRows) {
         // 只记录分组，不打印技术资料、计价信息或文件内容。
         log.info("款号技术资料 - 保存分组, group: {}", code);
         var group = Group.of(code);
@@ -866,6 +872,7 @@ public class ProductItemTechService {
         var scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
         var locked = styles.lockItems(List.of(itemId), scope);
         permit(locked.size() == 1 && locked.get(0).getOwnerSetId() == null);
+        if (!defaultRows) ProductItemService.requireFormalEdit(locked.getFirst().getDesignFlag());
         check(!Boolean.TRUE.equals(locked.get(0).getDisabledFlag()), "款号已停用，不能维护技术资料");
         if (group == Group.CONSUMPTION) policy.checkMutable(itemId);
         var version = advance(itemId, group, input.getVersion());

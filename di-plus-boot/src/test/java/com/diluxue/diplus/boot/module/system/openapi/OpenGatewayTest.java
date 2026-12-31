@@ -6,6 +6,8 @@ import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.module.support.redis.RedisService;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeViewTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.login.domain.AdminRequestUser;
 import com.diluxue.diplus.boot.module.system.login.manager.LoginManager;
@@ -380,6 +382,54 @@ class OpenGatewayTest {
             assertThrows(BusinessException.class,()->StpAdminUtil.checkPermission("basic:warehouse:add"));
         } finally {
             // 清除应用身份与执行人权限，避免影响网页测试。
+            RequestUtil.remove();
+        }
+    }
+
+    /** 开放代办先交集功能权限，再解析款类。双方部门全可见仍无法合并互斥的款类。 */
+    @Test
+    void delegatedProductStageUsesCommonCodesAfterScopeFlattening() {
+        var users = mock(UserService.class);
+        var manager = mock(LoginManager.class);
+        var redis = mock(RedisService.class);
+        var scopes = new DataScopeResolver(users, null);
+        var identity = new OpenIdentity(users, manager, redis, scopes);
+        var app = UserEntity.builder().id(1L).userUid("open:items").administratorFlag(false)
+                .disabledFlag(false).deleted(0).build();
+        var actor = UserEntity.builder().id(2L).userUid("employee").administratorFlag(false)
+                .disabledFlag(false).deleted(0).build();
+        when(users.getById(1L)).thenReturn(app);
+        when(users.getById(2L)).thenReturn(actor);
+        when(redis.getOrInitLoginGeneration(anyLong())).thenReturn("valid");
+        var type = DataScopeTypeEnum.PRODUCT_ITEM;
+        var left = grants(type.getValue(), List.of());
+        var right = grants(type.getValue(), List.of());
+        var rules = List.of(new UserPermission.ScopeRule(type.getValue(), DataScopeViewTypeEnum.ALL.getValue(), List.of()));
+        left.setDataScopeItemList(rules);
+        right.setDataScopeItemList(rules);
+        String query = "product:item:query";
+        String formal = "product:item:queryFormalItem";
+        String design = "product:item:queryDesignItem";
+        left.setPermissionList(List.of(query, formal, "product:item:editFormalItem"));
+        right.setPermissionList(List.of(query, design));
+        when(manager.getUserPermission(1L, "valid")).thenReturn(left);
+        when(manager.getUserPermission(2L, "valid")).thenReturn(right);
+        var user = new AdminRequestUser();
+        user.setId(2L);
+        when(manager.getRequestAdminUser(2L, "valid")).thenReturn(user);
+        var route = new OpenRoutes.Route("GET /admin/product/item/page", "款号档案", "查询", List.of(query), false);
+        try {
+            identity.bind(1L, 2L, route, () -> {});
+            var result = scopes.resolveFor(actor, type, RequestUtil.getUserPermission());
+            assertEquals(ALL, result.kind());
+            assertEquals(ResolvedDataScope.ProductStage.NONE, result.productStage());
+            assertFalse(StpAdminUtil.hasPermission("product:item:editFormalItem"));
+            RequestUtil.remove();
+            right.setPermissionList(List.of(query, formal, design));
+            identity.bind(1L, 2L, route, () -> {});
+            assertEquals(ResolvedDataScope.ProductStage.FORMAL,
+                    scopes.resolveFor(actor, type, RequestUtil.getUserPermission()).productStage());
+        } finally {
             RequestUtil.remove();
         }
     }

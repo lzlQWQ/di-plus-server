@@ -33,7 +33,8 @@ class ProductCustomerPriceQueryTest {
     private static final MybatisConfiguration CONFIG = new MybatisConfiguration();
 
     /** 只能查看本人建档的款号。 */
-    private static final ResolvedDataScope OWN = new ResolvedDataScope(Kind.SELF, 9L, List.of());
+    private static final ResolvedDataScope OWN = new ResolvedDataScope(Kind.SELF, 9L, List.of())
+            .withProductStage(ResolvedDataScope.ProductStage.DESIGN);
 
     /**
      * 执行流程：绑定款号及品牌共用片段 -> 解析定价语句。
@@ -97,6 +98,7 @@ class ProductCustomerPriceQueryTest {
             if ("queryPrices".equals(method)) assertTrue(statement.contains("cp.po IS NULL"));
             assertTrue(statement.contains("s.sub_item_code = ''"));
             assertTrue(statement.contains("p.create_by = ?"));
+            assertTrue(statement.contains("p.design_flag = 1") && !statement.contains("b.design_flag"), statement);
             assertTrue(statement.contains("b.create_by = ?"));
             assertTrue(statement.contains("s.id = ?"));
         }
@@ -139,6 +141,7 @@ class ProductCustomerPriceQueryTest {
             // 真实 MyBatis 映射同时包含客户限制和原规格范围。
             var statement = sql(method, params);
             assertTrue(statement.contains("p.create_by = ?"));
+            assertTrue(statement.contains("p.design_flag = 1") && !statement.contains("b.design_flag"), statement);
             assertTrue(statement.contains("cp.po IS NULL"));
             assertTrue(statement.contains("s.sub_item_code = ''"));
             assertTrue(statement.contains("cp.approved_flag = 0"));

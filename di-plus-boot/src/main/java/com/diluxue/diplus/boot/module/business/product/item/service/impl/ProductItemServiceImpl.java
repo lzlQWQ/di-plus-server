@@ -995,6 +995,14 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         return department;
     }
 
+    /** 建档依据最终授权选择默认值。未启用任何阶段或显式选择不可见的阶段一律拒绝。 */
+    private boolean creationStage(Boolean requested) {
+        var stage = scope().productStage();
+        boolean design = requested != null ? requested : stage == ResolvedDataScope.ProductStage.DESIGN;
+        if (!stage.allows(design)) throw failure(UserErrorCode.NO_PERMISSION, "没有该类款号的建档权限");
+        return design;
+    }
+
     /**
      * 重新加入历史同款时使用原主键和创建归属，不能用新增权限覆盖历史资料。
      *
@@ -1005,6 +1013,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
      */
     private ProductItemEntity restore(ProductItemEntity old) {
         requireAction("update");
+        ProductItemService.requireFormalEdit(old.getDesignFlag());
         RequestUtil.verifyCurrentSession();
         matched(super.baseMapper.restore(old.getId(), old.getVersion(), RequestUtil.getRequestUserId(), DateUtil.now(), scope()) == 1);
         return super.baseMapper.lockItems(List.of(old.getId()), scope()).get(0);
@@ -1080,7 +1089,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         }
         // 来自已校验的款号或本次合法创建输入。
         ProductItemEntity item = BeanUtil.copy(input, ProductItemEntity.class);
-        item.setDesignFlag(Boolean.TRUE.equals(initialStage));
+        item.setDesignFlag(creationStage(initialStage));
         // 兼容有权录入的旧编码。只在新建且编码为空时申请通用单号。
         item.setAutoCode(StringUtils.isBlank(item.getCode()));
         if (item.getAutoCode()) item.setCode(numbers.generateOrderNo(BizOrderTypeEnum.PRODUCT_ITEM));
@@ -1203,6 +1212,11 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         Map<Long, ProductItemEntity> locked = lock(input.getId(), input.getVersion(), input.getOwnerSetId(), input.getParts());
         // 持久化原值用于版本判断与差异比较。
         ProductItemEntity old = locked.get(input.getId());
+        // 正文、强改和动态值使用同一数据库阶段，内建款同时校验所属套装。
+        ProductItemService.requireFormalEdit(old.getDesignFlag());
+        if (old.getOwnerSetId() != null) {
+            ProductItemService.requireFormalEdit(locked.get(old.getOwnerSetId()).getDesignFlag());
+        }
         // 普通保存与只改动态值共用下单锁，内建款也不能绕开所属套装的限制。
         if (!force) {
             checkOrderEditable(old);
@@ -1490,6 +1504,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 内建款只能在当前所属套装中使用。
         ProductItemEntity child = new ProductItemEntity();
         child.setOwnerSetId(item.getId());
+        child.setDesignFlag(creationStage(null));
         child.setCode(trim(input.getChildCode()));
         // 兼容有权录入的旧编码。只在新建且编码为空时申请通用单号。
         child.setAutoCode(StringUtils.isBlank(child.getCode()));
@@ -4441,6 +4456,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         requireView(ITEM, "materials");
         fields.requireEdit(ITEM, "materials");
         var item = lock(input.getId(), input.getVersion(), null, null).get(input.getId());
+        ProductItemService.requireFormalEdit(item.getDesignFlag());
         check(!item.getDisabledFlag(), "已停用款号不可回拷用料");
         verifyMaterialChanges(item);
         var defaults = new ArrayList<ProductItemMaterialEntity>();
@@ -4703,6 +4719,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 不能绕过款号的独立维护权限或把套装内部子款当成可独立维护的档案。
         fields.requireEdit(ITEM, "materials");
         var style = lock(id, version, null, null).get(id);
+        ProductItemService.requireFormalEdit(style.getDesignFlag());
         check(!style.getDisabledFlag() && style.getOwnerSetId() == null, "不能重定向停用款号或内建子款的用料");
         verifyMaterialChanges(style);
         materials.redirectRows(id, previous, target, targetVersion);
@@ -4717,6 +4734,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     public void syncMaterial(Long id, Integer version, Long materialId, Integer sourceVersion, ProductMaterialVO.Snapshot snapshot) {
         fields.requireEdit(ITEM, "materials");
         var style = lock(id, version, null, null).get(id);
+        ProductItemService.requireFormalEdit(style.getDesignFlag());
         check(!style.getDisabledFlag(), "已停用款号不可同步");
         verifyMaterialChanges(style);
         materials.refresh(id, materialId, sourceVersion, snapshot);
@@ -5526,6 +5544,9 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
                 // 保持既有身份与编码，已占用的正式款禁止退回设计。
                 requireView(ITEM,"designFlag");
                 boolean design=flow==ProductItemFlowEnum.DESIGN;
+                if (scope().productStage() != ResolvedDataScope.ProductStage.BOTH) {
+                    throw failure(UserErrorCode.NO_PERMISSION, "转款需要同时具备两个款类的查看权限");
+                }
                 check(!item.getApprovedFlag() && item.getDesignFlag()!=design,"请先撤审并检查当前款号类型");
                 if (design) {
                     check(!partDao.exists(Wrappers.lambdaQuery(ProductSetPartEntity.class)
@@ -5560,6 +5581,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             }
             case SYNC -> {
                 // 同一分类内只复制明确勾选的资料，来源值始终从已锁定的档案读取。
+                ProductItemService.requireFormalEdit(item.getDesignFlag());
                 checkOrderEditable(item);
                 check(!item.getApprovedFlag(),"请先撤审目标款");
                 requireView(ITEM,"categoryId");
@@ -5574,6 +5596,7 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             }
             case COLORS -> {
                 // 通过原款色校验和动态明细保存，跳过已存在的同来源行。
+                ProductItemService.requireFormalEdit(item.getDesignFlag());
                 checkOrderEditable(item);
                 check(!item.getApprovedFlag(),"请先撤审目标款");
                 if (!generateColors(item,input.getColorIds())) return;

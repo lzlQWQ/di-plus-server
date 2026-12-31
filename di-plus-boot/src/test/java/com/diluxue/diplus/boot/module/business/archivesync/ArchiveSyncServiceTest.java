@@ -522,19 +522,21 @@ class ArchiveSyncServiceTest {
     void approvesInsertedItemOnlyAfterItsNewColors() throws Exception {
         var input = request("""
                 {"kind":"product_item","sourceKey":"7","operation":"INSERT",
-                 "after":{"code":"07","name":"青衣","approved_flag":"1"}}
+                 "after":{"code":"07","name":"青衣","design_flag":"1","approved_flag":"1"}}
                 """, """
                 {"kind":"product_item_color","sourceKey":"20","operation":"INSERT",
                  "after":{"item_id":"7","code":"02","name":"青"}}
                 """);
         rights("product:item:query", "product:item:add", "product:item:update", "product:item:batchApprove");
         when(fields.canView("productItem","approvedFlag")).thenReturn(true);
+        when(fields.canView("productItem","designFlag")).thenReturn(true);
         when(items.createFromArchive(any())).thenReturn("91");
         when(sync.findLocalKey("product_item", "7")).thenReturn(null, "91");
         var item = new ProductItemEntity();
         item.setId(91L);
         item.setCode("07");
         item.setName("青衣");
+        item.setDesignFlag(true);
         item.setVersion(0);
         item.setApprovedFlag(false);
         when(products.lockItems(eq(List.of(91L)), any())).thenReturn(List.of(item));
@@ -545,7 +547,7 @@ class ArchiveSyncServiceTest {
         when(products.readColors(eq(91L), eq(false), any())).thenReturn(List.of(), List.of(saved));
         receiver.apply(input);
         var writes = inOrder(items);
-        writes.verify(items).createFromArchive(any());
+        writes.verify(items).createFromArchive(argThat(dto -> Boolean.TRUE.equals(dto.getInitialDesignFlag())));
         writes.verify(items).updateFromArchive(any());
         writes.verify(items).applyFlow(any(), any());
     }

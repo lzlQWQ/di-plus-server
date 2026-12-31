@@ -15,7 +15,7 @@
         FROM file f
         JOIN product_item_tech_file r ON r.file_id=f.id
         LEFT JOIN product_item p ON p.id=r.item_id AND p.deleted=0 AND p.owner_set_id IS NULL
-            <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.scope"/>
+            <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.itemScope"/>
         WHERE f.file_key=#{fileKey} AND f.deleted=0
     </select>
 

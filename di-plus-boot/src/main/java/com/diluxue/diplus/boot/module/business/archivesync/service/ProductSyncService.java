@@ -427,7 +427,12 @@ public class ProductSyncService {
             check(next.get("code") instanceof String code && !code.isBlank() && next.get("name") != null,
                     row.getSourceKey(), "新增款号缺编码或名称");
             next.keySet().forEach(name -> fields.requireEdit("productItem", name));
-            id = Long.valueOf(items.createFromArchive(bind(row, new ProductItemAddDTO(), next)));
+            var input = bind(row, new ProductItemAddDTO(), next);
+            // 按来源阶段建档，避免同笔规格落库后再转款；已有款仍走独立转款授权。
+            if (row.getAfter().containsKey("design_flag")) {
+                input.setInitialDesignFlag(flag(row, text(row, row.getAfter().get("design_flag"))));
+            }
+            id = Long.valueOf(items.createFromArchive(input));
             link(row, id);
         } else if (!next.isEmpty()) {
             update(row, current, next);

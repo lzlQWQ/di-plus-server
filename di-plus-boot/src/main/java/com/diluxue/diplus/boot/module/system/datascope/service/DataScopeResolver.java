@@ -4,6 +4,7 @@ import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope.ProductStage;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -49,7 +50,7 @@ public class DataScopeResolver implements ResolvedDataScope.EmployeeNames {
         if (base.kind()==ResolvedDataScope.Kind.ALL || designs==null || RequestUtil.getOpenAccount()!=null
                 && !RequestUtil.getOpenAccount().equals(base.userId())) return base;
         var links=designs.readLinks(type);
-        return links==null ? base : new ResolvedDataScope(base.kind(),base.userId(),base.departmentIds(),base.departmentId(),base.warehouseIds(),links);
+        return links==null ? base : new ResolvedDataScope(base.kind(),base.userId(),base.departmentIds(),base.departmentId(),base.warehouseIds(),links,base.productStage());
     }
 
     private static final long MIN_VALID_ID = 1L;
@@ -90,7 +91,7 @@ public class DataScopeResolver implements ResolvedDataScope.EmployeeNames {
             }
             // 超级管理员直接拥有全部业务数据范围
             if (Boolean.TRUE.equals(currentUser.getAdministratorFlag())) {
-                return logResolved(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, currentUserId, List.of()));
+                return resolveFor(currentUser, dataScopeTypeEnum, null);
             }
             // 从当前请求上下文复用已固定的有效权限规则，不再重复查询角色和范围表
             UserPermission permissions = RequestUtil.getUserPermission();
@@ -120,6 +121,20 @@ public class DataScopeResolver implements ResolvedDataScope.EmployeeNames {
      * @return 按目标账号展开后的不可变数据权限范围
      */
     public ResolvedDataScope resolveFor(UserEntity target, DataScopeTypeEnum type, UserPermission permissions) {
+        ResolvedDataScope scope = resolveOwnership(target, type, permissions);
+        if (type != DataScopeTypeEnum.PRODUCT_ITEM) return scope;
+        // ALL 只代表归属，普通账号须按有效功能权另取款类。开放代办此时已完成应用与经办人的求交。
+        if (Boolean.TRUE.equals(target.getAdministratorFlag())) return scope.withProductStage(ProductStage.BOTH);
+        List<String> codes = permissions.getPermissionList();
+        boolean formal = codes != null && codes.contains("product:item:queryFormalItem");
+        boolean design = codes != null && codes.contains("product:item:queryDesignItem");
+        if (formal && design) return scope.withProductStage(ProductStage.BOTH);
+        if (formal) return scope.withProductStage(ProductStage.FORMAL);
+        return scope.withProductStage(design ? ProductStage.DESIGN : ProductStage.NONE);
+    }
+
+    /** 先解析原部门、本人和仓库范围，保留其拒绝和异常语义。 */
+    private ResolvedDataScope resolveOwnership(UserEntity target, DataScopeTypeEnum type, UserPermission permissions) {
         Long targetUserId = target == null ? null : target.getId();
         try {
             if (type == null) {

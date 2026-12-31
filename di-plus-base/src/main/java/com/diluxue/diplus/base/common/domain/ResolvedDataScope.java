@@ -19,7 +19,33 @@ import java.util.List;
  */
 @Slf4j
 public record ResolvedDataScope(Kind kind, Long userId, List<Long> departmentIds, Long departmentId,
-                                List<Long> warehouseIds, ReadLinks links) {
+                                List<Long> warehouseIds, ReadLinks links, ProductStage productStage) {
+    /** 旧构造仅代表归属范围，不能据此放行真实款号。 */
+    public ResolvedDataScope(Kind kind, Long userId, List<Long> departmentIds, Long departmentId,
+                             List<Long> warehouseIds, ReadLinks links) {
+        this(kind, userId, departmentIds, departmentId, warehouseIds, links, ProductStage.UNRESOLVED);
+    }
+
+    /** 款类来自服务端当前有效授权，与部门、本人、本人关联和仓库范围分别求交。 */
+    public enum ProductStage {
+        UNRESOLVED, NONE, FORMAL, DESIGN, BOTH;
+
+        /** 仅对明确的持久化阶段或合法的新建阶段放行。 */
+        public boolean allows(Boolean designFlag) {
+            return designFlag != null && (this == BOTH || (designFlag ? this == DESIGN : this == FORMAL));
+        }
+    }
+
+    /** 保留当前归属和本人关联，附加由权限解析器确定的款类。 */
+    public ResolvedDataScope withProductStage(ProductStage stage) {
+        return new ResolvedDataScope(kind, userId, departmentIds, departmentId, warehouseIds, links, stage);
+    }
+
+    /** 供 MyBatis 的条件片段获取可信款类范围。 */
+    public ProductStage getProductStage() {
+        return productStage;
+    }
+
     /** 仅显式的业务查看入口携带，原写入范围与来源锁定不使用关联授权。 */
     public record ReadLinks(String resource, List<String> fields, List<String> dynamic) {
         public ReadLinks {
@@ -71,6 +97,7 @@ public record ResolvedDataScope(Kind kind, Long userId, List<Long> departmentIds
      * 步骤三 -> 校验本人部门边界仅在 SELF 范围下允许设置正数，并冻结不可变部门集合。
      */
     public ResolvedDataScope {
+        if (productStage == null) productStage = ProductStage.UNRESOLVED;
         if (kind == null) {
             throw invalidScope(null, "数据权限范围类型不能为空");
         }

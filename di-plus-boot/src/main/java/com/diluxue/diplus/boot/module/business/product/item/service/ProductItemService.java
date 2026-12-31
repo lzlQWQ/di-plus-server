@@ -10,7 +10,9 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductOp
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductOptionVO;
 import java.util.List;
 import com.baomidou.mybatisplus.extension.service.IService;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageResult;
+import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemActionDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemFileReviewDTO;
@@ -29,6 +31,24 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductIte
  * @since 2026/12/22
  */
 public interface ProductItemService extends IService<ProductItemEntity> {
+
+    /**
+     * 在已按款号范围锁定实际目标后检查正文修改权。独立审核、状态与新建不借用该权限。
+     * @param designFlag 来自数据库的阶段，不得从请求、历史快照或裁剪过的返回对象取值
+     * @throws BusinessException 阶段缺失或无正文维护权限
+     */
+    static void requireFormalEdit(Boolean designFlag) {
+        if (Boolean.TRUE.equals(designFlag)) return;
+        if (Boolean.FALSE.equals(designFlag)) {
+            var user = RequestUtil.getRequestUser();
+            if (user != null && Boolean.TRUE.equals(user.getAdministratorFlag())) return;
+            // 直接复用当前请求的最终授权，包含开放应用和代办人的权限交集。
+            var rights = RequestUtil.getUserPermission();
+            if (rights != null && rights.getPermissionList() != null
+                    && rights.getPermissionList().contains("product:item:editFormalItem")) return;
+        }
+        throw new BusinessException(UserErrorCode.NO_PERMISSION, "没有该款号的资料修改权限");
+    }
 
     /** 下载或签发新地址前，检查当前身份至少可见一个仍有效的款图、款色图或技术附件来源。 */
     void checkImageAccess(String fileKey);

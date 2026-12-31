@@ -145,7 +145,8 @@ class ProductSkuQueryTest {
             assertTrue(result.contains("b.deleted = 0 AND 1 = 0"));
             assertTrue(result.contains("CASE WHEN b.id IS NOT NULL THEN r.id END AS item_brand_id"));
             // 独立入口只显示非内建款，主范围缺失不能查询。
-            assertTrue(result.contains("p.owner_set_id IS NULL AND 1 = 0 AND s.id = ?"));
+            // 款号归属与款类阶段均缺失时，两道校验分别拒绝查询。
+            assertTrue(result.contains("p.owner_set_id IS NULL AND 1 = 0 AND 1 = 0 AND s.id = ?"));
             assertTrue(result.endsWith("s.create_time DESC, s.id DESC"));
         }
     }
