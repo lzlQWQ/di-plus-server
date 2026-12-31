@@ -512,6 +512,15 @@ public class CooperationReferences {
         return out;
     }
 
+    /**
+     * 仅向有外协加工单以及加工厂字段权限的生产通知提供可用厂名。
+     * 查询只接受已通过生产单范围授权的实际工厂主键，沿用加工单原选项的身份、启用及编码权限校验。
+     */
+    public Map<Long, String> noticeFactories(Set<Long> ids) {
+        if (ids.isEmpty() || !visible(CooperationKind.process, "factoryId")) return Map.of();
+        return partnerLabels("factoryId", ids, null, true);
+    }
+
     /** 可信身份 -> 主表初筛 -> 一次查两侧扩展，剔除双重身份和缺失扩展。 */
     private Map<Long, String> partnerLabels(String field, Set<Long> ids, String term, boolean active) {
         // 供应商名称授权不等同于编码授权，不能用编码搜索探测。

@@ -70,6 +70,7 @@ import java.util.stream.Stream;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
+import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationReferences;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 import org.springframework.stereotype.Service;
@@ -156,6 +157,8 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
     private final SalesOrderDao salesOrders;
     private final SalesProductionDao productionLinks;
     private final TradeOrderDao targets;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ObjectProvider<CooperationReferences> cooperation;
     private final CustomerArchiveDao customers;
     private final ProductSetPartDao relations;
     private final ProductSetSkuDao mappings;
@@ -1079,14 +1082,15 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
             RequestUtil.requireOpenRoute("GET /openapi/order/production-order/{id}");
             // 生产版本和状态仅用于下游转单可用性判断。
             var q = Wrappers.lambdaQuery(TradeOrderEntity.class).select(TradeOrderEntity::getId,TradeOrderEntity::getOrderNo,
-                            TradeOrderEntity::getStatus,TradeOrderEntity::getAdjustmentStatus,TradeOrderEntity::getVersion)
-                    .in(TradeOrderEntity::getId,ids).eq(TradeOrderEntity::getKind,"PRODUCTION_ORDER");
+                            TradeOrderEntity::getStatus,TradeOrderEntity::getAdjustmentStatus,TradeOrderEntity::getVersion,
+                    TradeOrderEntity::getFactoryId).in(TradeOrderEntity::getId,ids).eq(TradeOrderEntity::getKind,"PRODUCTION_ORDER");
             // 仅使用原生产订单操作范围。
             targets.selectList(scopes.query(q,DataScopeTypeEnum.PRODUCTION_ORDER,TradeOrderEntity::getDepartmentId))
                     .forEach(t -> documents.put(t.getId(),t));
         }
         // 有不可见明细时不做部分转单，避免经办人误以为已下达整单。
         var links = selected.size() == stored.size() ? transferLinks(doc,documents) : Map.<Long,SalesProduction>of();
+        var factories = noticeFactories(links.values(), documents);
         // 只有整份通知、目标单和销售明细均可见时才提供分组入口。
         boolean groups = doc.salesId != null && selected.size() == stored.size() && ids.size() == documents.size()
                 && view("productionId") && view("status") && view("quantity") && view("kind")
@@ -1124,6 +1128,10 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
                 if (link != null && row.productionId.equals(link.getProductionId())) {
                     data.put("productionVersion",target.getVersion());
                     data.put("productionLineId",link.getId().toString());
+                    if (target.getFactoryId() != null && factories.containsKey(target.getFactoryId())) {
+                        data.put("productionFactoryId", target.getFactoryId().toString());
+                        data.put("productionFactoryName", factories.get(target.getFactoryId()));
+                    }
                 }
             }
             result.add(data);
@@ -1152,9 +1160,88 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
                 .map(TradeOrderEntity::getId).toList();
         if (eligible.isEmpty()) return Map.of();
         // sales_production 主键即真实生产行键，禁止按款色、数量或列表顺序推断。
-        return productionLinks.selectList(Wrappers.lambdaQuery(SalesProduction.class)
-                .eq(SalesProduction::getSalesId,doc.salesId).in(SalesProduction::getProductionId,eligible))
-                .stream().collect(Collectors.toMap(SalesProduction::getSalesLineId,Function.identity()));
+        return ownedTargetLinks(doc.salesId, productionLinks.selectList(Wrappers.lambdaQuery(SalesProduction.class)
+                .in(SalesProduction::getProductionId, eligible)));
+    }
+
+    /** 先查全目标关联，再按原销售单核实。混入其他销售行或关联不唯一时整张目标不可带入。 */
+    static Map<Long, SalesProduction> ownedTargetLinks(Long salesId, List<SalesProduction> links) {
+        var excluded = new HashSet<Long>();
+        var candidates = new HashMap<Long, SalesProduction>();
+        for (var row : links) {
+            if (row.getId() == null || row.getSalesLineId() == null || !salesId.equals(row.getSalesId())) {
+                excluded.add(row.getProductionId());
+                continue;
+            }
+            var other = candidates.putIfAbsent(row.getSalesLineId(), row);
+            if (other != null) {
+                excluded.add(row.getProductionId());
+                excluded.add(other.getProductionId());
+            }
+        }
+        candidates.values().removeIf(row -> excluded.contains(row.getProductionId()));
+        return candidates;
+    }
+
+    /** 只有同时允许查看生产厂和在外协加工单选择厂家时，才按可转出的生产单查厂。 */
+    private Map<Long, String> noticeFactories(Collection<SalesProduction> links, Map<Long, TradeOrderEntity> targets) {
+        if (links.isEmpty() || RequestUtil.getInterfaceEntry() != ApiEntryEnum.ADMIN || RequestUtil.getOpenAccount() != null
+                || !fields.canView("productionOrder", "factoryId") || !fields.canEdit("cooperationProcessCreate", "factoryId")
+                || !fields.canView("cooperationProcess", "factoryId")) return Map.of();
+        var keys = links.stream().map(SalesProduction::getProductionId).map(targets::get).filter(Objects::nonNull)
+                .map(TradeOrderEntity::getFactoryId).filter(Objects::nonNull).collect(Collectors.toSet());
+        return keys.isEmpty() ? Map.of() : cooperation.getObject().noticeFactories(keys);
+    }
+
+    /**
+     * 同厂分单在批量保存事务中再次核对通知归属、销售行关系及生产单版本，按真实生产单返回完整配码行键。
+     * 锁顺序与通知撤转一致。生产单范围、调整状态、目标工厂任一变化都不允许部分保存。
+     *
+     * @param id 已保存的生产通知主键
+     * @param version 经办人打开通知时的版本
+     * @param factoryId 选定的实际加工厂
+     * @param versions 本次明确选中的生产单与各自版本
+     * @return 生产单与生产行主键的对应关系
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Map<Long, Set<Long>> lockFactoryBatch(Long id, Integer version, Long factoryId, Map<Long, Integer> versions) {
+        permit(RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null
+                && granted("order:custom:query") && List.of("kind", "status", "lines", "salesId", "salesLineId", "skuId", "productionId")
+                .stream().allMatch(this::view));
+        check(versions.size() >= 2 && versions.size() <= 30, "按厂分单须选择 2 至 30 张生产单");
+        var notice = get(id, true);
+        check("NOTICE".equals(notice.kind) && notice.salesId != null && Objects.equals(notice.version, version)
+                && ("PRODUCED".equals(notice.status) || "PART_PRODUCED".equals(notice.status)), "生产通知状态或版本已变化");
+        permit(salesSources(List.of(notice)).containsKey(notice.salesId));
+        var all = rows(id);
+        var styles = all.stream().map(CustomOrderLine::getSkuId).distinct().toList();
+        permit(!styles.isEmpty() && products(styles, false).size() == styles.size());
+        var selected = all.stream().filter(row -> row.productionId != null && versions.containsKey(row.productionId)).toList();
+        check(selected.stream().map(CustomOrderLine::getProductionId).collect(Collectors.toSet()).equals(versions.keySet()),
+                "选择的生产单不属于当前通知");
+        var query = Wrappers.lambdaQuery(TradeOrderEntity.class)
+                .select(TradeOrderEntity::getId, TradeOrderEntity::getVersion, TradeOrderEntity::getFactoryId,
+                        TradeOrderEntity::getStatus, TradeOrderEntity::getAdjustmentStatus)
+                .in(TradeOrderEntity::getId, versions.keySet()).eq(TradeOrderEntity::getKind, "PRODUCTION_ORDER")
+                .orderByAsc(TradeOrderEntity::getId);
+        var documents = targets.selectList(scopes.query(query, DataScopeTypeEnum.PRODUCTION_ORDER,
+                TradeOrderEntity::getDepartmentId).last("FOR UPDATE")).stream()
+                .collect(Collectors.toMap(TradeOrderEntity::getId, Function.identity()));
+        verifyFactoryTargets(documents, versions, factoryId);
+        var links = transferLinks(notice, documents);
+        verifyTargetLinks(notice.salesId, selected, List.copyOf(links.values()));
+        permit(noticeFactories(links.values(), documents).containsKey(factoryId));
+        return links.values().stream().collect(Collectors.groupingBy(SalesProduction::getProductionId,
+                Collectors.mapping(SalesProduction::getId, Collectors.toSet())));
+    }
+
+    /** 同名工厂、相同订单号或相同款号均不能替代来源主键。 */
+    static void verifyFactoryTargets(Map<Long, TradeOrderEntity> targets, Map<Long, Integer> versions, Long factoryId) {
+        permit(targets.keySet().equals(versions.keySet()));
+        check(factoryId != null && targets.values().stream().allMatch(row -> factoryId.equals(row.getFactoryId())
+                && row.getVersion() != null && row.getVersion().equals(versions.get(row.getId()))
+                && ("APPROVED".equals(row.getStatus()) || "FINANCED".equals(row.getStatus()))
+                && !"PENDING".equals(row.getAdjustmentStatus())), "生产单工厂、版本、审核或调整状态已变化");
     }
 
     /**

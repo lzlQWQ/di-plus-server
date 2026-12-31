@@ -57,10 +57,27 @@ public class CooperationUpdateDTO {
         }
     }
 
-    /** 每张草稿保留独立的主从扩展值，批量分配整笔校验和提交。 */
+    /** 单张生产单在通知打开时读到的版本。 */
+    public record NoticeProduction(@NotNull @Positive @SerializeAsString Long id,
+                                   @NotNull @PositiveOrZero Integer version) {}
+
+    /** 同厂批量办理的来源通知及实际选择的生产单。 */
+    public record NoticeBatch(@NotNull @Positive @SerializeAsString Long id,
+                              @NotNull @PositiveOrZero Integer version,
+                              @NotNull @Positive @SerializeAsString Long factoryId,
+                              @NotNull @Size(min = 2, max = 30) List<@NotNull @Valid NoticeProduction> productions) {}
+
+    /** 每张草稿保留独立的主从扩展值，批量分配整笔校验和提交。仅管理端通知转单时提供通知上下文。 */
     public record Allocations(@NotNull @Size(min = 1, max = 30)
                               @AuditField(policy = AuditFieldPolicy.IGNORE)
-                              List<@NotNull @Valid CooperationUpdateDTO> drafts) {}
+                              List<@NotNull @Valid CooperationUpdateDTO> drafts,
+                              @Valid @io.swagger.v3.oas.annotations.media.Schema(hidden = true)
+                              @AuditField(policy = AuditFieldPolicy.IGNORE) NoticeBatch notice) {
+        /** 其他批量分配入口仍沿用独立草稿。 */
+        public Allocations(List<CooperationUpdateDTO> drafts) {
+            this(drafts, null);
+        }
+    }
 
     /** 加工审核时选择的实际用料，仅传加工原料行、批次、仓库和数量。 */
     public record RawPick(@Positive @NotNull Long sourceLineId, @Positive @NotNull Long warehouseId,

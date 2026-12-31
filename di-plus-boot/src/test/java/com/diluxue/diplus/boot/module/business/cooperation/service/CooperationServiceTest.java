@@ -15,6 +15,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 import static com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind.*;
@@ -23,6 +24,45 @@ import static org.mockito.Mockito.*;
 
 /** 外协单据跨入口的状态、金额和字段联动约束。 */
 class CooperationServiceTest {
+    /** 生产通知分单不依赖选中顺序，每张草稿必须属于原厂并包含全部实际生产行。 */
+    @Test
+    void noticeAllocationsRequireEveryOriginalRowAtTheSameFactory() {
+        var first = new CooperationUpdateDTO();
+        first.put("productionId", "20");
+        first.put("factoryId", "5");
+        var second = new CooperationUpdateDTO();
+        second.put("productionId", "21");
+        second.put("factoryId", "5");
+        var a = productionLine("30");
+        var b = productionLine("31");
+        var c = productionLine("32");
+        first.setLines(List.of(a, b));
+        second.setLines(List.of(c));
+        var drafts = List.of(second, first);
+        var expected = Map.of(20L, Set.of(30L, 31L), 21L, Set.of(32L));
+        CooperationService.verifyNoticeDrafts(drafts, 5L, expected);
+        assertThrows(BusinessException.class, () -> CooperationService.verifyNoticeDrafts(List.of(first), 5L, expected));
+        assertThrows(BusinessException.class, () -> CooperationService.verifyNoticeDrafts(List.of(first, first), 5L, expected));
+        second.put("factoryId", "6");
+        assertThrows(BusinessException.class, () -> CooperationService.verifyNoticeDrafts(drafts, 5L, expected));
+        second.put("factoryId", "5");
+        second.put("mpsId", "40");
+        assertThrows(BusinessException.class, () -> CooperationService.verifyNoticeDrafts(drafts, 5L, expected));
+        second.put("mpsId", "");
+        for (var invalid : List.of(List.of(a), List.of(a, a), List.of(b, c))) {
+            first.setLines(invalid);
+            assertThrows(BusinessException.class, () -> CooperationService.verifyNoticeDrafts(drafts, 5L, expected));
+        }
+    }
+
+    /** 模拟实际加工单产出明细，来源键以十进制字符串传入。 */
+    private static CooperationUpdateDTO.Item productionLine(String id) {
+        var row = new CooperationUpdateDTO.Item();
+        row.put("lineType", "OUTPUT");
+        row.put("productionLineId", id);
+        return row;
+    }
+
     /** 复用实际请求键 -> 比较跨订单及多厂排序 -> 拒绝前导零等价的重复组及缺失工序。 */
     @Test
     void groupAssignmentsByDocumentProcessAndFactory() {

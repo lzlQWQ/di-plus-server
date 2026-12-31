@@ -23,6 +23,7 @@ import com.diluxue.diplus.base.common.util.*;
 import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.CooperationController.Query;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.*;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.dto.CooperationUpdateDTO;
+import com.diluxue.diplus.boot.module.business.order.custom.service.CustomOrderService;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.*;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.vo.CooperationVO;
 import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
@@ -92,6 +93,8 @@ public class CooperationService {
     private BasicAgreementService agreements;
     @Autowired
     private ObjectProvider<ProductionCloseService> productionClosing;
+    @Autowired
+    private ObjectProvider<CustomOrderService> customOrders;
     @Resource
     private NoticeClaimDao noticeClaims;
     @Resource
@@ -1011,6 +1014,27 @@ public class CooperationService {
         return groups.values();
     }
 
+    /** 通知按厂分单时，每张生产单须完整对应一张草稿；工序与数量由经办人分单填写。 */
+    static void verifyNoticeDrafts(List<CooperationUpdateDTO> drafts, Long factoryId, Map<Long, Set<Long>> expected) {
+        check(drafts.size() == expected.size(), "草稿数与选择的生产单数不一致");
+        var pending = new HashSet<>(expected.keySet());
+        for (var draft : drafts) {
+            var values = draft.getValues();
+            var productionId = (Long) parse(Long.class, values.get("productionId"), "productionId");
+            check(pending.remove(productionId) && factoryId.equals(parse(Long.class, values.get("factoryId"), "factoryId"))
+                    && parse(Long.class, values.get("mpsId"), "mpsId") == null, "请选择同一工厂的生产单逐单办理");
+            check(draft.getLines() != null && !draft.getLines().isEmpty(), "通知转外协须提供全部生产行");
+            var remaining = new HashSet<>(expected.get(productionId));
+            for (var row : draft.getLines()) {
+                var cells = row.getValues();
+                if ("BOM".equals(cells.get("lineType"))) continue;
+                var key = parse(Long.class, cells.get("productionLineId"), "productionLineId");
+                check("OUTPUT".equals(cells.get("lineType")) && remaining.remove(key), "生产行重复或不属于本张草稿");
+            }
+            check(remaining.isEmpty(), "通知转外协不能遗漏生产行");
+        }
+    }
+
     /** 复核转单、新增权 -> 固定次序调用原整单保存 -> 返回草稿主键。异常由本事务回滚所有单据、占用和审计。 */
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public List<String> allocate(CooperationKind kind, CooperationUpdateDTO.Allocations input) {
@@ -1018,9 +1042,20 @@ public class CooperationService {
         check(kind == process, "仅外协加工单支持批量分配");
         require(process, "transfer");
         require(process, "add");
+        var order = allocationOrder(input.drafts());
+        var notice = input.notice();
+        if (notice != null) {
+            var versions = new TreeMap<Long, Integer>();
+            for (var production : notice.productions()) {
+                check(versions.put(production.id(), production.version()) == null, "生产单不能重复选择");
+            }
+            // 批量保存前统一锁定同源生产单，任一来源过期即停止，不产生前半批草稿。
+            var expected = customOrders.getObject().lockFactoryBatch(notice.id(), notice.version(), notice.factoryId(), versions);
+            verifyNoticeDrafts(input.drafts(), notice.factoryId(), expected);
+        }
         // 每张草稿完整校验授权和动态列，前一张已保存的数量会被后一张重新计算。
         var result = new ArrayList<String>(Collections.nCopies(input.drafts().size(), null));
-        for (int index : allocationOrder(input.drafts())) {
+        for (int index : order) {
             // 按原下标返回生成的字符串主键。
             result.set(index, save(process, input.drafts().get(index), true));
         }

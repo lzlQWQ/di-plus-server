@@ -205,6 +205,59 @@ class CustomOrderServiceTest {
         assertThrows(BusinessException.class,() -> CustomOrderService.verifyTargetLinks(8L,rows,links));
     }
 
+    /** 同一生产单混入其他销售单时整单不显示，其他合法目标不受影响。 */
+    @Test void transferDoesNotMaskForeignOrDuplicateSalesLinks() {
+        var first = new SalesProduction();
+        first.setId(10L);
+        first.setSalesId(8L);
+        first.setSalesLineId(80L);
+        first.setProductionId(22L);
+        var second = new SalesProduction();
+        second.setId(11L);
+        second.setSalesId(8L);
+        second.setSalesLineId(81L);
+        second.setProductionId(23L);
+        var mixed = new SalesProduction();
+        mixed.setId(12L);
+        mixed.setSalesId(9L);
+        mixed.setSalesLineId(90L);
+        mixed.setProductionId(22L);
+        var links = List.of(first, second, mixed);
+        assertEquals(Map.of(81L, second), CustomOrderService.ownedTargetLinks(8L, links));
+        mixed.setSalesId(8L);
+        mixed.setSalesLineId(81L);
+        assertTrue(CustomOrderService.ownedTargetLinks(8L, links).isEmpty());
+    }
+
+    /** 同厂分单重新检查范围、状态、工厂和版本，拒绝跨厂和审批变动的目标。 */
+    @Test void factorySelectionUsesOriginalProductionVersions() {
+        var first = new TradeOrderEntity();
+        first.setId(20L);
+        first.setFactoryId(7L);
+        first.setVersion(4);
+        first.setStatus("APPROVED");
+        var second = new TradeOrderEntity();
+        second.setId(21L);
+        second.setFactoryId(7L);
+        second.setVersion(8);
+        second.setStatus("FINANCED");
+        var targets = Map.of(20L, first, 21L, second);
+        var versions = Map.of(20L, 4, 21L, 8);
+        CustomOrderService.verifyFactoryTargets(targets, versions, 7L);
+        assertThrows(BusinessException.class, () -> CustomOrderService.verifyFactoryTargets(Map.of(20L, first), versions, 7L));
+        second.setVersion(9);
+        assertThrows(BusinessException.class, () -> CustomOrderService.verifyFactoryTargets(targets, versions, 7L));
+        second.setVersion(8);
+        second.setFactoryId(8L);
+        assertThrows(BusinessException.class, () -> CustomOrderService.verifyFactoryTargets(targets, versions, 7L));
+        second.setFactoryId(7L);
+        second.setAdjustmentStatus("PENDING");
+        assertThrows(BusinessException.class, () -> CustomOrderService.verifyFactoryTargets(targets, versions, 7L));
+        second.setAdjustmentStatus(null);
+        second.setStatus("DRAFT");
+        assertThrows(BusinessException.class, () -> CustomOrderService.verifyFactoryTargets(targets, versions, 7L));
+    }
+
     /** 部分转产期间禁止撤财审或进入普通修改，撤清后才恢复财审态。 */
     @Test void partialProductionLocksHigherTransitions() {
         var doc = new CustomOrder();
