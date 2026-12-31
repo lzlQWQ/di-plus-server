@@ -2,6 +2,7 @@ package com.diluxue.diplus.sync;
 
 import com.diluxue.diplus.sync.ArchiveTransactions.Batch;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.mysql.cj.jdbc.Driver;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.common.functions.OpenContext;
 import org.apache.flink.api.common.functions.RichMapFunction;
@@ -24,7 +25,6 @@ import java.nio.file.Path;
 import java.security.DigestInputStream;
 import java.security.MessageDigest;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -89,13 +89,16 @@ public final class ArchiveSyncJob {
         return endpoint;
     }
 
-    /** 流程：核对环境 -> 注入节点上的账号 -> 建立单库连接。 */
+    /** 流程：核对联调环境 -> 注入节点账号 -> 使用当前作业包内的 MySQL 驱动连接指定库。 */
     public static Connection connection(String database) throws SQLException {
+        // 只允许与作业方向对应的联调地址和库名。
         Endpoint endpoint = endpoint(database);
+        // 沿用各库的 TLS 策略和业务时区，凭据只在执行节点读取。
         Properties properties = endpoint.properties();
         properties.setProperty("user", endpoint.setting("USER"));
         properties.setProperty("password", endpoint.setting("PASSWORD"));
-        return DriverManager.getConnection(endpoint.url(), properties);
+        // 同一 Flink 进程内不同作业的类加载器相互隔离，不能依赖首次 JDBC 自动发现的驱动。
+        return new Driver().connect(endpoint.url(), properties);
     }
 
     /** 流程：限定作业方向和批次 -> 禁用自动重试 -> 按指定模式提交。 */
