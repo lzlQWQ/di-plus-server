@@ -630,11 +630,12 @@ public class SrmBidService implements PageRecords.ReferenceSource {
     }
 
     /** 样单和款号权限独立 -> 样单未审核不能发出或上传图稿。 */
-    private void approvedSample(Long sampleId) {
+    private Long approvedSample(Long sampleId) {
         var source = sampleRows(Set.of(sampleId));
         require(fields.canView("sampleOrder", "status") && source.containsKey(sampleId)
                 && !styles(source.values()).isEmpty());
         check("APPROVED".equals(source.get(sampleId).getStatus()), "请选已审核的样品订单");
+        return source.get(sampleId).getStyleId();
     }
 
     /** 复核操作、上传和原字段权限 -> 开放平台还须持有对应写入路由。 */
@@ -714,7 +715,10 @@ public class SrmBidService implements PageRecords.ReferenceSource {
         creation(input, "sampleId designerId teamName processNo description needSample sampleDate deadline lines");
         require(directoryAccess() && allowed("system:user:query") && users.visibleNames(Set.of(input.getDesignerId()))
                 .containsKey(input.getDesignerId()));
-        approvedSample(input.getSampleId());
+        // 只在实际提交事务内锁定样单和所指款号，上传图稿时不持有数据库行锁。
+        var styleId = approvedSample(input.getSampleId());
+        require(styleId != null && input.getSampleId().equals(bids.lockApprovedSample(input.getSampleId(), styleId,
+                resolver.resolve(SampleKind.order.scope), resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM))));
         check(input.getNeedSample() == (input.getSampleDate() != null), "需样日与是否需样不一致");
         // 所有提报分类必须存在且启用。
         var categories = input.getLines().stream().map(SrmBidLineAddDTO::getCategoryId).collect(Collectors.toSet());

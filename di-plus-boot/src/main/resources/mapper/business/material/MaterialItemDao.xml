@@ -81,6 +81,10 @@
             <when test="field == 'bindItemId'">
                 SELECT t.id, t.code, t.name, t.disabled_flag = 0 AS enabled FROM product_item t
                 WHERE t.deleted = 0 AND t.owner_set_id IS NULL <include refid="scope"/>
+                <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.itemStage">
+                    <property name="itemAlias" value="t"/>
+                    <property name="stageScope" value="scope"/>
+                </include>
             </when>
             <when test="field == 'clothingCategoryId'">
                 SELECT t.id, t.code, t.name, 1 AS enabled FROM product_category t

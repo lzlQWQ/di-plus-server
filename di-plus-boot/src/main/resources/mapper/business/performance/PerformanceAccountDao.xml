@@ -30,6 +30,10 @@
     <select id="lockMinutes" resultType="java.math.BigDecimal">
         SELECT production_minutes FROM product_item WHERE id = #{id} AND deleted = 0 AND disabled_flag = 0
         <include refid="sourceScope"/>
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.itemStage">
+            <property name="itemAlias" value="product_item"/>
+            <property name="stageScope" value="scope"/>
+        </include>
         FOR SHARE
     </select>
 </mapper>

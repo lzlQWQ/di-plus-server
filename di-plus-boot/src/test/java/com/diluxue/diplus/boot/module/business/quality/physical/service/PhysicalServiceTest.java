@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.quality.physical.service;
 
+import com.baomidou.mybatisplus.core.conditions.Wrapper;
+import java.util.ArrayList;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -174,7 +176,8 @@ class PhysicalServiceTest {
         var all = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 7L, List.of());
         when(resolver.read(DataScopeTypeEnum.QUALITY_PHYSICAL)).thenReturn(all);
         when(resolver.resolve(DataScopeTypeEnum.PRODUCTION_ORDER)).thenReturn(all);
-        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(all);
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM))
+                .thenReturn(all.withProductStage(ResolvedDataScope.ProductStage.DESIGN));
         // 使用同一订单的两条色行。后续覆盖单一条件，验证整批失败。
         var fields = mock(FieldAccess.class);
         when(fields.canView(anyString(), anyString())).thenReturn(true);
@@ -198,7 +201,13 @@ class PhysicalServiceTest {
         var styles = mock(ProductItemDao.class);
         var style = new ProductItemEntity();
         style.setId(8L);
-        when(styles.selectList(any())).thenReturn(List.of(style));
+        // 记录实际范围语句，区分写入当前读与合报读取。
+        var styleQueries = new ArrayList<String>();
+        when(styles.selectList(any())).thenAnswer(call -> {
+            Wrapper<ProductItemEntity> query = call.getArgument(0);
+            styleQueries.add(query.getSqlSegment());
+            return List.of(style);
+        });
         // 不注入文件服务和库存模块，合报不签发附件链接也不改变库存。
         var service = new PhysicalService(reports, fields, new DataScopeOperations(resolver), resolver,
                 mock(PageDesignService.class), null, mock(UserService.class), null, null, null, null, null, null, null,
@@ -212,8 +221,13 @@ class PhysicalServiceTest {
                 "order:productionorder:query", "product:item:query"));
         RequestUtil.setPermissionSource(() -> rights);
         try {
+            // 写入只锁所选色行的款号。合报继续校验款号阶段，不持有行锁。
+            ReflectionTestUtils.invokeMethod(service, "orderColors", List.of(1L), null, true, true, false);
+            assertTrue(styleQueries.getLast().contains("design_flag") && styleQueries.getLast().contains("FOR SHARE"));
             // 明细授权完整时保留零和逐项判定，合报不返回附件。
             var output = service.orderColorPrints(request);
+            assertTrue(styleQueries.getLast().contains("design_flag"));
+            assertFalse(styleQueries.getLast().contains("FOR SHARE"));
             assertEquals(List.of(82L, 81L), output.stream().map(PhysicalVO::getId).toList());
             assertEquals(List.of(2, 7), output.stream().map(PhysicalVO::getVersion).toList());
             assertEquals(List.of("SUBMITTED", "APPROVED"), output.stream().map(PhysicalVO::getStatus).toList());

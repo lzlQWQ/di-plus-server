@@ -1,5 +1,9 @@
 package com.diluxue.diplus.boot.module.business.material.item.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.io.Resources;
+import java.util.HashMap;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -85,23 +89,33 @@ class MaterialItemLinksTest {
 
     @Test
     void productMappingExcludesEmbeddedStylesByIdAndExcelCode() throws java.io.IOException {
-        var configuration = new com.baomidou.mybatisplus.core.MybatisConfiguration();
-        var resource = "mapper/business/material/MaterialItemDao.xml";
-        try (var xml = org.apache.ibatis.io.Resources.getResourceAsStream(resource)) {
-            new org.apache.ibatis.builder.xml.XMLMapperBuilder(xml, configuration, resource, configuration.getSqlFragments()).parse();
+        var configuration = new MybatisConfiguration();
+        // 只读取生产映射及其公用款号片段，其他领域语句无需解析。
+        for (String xml : List.of("mapper/system/design/PageRecordDao.xml", "mapper/business/product/item/ProductItemDao.xml",
+                "mapper/business/material/MaterialItemDao.xml")) {
+            try (var stream = Resources.getResourceAsStream(xml)) {
+                new XMLMapperBuilder(stream, configuration, xml, configuration.getSqlFragments()).parse();
+            }
         }
         var query = configuration.getMappedStatement(MaterialItemDao.class.getName() + ".linkSources", false);
         var scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 15L, List.of());
         for (boolean lock : List.of(true, false)) {
-            var params = new java.util.HashMap<String, Object>();
+            var params = new HashMap<String, Object>();
             params.put("field", "bindItemId");
-            params.put("scope", scope);
+            params.put("scope", scope.withProductStage(ResolvedDataScope.ProductStage.FORMAL));
             params.put("lock", lock);
             if (lock) params.put("ids", List.of(9L));
             else params.put("codes", List.of("A01"));
             String sql = query.getBoundSql(params).getSql().replaceAll("\\s+", " ");
             assertThat(sql).contains("t.owner_set_id IS NULL", "t.create_by = ?", lock ? "t.id IN" : "t.code IN");
             assertThat(sql.contains("FOR SHARE")).isEqualTo(lock);
+            assertThat(sql).contains("t.design_flag = 0");
+            // 已有部门范围不能代替款号阶段，服装分类也不能被误加款号列。
+            params.put("scope", scope.withProductStage(ResolvedDataScope.ProductStage.NONE));
+            assertThat(query.getBoundSql(params).getSql()).contains("AND 1 = 0");
+            params.put("field", "clothingCategoryId");
+            assertThat(query.getBoundSql(params).getSql()).contains("FROM product_category t", "t.create_by = ?")
+                    .doesNotContain("design_flag", "AND 1 = 0");
         }
     }
 

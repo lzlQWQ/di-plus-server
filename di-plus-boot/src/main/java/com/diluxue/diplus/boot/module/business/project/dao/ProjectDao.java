@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.project.dao;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.project.domain.entity.ProjectEntity;
 import org.apache.ibatis.annotations.Mapper;
@@ -19,8 +20,8 @@ public interface ProjectDao extends BaseMapper<ProjectEntity> {
     /** 范围内查得单据后串行化原单写入。 */
     Long lock(@Param("id") Long id);
 
-    /** 写入来源款号时按稳定顺序取共享锁，避免与档案移除交错。 */
-    List<Long> lockStyles(@Param("ids") Set<Long> ids);
+    /** 复核来源款号归属和阶段 -> 按主键依次锁定，避免与档案转款或移除交错。 */
+    List<Long> lockStyles(@Param("ids") Set<Long> ids, @Param("scope") ResolvedDataScope scope);
 
     /** 样品或报价已持有目标单锁，按唯一键检查是否改挂、越级撤审或私自作废。 */
     int conflicts(@Param("id") Long id,@Param("style") Long style,@Param("customer") Long customer,@Param("action") String action);

@@ -1,5 +1,8 @@
 package com.diluxue.diplus.boot.module.business.srm.bid.service;
 
+import org.apache.ibatis.builder.xml.XMLMapperBuilder;
+import org.apache.ibatis.io.Resources;
+import java.util.Map;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.diluxue.diplus.base.common.domain.UserPermission;
@@ -909,5 +912,33 @@ class SrmBidServiceTest {
         assertThrows(BusinessException.class, () -> SrmBidService.validateLine(trim));
         trim.setWidth(BigDecimal.TEN);
         assertDoesNotThrow(() -> SrmBidService.validateLine(trim));
+    }
+
+    /** 复核样单原状态、所属款和两个来源范围 -> 检查实际提交锁的交集。 */
+    @Test
+    void bidLocksApprovedSampleAndItsCurrentStageTogether() throws Exception {
+        var config = new MybatisConfiguration();
+        // 只读取生产映射及其公用款号片段，其他领域语句无需解析。
+        for (String xml : List.of("mapper/system/design/PageRecordDao.xml", "mapper/business/product/item/ProductItemDao.xml",
+                "mapper/business/srm/bid/SrmBidDao.xml")) {
+            try (var stream = Resources.getResourceAsStream(xml)) {
+                new XMLMapperBuilder(stream, config, xml, config.getSqlFragments()).parse();
+            }
+        }
+        var statement = config.getMappedStatement(SrmBidDao.class.getName() + ".lockApprovedSample", false);
+        var sample = new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 7L, List.of(12L));
+        var all = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 7L, List.of());
+        var item = all.withProductStage(ResolvedDataScope.ProductStage.DESIGN);
+        var sql = statement.getBoundSql(Map.of("sampleId", 1L, "styleId", 5L, "sampleScope", sample, "scope", item)).getSql();
+        // 规格归属来自样单原值，不能把其他已授权的款号冒充样单当前来源。
+        assertTrue(sql.contains("p.id = s.style_id") && sql.contains("s.style_id = ?"));
+        assertTrue(sql.contains("s.kind = 'order'") && sql.contains("s.status = 'APPROVED'"));
+        assertTrue(sql.contains("s.department_id IN") && sql.contains("OR s.create_by = ?"));
+        assertTrue(sql.contains("p.design_flag = 1") && sql.contains("FOR SHARE"));
+        // 缺少样单范围或款号阶段分别拒绝，不能只靠另一侧放行。
+        assertTrue(statement.getBoundSql(Map.of("sampleId", 1L, "styleId", 5L, "scope", item))
+                .getSql().contains("AND 1 = 0"));
+        assertTrue(statement.getBoundSql(Map.of("sampleId", 1L, "styleId", 5L, "sampleScope", sample, "scope", all))
+                .getSql().contains("AND 1 = 0"));
     }
 }

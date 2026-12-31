@@ -5,9 +5,11 @@
         SELECT id FROM order_project WHERE id=#{id} AND deleted=0 FOR UPDATE
     </select>
     <select id="lockStyles" resultType="long" useCache="false" flushCache="true">
-        SELECT id FROM product_item WHERE deleted=0 AND disabled_flag=0 AND id IN
+        SELECT p.id FROM product_item p
+        WHERE p.deleted=0 AND p.disabled_flag=0 AND p.owner_set_id IS NULL AND p.id IN
         <foreach collection="ids" item="value" open="(" separator="," close=")">#{value}</foreach>
-        ORDER BY id FOR SHARE
+        <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao.itemScope"/>
+        ORDER BY p.id FOR SHARE
     </select>
     <select id="conflicts" resultType="int" useCache="false" flushCache="true">
         SELECT COUNT(*) FROM order_project_line l JOIN order_project p ON p.id=l.document_id

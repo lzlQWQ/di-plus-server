@@ -2278,7 +2278,12 @@ public class StockReferences {
     private void verifyItems(StockKind k, String field, Set<Long> ids, boolean active) {
         if (ids.isEmpty()) return;
         require(lookup(k, field, ids, null, active).keySet().equals(ids));
-        if (active) require(orders.lockItems(ids, "styleId".equals(field)).size() == ids.size());
+        if (active) {
+            // 新引用按真实款号范围加锁，物料仍沿用原有授权。
+            boolean product = "styleId".equals(field);
+            require(orders.lockItems(ids, product, product ? resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM) : null)
+                    .size() == ids.size());
+        }
         // 分类变更与选批可并发，锁定来源后再复核专用入口的实际分类。
         if (active && k.dedicatedLedger() != null) require(lookup(k, field, ids, null, true).keySet().equals(ids));
     }

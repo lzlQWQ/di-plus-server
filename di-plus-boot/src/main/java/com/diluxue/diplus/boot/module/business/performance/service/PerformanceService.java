@@ -233,7 +233,15 @@ public class PerformanceService {
         // alias 只由本类固定调用点传入，不接受请求值。
         var scope = resolver.resolve(type);
         if (scope == null || scope.kind() == null) return "0 = 1";
-        if (scope.kind() == ResolvedDataScope.Kind.ALL) return "1 = 1";
+        // 全部门仅免除归属限制，款号仍按当前可查阶段过滤。其他来源继续使用各自的范围。
+        boolean product = type == DataScopeTypeEnum.PRODUCT_ITEM;
+        String stage = product ? switch (scope.productStage()) {
+            case FORMAL -> alias + ".design_flag = 0";
+            case DESIGN -> alias + ".design_flag = 1";
+            case BOTH -> alias + ".design_flag IN (0, 1)";
+            default -> "0 = 1";
+        } : "1 = 1";
+        if (scope.kind() == ResolvedDataScope.Kind.ALL) return stage;
         // 本人及授权部门为并集。
         var terms = new ArrayList<String>();
         if ((scope.kind() == ResolvedDataScope.Kind.SELF || scope.kind() == ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS)
@@ -251,7 +259,10 @@ public class PerformanceService {
             }
             terms.add(alias + ".department_id IN (" + placeholders + ")");
         }
-        return terms.isEmpty() ? "0 = 1" : "(" + String.join(" OR ", terms) + ")";
+        if (terms.isEmpty()) return "0 = 1";
+        // 先合并本人和部门，再与阶段取交集，防止任一归属分支绕过阶段校验。
+        String owners = "(" + String.join(" OR ", terms) + ")";
+        return product ? owners + " AND " + stage : owners;
     }
 
     /** 订单原始范围 -> 给任务和结算单两种读取路径构造生产订单来源条件。 */
