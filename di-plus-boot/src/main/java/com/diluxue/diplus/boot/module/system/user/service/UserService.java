@@ -95,6 +95,9 @@ public interface UserService extends IService<UserEntity> {
     /** 更新管理端员工资料、所属部门与角色归属。 */
     String updateUser(UserUpdateDTO userUpdateDTO);
 
+    /** 核对本人上传的头像文件。登录签名与个人资料修改使用相同的目录和归属要求。 */
+    boolean ownsAvatar(Long userId, String fileKey);
+
     /** 更新员工个人中心资料。 */
     String updateCenter(UserUpdateCenterDTO updateCenterForm);
 

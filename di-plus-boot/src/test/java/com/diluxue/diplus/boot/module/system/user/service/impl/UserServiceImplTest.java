@@ -26,6 +26,11 @@ import com.diluxue.diplus.boot.module.system.user.dao.UserDirectPermissionDao;
 import com.diluxue.diplus.boot.module.system.user.domain.dto.UserAddDTO;
 import com.diluxue.diplus.boot.module.system.user.domain.dto.UserBatchUpdateDepartmentDTO;
 import com.diluxue.diplus.boot.module.system.user.domain.dto.UserUpdateDTO;
+import com.diluxue.diplus.boot.module.system.user.domain.dto.UserUpdateAvatarDTO;
+import com.diluxue.diplus.boot.module.system.user.domain.dto.UserUpdateCenterDTO;
+import com.diluxue.diplus.boot.module.system.login.manager.LoginManager;
+import com.diluxue.diplus.base.module.support.file.service.IFileStorageService;
+import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.boot.module.system.user.domain.dto.query.UserQueryDTO;
 import com.diluxue.diplus.boot.module.system.user.domain.entity.UserEntity;
 import com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO;
@@ -145,6 +150,67 @@ class UserServiceImplTest {
     @AfterEach
     void tearDown() {
         RequestUtil.remove();
+    }
+
+    /** 头像和个人中心两条路径只能引用本人的真实图片，省略头像时不影响普通资料保存。 */
+    @Test
+    void avatarAndProfileUpdatesRequireOwnFilesAndCanonicalFolders() {
+        // 头像组件实际上传通用目录，历史专用目录仍可使用。
+        var owner = new UserEntity();
+        owner.setId(OPERATOR_ID);
+        when(userDao.selectById(OPERATOR_ID)).thenReturn(owner);
+        var avatar = new UserUpdateAvatarDTO();
+        avatar.setId(OPERATOR_ID);
+        var center = new UserUpdateCenterDTO();
+        center.setId(OPERATOR_ID);
+        for (String key : List.of("private/common/foreign.png", "private/product/tech-archive/demo.png",
+                "private/common/../demo.jpg", "private/common/%2e%2e/demo.png", "private/common/a.png,b.png")) {
+            avatar.setAvatar(key);
+            center.setAvatar(key);
+            assertThrows(BusinessException.class, () -> userService.updateAvatar(avatar));
+            assertThrows(BusinessException.class, () -> userService.updateCenter(center));
+        }
+        // 即使另一个账号拥有该头像也不能通过当前账号提交。
+        var other = new UserEntity();
+        other.setId(TARGET_USER_ID);
+        when(userDao.selectById(TARGET_USER_ID)).thenReturn(other);
+        avatar.setId(TARGET_USER_ID);
+        avatar.setAvatar("private/common/other.png");
+        assertThrows(BusinessException.class, () -> userService.updateAvatar(avatar));
+        verify(userDao, never()).updateById(any(UserEntity.class));
+        verifyNoInteractions(sessionRevocationService);
+
+        avatar.setId(OPERATOR_ID);
+        avatar.setAvatar("private/common/own.png");
+        when(userDao.ownsAvatar(OPERATOR_ID, avatar.getAvatar(), 1, 1)).thenReturn(true);
+        userService.updateAvatar(avatar);
+        center.setAvatar("private/user/avatar/own.jpg");
+        when(userDao.ownsAvatar(OPERATOR_ID, center.getAvatar(), 12, 1)).thenReturn(true);
+        userService.updateCenter(center);
+        center.setAvatar(null);
+        userService.updateCenter(center);
+        verify(userDao, times(3)).updateById(any(UserEntity.class));
+        verify(sessionRevocationService, times(3)).clearCaches(owner);
+    }
+
+    /** 身份缓存重建时重新核验头像。无效旧键不得返回原键或生成签名，也不应覆盖用户资料。 */
+    @Test
+    void loginSignsOnlyTheVerifiedAvatarWithoutChangingStoredHistory() {
+        // 使用真实账号服务和登录投影，只模拟数据库回执与存储签名。
+        var manager = new LoginManager();
+        var storage = mock(IFileStorageService.class);
+        ReflectionTestUtils.setField(manager, "userService", userService);
+        ReflectionTestUtils.setField(manager, "fileStorageService", storage);
+        var owner = new UserEntity();
+        owner.setId(OPERATOR_ID);
+        owner.setAvatar("private/common/prior.png");
+        assertNull(manager.loadLoginInfo(owner, "current").getAvatar());
+        verifyNoInteractions(storage);
+        assertEquals("private/common/prior.png", owner.getAvatar());
+        when(userDao.ownsAvatar(OPERATOR_ID, owner.getAvatar(), 1, 1)).thenReturn(true);
+        when(storage.getFileUrl(owner.getAvatar())).thenReturn(ResponseDTO.ok("preview"));
+        assertEquals("preview", manager.loadLoginInfo(owner, "current").getAvatar());
+        verify(userDao, never()).updateById(any(UserEntity.class));
     }
 
     /**

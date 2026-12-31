@@ -10,6 +10,8 @@ import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.SelectOptionVO;
 import com.diluxue.diplus.base.common.enumeration.DeletedEnum;
+import com.diluxue.diplus.base.common.enumeration.UserTypeEnum;
+import com.diluxue.diplus.base.module.support.file.constant.FileFolderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BeanUtil;
@@ -529,12 +531,40 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
         return null;
     }
 
+    /** 个人中心实际使用通用目录上传，也保留专用头像目录。只接受与文件表完全一致的规范对象键。 */
+    @Override
+    public boolean ownsAvatar(Long userId, String fileKey) {
+        if (userId == null || userId <= 0 || StringUtils.isBlank(fileKey)
+                || fileKey.contains("\\") || fileKey.contains(":") || fileKey.contains("%")
+                || fileKey.contains(",") || fileKey.chars().anyMatch(Character::isISOControl)) return false;
+        for (String segment : fileKey.split("/", -1)) {
+            if (segment.isBlank() || !segment.equals(segment.strip()) || segment.endsWith(".")) return false;
+        }
+        // 目录和文件夹类型须一一对应，不能只检查字符串前缀。
+        for (var folder : List.of(FileFolderTypeEnum.COMMON, FileFolderTypeEnum.USER_AVATAR)) {
+            if (fileKey.startsWith(folder.getFolder())) {
+                return super.baseMapper.ownsAvatar(userId, fileKey, folder.getValue(), UserTypeEnum.ADMIN_USER.getValue());
+            }
+        }
+        return false;
+    }
+
+    /** 只接受本人提交的头像键。资料未包含头像时不要求重新验证或重新提交旧头像。 */
+    private void checkAvatar(Long userId, String fileKey) {
+        if (fileKey == null || !Objects.equals(userId, RequestUtil.getRequestUserId())
+                || (!fileKey.isEmpty() && !ownsAvatar(userId, fileKey))) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "请使用本人上传的头像图片");
+        }
+        RequestUtil.verifyCurrentSession();
+    }
+
     @Override
     public String updateCenter(UserUpdateCenterDTO updateCenterForm) {
         UserEntity existing = super.baseMapper.selectById(updateCenterForm.getId());
         if (existing == null) {
             throw new BusinessException(UserErrorCode.DATA_NOT_EXIST, "员工不存在");
         }
+        if (updateCenterForm.getAvatar() != null) checkAvatar(existing.getId(), updateCenterForm.getAvatar());
         UserEntity updateEntity = BeanUtil.copy(updateCenterForm, UserEntity.class);
         if (StringUtils.isNotBlank(updateCenterForm.getPhone())) {
             UserEntity byPhone = super.baseMapper.getByPhone(updateCenterForm.getPhone(), DeletedEnum.NOT_DELETED.getValue());
@@ -558,6 +588,7 @@ public class UserServiceImpl extends ServiceImpl<UserDao, UserEntity> implements
         if (existing == null) {
             throw new BusinessException(UserErrorCode.DATA_NOT_EXIST, "员工不存在");
         }
+        checkAvatar(existing.getId(), userUpdateAvatarDTO.getAvatar());
         UserEntity updateEntity = new UserEntity();
         updateEntity.setId(existing.getId());
         updateEntity.setAvatar(userUpdateAvatarDTO.getAvatar());

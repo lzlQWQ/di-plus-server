@@ -20,6 +20,24 @@
         </choose>
     </sql>
 
+    <!-- 历史无创建人类型的记录只接受本人原来登记的同一头像，不得用来设置新头像。 -->
+    <select id="ownsAvatar" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM file f
+            WHERE f.file_key = #{fileKey} AND CAST(f.file_key AS BINARY) = CAST(#{fileKey} AS BINARY)
+              AND f.deleted = 0 AND f.folder_type = #{folder} AND f.create_by = #{userId}
+              AND (f.creator_user_type = #{creatorType} OR (f.creator_user_type IS NULL AND EXISTS (
+                  SELECT 1 FROM `user` u WHERE u.id = f.create_by AND u.deleted = 0
+                    AND CAST(u.avatar AS BINARY) = CAST(f.file_key AS BINARY))))
+              AND LOWER(f.file_type) IN ('jpg', 'jpeg', 'png', 'gif', 'webp')
+              AND LOWER(SUBSTRING_INDEX(f.file_key, '.', -1)) = LOWER(f.file_type)
+              AND NOT EXISTS (SELECT 1 FROM product_item_image i WHERE i.file_id=f.id)
+              AND NOT EXISTS (SELECT 1 FROM product_item_color c WHERE c.image_file_id=f.id OR c.garment_file_id=f.id)
+              AND NOT EXISTS (SELECT 1 FROM product_item_attachment a WHERE a.file_id=f.id)
+              AND NOT EXISTS (SELECT 1 FROM product_item_tech_file t WHERE t.file_id=f.id)
+        )
+    </select>
+
     <select id="queryPage" resultType="com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO">
         SELECT
             `user`.id,

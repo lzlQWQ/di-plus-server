@@ -402,8 +402,10 @@ public class LoginManager {
         } else {
             requestAdminUser.setDepartmentName(null);
         }
+        // 复制账号时可能带有过期的存储键。未通过归属校验或签名失败时不回传原键，也不改写历史资料。
         String avatar = userEntity.getAvatar();
-        if (StringUtils.isNotBlank(avatar)) {
+        requestAdminUser.setAvatar(null);
+        if (StringUtils.isNotBlank(avatar) && userService.ownsAvatar(userEntity.getId(), avatar)) {
             if (fileStorageService == null) {
                 BusinessException exception = new BusinessException(SystemErrorCode.SYSTEM_ERROR, "文件存储尚未配置");
                 log.error("登录身份 - 解析头像文件存储未配置, userId: {}", userEntity.getId(), exception);

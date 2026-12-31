@@ -22,6 +22,10 @@ import java.util.List;
 @Mapper
 public interface UserDao extends BaseMapper<UserEntity> {
 
+    /** 按登录主体、上传人及真实目录核对头像，禁止以头像名义访问其他模块的受控文件。 */
+    boolean ownsAvatar(@Param("userId") Long userId, @Param("fileKey") String fileKey,
+                       @Param("folder") Integer folder, @Param("creatorType") Integer creatorType);
+
     /** 按用户管理数据范围查询包含逻辑删除状态的账号快照（供会话撤销重试恢复）。 */
     UserEntity getAccountIncludingDeleted(@Param("id") Long id,
                                           @Param("dataScope") ResolvedDataScope dataScope);

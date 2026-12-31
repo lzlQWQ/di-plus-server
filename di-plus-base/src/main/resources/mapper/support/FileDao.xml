@@ -26,6 +26,8 @@
             <include refid="com.diluxue.diplus.base.module.support.file.dao.FileDao.publicFileCondition"/>
             <!-- 排除往来单位与客户档案私有目录（folder_type IN (13, 14)），防止通用文件分页列表越权暴露 -->
             AND file.folder_type NOT IN (13, 14)
+            <!-- 款工艺路线、工艺和尺寸部位的文件名与存储键仅从各自业务入口查看。 -->
+            AND file.folder_type != 15
             <!-- 财务凭据及询价附件的名称和存储键仅从对应原单授权读取。 -->
             AND file.folder_type NOT IN (16, 17)
             <!-- 文件夹类型 -->

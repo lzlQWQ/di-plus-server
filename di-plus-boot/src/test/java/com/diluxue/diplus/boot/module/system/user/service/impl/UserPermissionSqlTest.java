@@ -87,8 +87,9 @@ class UserPermissionSqlTest {
         configuration = new MybatisConfiguration();
         // UserDao 的删除检查包含共享外协反向引用，独立测试也需注册该片段。
         ExtensionSqlFixture.registerCooperation(configuration);
-        // 依次解析本次 T5 涉及的四份真实 DAO XML 映射文件
+        // 解析实际账号及文件来源映射，复核权限过滤条件。
         String[] resources = {
+                "mapper/support/FileDao.xml",
                 "mapper/system/user/UserDao.xml",
                 "mapper/system/role/UserRoleDao.xml",
                 "mapper/system/usergroup/UserGroupMemberDao.xml",
@@ -116,6 +117,24 @@ class UserPermissionSqlTest {
             assertTrue(validator.validateValue(UserQueryDTO.class, "keyword", "甲".repeat(40) + "（API）").isEmpty());
             assertFalse(validator.validateValue(UserQueryDTO.class, "keyword", "甲".repeat(46)).isEmpty());
         }
+    }
+
+    /** 头像校验要排除历史款图和技术资料绑定，受保护的产品技术目录不进入通用分页。 */
+    @Test
+    void avatarLookupAndFilePageExcludePrivateProductSources() {
+        var avatar = boundSql(UserDao.class.getName() + ".ownsAvatar", Map.of(
+                "userId", STAFF_A_ID, "fileKey", "private/common/photo.png", "folder", 1, "creatorType", 1));
+        String statement = normalize(avatar.getSql());
+        assertTrue(statement.contains("f.deleted = 0 AND f.folder_type = ? AND f.create_by = ?"), statement);
+        assertTrue(statement.contains("f.creator_user_type = ?") && statement.contains("u.id = f.create_by"), statement);
+        assertTrue(statement.contains("CAST(u.avatar AS BINARY)") && statement.contains("CAST(f.file_key AS BINARY)"), statement);
+        for (String source : List.of("product_item_image", "product_item_color", "product_item_attachment", "product_item_tech_file")) {
+            assertTrue(statement.contains("NOT EXISTS (SELECT 1 FROM " + source), statement);
+        }
+        // 通用文件名、对象键与业务主键均属于敏感元数据。
+        var page = boundSql(com.diluxue.diplus.base.module.support.file.dao.FileDao.class.getName() + ".queryPage",
+                Map.of("queryDTO", new com.diluxue.diplus.base.module.support.file.domain.dto.query.FileQueryDTO()));
+        assertTrue(normalize(page.getSql()).contains("file.folder_type != 15"));
     }
 
     /**
