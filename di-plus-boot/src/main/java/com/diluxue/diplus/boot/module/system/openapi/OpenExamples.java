@@ -1713,7 +1713,7 @@ final class OpenExamples {
                     Map.of("body", Map.of("id", "10001", "lineIds", List.of("105"), "version", 0));
             case "PUT /openapi/product/item/material/sample" ->
                     Map.of("body", Map.of("id", "10001", "lineIds", List.of("105"), "sampleId", "104",
-                    "sampleVersion", 1, "version", 0));
+                    "sampleVersion", 1, "version", 0, "designToItem", false, "generateSkus", false));
             case "PUT /openapi/product/item/peers" ->
                     Map.of("body", Map.of("peerFields", List.of("designDescription", "theme"),
                     "rows", List.of(Map.of("id", "10001", "version", 0)), "source",

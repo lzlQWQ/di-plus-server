@@ -470,6 +470,11 @@ public class ProductMaterialService {
         }
     }
 
+    /** 回拷先锁定同款已审样品订单，目标款号和实际物料按既有顺序随后加锁。 */
+    public void lockSampleSource(ProductSampleMaterialDTO input) {
+        samples.lockMaterialSource(input.getSampleId(), input.getSampleVersion(), input.getId());
+    }
+
     /** 只覆盖明确匹配的原行，保留手工配色分码、行身份、快照及未选中的用料。 */
     public boolean copySample(ProductSampleMaterialDTO input, List<ProductItemMaterialEntity> defaults) {
         var keys = new HashSet<>(input.getLineIds());

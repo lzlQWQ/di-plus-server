@@ -281,7 +281,10 @@ public class OpenSpecification {
                 op.put("description", op.get("description") + "。按当前套装规格 skuId 提交全部保留的 mappings，已有行传行键和版本，动态列增量写入各行 rowExtensions。");
             }
             if (path.equals("/openapi/product/item/material/sample")) {
-                op.put("description", op.get("description") + "。从同款已审样单回拷 1 至 200 个用料行。传双方主键、版本和 lineIds，另需样品订单详情入口授权。");
+                op.put("description", op.get("description") + "。从同款已审样单回拷 1 至 200 个用料行。传双方主键、版本和 lineIds，另需样品订单详情入口授权。"
+                        + "designToItem=true 可同时按原码转正，另需两类款号查询权、转正权限及开放 PUT /openapi/product/item/formalizations。"
+                        + "只有同时转正才可另传 generateSkus=true，须另有生成规格及条码权限并开放 POST /openapi/product/item/sku。"
+                        + "两项均默认关闭，任一失败整笔回滚，成功后重读原款号版本。");
             } else if (path.startsWith("/openapi/product/item/material/")) {
                 op.put("description", op.get("description") + "。传款号主键、最新版本和 1 至 500 个不同用料行主键 lineIds。"
                         + "内建子款另传所属套装的 ownerSetId，复核套装范围及状态。确认人、时间与确认状态只读。");
@@ -1991,7 +1994,8 @@ public class OpenSpecification {
                 return note;
             }
             if (path.equals("/openapi/product/item/material/sample")) {
-                return Map.of("id", "10001", "version", 1, "sampleId", "10002", "sampleVersion", 2, "lineIds", List.of("10003"));
+                return Map.of("id", "10001", "version", 1, "sampleId", "10002", "sampleVersion", 2, "lineIds", List.of("10003"),
+                        "designToItem", false, "generateSkus", false);
             }
             if (path.equals("/openapi/product/customer-price/batch")) {
                 return Map.of("targets", List.of(Map.of("id", "10001", "version", 1, "price", "36.5")));

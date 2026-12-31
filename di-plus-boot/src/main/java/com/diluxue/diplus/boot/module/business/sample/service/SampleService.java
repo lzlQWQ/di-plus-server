@@ -258,6 +258,26 @@ public class SampleService {
     }
 
     /**
+     * 按样单、目标款号、物料的顺序加锁，避免与样单编辑或转产反向等待。
+     *
+     * 执行流程：核对来源授权 -> 锁定已审样单 -> 校验版本与目标款号。
+     *
+     * @param orderId 来源样品订单
+     * @param version 预览时的样单版本
+     * @param styleId 同一款号主键
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockMaterialSource(Long orderId, Integer version, Long styleId) {
+        require(styleId != null && List.of("styleId", "materials", "status").stream().allMatch(key -> authorized(order, key))
+                && order.sections().get("materials").stream().allMatch(key -> authorized(order, key)));
+        RequestUtil.requireOpenRoute("GET /openapi/sample/order/{id}");
+        var doc = read(order, orderId, true);
+        check(APPROVED.equals(doc.status) && Objects.equals(version, doc.version) && styleId.equals(doc.styleId),
+                "样单已变更或款号不匹配");
+        require(sourceStyleVisible(doc));
+    }
+
+    /**
      * 款号回拷须在同一事务锁定样单，禁止替换款号、套用已撤审来源或读取不可见物料。
      * @param orderId 来源样品订单
      * @param version 当前版本
@@ -267,13 +287,9 @@ public class SampleService {
      */
     @Transactional(propagation=Propagation.MANDATORY)
     public List<SampleDetail> approvedMaterials(Long orderId,Integer version,Long styleId,Set<Long> lineIds) {
-        require(lineIds!=null && !lineIds.isEmpty() && lineIds.size()<=500 && styleId!=null
-                && List.of("styleId","materials","status").stream().allMatch(key -> authorized(order,key))
-                && order.sections().get("materials").stream().allMatch(key -> authorized(order,key)));
-        RequestUtil.requireOpenRoute("GET /openapi/sample/order/{id}");
-        var doc=read(order,orderId,true);
-        check(APPROVED.equals(doc.status) && Objects.equals(version,doc.version) && styleId.equals(doc.styleId),"样单已变更或款号不匹配");
-        require(sourceStyleVisible(doc));
+        require(lineIds!=null && !lineIds.isEmpty() && lineIds.size()<=500);
+        // 单独调用也必须在同一事务核实授权与来源，不能仅信任上层已经预锁。
+        lockMaterialSource(orderId, version, styleId);
         var rows=details(orderId,"materials").stream().filter(row -> lineIds.contains(row.id)).toList();
         check(rows.size()==lineIds.size(),"请选择当前样品订单的用料");
         var ids=rows.stream().map(SampleDetail::getMaterialId).collect(Collectors.toSet());

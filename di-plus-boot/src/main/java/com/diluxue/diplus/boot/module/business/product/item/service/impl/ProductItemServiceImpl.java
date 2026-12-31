@@ -4484,14 +4484,38 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         StpAdminUtil.checkPermission("sample:order:query");
         requireView(ITEM, "materials");
         fields.requireEdit(ITEM, "materials");
+        boolean convert = Boolean.TRUE.equals(input.getDesignToItem());
+        check(convert || !Boolean.TRUE.equals(input.getGenerateSkus()), "回拷时只有勾选转正式款才能同时补规格");
+        if (convert) {
+            // 回拷和转正分别授权，不能以用料修改权代替转款或规格操作权。
+            requireAction("formalize");
+            RequestUtil.requireOpenRoute("PUT /openapi/product/item/formalizations");
+            requireView(ITEM, "approvedFlag");
+            if (Boolean.TRUE.equals(input.getGenerateSkus())) requireAction("generate");
+        }
+        // 与样单编辑、转产保持同一顺序。来源或目标已变更时不修改任何资料。
+        materials.lockSampleSource(input);
         var item = lock(input.getId(), input.getVersion(), null, null).get(input.getId());
         ProductItemService.requireFormalEdit(item.getDesignFlag());
         check(!item.getDisabledFlag(), "已停用款号不可回拷用料");
         verifyMaterialChanges(item);
+        if (convert) requireStageChange(item, false);
         var defaults = new ArrayList<ProductItemMaterialEntity>();
-        if (materials.copySample(input, defaults)) {
+        boolean changed = materials.copySample(input, defaults);
+        if (changed) {
             materials.verifyVariants(item.getId());
             if (!defaults.isEmpty()) itemTech.defaultConsumption(item.getId(), defaults);
+        }
+        if (convert) {
+            // 只从锁定的同一款生成内部请求，拒绝代传新款号。转正负责统一更新版本，失败回滚整笔回拷。
+            var row = new ProductBatchDTO.Row();
+            row.setId(item.getId());
+            row.setVersion(item.getVersion());
+            var request = new ProductFormalizeDTO();
+            request.setRows(List.of(row));
+            request.setGenerateSkus(input.getGenerateSkus());
+            applyFlowRow(row, request, ProductItemFlowEnum.FORMALIZE, false);
+        } else if (changed) {
             touch(item);
         }
     }
@@ -5602,6 +5626,15 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         if (generate) supplementSkus(target, action);
     }
 
+    /** 直接转款和样单回拷均按本次锁定的款类、审核状态和双阶段授权校验。 */
+    private void requireStageChange(ProductItemEntity item, boolean design) {
+        requireView(ITEM, "designFlag");
+        if (scope().productStage() != ResolvedDataScope.ProductStage.BOTH) {
+            throw failure(UserErrorCode.NO_PERMISSION, "转款需要同时具备两个款类的查看权限");
+        }
+        check(!item.getApprovedFlag() && item.getDesignFlag() != design, "请先撤审并检查当前款号类型");
+    }
+
     /** 执行流程：重新读取目标版本 -> 按固定动作检查前置状态 -> 状态与版本一起保存。 */
     @Override
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
@@ -5654,12 +5687,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             }
             case DESIGN, FORMALIZE -> {
                 // 转款不新建档案。只有设计转正可显式申请新号，历史单据和规格按原键保留。
-                requireView(ITEM,"designFlag");
                 boolean design=flow==ProductItemFlowEnum.DESIGN;
-                if (scope().productStage() != ResolvedDataScope.ProductStage.BOTH) {
-                    throw failure(UserErrorCode.NO_PERMISSION, "转款需要同时具备两个款类的查看权限");
-                }
-                check(!item.getApprovedFlag() && item.getDesignFlag()!=design,"请先撤审并检查当前款号类型");
+                requireStageChange(item, design);
                 if (design) {
                     check(!partDao.exists(Wrappers.lambdaQuery(ProductSetPartEntity.class)
                             .eq(ProductSetPartEntity::getChildItemId,item.getId()).or()

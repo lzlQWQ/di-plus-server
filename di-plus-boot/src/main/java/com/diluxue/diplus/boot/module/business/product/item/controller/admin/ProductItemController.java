@@ -370,7 +370,7 @@ public class ProductItemController {
     @PutMapping("/material/sample")
     @SaCheckPermission(value = {"product:item:query", "product:item:update", "product:item:importSample",
             "sample:order:query"}, type = "admin", mode = SaMode.AND)
-    @Operation(summary = "回拷已审样单用料")
+    @Operation(summary = "回拷已审样单用料", description = "可显式选择按原号转正式款，并另选同步补齐原款规格。")
     @OperateLog(recordResponseData = false)
     @RepeatSubmit
     public ResponseDTO<Void> updateSampleMaterials(@Valid @RequestBody ProductSampleMaterialDTO input) {

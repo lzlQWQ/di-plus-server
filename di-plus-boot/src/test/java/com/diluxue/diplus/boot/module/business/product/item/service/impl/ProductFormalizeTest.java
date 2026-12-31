@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.extension.toolkit.Db;
+import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.RequestUser;
@@ -25,6 +26,7 @@ import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBatchDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductFormalizeDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemQueryDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductSampleMaterialDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemColorEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemSizeEntity;
@@ -33,7 +35,11 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductIte
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductBarcodePolicies;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemPolicyService;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductMaterialService;
 import com.diluxue.diplus.boot.module.business.product.route.dao.ProductItemRouteDao;
+import com.diluxue.diplus.boot.module.business.sample.dao.SampleDocumentDao;
+import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleDocument;
+import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
@@ -64,7 +70,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -392,6 +401,140 @@ class ProductFormalizeTest {
         assertNull(row.getFormalTime());
         var provider = new ProductItemSnapshotProvider(items, null, resolver, fields, new ObjectMapper());
         assertFalse(Boolean.TRUE.equals(ReflectionTestUtils.invokeMethod(provider, "canViewChange", "formalTime")));
+    }
+
+    /** 同款已审核样单的一个用料行。 */
+    private ProductSampleMaterialDTO backfill() {
+        var copy = new ProductSampleMaterialDTO();
+        copy.setId(7L);
+        copy.setVersion(3);
+        copy.setSampleId(80L);
+        copy.setSampleVersion(2);
+        copy.setLineIds(List.of(81L));
+        return copy;
+    }
+
+    /** 不勾转正时保持原有回拷，来源先于目标锁定，只推进正文实际变更的版本。 */
+    @Test
+    void sampleCopyKeepsLegacyDefaultsAndLocksSourceBeforeItem() {
+        var materials = mock(ProductMaterialService.class);
+        ReflectionTestUtils.setField(service, "materials", materials);
+        var copy = backfill();
+        permissions("product:item:update", "product:item:importSample", "product:item:query", "sample:order:query");
+        when(materials.copySample(eq(copy), any())).thenReturn(true);
+        try (var auth = mockStatic(StpAdminUtil.class)) {
+            service.copySampleMaterials(copy);
+            auth.verify(() -> StpAdminUtil.checkPermission("product:item:importSample"));
+            auth.verify(() -> StpAdminUtil.checkPermission("sample:order:query"));
+        }
+        var sequence = inOrder(materials, items);
+        sequence.verify(materials).lockSampleSource(copy);
+        sequence.verify(items).lockItems(Set.of(7L), scope);
+        sequence.verify(materials).copySample(eq(copy), any());
+        sequence.verify(materials).verifyVariants(7L);
+        var changed = ArgumentCaptor.forClass(ProductItemEntity.class);
+        sequence.verify(items).update(changed.capture(), any());
+        assertNull(changed.getValue().getDesignFlag());
+        assertNull(changed.getValue().getFormalTime());
+        verifyNoInteractions(numbers, rules, skus);
+    }
+
+    /** 同时转正只提交原主键和版本。已回拷时也不改号、不默认补规格，不产生第二次更新。 */
+    @Test
+    void sampleCopyAndFormalizeUseOneVersionWithoutAutomaticSkuGeneration() {
+        var materials = mock(ProductMaterialService.class);
+        ReflectionTestUtils.setField(service, "materials", materials);
+        var copy = backfill();
+        copy.setDesignToItem(true);
+        permissions("product:item:formalize");
+        when(materials.copySample(eq(copy), any())).thenReturn(true);
+        try (var auth = mockStatic(StpAdminUtil.class)) {
+            service.copySampleMaterials(copy);
+            auth.verify(() -> StpAdminUtil.checkPermission("product:item:update"));
+        }
+        var changed = ArgumentCaptor.forClass(ProductItemEntity.class);
+        verify(items).update(changed.capture(), any());
+        assertFalse(changed.getValue().getDesignFlag());
+        assertNotNull(changed.getValue().getFormalTime());
+        assertNull(changed.getValue().getCode());
+        assertNull(changed.getValue().getDesignNo());
+        assertEquals(3, changed.getValue().getVersion());
+        verify(items, never()).readColors(7L, false, scope);
+        verifyNoInteractions(numbers, rules, skus);
+    }
+
+    /** 单独勾选补规格、授权撤回、已审款及失效来源均不能推进主档。 */
+    @Test
+    void sampleCopyRejectsInvalidCombinationApprovalAndRevocation() {
+        var materials = mock(ProductMaterialService.class);
+        ReflectionTestUtils.setField(service, "materials", materials);
+        var copy = backfill();
+        try (var auth = mockStatic(StpAdminUtil.class)) {
+            copy.setGenerateSkus(true);
+            assertThrows(BusinessException.class, () -> service.copySampleMaterials(copy));
+            copy.setDesignToItem(true);
+            permissions("product:item:formalize");
+            assertThrows(BusinessException.class, () -> service.copySampleMaterials(copy));
+            permissions("product:item:generate");
+            assertThrows(BusinessException.class, () -> service.copySampleMaterials(copy));
+            verifyNoInteractions(materials);
+            permissions("product:item:generate", "product:item:formalize");
+            item.setApprovedFlag(true);
+            assertThrows(BusinessException.class, () -> service.copySampleMaterials(copy));
+            item.setApprovedFlag(false);
+            doThrow(new BusinessException("样单已变更")).when(materials).lockSampleSource(copy);
+            assertThrows(BusinessException.class, () -> service.copySampleMaterials(copy));
+            auth.verify(() -> StpAdminUtil.checkPermission("sample:order:query"), times(5));
+        }
+        verify(materials, never()).copySample(any(), any());
+        verify(items, never()).update(any(), any());
+    }
+
+    /** 同时补规格必须另有生成接口授权；缺少真实配码时整笔业务不能完成。 */
+    @Test
+    void sampleGenerationChecksBothOpenRoutesAndDoesNotFabricateDimensions() {
+        var materials = mock(ProductMaterialService.class);
+        ReflectionTestUtils.setField(service, "materials", materials);
+        var copy = backfill();
+        copy.setDesignToItem(true);
+        copy.setGenerateSkus(true);
+        var routes = new ArrayList<String>();
+        RequestUtil.setOpenAccount(41L);
+        RequestUtil.setOpenRouteVerifier(routes::add);
+        when(materials.copySample(eq(copy), any())).thenReturn(true);
+        try (var auth = mockStatic(StpAdminUtil.class)) {
+            var error = assertThrows(BusinessException.class, () -> service.copySampleMaterials(copy));
+            assertTrue(error.getMessage().contains("款色和款码"));
+            auth.verify(() -> StpAdminUtil.checkPermission("product:item:query"));
+        }
+        assertEquals(List.of("PUT /openapi/product/item/formalizations", "POST /openapi/product/item/sku"), routes);
+        verify(items, never()).update(any(), any());
+        verifyNoInteractions(numbers, page);
+    }
+
+    /** 真实样单服务在读取物料行之前拒绝未审、过期、异款和失去查看权的来源。 */
+    @Test
+    void materialSourceRequiresCurrentApprovedMatchingOrderAndFields() {
+        var documents = mock(SampleDocumentDao.class);
+        var sample = new SampleService(documents, null, fields, page, scopes, resolver, items,
+                null, null, null, null, null, null, null);
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        var source = new SampleDocument();
+        source.styleId = 7L;
+        source.status = "DRAFT";
+        source.version = 2;
+        when(documents.lock(80L)).thenReturn(80L);
+        when(documents.selectOne(any())).thenReturn(source);
+        assertThrows(BusinessException.class, () -> sample.lockMaterialSource(80L, 2, 7L));
+        source.status = "APPROVED";
+        assertThrows(BusinessException.class, () -> sample.lockMaterialSource(80L, 1, 7L));
+        assertThrows(BusinessException.class, () -> sample.lockMaterialSource(80L, 2, 9L));
+        when(fields.canView("productItem", "code")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> sample.lockMaterialSource(80L, 2, 7L));
+        verify(documents, times(3)).lock(80L);
+        verify(items, never()).update(any(), any());
     }
 
     /** 使用真实映射确认独立制单、销售、库存、标签和客户定价都算占用，改号不受本款正文误拦。 */
