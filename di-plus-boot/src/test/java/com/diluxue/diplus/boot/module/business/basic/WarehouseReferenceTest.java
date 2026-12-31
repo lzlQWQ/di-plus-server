@@ -370,7 +370,8 @@ class WarehouseReferenceTest {
         assertFalse(sql(DataChangeLogDao.class, "canReadWarehouseLog", Map.of("warehouseScope",
                 new ResolvedDataScope(Kind.ALL, 1L, List.of()), "canQueryLocation", false)).contains("basic_location"));
         assertTrue(sql(DataChangeLogDao.class, "canReadWarehouseLog", Map.of()).contains("1 = 0"));
-        assertTrue(sql(DataChangeLogDao.class, "queryByTarget", Map.of("query", query)).contains("business_type NOT IN (?, ?)"));
+        // 通用按目标反查不能绕开仓库、库位以及款号阶段的专属日志权限。
+        assertTrue(sql(DataChangeLogDao.class, "queryByTarget", Map.of("query", query)).contains("business_type NOT IN (?, ?, ?)"));
     }
 
     /** 执行流程：保存当时的关联标签 -> 模拟跨仓 -> 只返回新仓历史名，不暴露旧值、原始快照或无权字段。 */

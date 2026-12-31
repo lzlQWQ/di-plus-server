@@ -111,17 +111,19 @@ class ProductLabelServiceTest {
     @Test
     void boundSourceQuerySeparatesScopeAndBrand() throws IOException {
         var configuration = new MybatisConfiguration();
-        for (var mapper : List.of("item/ProductItemDao", "item/ProductSkuDao", "label/ProductLabelLineDao")) {
-            var path = "mapper/business/product/" + mapper + ".xml";
+        for (var path : List.of("mapper/system/design/PageRecordDao.xml", "mapper/business/product/item/ProductItemDao.xml",
+                "mapper/business/product/item/ProductSkuDao.xml", "mapper/business/product/label/ProductLabelLineDao.xml")) {
             try (var input = Resources.getResourceAsStream(path)) {
                 new XMLMapperBuilder(input, configuration, path, configuration.getSqlFragments()).parse();
             }
         }
         var query = configuration.getMappedStatement(ProductLabelLineDao.class.getName() + ".sources", false);
-        var own = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 42L, List.of());
+        var own = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 42L, List.of())
+                .withProductStage(ResolvedDataScope.ProductStage.DESIGN);
         var sql = query.getBoundSql(Map.of("ids", List.of(2L), "scope", own, "active", true, "lock", true))
                 .getSql().replaceAll("\\s+", " ");
         Assertions.assertTrue(sql.contains("p.create_by = ?"));
+        Assertions.assertTrue(sql.contains("p.design_flag = 1"), sql);
         Assertions.assertTrue(sql.contains("AND 1 = 0"));
         Assertions.assertTrue(sql.contains("barcode_approved_flag = 1"));
         Assertions.assertTrue(sql.contains("b.disabled_flag = 0"));

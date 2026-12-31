@@ -186,8 +186,11 @@ class StockPageRecordsTest {
         assertThrows(BusinessException.class,() -> records.schema(PageModule.productPrice));
         grants.setPermissionList(List.of("product:price:query","product:price:update","product:item:query"));
         assertThrows(BusinessException.class,() -> records.schema(PageModule.productPrice));
-        // 款号允许查看编码和名称，但目标页面仅授权名称。
+        // 此时尚未授权任一款类，即使已具备规格查看权也不能取得目录。
         when(fields.canView("productItem","skus")).thenReturn(true);
+        assertThrows(BusinessException.class,() -> records.schema(PageModule.productPrice));
+        grants.setPermissionList(List.of("product:price:query","product:price:update","product:item:query","product:item:queryFormalItem"));
+        // 款号允许查看编码和名称，但目标页面仅授权名称。
         when(fields.canView("productItem","code")).thenReturn(true);
         when(fields.canView("productItem","name")).thenReturn(true);
         when(fields.canView("productPrice","itemName")).thenReturn(true);
@@ -482,7 +485,8 @@ class StockPageRecordsTest {
                 SupplyKind.Hold, SupplyKind.Transit, SupplyKind.Substitute, SupplyKind.Settlement, SupplyKind.Payment);
         for (var kind : kinds) {
             var grants = new UserPermission();
-            grants.setPermissionList(List.of(kind.permission + "query", kind.permission + "update", kind.permission + "transfer"));
+            grants.setPermissionList(List.of(kind.permission + "query", kind.permission + "update", kind.permission + "transfer",
+                    "product:item:queryFormalItem"));
             RequestUtil.setPermissionSource(() -> grants);
             doThrow(BusinessException.class).when(supply).verifyExtensionUpdate(kind, 2L);
             assertThrows(BusinessException.class, () -> records.update(PageModule.valueOf(kind.resource),

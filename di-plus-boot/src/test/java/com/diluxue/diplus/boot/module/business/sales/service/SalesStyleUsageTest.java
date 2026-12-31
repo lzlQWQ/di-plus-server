@@ -32,14 +32,15 @@ import static org.mockito.Mockito.*;
 
 /** 销售订单反查应使用可见规格，单据范围与命中条件在分页前生效。 */
 class SalesStyleUsageTest {
-    private final ResolvedDataScope self = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 8L, List.of());
+    private final ResolvedDataScope self = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 8L, List.of())
+            .withProductStage(ResolvedDataScope.ProductStage.FORMAL);
 
     /** 加载规格可见性片段 -> 供销售列表及款号反查共用的实际 Mapper 解析。 */
     private Configuration salesMapper() throws IOException {
         var config = new Configuration();
-        for (var path : List.of("product/item/ProductItemDao", "product/item/ProductSkuDao",
-                "product/item/ProductCustomerPriceDao", "sales/SalesLineDao", "sales/SalesOrderDao")) {
-            var xml = "mapper/business/" + path + ".xml";
+        for (var xml : List.of("mapper/system/design/PageRecordDao.xml", "mapper/business/product/item/ProductItemDao.xml",
+                "mapper/business/product/item/ProductSkuDao.xml", "mapper/business/product/item/ProductCustomerPriceDao.xml",
+                "mapper/business/sales/SalesLineDao.xml", "mapper/business/sales/SalesOrderDao.xml")) {
             try (var input = Resources.getResourceAsStream(xml)) {
                 new XMLMapperBuilder(input, config, xml, config.getSqlFragments()).parse();
             }
@@ -101,6 +102,7 @@ class SalesStyleUsageTest {
         var sql = stmt.getBoundSql(Map.of("scope", self, "visibility", new Visibility(self, false, false, null), "styleId", 42L))
                 .getSql().replaceAll("\\s+", " ");
         assertTrue(sql.contains("p.id = ?"));
+        assertTrue(sql.contains("p.design_flag = 0"), sql);
         assertTrue(sql.contains("p.create_by = ?"));
         assertTrue(sql.contains("b.create_by = ?"));
         assertTrue(sql.contains("s.item_brand_id IS NULL OR b.id IS NOT NULL"));

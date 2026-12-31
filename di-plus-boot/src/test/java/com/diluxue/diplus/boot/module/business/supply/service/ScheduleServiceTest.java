@@ -1,5 +1,8 @@
 package com.diluxue.diplus.boot.module.business.supply.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.conditions.query.LambdaQueryChainWrapper;
 import com.diluxue.diplus.base.common.domain.RequestUser;
@@ -281,6 +284,11 @@ class ScheduleServiceTest {
     /** 停用工厂 -> 拒绝直接作废、旧版本和越权解锁 -> 允许原草稿解锁后作废，仍不能新锁排。 */
     @Test
     void disabledFactoryAllowsUnlockThenVoidButNotLock() {
+        // 单独运行也必须具备真实的列映射，来源范围查询不能依赖其他测试预热缓存。
+        var config = new MybatisConfiguration();
+        for (var type : List.of(SupplyRecord.class, TradeOrderEntity.class, OrderLineEntity.class, ProductItemEntity.class)) {
+            TableInfoHelper.initTableInfo(new MapperBuilderAssistant(config, type.getName()), type);
+        }
         // 模拟已锁定的历史排产，工厂已不在可选范围，生产线仍归原工厂。
         var row = new SupplyRecord();
         row.id = 1L;
@@ -314,13 +322,17 @@ class ScheduleServiceTest {
         when(lines.selectById(row.productionId)).thenReturn(line);
         when(lines.selectList(any())).thenReturn(List.of(line));
         var styles = mock(ProductItemDao.class);
-        when(styles.selectList(any())).thenReturn(List.of(new ProductItemEntity()));
+        var item = new ProductItemEntity();
+        item.setId(line.getItemId());
+        item.setDesignFlag(false);
+        when(styles.selectList(any())).thenReturn(List.of(item));
         // 本用例单独切换产线名称权，其他字段、操作和仓库范围保持可用。
         var fields = mock(FieldAccess.class);
         when(fields.canView(anyString(), anyString())).thenReturn(true);
         var resolver = mock(DataScopeResolver.class);
-        when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of()));
-        var service = new SupplyService(dao, null, fields, null, mock(DataScopeOperations.class), resolver,
+        when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of())
+                .withProductStage(ResolvedDataScope.ProductStage.FORMAL));
+        var service = new SupplyService(dao, null, fields, null, new DataScopeOperations(resolver), resolver,
                 orders, lines, null, styles, null, null, null, null, null);
         var user = mock(RequestUser.class);
         when(user.getAdministratorFlag()).thenReturn(true);
