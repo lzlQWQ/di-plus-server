@@ -78,6 +78,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -232,6 +233,42 @@ class ProductItemAccessTest {
         verify(dao, times(3)).update(any(), any());
     }
 
+    /** 审核及撤销套装时，小主键子款必须先于套装一起锁定，锁内阶段变化不得仅审可见部分。 */
+    @Test
+    void setReviewLocksVisibleChildrenWithParentInPrimaryKeyOrder() {
+        prepareTechnical("product:item:query", "product:item:queryDesignItem", "product:item:partsApprove", "product:item:partsRevoke");
+        when(fields.canView("productItem", "parts")).thenReturn(true);
+        when(fields.canView("productItem", "partsApprovedFlag")).thenReturn(true);
+        item.setPartsApprovedFlag(false);
+        part.setChildItemId(2L);
+        var only = scope.withProductStage(ResolvedDataScope.ProductStage.DESIGN);
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(only);
+        when(dao.readParts(7L, false, only)).thenReturn(List.of(part));
+        when(dao.lockItems(Set.of(2L, 7L), only)).thenReturn(List.of(item));
+        assertEquals(UserErrorCode.DATA_NOT_EXIST, assertThrows(BusinessException.class,
+                () -> service.reviewGroup(action, "parts", true)).getErrorCode());
+        verify(dao, never()).update(any(), any());
+
+        var child = new ProductItemEntity();
+        child.setId(2L);
+        child.setOwnerSetId(7L);
+        child.setDesignFlag(true);
+        child.setSetFlag(false);
+        child.setDisabledFlag(false);
+        when(dao.lockItems(Set.of(2L, 7L), only)).thenAnswer(call -> {
+            Collection<Long> ids = call.getArgument(0);
+            assertEquals(List.of(2L, 7L), List.copyOf(ids));
+            return List.of(child, item);
+        });
+        when(dao.update(any(), any())).thenReturn(1);
+        service.reviewGroup(action, "parts", true);
+        item.setPartsApprovedFlag(true);
+        service.reviewGroup(action, "parts", false);
+        verify(dao, times(3)).lockItems(Set.of(2L, 7L), only);
+        verify(dao, never()).lockItems(Set.of(7L), only);
+        verify(dao, times(2)).update(any(), any());
+    }
+
     /** 启用原主档版本和读取范围，仅开放指定的文件操作。 */
     private ProductItemTechDao prepareFileRows(String... grants) {
         var storage = prepareTechnical(grants);
@@ -283,7 +320,9 @@ class ProductItemAccessTest {
     /** 已开启整单审核、下单及送审均不授予行权限，也不阻止有独立授权的审核人。 */
     @Test
     void fileReviewUsesOriginalBindingRowAndItemVersionsWithoutEditPermission() {
-        prepareFileRows("product:item:query", "product:item:imagesRowApprove", "product:item:imagesRowRevoke");
+        prepareFileRows("product:item:query", "product:item:queryFormalItem",
+                "product:item:imagesRowApprove", "product:item:imagesRowRevoke");
+        item.setDesignFlag(false);
         item.setApprovedFlag(true);
         item.setOrderAllowedFlag(true);
         item.setQuoteCustomerId(61L);
@@ -317,6 +356,29 @@ class ProductItemAccessTest {
         assertEquals(2, item.getVersion());
         verify(fields, never()).requireEdit("productItem", "images");
         verify(dao, never()).readAttachments(any(), any());
+    }
+
+    /** 行操作无须正式编辑权，但所属套装转到不可见阶段后必须在读取文件前失败。 */
+    @Test
+    void fileReviewRequiresBothChildAndOwnerToBeInCurrentStageScope() {
+        prepareFileRows("product:item:query", "product:item:queryDesignItem",
+                "product:item:imagesRowApprove", "product:item:attachmentsRowRevoke");
+        item.setSetFlag(false);
+        item.setOwnerSetId(2L);
+        var only = scope.withProductStage(ResolvedDataScope.ProductStage.DESIGN);
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(only);
+        when(dao.lockItems(Set.of(2L, 7L), only)).thenReturn(List.of(item));
+        var image = fileAction(41L);
+        image.setOwnerSetId(2L);
+        var attachment = fileAction(null);
+        attachment.setOwnerSetId(2L);
+        assertEquals(UserErrorCode.DATA_NOT_EXIST, assertThrows(BusinessException.class,
+                () -> service.reviewFileRows(image, "images", true)).getErrorCode());
+        assertEquals(UserErrorCode.DATA_NOT_EXIST, assertThrows(BusinessException.class,
+                () -> service.reviewFileRows(attachment, "attachments", false)).getErrorCode());
+        verify(dao, never()).readImages(any(), eq(false), any());
+        verify(dao, never()).readAttachments(any(), any());
+        verify(dao, never()).update(any(), any());
     }
 
     /** 独立动作权限、撤权、组合归属、整组锁及失效文件必须在推进主档前拦截。 */
@@ -356,7 +418,8 @@ class ProductItemAccessTest {
     /** 同一个文件可分别用作图片和附件。正文与归属不一致、错报图片行或批量命中不足均不得推进主档。 */
     @Test
     void attachmentReviewMatchesTheOriginalJsonAndRollsBackPartialWrites() {
-        var storage = prepareFileRows("product:item:query", "product:item:attachmentsRowApprove");
+        var storage = prepareFileRows("product:item:query", "product:item:queryFormalItem", "product:item:attachmentsRowApprove");
+        item.setDesignFlag(false);
         var tech = new ProductItemTechEntity();
         tech.setAttachments(List.of("502", "501"));
         when(storage.selectById(7L)).thenReturn(tech);
