@@ -45,7 +45,7 @@ WITH records AS (
   UNION ALL
   SELECT 'ba_craft' AS target_kind, id, 0 AS parent_id, CONVERT(code USING utf8mb4) COLLATE utf8mb4_general_ci AS raw_code, 50 AS max_len FROM cy.ba_craft WHERE tenant_id = 171
   UNION ALL
-  SELECT 'ba_craft_catgory' AS target_kind, id, 0 AS parent_id, CONVERT(code USING utf8mb4) COLLATE utf8mb4_general_ci AS raw_code, 50 AS max_len FROM cy.ba_craft_catgory WHERE tenant_id = 171
+  SELECT 'ba_craft_category' AS target_kind, id, 0 AS parent_id, CONVERT(code USING utf8mb4) COLLATE utf8mb4_general_ci AS raw_code, 50 AS max_len FROM cy.ba_craft_category WHERE tenant_id = 171
 ), counts AS (
   SELECT target_kind, id, parent_id, raw_code, max_len,
          COUNT(*) OVER (PARTITION BY target_kind, parent_id, raw_code) AS old_count,
@@ -105,3 +105,41 @@ WITH color_rows AS (
 SELECT mate_id, id AS color_id, is_blank, copies, row_count
 FROM color_rows WHERE is_blank OR copies > 1 OR row_count > 100
 ORDER BY mate_id, id;
+
+-- T09：按编号交叉核对已审工艺库与迪加草稿，不能用名称推断对应。
+SELECT b.id, b.catgory_id, b.state, c.id IS NULL AS missing_category, b.check_time IS NULL AS missing_time
+FROM cy.ba_craft_bank b
+LEFT JOIN cy.ba_craft_catgory c ON c.tenant_id=b.tenant_id AND c.id=b.catgory_id
+LEFT JOIN cy.archive_sync_link l ON l.local_scope='171' AND l.kind='product_pattern' AND l.local_key=CAST(b.id AS CHAR)
+WHERE b.tenant_id=171 AND l.id IS NULL ORDER BY b.id;
+
+-- 规格归属、重复条码与不能无损换算的生产工时。仅输出档案编号及异常标记。
+WITH sku AS (
+    SELECT s.id, s.item_id, s.color_id, s.size_id, s.barcode, s.is_delete, s.cost_price, s.tag_price, s.out_price,
+           COUNT(*) OVER (PARTITION BY CONVERT(s.barcode USING utf8mb4) COLLATE utf8mb4_0900_as_cs) AS copies
+    FROM cy.ba_sku s WHERE s.tenant_id=171
+)
+SELECT s.id, s.item_id, s.copies, c.id IS NULL AS missing_color, z.id IS NULL AS missing_size
+FROM sku s
+LEFT JOIN cy.ba_item_colors c ON c.tenant_id=171 AND c.item_id=s.item_id AND c.id=s.color_id
+LEFT JOIN cy.ba_item_sizes z ON z.tenant_id=171 AND z.item_id=s.item_id AND z.id=s.size_id
+WHERE s.copies>1 OR c.id IS NULL OR z.id IS NULL OR COALESCE(TRIM(s.barcode),'')=''
+    OR s.is_delete=1 OR LEAST(COALESCE(s.cost_price,0),COALESCE(s.tag_price,0),COALESCE(s.out_price,0))<0;
+SELECT id FROM cy.ba_item WHERE tenant_id=171 AND (work_hours<0 OR MOD(work_hours*10000,60)<>0);
+
+-- 衣智通过品牌编码区分同款同色同码。名称不符或款内对应不唯一时，不能降级为普通规格。
+SELECT s.id, s.item_id, COUNT(ib.id) AS brand_matches
+FROM cy.ba_sku s
+LEFT JOIN cy.ba_brand b ON b.tenant_id=s.tenant_id AND BINARY b.code=BINARY s.brand_code
+    AND (COALESCE(TRIM(s.brand),'')='' OR BINARY b.name=BINARY s.brand)
+LEFT JOIN cy.ba_item_brand ib ON ib.tenant_id=s.tenant_id AND ib.item_id=s.item_id AND ib.brand_id=b.id
+WHERE s.tenant_id=171 AND (COALESCE(TRIM(s.brand_code),'')<>'' OR COALESCE(TRIM(s.brand),'')<>'')
+GROUP BY s.id, s.item_id HAVING COUNT(ib.id)<>1;
+SELECT i.id, COUNT(*) AS brand_count
+FROM cy.ba_item i JOIN cy.ba_item_brand ib ON ib.tenant_id=i.tenant_id AND ib.item_id=i.id
+LEFT JOIN cy.ba_brand b ON b.tenant_id=i.tenant_id AND b.id=ib.brand_id
+WHERE i.tenant_id=171 GROUP BY i.id
+HAVING COUNT(*)>1 AND SUM(IF(TRIM(i.brand)<>'' AND b.name=i.brand,1,0))<>1;
+SELECT i.id FROM cy.ba_item i WHERE i.tenant_id=171
+    AND COALESCE(BINARY i.size_unit,'') NOT IN ('cm','CM','英寸','in','inch')
+    AND EXISTS (SELECT 1 FROM cy.ba_item_part_size p WHERE p.tenant_id=i.tenant_id AND p.item_id=i.id);

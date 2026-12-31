@@ -51,7 +51,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 /**
- * 用实际连接器的事务监视器、记录发射器和作业图验证读取与恢复；不连接数据库。
+ * 用实际连接器的事务监视器、记录发射器、作业图和隔离内存库验证读取与恢复。
  *
  * @author lzl
  * @since 2026/12/29
@@ -62,6 +62,66 @@ class ArchiveSyncJobTest {
     private static final Set<String> TABLES = Set.of("customer", "link", ArchiveCatalog.RECEIPT);
     private final List<String> results = new ArrayList<>();
     private final Collector<String> collector = new ListCollector<>(results);
+
+    /** 仅替换 MySQL 位点查询。无主附件仍须阻止全量，不能影响增量起点的品牌关系。 */
+    @Test
+    void incrementalBrandsAreBoundToTheLogStart(@TempDir Path root) throws Exception {
+        try (var db = java.sql.DriverManager.getConnection("jdbc:h2:mem:;MODE=MySQL"); var sql = db.createStatement()) {
+            sql.execute("CREATE TABLE ba_item(id INT,tenant_id INT)");
+            sql.execute("CREATE TABLE ba_item_picture(id INT,tenant_id INT,item_id INT)");
+            sql.execute("INSERT INTO ba_item_picture VALUES(6234,171,83453)");
+            sql.execute("CREATE TABLE ba_item_brand(id INT,tenant_id INT,brand_item_code VARCHAR)");
+            sql.execute("INSERT INTO ba_item_brand VALUES(10,172,'other')");
+            var fields = JSON.readTree("""
+                    {"ba_item":["id","tenant_id"],"ba_item_picture":["id","tenant_id","item_id"]}
+                    """);
+            var failure = assertThrows(IllegalStateException.class, () -> ArchiveSyncJob.exportProducts(sql, fields,
+                    Set.of(), true, new java.io.BufferedWriter(new java.io.StringWriter())));
+            assertTrue(failure.getMessage().contains("ba_item_picture"));
+            Connection source = mock(Connection.class, org.mockito.AdditionalAnswers.delegatesTo(db));
+            Statement query = mock(Statement.class, org.mockito.AdditionalAnswers.delegatesTo(sql));
+            doReturn(query).when(source).createStatement();
+            doNothing().when(query).close();
+            ResultSet point = mock(ResultSet.class);
+            when(point.next()).thenReturn(true);
+            when(point.getString("File")).thenReturn(FILE);
+            when(point.getLong("Position")).thenReturn(831L);
+            doReturn(point).when(query).executeQuery("SHOW BINARY LOG STATUS");
+            for (int n : List.of(0, 1)) {
+                if (n == 1) {
+                    sql.execute("INSERT INTO ba_item_brand VALUES(11,171,'A01')");
+                    db.commit();
+                }
+                String batch = "index" + n;
+                assertEquals(n, ArchiveSyncJob.export(source,"cy",batch,"g1",root,"--incremental-brands"));
+                Path dir = root.resolve("cy-" + batch);
+                Path file = dir.resolve("incremental-brands.json");
+                String sha = JSON.readTree(dir.resolve("checkpoint.json").toFile()).required("sha256").asText();
+                assertThrows(IllegalArgumentException.class, () ->
+                        ArchiveSyncJob.snapshot(file.toString(),"cy",batch,sha,TABLES,collector));
+                assertTrue(results.isEmpty());
+                var codes = new java.util.HashMap<String,String>();
+                assertThrows(IllegalStateException.class, () -> ArchiveSyncJob.initializeBrands(file,sha,"g1",FILE,832,codes));
+                assertThrows(IllegalStateException.class, () -> ArchiveSyncJob.initializeBrands(file,sha,"g2",FILE,831,codes));
+                ArchiveSyncJob.initializeBrands(file,sha,"g1",FILE,831,codes);
+                assertEquals(n == 0 ? Map.of() : Map.of("11","A01"), codes);
+                if (n == 1) {
+                    var update = new ArchiveRow("ba_item_brand","UPDATE",Map.of("id","11","tenant_id","171","brand_item_code","A01"),
+                            Map.of("id","11","tenant_id","171","brand_item_code","A02"));
+                    ArchiveDelivery.recordBrands(codes,List.of(update));
+                    ArchiveDelivery.recordBrands(codes,List.of(update));
+                    assertEquals(Map.of("11","A02"),codes);
+                }
+                Files.writeString(file," ",java.nio.file.StandardOpenOption.APPEND);
+                assertThrows(IllegalStateException.class, () ->
+                        ArchiveSyncJob.initializeBrands(file,sha,"g1",FILE,831,new java.util.HashMap<>()));
+            }
+            when(point.getLong("Position")).thenReturn(831L,831L,900L,900L);
+            assertThrows(IllegalStateException.class, () ->
+                    ArchiveSyncJob.export(source,"cy","moving","g1",root,"--incremental-brands"));
+            assertFalse(Files.exists(root.resolve("cy-moving")));
+        }
+    }
 
     @Test
     void exportFeedsSnapshotWithVerifiedCoordinateAndOriginalValues(@TempDir Path root) throws Exception {
@@ -208,6 +268,8 @@ class ArchiveSyncJobTest {
             assertEquals("di_plus".equals(db), trial.contains(ArchiveCatalog.ACTION));
             assertEquals("di_plus".equals(db), trial.contains("material_item"));
             assertEquals("cy".equals(db), trial.contains("ba_mate"));
+            assertTrue(trial.containsAll("cy".equals(db) ? Set.of("ba_item", "ba_item_colors", "ba_item_sizes", "ba_sku", "ba_craft_bank")
+                    : Set.of("product_item", "product_item_color", "product_item_size", "product_sku", "product_pattern")));
             assertFalse(trial.contains("basic_warehouse_rule"));
             assertFalse(trial.contains("product_price_history"));
             assertFalse(trial.contains("wms_mate_in"));
@@ -238,7 +300,7 @@ class ArchiveSyncJobTest {
     }
 
     @Test
-    void retainsWarehouseWithCustomerAndOnlySubscribesToSkuPriceChanges() throws Exception {
+    void retainsWarehouseWithCustomerAndCollectsBarcodeChanges() throws Exception {
         var catalog = new ArchiveCatalog();
         var customer = new ArchiveRow("customer_archive", "INSERT", Map.of(), Map.of("id", "3", "name", "客户"));
         var warehouse = new ArchiveRow("basic_warehouse", "INSERT", Map.of(), Map.of("id", "9", "customer_id", "3"));
@@ -256,7 +318,7 @@ class ArchiveSyncJobTest {
         var old = Map.<String, Object>of("tenant_id", "171", "id", "4", "tag_price", "1", "barcode", "A");
         var other = new ArchiveRow("ba_sku", "UPDATE", old,
                 Map.of("tenant_id", "171", "id", "4", "tag_price", "1", "barcode", "B"));
-        assertNull(ArchiveSource.trialRow("cy", other));
+        assertEquals(other, ArchiveSource.trialRow("cy", other));
         var mixed = new ArchiveRow("ba_sku", "UPDATE", old,
                 Map.of("tenant_id", "171", "id", "4", "tag_price", "2", "barcode", "B"));
         assertEquals(mixed, ArchiveSource.trialRow("cy", mixed));

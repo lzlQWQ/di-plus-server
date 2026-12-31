@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -26,9 +27,13 @@ final class ArchiveCatalog {
     static final String TENANT = "171";
     /** 来源方只有 DiPlus 时存在的多行操作记录。 */
     static final String ACTION = "archive_sync_action";
+    /** 衣智保存后会在同一事务中删除名称为空的套装颜色、尺码。 */
+    private static final Set<String> SUIT_AXES = Set.of("ba_item_suit_color", "ba_item_suit_size");
     /** 主档可能回填默认选项，颜色明细可能先保存再调整顺序。 */
     private static final Set<String> COALESCE = Set.of("ba_mate", "material_item", "ba_customer",
-            "customer_archive", "ba_mate_colors");
+            "customer_archive", "ba_mate_colors", "product_item", "ba_item", "product_sku", "ba_sku");
+    /** 按源表定位本次产品档案的接收类型，共用主表仅投递一次。 */
+    private final Map<String, String> productSources = new LinkedHashMap<>(), productTargets = new LinkedHashMap<>();
     /** 字段名只从随包发布的清单取得。 */
     private final Map<String, Set<String>> columns = new HashMap<>();
     /** 仅接受清单中登记的动态资源。 */
@@ -57,6 +62,21 @@ final class ArchiveCatalog {
                 String table = entry.getKey();
                 diPlus.add(table);
                 columns.put(table, names(rule.required("columns")));
+                // 款号分类和款工艺路线各有独立任务；同表的版单由行条件排除。
+                if (table.startsWith("product_") && !table.equals("product_category") && !table.startsWith("product_item_route")) {
+                    productTargets.put(table, table);
+                    rule.required("cy").forEach(source -> {
+                        // 衣智套装组成独立维护；款号、图片等一对多去向由主记录解释。
+                        String name = source.asText();
+                        if (!name.equals("ba_item_wp") && !name.equals("ba_item_part_set")) {
+                            productSources.put(name, switch (name) {
+                                case "ba_item" -> "product_item";
+                                case "ba_item_picture" -> "product_item_image";
+                                default -> table;
+                            });
+                        }
+                    });
+                }
                 if (rule.has("fields")) {
                     // 显式字段映射不依赖驼峰或同名猜测。
                     Map<String, String> fields = new LinkedHashMap<>();
@@ -81,6 +101,15 @@ final class ArchiveCatalog {
             diPlus.add(RECEIPT);
             yizhi.add(RECEIPT);
         }
+    }
+
+    /** 按源库取产品路由；订阅、快照与交付必须使用相同的范围。 */
+    Map<String, String> productTables(String database) {
+        return switch (database) {
+            case "cy" -> Collections.unmodifiableMap(productSources);
+            case "di_plus" -> Collections.unmodifiableMap(productTargets);
+            default -> throw new IllegalArgumentException("非联调库");
+        };
     }
 
     /** 流程：按原有拼写取列名 -> 去重 -> 冻结允许集合。 */
@@ -151,7 +180,7 @@ final class ArchiveCatalog {
                     && !ArchiveDelivery.positive(before.get("mate_id")).equals(ArchiveDelivery.positive(after.get("mate_id")))) {
                 throw new IllegalStateException("颜色不能改挂另一种物料");
             }
-            if (COALESCE.contains(row.table())) {
+            if (COALESCE.contains(row.table()) || SUIT_AXES.contains(row.table())) {
                 // 保留第一次出现的位置；同事务内的中间值不得覆盖已经变更的最终资料。
                 String id = ArchiveDelivery.positive((after.isEmpty() ? before : after).get("id"));
                 if (!before.isEmpty() && !id.equals(ArchiveDelivery.positive(before.get("id")))) {
@@ -160,16 +189,20 @@ final class ArchiveCatalog {
                 Integer previous = headers.putIfAbsent(row.table() + ":" + id, selected.size());
                 if (previous != null) {
                     ArchiveRow start = selected.get(previous);
-                    if (!"UPDATE".equals(row.operation()) || !start.after().equals(before)) {
+                    // 套装新增后即删没有业务结果；修改后删除保留原前值，回放按删除处理。
+                    boolean removed = SUIT_AXES.contains(row.table()) && "DELETE".equals(row.operation());
+                    if (start == null || (!removed && !"UPDATE".equals(row.operation())) || !start.after().equals(before)) {
                         throw new IllegalStateException("主档连续变化不完整或涉及删除重建");
                     }
-                    selected.set(previous, new ArchiveRow(row.table(), start.operation(), start.before(), after));
+                    // 新增后即删仅保留槽位，不能构造前后镜像都为空的删除，也不能移动其他行的索引。
+                    selected.set(previous, removed && start.before().isEmpty() ? null
+                            : new ArchiveRow(row.table(), removed ? "DELETE" : start.operation(), start.before(), after));
                     continue;
                 }
             }
             selected.add(change);
         }
-        selected.removeIf(row -> row.before().equals(row.after()));
+        selected.removeIf(row -> row == null || row.before().equals(row.after()));
         if ("cy".equals(database)) {
             // 衣智停用颜色后不再出现在可选数组中，重新启用按原来源键恢复。
             for (var it = selected.listIterator(); it.hasNext();) {

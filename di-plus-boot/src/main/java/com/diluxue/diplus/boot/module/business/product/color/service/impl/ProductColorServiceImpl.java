@@ -668,6 +668,13 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
     @Override
     @Transactional(rollbackFor = Exception.class)
     public void updateApproval(ProductColorUpdateDTO.Approval input) {
+        updateSourceApproval(input, RequestUtil.getRequestUserId(), DateUtil.now());
+    }
+
+    /** 审核来源与当前操作人分开记录，所有动作沿用相同权限及前置状态。 */
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void updateSourceApproval(ProductColorUpdateDTO.Approval input, Long reviewer, java.time.LocalDateTime time) {
         // 只允许具有颜色审核状态修改权的用户执行专用操作。
         log.info("颜色档案 - 调整审核状态, id: {}", input.getId());
         fields.requireEdit("productColor", "approvedFlag");
@@ -683,8 +690,8 @@ public class ProductColorServiceImpl extends ServiceImpl<ProductColorDao, Produc
                 .eq(ProductColorEntity::getId, row.getId())
                 .eq(ProductColorEntity::getApprovedFlag, row.getApprovedFlag())
                 .set(ProductColorEntity::getApprovedFlag, approve)
-                .set(ProductColorEntity::getApprovedBy, approve ? RequestUtil.getRequestUserId() : null)
-                .set(ProductColorEntity::getApprovedTime, approve ? DateUtil.now() : null));
+                .set(ProductColorEntity::getApprovedBy, approve ? reviewer : null)
+                .set(ProductColorEntity::getApprovedTime, approve ? time : null));
     }
 
     /**

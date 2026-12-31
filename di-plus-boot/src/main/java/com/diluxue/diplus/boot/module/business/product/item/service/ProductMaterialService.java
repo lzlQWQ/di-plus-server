@@ -301,6 +301,56 @@ public class ProductMaterialService {
         return changed;
     }
 
+    /** 来源操作时间和人员不使用接收账号替代；核对原状态、版本和所属款号后一次写入。 */
+    public void syncState(Long itemId, Long lineId, boolean review, ProductItemMaterialEntity before, ProductItemMaterialEntity after) {
+        boolean active = review ? after.getApprovedAt() != null : after.getConfirmedAt() != null;
+        if (review) {
+            if (!allowed("product:item:query") || !allowed(active ? "product:item:materialApprove" : "product:item:materialRevoke")
+                    || !fields.canView("productItem", "materials") || !fields.canView("productMaterialConfirmation", "approved")) {
+                throw new BusinessException(UserErrorCode.NO_PERMISSION);
+            }
+            fields.requireEdit("productItem", "materials");
+        } else requireConfirmation(active);
+        var line = selectedLines(itemId, List.of(lineId), active).getFirst();
+        var predicate = Wrappers.lambdaUpdate(ProductItemMaterialEntity.class)
+                .eq(ProductItemMaterialEntity::getId, lineId)
+                .eq(ProductItemMaterialEntity::getItemId, itemId);
+        if (review) {
+            require(Objects.equals(line.getApprovedAt(), before.getApprovedAt())
+                    && Objects.equals(line.getApprovedBy(), before.getApprovedBy())
+                    && Objects.equals(line.getApprovedByName(), before.getApprovedByName()), "用料审核原值不符");
+            if (line.getApprovedAt() == null) predicate.isNull(ProductItemMaterialEntity::getApprovedAt);
+            else predicate.eq(ProductItemMaterialEntity::getApprovedAt, line.getApprovedAt());
+            line.setApprovedAt(after.getApprovedAt());
+            line.setApprovedBy(after.getApprovedBy());
+            line.setApprovedByName(after.getApprovedByName());
+        } else {
+            require(line.getApprovedAt() == null, "请先撤审用料");
+            require(Objects.equals(line.getConfirmedAt(), before.getConfirmedAt())
+                    && Objects.equals(line.getConfirmedBy(), before.getConfirmedBy())
+                    && Objects.equals(line.getConfirmedByName(), before.getConfirmedByName()), "用料确认原值不符");
+            predicate.isNull(ProductItemMaterialEntity::getApprovedAt);
+            if (line.getConfirmedAt() == null) predicate.isNull(ProductItemMaterialEntity::getConfirmedAt);
+            else predicate.eq(ProductItemMaterialEntity::getConfirmedAt, line.getConfirmedAt());
+            line.setConfirmedAt(after.getConfirmedAt());
+            line.setConfirmedBy(after.getConfirmedBy());
+            line.setConfirmedByName(after.getConfirmedByName());
+        }
+        require(links.update(line, predicate) == 1, "用料行已变化");
+    }
+
+    /** 在所属款号已锁定、行范围已核实后校验不对外返回的来源审核人编号。 */
+    public void verifyArchiveState(Long itemId, Long lineId, ProductItemMaterialEntity confirmed, ProductItemMaterialEntity approved) {
+        var line = rows(itemId).stream().filter(v -> lineId.equals(v.getId())).findFirst().orElse(null);
+        require(line != null, "用料归属不符");
+        require(Objects.equals(line.getConfirmedAt(), confirmed.getConfirmedAt())
+                && Objects.equals(line.getConfirmedBy(), confirmed.getConfirmedBy())
+                && Objects.equals(line.getConfirmedByName(), confirmed.getConfirmedByName())
+                && Objects.equals(line.getApprovedAt(), approved.getApprovedAt())
+                && Objects.equals(line.getApprovedBy(), approved.getApprovedBy())
+                && Objects.equals(line.getApprovedByName(), approved.getApprovedByName()), "用料存量确认或审核不符");
+    }
+
     private ProductMaterialVO.Snapshot snapshot(Long id, Integer version) {
         var archive = MaterialArchive.of(sources.accessory(id));
         var resource = archive.resource;
@@ -496,6 +546,21 @@ public class ProductMaterialService {
             var copy = old != null ? old.getSnapshot()
                     : form.getFromLineId() == null ? snapshot(form.getMaterialId(), form.getSourceVersion()) : historical(form);
             var archive = MaterialArchive.of(copy.getAccessory());
+            boolean refresh = false;
+            if (form.getArchiveValues() != null) {
+                var historical = BeanUtil.copy(copy, ProductMaterialVO.Snapshot.class);
+                for (var field : form.getArchiveValues().entrySet()) {
+                    String column = field.getKey();
+                    require(Set.of("gramWeight", "composition").contains(column)
+                            && fields.canView(archive.resource, column), "无权读取来源用料快照");
+                    if ("gramWeight".equals(column)) historical.setGramWeight(field.getValue());
+                    else historical.setComposition(field.getValue());
+                }
+                refresh = !Objects.equals(historical.getGramWeight(), copy.getGramWeight())
+                        || !Objects.equals(historical.getComposition(), copy.getComposition());
+                copy = historical;
+                if (refresh) row.setSnapshot(copy);
+            }
             require(!archive.accessory() || !row.getPrimaryFlag(), "辅料不能指定为主面料");
             boolean canRead = old == null || visible.contains(old.getMaterialId());
             if (!form.isAlternateSubmitted() || !canRead || !fields.canView(archive.resource, "colors")
@@ -527,7 +592,7 @@ public class ProductMaterialService {
             } else {
                 require(old.getMaterialId().equals(form.getMaterialId()) && old.getSourceVersion().equals(form.getSourceVersion()),
                         "来源或快照版本有误，请刷新款号");
-                if (Objects.equals(row.getSpecName(), old.getSpecName()) && Objects.equals(row.getColorNumber(), old.getColorNumber())
+                if (!refresh && Objects.equals(row.getSpecName(), old.getSpecName()) && Objects.equals(row.getColorNumber(), old.getColorNumber())
                         && Objects.equals(row.getAlternateColor(), old.getAlternateColor())
                         && Objects.equals(row.getStyleColor(), old.getStyleColor()) && Objects.equals(row.getStyleSize(), old.getStyleSize())
                         && Objects.equals(decimal(row.getLossRate()), decimal(old.getLossRate()))

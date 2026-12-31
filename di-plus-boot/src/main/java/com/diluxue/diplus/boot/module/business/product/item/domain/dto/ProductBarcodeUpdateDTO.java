@@ -71,7 +71,7 @@ public class ProductBarcodeUpdateDTO {
     @FieldProperty(kind = FieldProperty.Kind.MAP)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @NotBlank(groups = FieldAccess.Update.class)
-    @Size(max = 64, groups = FieldAccess.Update.class)
+    @Size(max = 150, groups = FieldAccess.Update.class)
     private String barcode;
 
     /** 子款号。 */
@@ -100,7 +100,7 @@ public class ProductBarcodeUpdateDTO {
 
     /** 外部码。 */
     @FieldProperty(kind = FieldProperty.Kind.MAP)
-    @Size(max = 64, groups = FieldAccess.Update.class)
+    @Size(max = 100, groups = FieldAccess.Update.class)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String externalBarcode;
 

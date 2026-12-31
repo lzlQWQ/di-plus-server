@@ -3,6 +3,10 @@ package com.diluxue.diplus.boot.module.business.product.item.service;
 import static com.diluxue.diplus.boot.module.business.product.item.service.ProductItemTechRules.*;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.boot.module.business.archivesync.dao.ArchiveSyncDao;
+import com.diluxue.diplus.boot.module.business.archivesync.domain.dto.ArchiveSyncAddDTO.Change;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -68,6 +72,288 @@ public class ProductItemTechService {
     private ProductItemPolicyService policy;
     @Resource
     private ProductItemTechDao measurements;
+
+    @Resource
+    private ArchiveSyncDao archiveLinks;
+    @Resource
+    private SnowflakeIdGenerator archiveIds;
+    @Resource
+    private jakarta.validation.Validator archiveValidator;
+
+    /** 衣智同一款内的头行和尺码格共同构成迪加技术行，必须整组校验后保存。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void syncArchiveRows(Long itemId, List<Change> rows, boolean snapshot) {
+        var scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
+        permit(styles.lockItems(List.of(itemId), scope).size() == 1);
+        Map<Group,List<Change>> groups = new LinkedHashMap<>();
+        for (Change row : rows) {
+            Group group = switch (row.getKind()) {
+                case "ba_item_pack" -> Group.PACK;
+                case "ba_item_other_cost" -> Group.FEE;
+                case "ba_item_std_pack" -> Group.STANDARD;
+                case "ba_item_customs" -> Group.CUSTOMS;
+                case "ba_item_wash_mark", "ba_item_wash_mark_list" -> Group.WASH;
+                case "ba_item_box", "ba_item_box_list" -> Group.BOX;
+                case "ba_item_part_fill", "ba_item_part_fill_list" -> Group.FILL;
+                case "ba_item_customer_size", "ba_item_customer_size_list" -> Group.CUSTOMER;
+                case "ba_item_mate_color", "ba_item_mate_size" -> Group.CONSUMPTION;
+                case "ba_item_size_unit", "ba_item_part_size", "ba_item_part_size_list", "ba_item_part_size_skip_list",
+                        "ba_item_part_size_original_list", "ba_item_part_size_customer_list",
+                        "ba_item_part_size_wash_list" -> Group.GRADE;
+                default -> throw new BusinessException(com.diluxue.diplus.base.common.code.UserErrorCode.PARAM_ERROR, "技术行用途未核实");
+            };
+            groups.computeIfAbsent(group, ignored -> new ArrayList<>()).add(row);
+        }
+        groups.forEach((group, changes) -> saveArchiveGroup(itemId, group, changes, scope, snapshot));
+    }
+
+    /** 只查明确登记的衣智原键，不能按同号或名称关联。 */
+    private Long archiveId(String kind, String key) {
+        check(key != null && key.matches("[1-9][0-9]{0,18}"), "缺少技术资料关联");
+        String id = archiveLinks.findLocalKey(kind, key);
+        check(id != null && id.matches("[1-9][0-9]{0,18}"), "缺少技术资料对照");
+        return Long.valueOf(id);
+    }
+
+    private static String archiveText(Map<String, JsonNode> image, String field) {
+        JsonNode value = image.get(field);
+        if (value == null || value.isNull()) return null;
+        check(value.isTextual(), "技术列必须为文本");
+        return value.textValue();
+    }
+
+    private static Map<String,String> techFields(String kind) {
+        return switch (kind) {
+            case "ba_item_pack" -> Map.of("name","name","remarks","remark");
+            case "ba_item_other_cost" -> Map.of("item","name","price","price","group_remark","remark");
+            case "ba_item_std_pack" -> Map.of("scheme_name","schemeName","issue_qty","issueQty","price","price");
+            case "ba_item_customs" -> Map.of("country_code","country","tariff_no","code","customs_product_name","name",
+                    "customs_unit","customsUnit","tag_rate","tagRate","formula","formula","item_color_codes","styleColor",
+                    "customs_product_name_en","englishName");
+            case "ba_item_wash_mark" -> Map.of("code","code","name","name","country","country","remark","remark");
+            case "ba_item_wash_mark_list" -> Map.of("name","washSymbol");
+            case "ba_item_part_size" -> Map.of("part_name","name","size_unit","measureUnit","error","positiveError",
+                    "neg_error","negativeError","pre_rule","stepBefore","next_rule","stepAfter","remark","remark");
+            case "ba_item_part_size_list" -> Map.of("size","measureValue");
+            case "ba_item_part_size_skip_list" -> Map.of("size","stepOverride");
+            case "ba_item_part_size_original_list" -> Map.of("size","originalValue");
+            case "ba_item_part_size_customer_list" -> Map.of("size","customerValue");
+            case "ba_item_part_size_wash_list" -> Map.of("size","washValue");
+            case "ba_item_part_fill" -> Map.of("part_name","name","rate","fillRate");
+            case "ba_item_part_fill_list" -> Map.of("area","fillArea");
+            case "ba_item_box" -> Map.of("box_name","schemeName","length","boxLength","width","boxWidth","height","boxHeight","nw","netWeight");
+            case "ba_item_box_list" -> Map.of("box_number","pieces");
+            case "ba_item_customer_size" -> Map.of("name","personName","employee_code","personCode","idx","internalCutNo",
+                    "match_no","matchNo","dept_no","deptNo","cut_no","cutNo","sex","sex","deploy","deploy","remark","remark");
+            case "ba_item_customer_size_list" -> Map.of("size_value","sizeText","part_name","name");
+            case "ba_item_mate_color" -> Map.of("color_code","colorNumber","size_qty","quantity","wast_rate","lossRate","price","price","remark","remark");
+            case "ba_item_mate_size" -> Map.of("model","specName","qty","quantity","wast","lossRate","price","price","remarks1","remark");
+            default -> throw new IllegalStateException("未登记的技术资料列");
+        };
+    }
+
+    private void saveArchiveGroup(Long itemId, Group group, List<Change> changes, ResolvedDataScope scope, boolean snapshot) {
+        authorize(group, true);
+        var original = lines.rows(itemId, group.code);
+        var forms = new ArrayList<ProductItemTechUpdateDTO.Row>();
+        Map<Long, ProductItemTechUpdateDTO.Row> existing = new LinkedHashMap<>();
+        for (var line : original) {
+            var form = new ProductItemTechUpdateDTO.Row();
+            form.setId(line.getId());
+            forms.add(form);
+            existing.put(line.getId(), form);
+        }
+        String header = switch (group) {
+            case GRADE -> "ba_item_part_size";
+            case FILL -> "ba_item_part_fill";
+            case BOX -> "ba_item_box";
+            case CUSTOMER -> "ba_item_customer_size";
+            case WASH -> "ba_item_wash_mark";
+            default -> "";
+        };
+        String parent = switch (group) {
+            case GRADE -> "part_size_id";
+            case FILL -> "part_fill_id";
+            case BOX -> "item_box_id";
+            case CUSTOMER -> "customer_size_id";
+            case WASH -> "item_wash_mark_id";
+            default -> "";
+        };
+        var heads = new LinkedHashMap<String,Change>();
+        for (Change row : changes) if (row.getKind().equals(header)) heads.put(row.getSourceKey(), row);
+        Set<String> applied = new HashSet<>();
+        Map<Change,ProductItemTechUpdateDTO.Row> additions = new LinkedHashMap<>();
+        Map<String,ProductItemTechUpdateDTO.Row> cells = new HashMap<>();
+        // 一条衣智表头可覆盖多个款码。用表头和尺码格的组合来源键反查，不靠部位名称合并。
+        if (!header.isEmpty()) {
+            for (var line : original) {
+                String binding = archiveLinks.findSourceKey(header, line.getId().toString());
+                if (binding == null) continue;
+                String[] owner = binding.split(":", -1);
+                check(owner.length == 2, "技术行缺少所属分组对照");
+                var form = existing.get(line.getId());
+                if (group == Group.GRADE) cells.put(binding, form);
+                Change head = heads.get(owner[0]);
+                if (head == null) continue;
+                if (snapshot && "INSERT".equals(head.getOperation())) {
+                    checkArchiveValues(group, line, head.getKind(), head.getAfter());
+                    applied.add(owner[0]);
+                    continue;
+                }
+                if ("DELETE".equals(head.getOperation())) forms.remove(form);
+                else {
+                    check("UPDATE".equals(head.getOperation()), "技术资料头行已存在");
+                    checkArchiveValues(group, line, head.getKind(), head.getBefore());
+                    fillArchive(form, head);
+                }
+                applied.add(owner[0]);
+            }
+        }
+        for (Change row : changes) {
+            String kind = row.getKind();
+            if ("ba_item_size_unit".equals(kind)) {
+                // 尺寸单位随整款变化，原有尺寸和误差必须在本次保存中一起换算。
+                String unit = archiveText(row.getAfter(), "size_unit");
+                check("UPDATE".equals(row.getOperation()) && ("cm".equals(unit) || "in".equals(unit)
+                        || original.isEmpty()), "缺少有效尺寸单位");
+                for (var line : original) {
+                    check(Objects.equals(line.getMeasureUnit(), archiveText(row.getBefore(), "size_unit")), CONFLICT);
+                    existing.get(line.getId()).setMeasureUnit(unit);
+                }
+                continue;
+            }
+            if (kind.equals(header)) continue;
+            boolean create = "INSERT".equals(row.getOperation()), remove = "DELETE".equals(row.getOperation());
+            var image = remove ? row.getBefore() : row.getAfter();
+            String parentKey = archiveText(image, parent);
+            String size = archiveText(image, "size_id");
+            String cell = parentKey + ":" + size;
+            boolean extra = group == Group.GRADE && !"ba_item_part_size_list".equals(kind);
+            ProductItemTechUpdateDTO.Row form;
+            if (create) {
+                String mapped = archiveLinks.findLocalKey(kind, row.getSourceKey());
+                if (snapshot && mapped != null) {
+                    var local = original.stream().filter(line -> mapped.equals(line.getId().toString()))
+                            .findFirst().orElse(null);
+                    check(local != null, "技术行与款号分组不匹配");
+                    if (!header.isEmpty()) {
+                        String member = group == Group.GRADE ? size : row.getSourceKey();
+                        check(mapped.equals(archiveLinks.findLocalKey(header, parentKey + ":" + member)), CONFLICT);
+                    }
+                    if (size != null) {
+                        Long sizeId = archiveId("product_item_size", size);
+                        check(styles.readSizes(itemId, false, scope).stream().anyMatch(v -> sizeId.equals(v.getId())
+                                && Objects.equals(v.getCode(), local.getStyleSize())), CONFLICT);
+                    }
+                    if (group == Group.CONSUMPTION) {
+                        check(archiveId("product_item_material", archiveText(image, "mate_id")).equals(local.getMaterialLineId()), CONFLICT);
+                    }
+                    checkArchiveValues(group, local, kind, image);
+                    continue;
+                }
+                check(mapped == null, "技术行来源已对应");
+                if (extra) {
+                    form = cells.get(cell);
+                    check(form != null, "缺少对应款码的尺寸值");
+                } else {
+                    form = new ProductItemTechUpdateDTO.Row();
+                    forms.add(form);
+                }
+                additions.put(row, form);
+            } else {
+                form = existing.get(archiveId(kind, row.getSourceKey()));
+                check(form != null, "技术行与款号分组不匹配");
+                var local = original.stream().filter(line -> line.getId().equals(form.getId())).findFirst().orElseThrow();
+                checkArchiveValues(group, local, kind, row.getBefore());
+                if (remove && !extra) {
+                    forms.remove(form);
+                    if (parentKey != null) applied.add(parentKey);
+                    continue;
+                }
+            }
+            if (group == Group.GRADE && !extra) cells.put(cell, form);
+            if (create && !extra && !header.isEmpty()) {
+                Change head = heads.get(parentKey);
+                check(head != null && !"DELETE".equals(head.getOperation()), "技术行缺少所属分组资料");
+                fillArchive(form, head);
+                applied.add(parentKey);
+            }
+            if (size != null) {
+                Long id = archiveId("product_item_size", size);
+                String code = styles.readSizes(itemId, false, scope).stream().filter(v -> id.equals(v.getId()))
+                        .map(v -> v.getCode()).findFirst().orElse(null);
+                check(code != null, "技术资料款码不属于当前款");
+                form.setStyleSize(code);
+            }
+            if (group == Group.CONSUMPTION || group == Group.STANDARD) {
+                if (group == Group.CONSUMPTION && image.containsKey("mate_id")) form.setMaterialLineId(archiveId("product_item_material", archiveText(image,"mate_id")));
+                if (group == Group.STANDARD) {
+                    String parentId = archiveText(image, "parent_id");
+                    check(parentId == null || parentId.equals("0"), "标准包装子款需先核实组成");
+                }
+                if (image.containsKey("item_color_id")) {
+                    Long id = archiveId("product_item_color", archiveText(image,"item_color_id"));
+                    String color = styles.readColors(itemId, false, scope).stream().filter(v -> id.equals(v.getId()))
+                            .map(v -> v.getCode()).findFirst().orElse(null);
+                    check(color != null, "技术资料款色不属于当前款");
+                    form.setStyleColor(color);
+                }
+            }
+            fillArchive(form, row);
+        }
+        check(applied.containsAll(heads.keySet()), "技术分组缺少可核实的尺码行");
+        if (snapshot && additions.isEmpty() && changes.stream().allMatch(row -> "INSERT".equals(row.getOperation()))) return;
+        if (original.isEmpty() && forms.isEmpty() && changes.stream()
+                .allMatch(row -> "ba_item_size_unit".equals(row.getKind()))) return;
+        var input = new ProductItemTechUpdateDTO();
+        var current = version(itemId, group);
+        input.setVersion(current == null ? 0 : current.getVersion());
+        input.setRows(forms);
+        check(archiveValidator.validate(input).isEmpty(), "技术资料超出字段或精度范围");
+        var result = update(itemId, group.code, input);
+        for (var entry : additions.entrySet()) {
+            int index = forms.indexOf(entry.getValue());
+            check(index >= 0 && forms.lastIndexOf(entry.getValue()) == index, "技术行身份不唯一");
+            Long local = result.getRows().get(index).getId();
+            archiveLinks.insertLink(archiveIds.nextLongId(), entry.getKey().getKind(), entry.getKey().getSourceKey(), local.toString());
+            if (!header.isEmpty() && (group != Group.GRADE || "ba_item_part_size_list".equals(entry.getKey().getKind()))) {
+                var detail = entry.getKey().getAfter();
+                String member = group == Group.GRADE ? archiveText(detail,"size_id") : entry.getKey().getSourceKey();
+                archiveLinks.insertLink(archiveIds.nextLongId(), header,
+                        archiveText(detail, parent) + ":" + member, local.toString());
+            }
+        }
+    }
+
+    private void checkArchiveValues(Group group, ProductItemTechLineEntity local, String kind, Map<String,JsonNode> image) {
+        var stored = new BeanWrapperImpl(local);
+        for (var column : techFields(kind).entrySet()) {
+            if (!image.containsKey(column.getKey())) continue;
+            permit(visible(group, column.getValue(), null));
+            String value = archiveText(image, column.getKey());
+            Object previous = stored.getPropertyValue(column.getValue());
+            check(previous instanceof java.math.BigDecimal number && value != null
+                    ? number.compareTo(new java.math.BigDecimal(value)) == 0
+                    : Objects.equals(Objects.toString(previous, null), value), CONFLICT);
+        }
+    }
+
+    private static void fillArchive(ProductItemTechUpdateDTO.Row form, Change row) {
+        var target = new BeanWrapperImpl(form);
+        var image = row.getAfter();
+        boolean remove = "DELETE".equals(row.getOperation());
+        check(remove || Objects.toString(archiveText(image, "picture_url"), "").isBlank(), "缺少已核实的技术原件");
+        for (var column : techFields(row.getKind()).entrySet()) {
+            if (!remove && !image.containsKey(column.getKey())) continue;
+            String value = remove ? null : archiveText(image, column.getKey());
+            if (value == null) {
+                if (form.getClearFields() == null) form.setClearFields(new ArrayList<>());
+                form.getClearFields().add(column.getValue());
+            } else {
+                target.setPropertyValue(column.getValue(), value);
+            }
+        }
+    }
 
     /**
      * 复核目标款的实际写入范围及来源查看范围 -> 检查已审核模板 -> 裁掉不可填写的列和旧行身份。
@@ -234,6 +520,42 @@ public class ProductItemTechService {
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0]", operation = "变更款号技术资料审核状态")
     public ProductItemTechVO review(Long itemId, String code, Integer expected, boolean approve) {
+        return review(itemId, code, expected, approve, RequestUtil.getRequestUserId(), DateUtil.now());
+    }
+
+    /** 复用分组审核限制，保留来源审核人和时间，不能用执行账号代审。 */
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_ITEM_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0]", operation = "同步技术资料审核")
+    public void syncArchiveReview(Long itemId, Change row, boolean snapshot) {
+        var before = row.getBefore();
+        var after = row.getAfter();
+        String code = archiveText(after, "group_code");
+        check("UPDATE".equals(row.getOperation()) && Set.of("pack","fee","grade","fill").contains(code)
+                && code.equals(archiveText(before,"group_code")), "审核分组无效");
+        boolean approve = "1".equals(archiveText(after, "approved_flag"));
+        check((approve ? "0" : "1").equals(archiveText(before, "approved_flag"))
+                && (approve ? "1" : "0").equals(archiveText(after, "approved_flag")), "分组审核状态不匹配");
+        RequestUtil.requireOpenRoute("GET /openapi/product/item/{itemId}/tech/{group}");
+        RequestUtil.requireOpenRoute("POST /openapi/product/item/{itemId}/tech/" + code + (approve ? "/approve" : "/revoke"));
+        var active = approve ? after : before;
+        Long person = archiveId("user", archiveText(active, "approver_id"));
+        String time = archiveText(active, "approve_time");
+        check(time != null, "缺少技术资料审核时间");
+        var date = java.time.LocalDateTime.parse(time.replace(' ', 'T'));
+        var current = version(itemId, Group.of(code));
+        if (snapshot && approve && current != null && Boolean.TRUE.equals(current.getApprovedFlag())) {
+            authorize(Group.of(code), false);
+            permit(canViewState(fields, code));
+            check(person.equals(current.getApproverId()) && date.equals(current.getApproveTime()), CONFLICT);
+            return;
+        }
+        check(current != null && (approve || person.equals(current.getApproverId()) && date.equals(current.getApproveTime())), CONFLICT);
+        review(itemId, code, current.getVersion(), approve, person, date);
+    }
+
+    private ProductItemTechVO review(Long itemId, String code, Integer expected, boolean approve,
+                                    Long actor, java.time.LocalDateTime time) {
         // 按分组记录审批动作，具体状态由变更审计提供。
         log.info("款号技术资料 - 变更审核状态, group: {}", code);
         var group = Group.of(code);
@@ -273,12 +595,10 @@ public class ProductItemTechService {
                         "纸样正在使用，请先解除图样关联");
             }
         }
-        // 操作人由当前授权身份决定。
-        Long actor = RequestUtil.getRequestUserId();
         permit(actor != null && actor > 0);
         current.setApprovedFlag(approve);
         current.setApproverId(approve ? actor : null);
-        current.setApproveTime(approve ? DateUtil.now() : null);
+        current.setApproveTime(approve ? time : null);
         // 以预期原状态和版本同时约束变更。
         updateVersion(current, !approve);
         var output = project(itemId, group, rows, Collections.emptyMap(), current.getVersion(), Set.of());

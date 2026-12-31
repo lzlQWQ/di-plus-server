@@ -31,13 +31,22 @@ import java.util.regex.Pattern;
  */
 record ArchiveSource(String database, Set<String> tables, String serverId, String file, long position)
         implements Source<String, MySqlSplit, PendingSplitsState> {
-    private static final Set<String> PRICES = Set.of("tag_price", "out_price", "cost_price");
+    /** 两方向使用相同的产品目录；缺失配置时禁止启动。 */
+    private static final ArchiveCatalog PRODUCTS = products();
+
+    private static ArchiveCatalog products() {
+        try {
+            return new ArchiveCatalog();
+        } catch (IOException error) {
+            throw new ExceptionInInitializerError(error);
+        }
+    }
     private static final Set<String> CUSTOMERS = Set.of("ba_customer", "ba_customer_address",
             "customer_archive", "customer_address", "customer_brand");
     /** 仅检查已接入主档的扩展值。 */
     private static final Set<String> RESOURCES = Set.of("customer", "materialItem", "materialAccessory");
 
-    /** 流程：从客户、面辅料和规格定价选表 -> 同时确认回执及不能拆开的关联表。 */
+    /** 流程：从客户、面辅料、款号及产品选表 -> 同时确认回执及不能拆开的关联表。 */
     static Set<String> trialTables(String database, Set<String> catalog) {
         Set<String> required = switch (database) {
             case "cy" -> Set.of("ba_customer", "ba_customer_address", "ba_sku", "ba_warehouse",
@@ -54,10 +63,12 @@ record ArchiveSource(String database, Set<String> tables, String serverId, Strin
                     "material_item_season", "material_item_supplier_history", "material_item_unit");
             default -> throw new IllegalArgumentException("非联调库");
         };
+        required = new java.util.HashSet<>(required);
+        required.addAll(PRODUCTS.productTables(database).keySet());
         if (!catalog.containsAll(required)) {
             throw new IllegalStateException("缺少试运行必需的档案表、关联表或控制表");
         }
-        return required;
+        return Set.copyOf(required);
     }
 
     /** 流程：先保留原行序和计数，范围外的行只交序号，不把其他企业的行值放入检查点。 */
@@ -72,13 +83,7 @@ record ArchiveSource(String database, Set<String> tables, String serverId, Strin
                 return null;
             }
         }
-        if ("ba_sku".equals(table) || "product_sku".equals(table)) {
-            // 价格与其他业务字段一起变化时仍保留完整行，由交付端判断能否整笔接收。
-            if (!"UPDATE".equals(row.operation()) || PRICES.stream()
-                    .allMatch(key -> Objects.equals(row.before().get(key), row.after().get(key)))) {
-                return null;
-            }
-        }
+        // 规格新增、条码、审价和停用与三价共用一行；实际变更列由目录统一裁剪。
         if ("support_page_value".equals(table) && !RESOURCES.contains(Objects.toString(row.before().get("resource_code"), ""))
                 && !RESOURCES.contains(Objects.toString(row.after().get("resource_code"), ""))) {
             return null;

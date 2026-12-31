@@ -5,6 +5,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.handler.SnowflakeIdGenerator;
+import com.diluxue.diplus.boot.module.business.archivesync.dao.ArchiveSyncDao;
+import com.diluxue.diplus.boot.module.business.archivesync.domain.dto.ArchiveSyncAddDTO.Change;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.DataChangeLogDetail;
@@ -65,6 +68,69 @@ class ProductItemTechServiceTest {
         when(fields.canView("productItemTechFee", "approvedFlag")).thenReturn(true);
         when(items.canCopyMaterial(eq(15L), any())).thenReturn(true);
         when(items.lockItems(eq(List.of(15L)), any())).thenReturn(List.of(new ProductItemEntity()));
+    }
+
+    /** 衣智费用行不能越权新增；补齐授权后按实际行编号登记，原值不符时不覆盖。 */
+    @Test
+    void archiveFeeUsesOriginalPermissionsAndBindsOnlyPersistedRows() throws Exception {
+        allowTech();
+        var links = mock(ArchiveSyncDao.class);
+        var ids = mock(SnowflakeIdGenerator.class);
+        when(ids.nextLongId()).thenReturn(101L);
+        ReflectionTestUtils.setField(service, "archiveLinks", links);
+        ReflectionTestUtils.setField(service, "archiveIds", ids);
+        ReflectionTestUtils.setField(service, "archiveValidator", mock(jakarta.validation.Validator.class));
+        when(versions.insert(any(ProductItemTechVersionEntity.class))).thenReturn(1);
+        var change = new ObjectMapper().readValue("""
+                {"kind":"ba_item_other_cost","operation":"INSERT","sourceKey":"28",
+                 "before":{},"after":{"item_id":"25","item":"加急费","price":"11.2500"}}
+                """, Change.class);
+        assertThrows(BusinessException.class, () -> service.syncArchiveRows(15L, List.of(change), false));
+        verifyNoInteractions(ids);
+        when(fields.canEdit(eq("productItemTechFeeCreate"), anyString())).thenReturn(true);
+        when(fields.canView(eq("productItemTechFee"), anyString())).thenReturn(true);
+        when(lines.insert(any(ProductItemTechLineEntity.class))).thenAnswer(call -> {
+            var data = call.getArgument(0, ProductItemTechLineEntity.class);
+            assertEquals("fee", data.getGroupCode());
+            assertEquals("加急费", data.getName());
+            assertEquals(0, data.getPrice().compareTo(new BigDecimal("11.2500")));
+            data.setId(52L);
+            return 1;
+        });
+        service.syncArchiveRows(15L, List.of(change), false);
+        verify(links).insertLink(101L, "ba_item_other_cost", "28", "52");
+        var conflict = new ProductItemTechLineEntity();
+        conflict.setId(52L);
+        conflict.setName("加急费");
+        conflict.setPrice(new BigDecimal("11.25"));
+        when(lines.rows(15L, "fee")).thenReturn(List.of(conflict));
+        when(links.findLocalKey("ba_item_other_cost","28")).thenReturn("52");
+        service.syncArchiveRows(15L, List.of(change), true);
+        verify(links, times(1)).insertLink(101L, "ba_item_other_cost", "28", "52");
+        conflict.setPrice(BigDecimal.ZERO);
+        assertThrows(BusinessException.class, () -> service.syncArchiveRows(15L, List.of(change), true));
+        change.setOperation("DELETE");
+        change.setBefore(change.getAfter());
+        change.setAfter(java.util.Map.of());
+        assertThrows(BusinessException.class, () -> service.syncArchiveRows(15L, List.of(change), false));
+        verify(lines, never()).delete(any());
+    }
+
+    /** 换单位前必须逐行核对原单位，不能用款号的新单位覆盖另一端的独立调整。 */
+    @Test
+    void archiveUnitChangeRejectsConflictingMeasurements() throws Exception {
+        allowTech();
+        ReflectionTestUtils.setField(service, "archiveLinks", mock(ArchiveSyncDao.class));
+        var local = new ProductItemTechLineEntity();
+        local.setId(23L);
+        local.setMeasureUnit("in");
+        when(lines.rows(15L, "grade")).thenReturn(List.of(local));
+        var change = new ObjectMapper().readValue("""
+                {"kind":"ba_item_size_unit","operation":"UPDATE","sourceKey":"25",
+                 "before":{"item_id":"25","size_unit":"cm"},"after":{"item_id":"25","size_unit":"in"}}
+                """, Change.class);
+        assertThrows(BusinessException.class, () -> service.syncArchiveRows(15L, List.of(change), false));
+        verify(lines, never()).delete(any());
     }
 
     @Test

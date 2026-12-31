@@ -79,7 +79,7 @@ class MaterialSyncServiceTest {
         when(sync.findLocalKey("product_unit", "8")).thenReturn("108");
         when(ids.nextLongId()).thenReturn(10L, 11L, 12L);
         var material = new MaterialSyncService(items, specs, sync, ids, fields, VALIDATORS.getValidator());
-        receiver = new ArchiveSyncService(sync, null, null, null, null, material, fields, ids, VALIDATORS.getValidator(), json);
+        receiver = new ArchiveSyncService(sync, null, null, null, null, material, null, fields, ids, VALIDATORS.getValidator(), json);
     }
 
     @AfterEach

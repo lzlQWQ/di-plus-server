@@ -45,7 +45,7 @@ WITH records AS (
   UNION ALL
   SELECT 'ba_craft' AS target_kind, id, 0 AS parent_id, code COLLATE utf8mb4_general_ci AS raw_code, 20 AS max_len FROM product_craft WHERE deleted = 0
   UNION ALL
-  SELECT 'ba_craft_catgory' AS target_kind, id, 0 AS parent_id, code COLLATE utf8mb4_general_ci AS raw_code, 50 AS max_len FROM product_craft_category WHERE deleted = 0
+  SELECT 'ba_craft_category' AS target_kind, id, 0 AS parent_id, code COLLATE utf8mb4_general_ci AS raw_code, 20 AS max_len FROM product_craft_category WHERE deleted = 0
 ), counts AS (
   SELECT target_kind, id, parent_id, raw_code, max_len,
          COUNT(*) OVER (PARTITION BY target_kind, parent_id, raw_code) AS old_count,
@@ -103,3 +103,30 @@ FROM old_colors c LEFT JOIN (
 GROUP BY c.id, c.pos, c.copies, c.row_count, c.code
 HAVING c.copies > 1 OR c.row_count > 100 OR COUNT(v.id) <> 1
     OR CHAR_LENGTH(c.code) NOT BETWEEN 1 AND 100 OR MAX(CHAR_LENGTH(v.data_label)) NOT BETWEEN 1 AND 100;
+
+-- T09：按来源编号核对草稿、分类和真实动作；节点是否审核仍由原业务服务判定。
+SELECT l.source_key, b.id, b.version, b.approved, JSON_LENGTH(b.actions) AS action_count,
+       c.source_key AS source_category
+FROM archive_sync_link l
+LEFT JOIN product_pattern b ON b.id=CAST(l.local_key AS UNSIGNED) AND b.kind='BANK' AND b.deleted=0
+LEFT JOIN archive_sync_link c ON c.local_scope='di_plus' AND c.kind='product_pattern_category'
+    AND BINARY c.local_key=BINARY b.category
+WHERE l.local_scope='di_plus' AND l.kind='product_pattern' AND l.source_scope='171'
+ORDER BY l.source_key;
+
+SELECT id, item_id FROM product_sku WHERE deleted=0 AND (CHAR_LENGTH(old_barcode)>30
+    OR CHAR_LENGTH(barcode)>150 OR CHAR_LENGTH(external_barcode)>100
+    OR GREATEST(COALESCE(tag_price,0), COALESCE(out_price,0), COALESCE(cost_price,0))>999999.9999);
+
+-- 衣智同一款内品牌只保留一个品牌款号，同一品牌的不同规格不能给出相互冲突的值。
+SELECT s.item_id, s.item_brand_id, COUNT(*) AS sku_count
+FROM product_sku s JOIN product_item i ON i.id=s.item_id AND i.deleted=0
+LEFT JOIN product_item_brand b ON b.id=s.item_brand_id AND b.item_id=i.id AND b.deleted=0
+WHERE s.deleted=0 GROUP BY s.item_id, s.item_brand_id
+HAVING MAX(i.split_brand_flag)<>(s.item_brand_id IS NOT NULL)
+    OR (s.item_brand_id IS NOT NULL AND COUNT(b.id)<>COUNT(*))
+    OR COUNT(DISTINCT BINARY IF(TRIM(COALESCE(s.brand_item_code,''))='', '', s.brand_item_code))>1
+    OR (s.item_brand_id IS NULL AND MAX(CHAR_LENGTH(TRIM(COALESCE(s.brand_item_code,''))))>0)
+    OR MAX(CHAR_LENGTH(s.brand_item_code))>50;
+SELECT item_id FROM product_item_tech_line WHERE deleted=0 AND group_code IN ('grade','fitting')
+GROUP BY item_id HAVING COUNT(DISTINCT measure_unit)>1 OR COUNT(measure_unit)<>COUNT(*);

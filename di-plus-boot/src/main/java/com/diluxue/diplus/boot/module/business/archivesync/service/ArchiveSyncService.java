@@ -85,6 +85,7 @@ public class ArchiveSyncService {
     private final CustomerArchiveService service;
     private final ProductSkuService skuService;
     private final MaterialSyncService materials;
+    private final ProductSyncService products;
     private final FieldAccess fields;
     private final SnowflakeIdGenerator ids;
     private final Validator validator;
@@ -115,16 +116,30 @@ public class ArchiveSyncService {
             throw rejected(event, null, "关联操作尚未接入，整笔未提交");
         }
         List<Change> changes = input.getChanges();
-        for (int start = 0; start < changes.size();) {
-            Change first = changes.get(start);
+        List<Change> pendingStates = new ArrayList<>();
+        for (int start = 0; start < changes.size() + pendingStates.size();) {
+            boolean finishItem = start >= changes.size();
+            Change first = finishItem ? pendingStates.get(start - changes.size()) : changes.get(start);
             try {
+                if (finishItem) {
+                    products.finishItem(first);
+                    start++;
+                    continue;
+                }
                 if (MaterialSyncService.supports(first.getKind())) {
                     start = materials.apply(changes, start);
                     continue;
                 }
-                if (SKU.equals(first.getKind())) {
+                if (SKU.equals(first.getKind()) && first.getAfter() != null
+                        && first.getAfter().keySet().stream().allMatch(k -> "item_id".equals(k) || PRICE_COLUMNS.contains(k))
+                        && "UPDATE".equals(first.getOperation())) {
                     applyPrice(first);
                     start++;
+                    continue;
+                }
+                if (first.getKind().startsWith("product_") || first.getKind().startsWith("ba_item_")
+                        || "ba_size_part_skip_list".equals(first.getKind())) {
+                    start = products.apply(changes, start, pendingStates, "SNAPSHOT".equals(input.getMode()));
                     continue;
                 }
                 // 网关允许任一已接入档案的查询权限，每笔客户变更仍须单独具备客户查询权。

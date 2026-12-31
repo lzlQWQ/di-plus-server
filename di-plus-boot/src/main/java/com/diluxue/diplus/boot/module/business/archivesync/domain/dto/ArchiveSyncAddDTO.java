@@ -59,7 +59,7 @@ public class ArchiveSyncAddDTO {
     public static class Change {
         @NotBlank
         @Size(max = 64)
-        @Schema(description = "档案种类，客户、收货地址、规格价格、面辅料或物料规格")
+        @Schema(description = "档案种类，客户、收货地址、款号与产品档案、规格价格、面辅料或物料规格")
         private String kind;
 
         @NotBlank

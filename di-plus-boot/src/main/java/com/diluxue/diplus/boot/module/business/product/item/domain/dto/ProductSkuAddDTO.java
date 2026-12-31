@@ -37,7 +37,7 @@ public class ProductSkuAddDTO {
 
     /** 外部条码，保留原有编码规则。 */
     @NotBlank
-    @Size(max = 64)
+    @Size(max = 150)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String barcode;
 }

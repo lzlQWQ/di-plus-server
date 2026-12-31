@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.product.item.service;
 
 import com.diluxue.diplus.boot.module.business.product.common.domain.dto.ProductDispatchDTO;
+import com.diluxue.diplus.boot.module.business.archivesync.domain.dto.ArchiveSyncAddDTO.Change;
 import com.diluxue.diplus.boot.module.business.product.item.constant.ProductItemFlowEnum;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBatchDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductVolumeDTO;
@@ -58,6 +59,12 @@ public interface ProductItemService extends IService<ProductItemEntity> {
      * @throws BusinessException 数据不可见或不符合款号约束
      */
     String create(ProductItemAddDTO input);
+
+    /** 同步原建款号，不允许按同码恢复历史记录。 */
+    String createFromArchive(ProductItemAddDTO input);
+
+    /** 来源改码保留完整原文，其他校验与普通编辑相同。 */
+    void updateFromArchive(ProductItemUpdateDTO input);
 
     /** 保存已完成整批校验的基础资料，任何失败回滚整批。 */
     void saveImported(java.util.List<ProductItemAddDTO> rows);
@@ -128,6 +135,14 @@ public interface ProductItemService extends IService<ProductItemEntity> {
      */
     void updateMappings(ProductItemActionDTO input);
 
+    /**
+     * 按同一来源事务的套装款色、款码换算规格对照，保留未改的组成。
+     * @param itemId 已核实归属的本地套装款号
+     * @param rows 已换号的套装颜色与尺码变更，含修改前后的编码
+     * @throws BusinessException 映射不完整、规格不唯一或权限及状态不符
+     */
+    void syncSetMappings(Long itemId, List<Change> rows);
+
     /** 按当前字段查看权加载款号字典项。 */
     List<ProductOptionVO> options();
 
@@ -143,6 +158,11 @@ public interface ProductItemService extends IService<ProductItemEntity> {
     void unconfirmMaterial(ProductMaterialActionDTO input);
     /** 按所选用料行独立审核或撤审。 */
     void reviewMaterial(ProductMaterialActionDTO input, boolean approve);
+
+    /** 仅供档案同步事务调用，保留已核实的来源确认或审核记录。 */
+    void syncMaterialState(ProductMaterialActionDTO input, boolean review,
+            com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemMaterialEntity before,
+            com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemMaterialEntity after);
     /** 回拷本款已审样品订单的选中用料行。 */
     void copySampleMaterials(ProductSampleMaterialDTO input);
     /** 按独立授权审核或撤审套装组成、款图、技术附件。 */
@@ -158,6 +178,9 @@ public interface ProductItemService extends IService<ProductItemEntity> {
      * @param flow 控制器固定动作
      */
     void applyFlow(ProductBatchDTO input, ProductItemFlowEnum flow);
+
+    /** 来源款号送审或撤回不得联动创建、修改本地报价单。 */
+    void syncQuote(ProductBatchDTO input, boolean submit);
 
     /**
      * 供事务代理逐款记录变更。校验失败抛出业务异常。

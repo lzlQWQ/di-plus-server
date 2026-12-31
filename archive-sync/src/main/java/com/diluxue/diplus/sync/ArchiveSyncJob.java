@@ -6,7 +6,12 @@ import com.mysql.cj.jdbc.Driver;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
 import org.apache.flink.api.common.functions.OpenContext;
 import org.apache.flink.api.common.functions.RichMapFunction;
+import org.apache.flink.api.common.state.ListState;
+import org.apache.flink.api.common.state.ListStateDescriptor;
 import org.apache.flink.api.common.typeinfo.Types;
+import org.apache.flink.runtime.state.FunctionInitializationContext;
+import org.apache.flink.runtime.state.FunctionSnapshotContext;
+import org.apache.flink.streaming.api.checkpoint.CheckpointedFunction;
 import org.apache.flink.configuration.Configuration;
 import org.apache.flink.configuration.RestartStrategyOptions;
 import org.apache.flink.streaming.api.datastream.DataStream;
@@ -48,6 +53,7 @@ import static com.diluxue.diplus.sync.ArchiveDecoder.JSON;
  * @since 2026/12/29
  */
 public final class ArchiveSyncJob {
+    private static final String BRANDS = "incremental-brands.json";
     private static final Logger LOG = LoggerFactory.getLogger(ArchiveSyncJob.class);
 
     /** system 用于作业参数与事件键，schema 是 MySQL 实际库名。 */
@@ -120,13 +126,15 @@ public final class ArchiveSyncJob {
         String id = database + "-" + args[0] + "-" + args[2];
         env.setParallelism(1);
         boolean materials = args.length == 7 && "--include-materials".equals(args[6]);
-        if ("export".equals(args[0]) && (args.length == 6 || materials) && "--baseline-verified".equals(args[5])
+        boolean products = args.length == 7 && "--products".equals(args[6]);
+        boolean brands = args.length == 7 && "--incremental-brands".equals(args[6]) && "cy".equals(database);
+        if ("export".equals(args[0]) && (args.length == 6 || materials || products || brands) && "--baseline-verified".equals(args[5])
                 && args[3].matches("[A-Za-z0-9_-]{1,32}") && Path.of(args[4]).isAbsolute()) {
             String batch = args[2];
             String generation = args[3];
             env.fromData(args[4]).map(path -> {
                 try (Connection source = connection(database)) {
-                    return export(source, database, batch, generation, Path.of(path), materials);
+                    return export(source, database, batch, generation, Path.of(path), args.length == 7 ? args[6] : "");
                 } catch (Exception error) {
                     // JDBC、文件系统和 JSON 错误可能带原始列值，只输出失败类型。
                     throw new IllegalStateException("档案清单未完成，请核对基线、关联和目录：" +
@@ -150,7 +158,7 @@ public final class ArchiveSyncJob {
         } else {
             throw new IllegalArgumentException("请核对 export、snapshot 或 binlog 的参数及基线确认标识");
         }
-        batches.map(new Delivery(database)).uid(id + "-delivery")
+        batches.map(new Delivery(args)).uid(id + "-delivery")
                 .sinkTo(new DiscardingSink<>()).uid(id + "-done");
     }
 
@@ -162,16 +170,25 @@ public final class ArchiveSyncJob {
     static int export(Connection source, String database, String batch, String generation, Path directory,
                       boolean materials)
             throws Exception {
+        return export(source, database, batch, generation, directory, materials ? "--include-materials" : "");
+    }
+
+    static int export(Connection source, String database, String batch, String generation, Path directory,
+                      String option) throws Exception {
+        boolean materials = "--include-materials".equals(option);
+        boolean products = "--products".equals(option);
+        boolean brands = "--incremental-brands".equals(option) && "cy".equals(database);
+        if (!option.isEmpty() && !materials && !products && !brands) throw new IllegalArgumentException("导出类型与来源不符");
         source.setReadOnly(true);
         source.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
         source.setAutoCommit(false);
         boolean old = "cy".equals(database);
-        String master = old ? "ba_customer" : "customer_archive";
+        String master = brands ? "ba_item_brand" : products ? (old ? "ba_item" : "product_item") : old ? "ba_customer" : "customer_archive";
         String detail = old ? "ba_customer_address" : "customer_address";
         Position start;
         int count;
         Path output = directory.resolve(database + "-" + batch);
-        Path manifest = output.resolve(materials ? "archives.jsonl" : "customers.jsonl");
+        Path manifest = output.resolve(brands ? BRANDS : products ? "products.jsonl" : materials ? "archives.jsonl" : "customers.jsonl");
         try (Statement query = source.createStatement();
              InputStream input = ArchiveSyncJob.class.getResourceAsStream("/archive-tables.json")) {
             JsonNode fields = JSON.readTree(input).required(old ? "yizhi" : "tables");
@@ -184,36 +201,53 @@ public final class ArchiveSyncJob {
             if (!start.equals(position(query))) {
                 throw new IllegalStateException("建立一致性视图时日志位置改变");
             }
-            Set<String> received = new HashSet<>();
-            String kinds = "('customer_archive','customer_address','customer_brand'"
-                    + (materials ? ",'material_item','material_item_spec'" : "") + ")";
-            try (ResultSet links = query.executeQuery("SELECT kind,local_key,source_system,source_scope"
-                    + " FROM archive_sync_link WHERE local_scope='" + (old ? "171" : "di_plus")
-                    + "' AND kind IN " + kinds)) {
-                while (links.next()) {
-                    if (!(old ? "DIPLUS" : "YIZHI").equals(links.getString("source_system"))
-                            || !(old ? "di_plus" : "171").equals(links.getString("source_scope"))) {
-                        throw new IllegalStateException("对照来源不符");
+            if (brands) {
+                // 只初始化变更前的品牌款号索引，不投递档案。即使查得零行也封存真实位点。
+                var rows = readRows(query, JSON.readTree("{\"ba_item_brand\":[\"id\",\"tenant_id\",\"brand_item_code\"]}"),
+                        master, true, "", "id");
+                Files.createDirectory(output);
+                JSON.writeValue(manifest.toFile(), Map.of("purpose", "incremental-brands", "generation", generation,
+                        "file", start.file(), "position", start.position(), "brands", rows));
+                count = rows.size();
+            } else {
+                Set<String> received = new HashSet<>();
+                String kinds = "('customer_archive','customer_address','customer_brand'"
+                        + (materials ? ",'material_item','material_item_spec'" : "") + ")";
+                try (ResultSet links = query.executeQuery("SELECT kind,local_key,source_system,source_scope"
+                        + " FROM archive_sync_link WHERE local_scope='" + (old ? "171" : "di_plus")
+                        + "' AND " + (products ? "(LEFT(kind,8)='product_' OR LEFT(kind,8)='ba_item_' OR kind='ba_size_part_skip_list')" : "kind IN " + kinds))) {
+                    while (links.next()) {
+                        if (!(old ? "DIPLUS" : "YIZHI").equals(links.getString("source_system"))
+                                || !(old ? "di_plus" : "171").equals(links.getString("source_scope"))) {
+                            throw new IllegalStateException("对照来源不符");
+                        }
+                        received.add(links.getString("kind") + ":" + links.getString("local_key"));
                     }
-                    received.add(links.getString("kind") + ":" + ArchiveDelivery.positive(links.getString("local_key")));
                 }
-            }
-            List<ArchiveRow> customers = readRows(query, fields, master, old, "", "is_parent_company DESC,id");
-            List<ArchiveRow> details = readRows(query, fields, detail, old, "",
-                    old ? "customer_id,id" : "customer_id,sort_order,id");
-            if (!old) {
-                details.addAll(readRows(query, fields, "customer_brand", false, "", "customer_id,sort_order,id"));
-            }
-            List<Group> groups = groupCustomers(customers, details, received, old);
-            // 新目录独占，避免覆盖已封存的清单；失败后没有接续记录，不能拿半份文件接通。
-            Files.createDirectory(output);
-            count = groups.size();
-            try (BufferedWriter writer = Files.newBufferedWriter(manifest)) {
-                for (Group group : groups) {
-                    writer.write(JSON.writeValueAsString(group));
-                    writer.write('\n');
+                if (products) {
+                    Files.createDirectory(output);
+                    try (BufferedWriter writer = Files.newBufferedWriter(manifest)) {
+                        count = exportProducts(query, fields, received, old, writer);
+                    }
+                } else {
+                    List<ArchiveRow> customers = readRows(query, fields, master, old, "", "is_parent_company DESC,id");
+                    List<ArchiveRow> details = readRows(query, fields, detail, old, "",
+                            old ? "customer_id,id" : "customer_id,sort_order,id");
+                    if (!old) {
+                        details.addAll(readRows(query, fields, "customer_brand", false, "", "customer_id,sort_order,id"));
+                    }
+                    List<Group> groups = groupCustomers(customers, details, received, old);
+                    // 新目录独占，避免覆盖已封存的清单；失败后没有接续记录，不能拿半份文件接通。
+                    Files.createDirectory(output);
+                    count = groups.size();
+                    try (BufferedWriter writer = Files.newBufferedWriter(manifest)) {
+                        for (Group group : groups) {
+                            writer.write(JSON.writeValueAsString(group));
+                            writer.write('\n');
+                        }
+                        if (materials) count += exportMaterials(query, fields, received, old, writer);
+                    }
                 }
-                if (materials) count += exportMaterials(query, fields, received, old, writer);
             }
         } finally {
             source.rollback();
@@ -255,6 +289,152 @@ public final class ArchiveSyncJob {
             }
         }
         return rows;
+    }
+
+    /** 按引用顺序导出产品基础档案，款号一次封存全部明细，最后处理引用款号的工艺库。 */
+    static int exportProducts(Statement query, JsonNode fields, Set<String> received, boolean old,
+                              BufferedWriter writer) throws Exception {
+        var tables = new ArchiveCatalog().productTables(old ? "cy" : "di_plus");
+        String master = old ? "ba_item" : "product_item";
+        int count = 0;
+        var details = new LinkedHashMap<String,String>();
+        for (var entry : tables.entrySet()) {
+            String table = entry.getKey(), kind = entry.getValue();
+            if (!fields.has(table) || kind.equals("product_pattern")) continue;
+            if (kind.startsWith("product_item") || kind.startsWith("product_set_") || kind.equals("product_sku")) {
+                details.put(table, kind);
+                continue;
+            }
+        }
+        // 先交付被引用的分类和尺码组，再交付主档和对应数值。
+        var ordered = tables.entrySet().stream().filter(e -> fields.has(e.getKey()) && !details.containsKey(e.getKey()))
+                .sorted(java.util.Comparator.comparingInt(e -> switch (e.getValue()) {
+                    case "product_color_category", "product_craft_category", "product_size_group" -> 0;
+                    case "product_size_part_category" -> 2;
+                    case "product_size_part" -> 3;
+                    case "product_size_part_value" -> 4;
+                    case "product_pattern" -> 6;
+                    default -> 1;
+                })).toList();
+        for (var entry : ordered) {
+            if (!entry.getValue().equals("product_pattern")) {
+                count += exportProductTable(query, fields, received, old, writer, entry, "");
+            }
+        }
+        // 按主键区间每次最多保留 100 款。区间无缝覆盖孤儿明细，末页也要检查大于最后一个主键的行。
+        boolean embedded = !old && fields.has(master);
+        boolean setsOnly = false, hasSets = false;
+        String last = "0";
+        while (fields.has(master)) {
+            var page = readRows(query, fields, master, old, (embedded ? "owner_set_id IS NULL AND " : "") + "id>" + last, "id LIMIT 100");
+            String end = page.size() < 100 ? null : ArchiveDelivery.positive(page.get(page.size()-1).after().get("id"));
+            Map<String,List<ArchiveRow>> items = new LinkedHashMap<>();
+            Map<String,String> skuOwners = new LinkedHashMap<>(), washOwners = new LinkedHashMap<>();
+            for (var row : page) {
+                String id = ArchiveDelivery.positive(row.after().get("id"));
+                if (!received.contains("product_item:" + id)) items.put(id, new ArrayList<>(List.of(row)));
+            }
+            Map<String,String> sets = new LinkedHashMap<>();
+            if (embedded) {
+                String range = "owner_set_id>" + last + (end == null ? "" : " AND owner_set_id<=" + end);
+                for (var child : readRows(query, fields, master, false, range, "owner_set_id,id")) {
+                    String owner = ArchiveDelivery.positive(child.after().get("owner_set_id"));
+                    String childId = ArchiveDelivery.positive(child.after().get("id"));
+                    sets.put(childId, owner);
+                    if (received.contains("product_item:" + owner)) continue;
+                    if (!items.containsKey(owner)) throw new IllegalStateException("内建子款缺少所属套装");
+                    items.get(owner).add(child);
+                }
+            }
+            for (var entry : details.entrySet()) {
+                String table = entry.getKey(), kind = entry.getValue();
+                if (table.equals(master)) continue;
+                String column = switch (table) {
+                    case "product_item_tech" -> "id";
+                    case "product_set_part" -> "set_item_id";
+                    case "product_set_sku" -> "(SELECT s.item_id FROM product_sku s WHERE s.id=product_set_sku.set_sku_id)";
+                    case "ba_item_wash_mark_list" -> "(SELECT w.item_id FROM ba_item_wash_mark w WHERE w.tenant_id=171 AND w.id=ba_item_wash_mark_list.item_wash_mark_id)";
+                    default -> "item_id";
+                };
+                String order = switch (table) {
+                    case "product_item_attachment" -> "item_id,file_id";
+                    case "product_item_tech_file" -> "item_id,group_code,field_code,file_id";
+                    default -> "id";
+                };
+                String ownerColumn = embedded && !table.equals("product_set_sku") && !table.equals("product_set_part")
+                        ? "COALESCE((SELECT i.owner_set_id FROM product_item i WHERE i.id=" + table + "." + column + ")," + column + ")"
+                        : column;
+                String range = ownerColumn + ">" + last + (end == null ? "" : " AND " + ownerColumn + "<=" + end);
+                if (last.equals("0")) range = "(" + range + " OR " + column + " IS NULL OR " + column + "<=0)";
+                for (var row : readRows(query, fields, table, old, range, order)) {
+                    var image = row.after();
+                    String parent = switch (table) {
+                        case "ba_item_wash_mark_list" -> washOwners.get(ArchiveDelivery.positive(image.get("item_wash_mark_id")));
+                        case "product_set_sku" -> skuOwners.get(ArchiveDelivery.positive(image.get("set_sku_id")));
+                        default -> ArchiveDelivery.positive(image.get(column));
+                    };
+                    String id = image.containsKey("id") ? ArchiveDelivery.positive(image.get("id")) : null;
+                    parent = sets.getOrDefault(parent, parent);
+                    if (table.equals("ba_item_wash_mark")) washOwners.put(id, parent);
+                    if (kind.equals("product_sku")) skuOwners.put(id, parent);
+                    if (received.contains("product_item:" + parent)) continue;
+                    if (!items.containsKey(parent)) throw new IllegalStateException("款号明细缺少主档：" + table);
+                    if (id != null && received.contains(ArchiveDelivery.productIdentity(table, kind, image) + ":" + id)) {
+                        throw new IllegalStateException("款号明细建档方与主档不一致：" + table);
+                    }
+                    items.get(parent).add(row);
+                }
+            }
+            for (var rows : items.values()) {
+                // 引用普通款的套装可能先建；在同一快照内二次分页，确保所有普通款和规格已先交付。
+                boolean set = rows.stream().anyMatch(row -> row.table().equals(old ? "ba_item_suit" : "product_set_part"));
+                hasSets |= set;
+                if (set != setsOnly) continue;
+                writer.write(JSON.writeValueAsString(new Group("product_item", rows)));
+                writer.newLine();
+                count++;
+            }
+            if (end == null) {
+                if (!hasSets || setsOnly) break;
+                setsOnly = true;
+                last = "0";
+            } else last = end;
+        }
+        for (var entry : ordered) {
+            if (entry.getValue().equals("product_pattern")) {
+                count += exportProductTable(query, fields, received, old, writer, entry, old ? "" : "kind='BANK'");
+            }
+        }
+        return count;
+    }
+
+    private static int exportProductTable(Statement query, JsonNode fields, Set<String> received, boolean old,
+                                          BufferedWriter writer, Map.Entry<String,String> table, String filter) throws Exception {
+        int count = 0;
+        var rows = readRows(query, fields, table.getKey(), old, filter, "id");
+        if (table.getValue().endsWith("_category")) {
+            // 分类可移动到后建的上级；同层仍按原编号顺序，保证恢复时批次键稳定。
+            var children = new LinkedHashMap<String,List<ArchiveRow>>();
+            for (var row : rows) {
+                String parent = java.util.Objects.toString(row.after().get("parent_id"), "0");
+                children.computeIfAbsent(parent, ignored -> new ArrayList<>()).add(row);
+            }
+            var ordered = new ArrayList<>(children.getOrDefault("0", List.of()));
+            for (int i = 0; i < ordered.size(); i++) {
+                String key = ArchiveDelivery.positive(ordered.get(i).after().get("id"));
+                ordered.addAll(children.getOrDefault(key, List.of()));
+            }
+            if (ordered.size() != rows.size()) throw new IllegalStateException("产品分类缺少上级或循环引用：" + table.getKey());
+            rows = ordered;
+        }
+        for (var row : rows) {
+            String kind = ArchiveDelivery.productIdentity(table.getKey(), table.getValue(), row.after());
+            if (received.contains(kind + ":" + ArchiveDelivery.positive(row.after().get("id")))) continue;
+            writer.write(JSON.writeValueAsString(new Group(kind, List.of(row))));
+            writer.newLine();
+            count++;
+        }
+        return count;
     }
 
     /** 物料按稳定主键分页，单次只持有一页的主从行。订阅内未接通的明细一并保留，不能拆成主档单独接收。 */
@@ -363,6 +543,7 @@ public final class ArchiveSyncJob {
     static void snapshot(String path, String database, String batch, String digest, Set<String> tables,
                          Collector<String> out) throws Exception {
         Path manifest = Path.of(path);
+        if (BRANDS.equals(manifest.getFileName().toString())) throw new IllegalArgumentException("增量品牌索引不能作为存量导入");
         if (!digest(manifest).equals(digest)) {
             throw new IllegalStateException("存量清单摘要不符");
         }
@@ -384,13 +565,90 @@ public final class ArchiveSyncJob {
         }
     }
 
-    /** 每次只等待一笔提交，失败直接停止，由操作人核对接收回执后恢复。 */
-    private static final class Delivery extends RichMapFunction<String, Boolean> {
+    /** 增量专用文件与完整产品清单均须核对导出记录和实际启动位点。 */
+    static void initializeBrands(Path file, String sha, String generation, String log, long position,
+                                 Map<String,String> codes) throws Exception {
+        JsonNode meta = JSON.readTree(file.resolveSibling("checkpoint.json").toFile());
+        String name = file.getFileName().toString();
+        if (!"cy".equals(meta.path("database").asText()) || !"cy".equals(meta.path("schema").asText())
+                || !name.equals(meta.path("manifest").asText()) || !generation.equals(meta.path("generation").asText())
+                || !log.equals(meta.path("file").asText()) || position != meta.path("position").asLong()
+                || !meta.required("sha256").asText().equals(sha)) {
+            throw new IllegalStateException("衣智清单与增量启动位置或摘要不符");
+        }
+        if ("products.jsonl".equals(name)) {
+            loadBrandCodes(file, sha, codes);
+            return;
+        }
+        if (!BRANDS.equals(name) || !digest(file).equals(sha)) throw new IllegalStateException("增量品牌文件或摘要不符");
+        JsonNode index = JSON.readTree(file.toFile());
+        JsonNode rows = index.required("brands");
+        if (!"incremental-brands".equals(index.path("purpose").asText()) || !rows.isArray()
+                || rows.size() != meta.required("groups").asInt() || !generation.equals(index.path("generation").asText())
+                || !log.equals(index.path("file").asText()) || position != index.path("position").asLong()) {
+            throw new IllegalStateException("增量品牌内容与封存记录不符");
+        }
+        for (JsonNode value : rows) {
+            var row = JSON.treeToValue(value, ArchiveRow.class);
+            if (!"ba_item_brand".equals(row.table()) || !"INSERT".equals(row.operation())
+                    || !row.after().containsKey("brand_item_code")) throw new IllegalStateException("无效的款内品牌关系");
+            ArchiveDelivery.recordBrands(codes, List.of(row));
+        }
+        if (codes.size() != rows.size()) throw new IllegalStateException("品牌关系编号重复");
+    }
+
+    /** 只从与日志起点一起封存的产品清单初始化品牌款号，不能读取落后作业之后的新值。 */
+    static void loadBrandCodes(Path file, String sha, Map<String,String> codes) throws Exception {
+        if (!digest(file).equals(sha)) throw new IllegalStateException("衣智产品清单摘要不一致");
+        try (var reader = Files.newBufferedReader(file)) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                ArchiveDelivery.recordBrands(codes, JSON.readValue(line, Group.class).rows());
+            }
+        }
+    }
+
+    private static final class Delivery extends RichMapFunction<String, Boolean> implements CheckpointedFunction {
         private final String database;
         private transient ArchiveDelivery target;
 
-        Delivery(String database) {
-            this.database = database;
+        private final String generation;
+        private final String logFile;
+        private final long position;
+        private transient ListState<String> brandState;
+        private transient Map<String,String> brandCodes;
+
+        Delivery(String[] args) {
+            database = args[1];
+            boolean incremental = "binlog".equals(args[0]);
+            generation = incremental ? args[2] : null;
+            logFile = incremental ? args[4] : null;
+            position = incremental ? Long.parseLong(args[5]) : 0;
+        }
+
+        @Override
+        public void initializeState(FunctionInitializationContext context) throws Exception {
+            brandCodes = new LinkedHashMap<>();
+            if (generation == null || !database.equals("cy")) return;
+            brandState = context.getOperatorStateStore().getListState(new ListStateDescriptor<>("item-brand-codes", String.class));
+            if (context.isRestored()) {
+                for (String value : brandState.get()) {
+                    var entry = JSON.readTree(value);
+                    brandCodes.put(entry.required(0).asText(), entry.required(1).asText(null));
+                }
+            } else {
+                initializeBrands(Path.of(System.getenv("ARCHIVE_CY_PRODUCTS_PATH")),
+                        System.getenv("ARCHIVE_CY_PRODUCTS_SHA256"), generation, logFile, position, brandCodes);
+            }
+        }
+
+        @Override
+        public void snapshotState(FunctionSnapshotContext context) throws Exception {
+            if (brandState == null) return;
+            brandState.clear();
+            for (var entry : brandCodes.entrySet()) {
+                brandState.add(JSON.writeValueAsString(new String[]{entry.getKey(), entry.getValue()}));
+            }
         }
 
         @Override
@@ -398,7 +656,7 @@ public final class ArchiveSyncJob {
             Connection connection = ArchiveSyncJob.connection(database);
             try {
                 connection.setReadOnly(true);
-                target = new ArchiveDelivery(database, connection);
+                target = new ArchiveDelivery(database, connection, brandCodes);
             } catch (Exception error) {
                 connection.close();
                 throw error;

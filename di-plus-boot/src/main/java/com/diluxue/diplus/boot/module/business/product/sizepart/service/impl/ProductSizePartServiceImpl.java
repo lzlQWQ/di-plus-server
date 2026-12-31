@@ -649,6 +649,8 @@ public class ProductSizePartServiceImpl extends ServiceImpl<ProductSizePartDao, 
             for (int i = 0; i < toInsertEntities.size(); i++) {
                 ProductSizePartEntity entity = toInsertEntities.get(i);
                 super.save(entity);
+                // 同事务调用方按本次新增行登记来源，不以部位编码猜测已存在记录。
+                createRows.get(i).setId(entity.getId());
                 var dynamicValues=createRows.get(i).getExtensions();
                 pageFields.save("productSizePart",entity.getId(),dynamicValues,true);
                 List<ProductSizePartBatchRowDTO.SizeValueInput> vals = toInsertValues.get(i);

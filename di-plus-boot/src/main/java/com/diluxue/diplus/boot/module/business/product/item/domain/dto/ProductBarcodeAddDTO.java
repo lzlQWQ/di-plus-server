@@ -71,7 +71,7 @@ public class ProductBarcodeAddDTO implements DetailColumn {
     @FieldProperty(kind = FieldProperty.Kind.MAP, requiredOnCreate = true)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @NotBlank
-    @Size(max = 64)
+    @Size(max = 150)
     private String barcode;
 
     /** 子款号。 */
@@ -100,7 +100,7 @@ public class ProductBarcodeAddDTO implements DetailColumn {
 
     /** 外部码。 */
     @FieldProperty(kind = FieldProperty.Kind.MAP)
-    @Size(max = 64)
+    @Size(max = 100)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String externalBarcode;
 }

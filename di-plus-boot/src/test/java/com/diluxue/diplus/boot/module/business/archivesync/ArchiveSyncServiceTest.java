@@ -11,6 +11,7 @@ import com.diluxue.diplus.boot.module.business.archivesync.domain.dto.ArchiveSyn
 import com.diluxue.diplus.boot.module.business.archivesync.domain.vo.ArchiveSyncVO;
 import com.diluxue.diplus.boot.module.business.archivesync.service.ArchiveSyncService;
 import com.diluxue.diplus.boot.module.business.archivesync.service.MaterialSyncService;
+import com.diluxue.diplus.boot.module.business.archivesync.service.ProductSyncService;
 import com.diluxue.diplus.boot.module.business.customer.dao.CustomerAddressDao;
 import com.diluxue.diplus.boot.module.business.customer.dao.CustomerArchiveDao;
 import com.diluxue.diplus.boot.module.business.customer.domain.dto.CustomerArchiveUpdateDTO;
@@ -19,6 +20,19 @@ import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerAr
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerBrandEntity;
 import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductSkuService;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBarcodeUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemBrandEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemCustomerEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductSkuEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemColorEntity;
+import com.diluxue.diplus.boot.module.business.product.pattern.domain.entity.ProductPatternEntity;
+import com.diluxue.diplus.boot.module.business.product.pattern.domain.vo.ProductCraftBankVO;
+import com.diluxue.diplus.boot.module.business.product.pattern.service.ProductPatternService;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Validation;
 import jakarta.validation.ValidatorFactory;
@@ -30,6 +44,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
@@ -59,6 +76,9 @@ class ArchiveSyncServiceTest {
     private final CustomerAddressDao addresses = mock(CustomerAddressDao.class);
     private final CustomerArchiveService service = mock(CustomerArchiveService.class);
     private final ProductSkuService sku = mock(ProductSkuService.class);
+    private final ProductItemService items = mock(ProductItemService.class);
+    private final ProductItemDao products = mock(ProductItemDao.class);
+    private final ProductPatternService bank = mock(ProductPatternService.class);
     private final FieldAccess fields = mock(FieldAccess.class);
     private final PlatformTransactionManager tx = mock(PlatformTransactionManager.class);
     private final TransactionStatus transaction = mock(TransactionStatus.class);
@@ -78,11 +98,18 @@ class ArchiveSyncServiceTest {
         when(sync.currentDatabase()).thenReturn("di_plus_coop_qa");
         when(sync.findReceipt("event")).thenReturn(TIME);
         when(tx.getTransaction(any())).thenReturn(transaction);
+        bindReceiver(tx);
+    }
+
+    private void bindReceiver(PlatformTransactionManager manager) {
         var ids = mock(SnowflakeIdGenerator.class);
         when(ids.nextLongId()).thenReturn(11L, 12L, 13L);
         var factory = new ProxyFactory(new ArchiveSyncService(sync, customers, addresses, service, sku,
-                mock(MaterialSyncService.class), fields, ids, VALIDATORS.getValidator(), new ObjectMapper()));
-        factory.addAdvice(new TransactionInterceptor(tx, new AnnotationTransactionAttributeSource()));
+                mock(MaterialSyncService.class), new ProductSyncService(sync, items, products, sku, bank, mock(DataScopeResolver.class), ids, fields,
+                VALIDATORS.getValidator(), null, null, null, null, null, null, null, null, null, null, null, null,
+                null, null, null, null),
+                fields, ids, VALIDATORS.getValidator(), new ObjectMapper()));
+        factory.addAdvice(new TransactionInterceptor(manager, new AnnotationTransactionAttributeSource()));
         receiver = (ArchiveSyncService) factory.getProxy();
     }
 
@@ -96,10 +123,462 @@ class ArchiveSyncServiceTest {
         VALIDATORS.close();
     }
 
+    /** 真实发送端报文和 Spring 事务；用内存表代替业务持久层，观察第二条失败时首条、对照和回执一起撤回。 */
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "skuReviews", matches = ".+")
+    void receivesExportedSkuReviewsAtomically() throws Exception {
+        var samples = new ObjectMapper().readTree(new java.io.File(System.getProperty("skuReviews")));
+        var source = new DriverManagerDataSource("jdbc:h2:mem:" + java.util.UUID.randomUUID() + ";MODE=MySQL");
+        try (var keepAlive = source.getConnection()) {
+            var db = new JdbcTemplate(source);
+            bindReceiver(new DataSourceTransactionManager(source));
+            db.execute("create table receipt(event_key varchar primary key, applied timestamp default current_timestamp)");
+            db.execute("create table pairing(source_id varchar primary key, target_id varchar unique)");
+            db.execute("create table variant(id bigint primary key, barcode varchar(150) unique)");
+            doAnswer(c -> db.update("insert into receipt(event_key) values(?)", c.getArgument(0, String.class)))
+                    .when(sync).insertReceipt(anyString());
+            doAnswer(c -> db.queryForObject("select applied from receipt where event_key=?", LocalDateTime.class,
+                    c.getArgument(0, String.class))).when(sync).findReceipt(anyString());
+            doAnswer(c -> db.update("insert into pairing values(?,?)", c.getArgument(2, String.class), c.getArgument(3, String.class)))
+                    .when(sync).insertLink(anyLong(), eq("product_sku"), anyString(), anyString());
+            rights("product:item:query","product:barcode:query","product:barcode:add","product:barcode:approve",
+                    "product:price:query");
+            when(sync.findLocalKey("product_item", "7")).thenReturn("91");
+            when(sync.findLocalKey("product_item_color", "21")).thenReturn("101");
+            when(sync.findLocalKey("product_item_size", "22")).thenReturn("102");
+            when(sync.findLocalKey("product_item_size", "23")).thenReturn("103");
+            when(sync.findLocalKey("user", "31")).thenReturn("501");
+            var item = new ProductItemEntity();
+            item.setId(91L);
+            item.setVersion(8);
+            when(products.lockItems(eq(List.of(91L)), any())).thenReturn(List.of(item));
+            when(sku.createBarcode(any())).thenAnswer(c -> {
+                com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBarcodeAddDTO input = c.getArgument(0);
+                long id = input.getItemSizeId() + 100;
+                db.update("insert into variant values(?,?)", id, input.getBarcode());
+                return Long.toString(id);
+            });
+            when(products.lockSkus(eq(List.of(91L)), any())).thenAnswer(c -> db.query("select * from variant", (rs, i) -> {
+                var row = new ProductSkuEntity();
+                row.setId(rs.getLong("id"));
+                row.setItemId(91L);
+                row.setItemColorId(101L);
+                row.setItemSizeId(row.getId() - 100);
+                row.setBarcode(rs.getString("barcode"));
+                row.setPriceApprovedFlag(false);
+                row.setBarcodeApprovedFlag(false);
+                return row;
+            }));
+            var invalid = request(samples.get(0).get(0).toString(), samples.get(0).get(1).toString());
+            invalid.setEventKey("missing-review");
+            var error = assertThrows(BusinessException.class, () -> receiver.apply(invalid));
+            assertTrue(error.getMessage().contains("缺少关联"), error.getMessage());
+            verify(sku, times(2)).createBarcode(any());
+            verify(sync, times(2)).insertLink(anyLong(), anyString(), anyString(), anyString());
+            for (String table : List.of("receipt", "pairing", "variant")) {
+                assertEquals(0, db.queryForObject("select count(*) from " + table, Integer.class));
+            }
+            var valid = request(samples.get(1).get(0).toString(), samples.get(1).get(1).toString());
+            assertEquals("APPLIED", receiver.apply(valid).getStatus());
+            assertEquals("ALREADY_APPLIED", receiver.apply(valid).getStatus());
+            verify(sku).reviewSourceBarcode(argThat(r -> r.getId() == 203L), eq(501L),
+                    eq(LocalDateTime.of(2026,12,30,12,0)));
+            assertEquals(List.of("0".repeat(149)+"1", "0".repeat(66)+"2"), db.queryForList(
+                    "select barcode from pairing join variant on target_id=id order by source_id", String.class));
+            assertEquals(1, db.queryForObject("select count(*) from receipt", Integer.class));
+        }
+    }
+
     private ArchiveSyncAddDTO request(String... changes) throws Exception {
         return new ObjectMapper().readValue("""
                 {"eventKey":"event","mode":"INCREMENTAL","changes":[%s],"actions":[]}
                 """.formatted(String.join(",", changes)), ArchiveSyncAddDTO.class);
+    }
+
+    private void rights(String... permissions) {
+        UserPermission granted = new UserPermission();
+        granted.setPermissionList(List.of(permissions));
+        RequestUtil.setPermissionSource(() -> granted);
+    }
+
+    @Test
+    void approvedBankRequiresVerifiedDraftBeforeReplay() throws Exception {
+        var input = request("""
+                {"kind":"product_pattern","sourceKey":"89","operation":"INSERT",
+                "after":{"name":"锁边","category":"8","approved":"1"}}
+                """);
+        rights("product:craftBank:query", "product:craftBank:approve");
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        verifyNoInteractions(bank);
+        when(sync.findLocalKey("product_pattern", "89")).thenReturn("222");
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        when(sync.findLocalKey("product_pattern_category", "8")).thenReturn("车缝");
+        var draft = new ProductCraftBankVO();
+        draft.setName("锁边");
+        draft.setCategory("车缝");
+        draft.setApproved(false);
+        draft.setVersion(4);
+        when(bank.detailCraftBank(222L)).thenReturn(draft);
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        verify(tx, times(3)).rollback(transaction);
+        verify(bank, never()).approveCraftBank(any());
+        draft.setActions(List.of(mock(ProductPatternEntity.Line.class)));
+        rights("product:craftBank:query");
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        verify(tx, times(4)).rollback(transaction);
+        verify(bank, never()).approveCraftBank(any());
+        rights("product:craftBank:query", "product:craftBank:approve");
+        receiver.apply(input);
+        doThrow(new DuplicateKeyException("event")).when(sync).insertReceipt("event");
+        receiver.apply(input);
+        verify(bank, times(1)).approveCraftBank(argThat(action -> action.id() == 222L && action.version() == 4));
+        verify(bank, never()).createCraftBank(any());
+    }
+
+    @Test
+    void mappedSnapshotChecksOwnerAndBusinessValuesWithoutRewritingOrRelaxingInsert() throws Exception {
+        var input = request("""
+                {"kind":"product_item","sourceKey":"7","operation":"INSERT",
+                 "after":{"code":"07","name":"青衣","approved_flag":"1"}}
+                """, """
+                {"kind":"product_item_color","sourceKey":"20","operation":"INSERT",
+                 "after":{"item_id":"7","code":"02","name":"青"}}
+                """);
+        rights("product:item:query");
+        when(sync.findLocalKey("product_item", "7")).thenReturn("91");
+        when(sync.findLocalKey("product_item_color", "20")).thenReturn("35");
+        var item = new ProductItemEntity();
+        item.setId(91L);
+        item.setCode("07");
+        item.setName("青衣");
+        item.setApprovedFlag(true);
+        when(products.lockItems(eq(List.of(91L)), any())).thenReturn(List.of(item));
+        var color = new ProductItemColorEntity();
+        color.setId(35L);
+        color.setCode("02");
+        color.setName("青");
+        when(products.readColors(eq(91L), eq(false), any())).thenReturn(List.of(color));
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        input.setMode("SNAPSHOT");
+        receiver.apply(input);
+        item.setName("其他");
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        item.setName("青衣");
+        color.setId(99L);
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        verify(tx).commit(transaction);
+        verify(tx, times(3)).rollback(transaction);
+        verifyNoInteractions(items);
+        verify(sync, never()).insertLink(anyLong(), anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void itemCreatesLinkAndRejectsLaterConflict() throws Exception {
+        var input = request("""
+                {"kind":"product_item","sourceKey":"7","operation":"INSERT",
+                "after":{"code":" 001 ","name":"云纹","category_id":"36","tag_price":"0.0000"}}
+                """);
+        rights("product:item:query", "product:item:add", "product:item:update");
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        verifyNoInteractions(items);
+        when(sync.findLocalKey("product_category", "36")).thenReturn("88");
+        when(items.createFromArchive(any())).thenReturn("101");
+        var item = new ProductItemEntity();
+        item.setId(101L);
+        item.setCode(" 001 ");
+        item.setCategoryId(88L);
+        item.setName("云纹");
+        item.setVersion(0);
+        item.setTagPrice(BigDecimal.ZERO);
+        when(products.lockItems(eq(List.of(101L)), any())).thenReturn(List.of(item));
+        receiver.apply(input);
+        verify(sync).insertLink(anyLong(), eq("product_item"), eq("7"), eq("101"));
+        verify(items).createFromArchive(argThat(dto -> " 001 ".equals(dto.getCode()) && dto.getCategoryId() == 88L));
+        when(sync.findLocalKey("product_item", "7")).thenReturn("101");
+        var edit = request("""
+                {"kind":"product_item","sourceKey":"7","operation":"UPDATE",
+                "before":{"name":"云纹"},"after":{"name":"云纹上衣"}}
+                """);
+        doAnswer(call -> {
+            item.setName("云纹上衣");
+            return null;
+        }).when(items).updateFromArchive(any(ProductItemUpdateDTO.class));
+        receiver.apply(edit);
+        assertThrows(BusinessException.class, () -> receiver.apply(edit));
+        verify(items).updateFromArchive(argThat(dto -> "云纹上衣".equals(dto.getName()) && dto.getVersion() == 0));
+        verify(tx, times(2)).rollback(transaction);
+    }
+
+    @Test
+    void checksCustomerOriginalBeforeApplyingMultipleFactories() throws Exception {
+        var input = request("""
+                {"kind":"product_item","sourceKey":"7","operation":"UPDATE",
+                 "before":{"factory_id":null,"factory_item_code":null,"customer_id":"8","customer_item":"C1","customer_item_name":null},
+                 "after":{"factory_id":"1,2","factory_item_code":"F","customer_id":"8","customer_item":"C2","customer_item_name":null}}
+                """);
+        rights("product:item:query", "product:item:update");
+        when(sync.findLocalKey("product_item", "7")).thenReturn("101");
+        when(sync.findLocalKey("customer_archive", "8")).thenReturn("18");
+        when(sync.findLocalKey("partner_archive", "1")).thenReturn("31");
+        when(sync.findLocalKey("partner_archive", "2")).thenReturn("32");
+        var item = new ProductItemEntity();
+        item.setId(101L);
+        item.setVersion(0);
+        when(products.lockItems(eq(List.of(101L)), any())).thenReturn(List.of(item));
+        var main = new ProductItemCustomerEntity();
+        main.setCustomerId(18L);
+        main.setPrimaryFlag(true);
+        main.setCustomerItemCode("LOCAL");
+        when(products.readCustomers(eq(101L), eq(false), any())).thenReturn(List.of(main));
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        verifyNoInteractions(items);
+        main.setCustomerItemCode("C1");
+        receiver.apply(input);
+        verify(items).updateFromArchive(argThat(dto -> dto.getFactories().size() == 2
+                && dto.getFactories().get(0).getFactoryId() == 31L && dto.getFactories().get(1).getFactoryId() == 32L
+                && "C2".equals(dto.getCustomers().get(0).getCustomerItemCode())));
+    }
+
+    @Test
+    void createsSkuByResolvedVariantAndPricesWithinOneReceipt() throws Exception {
+        var input = request("""
+                {"kind":"product_sku","sourceKey":"72","operation":"INSERT","after":{
+                  "item_id":"7","item_color_id":"21","item_size_id":"22","barcode":"0000123",
+                  "disabled_flag":"1","tag_price":"29.9900","cost_price":"0.0000"}}
+                """);
+        rights("product:item:query","product:barcode:query","product:barcode:add","product:price:query");
+        when(sync.findLocalKey("product_item", "7")).thenReturn("91");
+        when(sync.findLocalKey("product_item_color", "21")).thenReturn("101");
+        var item = new ProductItemEntity();
+        item.setId(91L);
+        item.setVersion(8);
+        when(products.lockItems(eq(List.of(91L)), any())).thenReturn(List.of(item));
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        verifyNoInteractions(sku);
+        when(sync.findLocalKey("product_item_size", "22")).thenReturn("102");
+        when(sku.createBarcode(any())).thenReturn("201");
+        var created = new ProductSkuEntity();
+        created.setId(201L);
+        created.setItemId(91L);
+        created.setItemColorId(101L);
+        created.setItemSizeId(102L);
+        created.setBarcode("0000123");
+        created.setDisabledFlag(true);
+        when(products.lockSkus(eq(List.of(91L)), any())).thenReturn(List.of(created));
+        receiver.apply(input);
+        verify(sku).createBarcode(argThat(dto -> dto.getItemId() == 91L && dto.getItemVersion() == 8
+                && dto.getItemColorId() == 101L && dto.getItemSizeId() == 102L));
+        verify(sync).insertLink(anyLong(), eq("product_sku"), eq("72"), eq("201"));
+        verify(sku).applySourcePrice(eq(91L), eq(201L), argThat(v -> v.size() == 2 && v.values().stream().allMatch(java.util.Objects::isNull)),
+                eq(Map.of("tag_price", "29.9900", "cost_price", "0.0000")));
+        verify(tx).rollback(transaction);
+        verify(tx).commit(transaction);
+    }
+
+    @Test
+    void changesBrandCodeOnlyOnCurrentPairedSkusBeforeLaterInsert() throws Exception {
+        var input = request("""
+                {"kind":"product_item_brand","sourceKey":"31","operation":"UPDATE",
+                 "before":{"item_id":"7","brand_item_code":"A"},"after":{"item_id":"7","brand_item_code":"B"}}
+                """);
+        rights("product:item:query", "product:barcode:query", "product:barcode:update", "product:barcode:add");
+        when(fields.canView("productItem", "brands")).thenReturn(true);
+        when(fields.canView("productItem", "splitBrandFlag")).thenReturn(true);
+        when(fields.canView("productBarcode", "itemBrandId")).thenReturn(true);
+        when(fields.canView("productBarcode", "brandItemCode")).thenReturn(true);
+        when(sync.findLocalKey("product_item", "7")).thenReturn("91");
+        when(sync.findLocalKey("product_item_brand", "31")).thenReturn("131");
+        when(sync.findSourceKey("product_sku", "201")).thenReturn("71");
+        when(sync.findSourceKey("product_sku", "202")).thenReturn("72");
+        var item = new ProductItemEntity();
+        item.setId(91L);
+        item.setVersion(1);
+        item.setSplitBrandFlag(true);
+        when(products.lockItems(eq(List.of(91L)), any())).thenReturn(List.of(item));
+        var brand = new ProductItemBrandEntity();
+        brand.setId(131L);
+        brand.setPrimaryFlag(true);
+        when(products.readBrands(eq(91L), eq(false), any())).thenReturn(List.of(brand));
+        var current = new ArrayList<ProductSkuEntity>();
+        when(products.lockSkus(eq(List.of(91L)), any())).thenReturn(current);
+        receiver.apply(input);
+        verifyNoInteractions(sku);
+        for (long id : List.of(201L, 202L, 203L, 204L)) {
+            var variant = new ProductSkuEntity();
+            variant.setItemId(91L);
+            variant.setId(id);
+            variant.setVersion(1);
+            variant.setItemBrandId(id == 204L ? 132L : 131L);
+            variant.setBrandItemCode(id == 201L ? "A" : "本地值");
+            current.add(variant);
+        }
+        input.setEventKey("brand-update");
+        when(sync.findReceipt("brand-update")).thenReturn(TIME);
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        verifyNoInteractions(sku);
+        current.get(1).setBrandItemCode("A");
+        doAnswer(call -> {
+            ProductBarcodeUpdateDTO form = call.getArgument(0);
+            current.stream().filter(v -> form.getId().equals(v.getId())).findFirst().orElseThrow().setBrandItemCode(form.getBrandItemCode());
+            return null;
+        }).when(sku).updateBarcode(any());
+        receiver.apply(input);
+        verify(sku, times(2)).updateBarcode(any());
+        verify(sku, never()).createBarcode(any());
+        verifyNoInteractions(items);
+        assertEquals(List.of("B", "B", "本地值", "本地值"), current.stream().map(ProductSkuEntity::getBrandItemCode).toList());
+        var next = request("""
+                {"kind":"product_sku","sourceKey":"75","operation":"INSERT","after":{"item_id":"7",
+                 "item_color_id":"21","item_size_id":"22","item_brand_id":"31","barcode":"005","brand_item_code":"B"}}
+                """);
+        next.setEventKey("later-sku");
+        when(sync.findReceipt("later-sku")).thenReturn(TIME);
+        when(sync.findLocalKey("product_item_color", "21")).thenReturn("101");
+        when(sync.findLocalKey("product_item_size", "22")).thenReturn("102");
+        when(sku.createBarcode(any())).thenAnswer(call -> {
+            var inserted = new ProductSkuEntity();
+            inserted.setId(205L);
+            inserted.setItemId(91L);
+            inserted.setItemBrandId(131L);
+            inserted.setItemColorId(101L);
+            inserted.setItemSizeId(102L);
+            inserted.setBarcode("005");
+            inserted.setBrandItemCode("B");
+            current.add(inserted);
+            return "205";
+        });
+        receiver.apply(next);
+        verify(sku).createBarcode(argThat(form -> "B".equals(form.getBrandItemCode())));
+        verify(sync).insertLink(anyLong(), eq("product_sku"), eq("75"), eq("205"));
+    }
+
+    @Test
+    void enablesBrandSplitOnlyForVerifiedBrandsAndKeepsSameColorSizeDistinct() throws Exception {
+        String change = """
+                {"kind":"product_sku","sourceKey":"%s","operation":"INSERT","after":{"item_id":"7",
+                 "item_color_id":"21","item_size_id":"22","item_brand_id":"%s","barcode":"%s","brand_item_code":"%s"}}
+                """;
+        var input = request(change.formatted("71", "31", "001", "A"), change.formatted("72", "32", "002", "B"));
+        rights("product:item:query", "product:barcode:query", "product:barcode:add");
+        when(sync.findLocalKey("product_item", "7")).thenReturn("91");
+        when(sync.findLocalKey("product_item_color", "21")).thenReturn("101");
+        when(sync.findLocalKey("product_item_size", "22")).thenReturn("102");
+        when(sync.findLocalKey("product_item_brand", "31")).thenReturn("131");
+        when(sync.findLocalKey("product_item_brand", "32")).thenReturn("132");
+        var item = new ProductItemEntity();
+        item.setId(91L);
+        item.setVersion(1);
+        item.setSplitBrandFlag(false);
+        when(products.lockItems(eq(List.of(91L)), any())).thenReturn(List.of(item));
+        when(fields.canView("productItem", "brands")).thenReturn(true);
+        when(fields.canView("productItem", "splitBrandFlag")).thenReturn(true);
+        var first = new ProductItemBrandEntity();
+        first.setId(131L);
+        var second = new ProductItemBrandEntity();
+        second.setId(132L);
+        rights("product:item:query", "product:item:update", "product:barcode:query", "product:barcode:add");
+        when(products.readBrands(eq(91L), eq(false), any())).thenReturn(List.of(first, second));
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        second.setPrimaryFlag(true);
+        first.setId(999L);
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        first.setId(131L);
+        rights("product:item:query", "product:barcode:query", "product:barcode:add");
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        verifyNoInteractions(items, sku);
+        rights("product:item:query", "product:item:update", "product:barcode:query", "product:barcode:add");
+        doAnswer(call -> {
+            item.setSplitBrandFlag(true);
+            item.setVersion(2);
+            return null;
+        }).when(items).updateFromArchive(any());
+        var a = new ProductSkuEntity();
+        var b = new ProductSkuEntity();
+        for (var variant : List.of(a, b)) {
+            variant.setItemId(91L);
+            variant.setItemColorId(101L);
+            variant.setItemSizeId(102L);
+        }
+        a.setId(201L);
+        a.setBarcode("001");
+        a.setBrandItemCode("A");
+        a.setItemBrandId(131L);
+        b.setId(202L);
+        b.setBarcode("002");
+        b.setBrandItemCode("B");
+        b.setItemBrandId(132L);
+        when(sku.createBarcode(any())).thenReturn("201", "202");
+        when(products.lockSkus(eq(List.of(91L)), any())).thenReturn(List.of(a), List.of(a, b));
+        receiver.apply(input);
+        verify(fields).requireEdit("productItem", "splitBrandFlag");
+        verify(items).updateFromArchive(argThat(form -> Boolean.TRUE.equals(form.getSplitBrandFlag())));
+        verify(sku).createBarcode(argThat(form -> form.getItemBrandId() == 131L && "A".equals(form.getBrandItemCode())));
+        verify(sku).createBarcode(argThat(form -> form.getItemBrandId() == 132L && "B".equals(form.getBrandItemCode())));
+        verify(sync).insertLink(anyLong(), eq("product_sku"), eq("71"), eq("201"));
+        verify(sync).insertLink(anyLong(), eq("product_sku"), eq("72"), eq("202"));
+    }
+
+    @Test
+    void approvesInsertedItemOnlyAfterItsNewColors() throws Exception {
+        var input = request("""
+                {"kind":"product_item","sourceKey":"7","operation":"INSERT",
+                 "after":{"code":"07","name":"青衣","approved_flag":"1"}}
+                """, """
+                {"kind":"product_item_color","sourceKey":"20","operation":"INSERT",
+                 "after":{"item_id":"7","code":"02","name":"青"}}
+                """);
+        rights("product:item:query", "product:item:add", "product:item:update", "product:item:batchApprove");
+        when(fields.canView("productItem","approvedFlag")).thenReturn(true);
+        when(items.createFromArchive(any())).thenReturn("91");
+        when(sync.findLocalKey("product_item", "7")).thenReturn(null, "91");
+        var item = new ProductItemEntity();
+        item.setId(91L);
+        item.setCode("07");
+        item.setName("青衣");
+        item.setVersion(0);
+        item.setApprovedFlag(false);
+        when(products.lockItems(eq(List.of(91L)), any())).thenReturn(List.of(item));
+        var saved = new ProductItemColorEntity();
+        saved.setId(35L);
+        saved.setCode("02");
+        saved.setName("青");
+        when(products.readColors(eq(91L), eq(false), any())).thenReturn(List.of(), List.of(saved));
+        receiver.apply(input);
+        var writes = inOrder(items);
+        writes.verify(items).createFromArchive(any());
+        writes.verify(items).updateFromArchive(any());
+        writes.verify(items).applyFlow(any(), any());
+    }
+
+    @Test
+    void colorDetailPreservesOtherRowsAndRefusesMissingFieldGrant() throws Exception {
+        var input = request("""
+                {"kind":"product_item_color","sourceKey":"20","operation":"INSERT",
+                "after":{"item_id":"7","code":"02","name":"青"}}
+                """);
+        rights("product:item:query","product:item:update");
+        when(sync.findLocalKey("product_item", "7")).thenReturn("91");
+        var item = new ProductItemEntity();
+        item.setId(91L);
+        item.setVersion(3);
+        when(products.lockItems(eq(List.of(91L)), any())).thenReturn(List.of(item));
+        var other = new ProductItemColorEntity();
+        other.setId(34L);
+        other.setCode("01");
+        other.setName("白");
+        other.setVersion(2);
+        var saved = new ProductItemColorEntity();
+        saved.setId(35L);
+        saved.setCode("02");
+        saved.setName("青");
+        when(products.readColors(eq(91L), eq(false), any())).thenReturn(List.of(other), List.of(other), List.of(other, saved));
+        doThrow(new BusinessException(com.diluxue.diplus.base.common.code.UserErrorCode.NO_PERMISSION))
+                .doNothing().when(fields).requireEdit("productItem", "colors");
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        verifyNoInteractions(items);
+        receiver.apply(input);
+        verify(items).updateFromArchive(argThat(dto -> dto.getColors().size() == 2 && dto.getColors().getFirst().getId() == 34L));
+        verify(sync).insertLink(anyLong(), eq("product_item_color"), eq("20"), eq("35"));
     }
 
     private CustomerArchiveEntity customer(String code) {

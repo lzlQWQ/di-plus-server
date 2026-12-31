@@ -85,13 +85,75 @@ final class YizhiWriter {
             one(target, "SELECT id FROM sm_user WHERE tenant_id=171 AND id=? AND state=1 AND is_mobile=0 FOR SHARE", operator);
             List<ArchiveRow> removals = new ArrayList<>();
             Map<String, List<ArchiveRow>> brands = new LinkedHashMap<>();
+            Map<String, List<ArchiveRow>> parties = new LinkedHashMap<>();
             Set<String> addressOwners = new LinkedHashSet<>();
             Set<String> created = new LinkedHashSet<>();
             Map<String, JsonNode> specs = new LinkedHashMap<>();
+            Map<String, ArchiveRow> embedded = new LinkedHashMap<>();
+            Map<String, List<ArchiveRow>> brandCodes = new LinkedHashMap<>();
+            for (ArchiveRow row : rows) {
+                if ("product_sku".equals(row.table()) && "UPDATE".equals(row.operation()) && !removing(row)
+                        && !Objects.equals(row.before().get("brand_item_code"), row.after().get("brand_item_code"))) {
+                    String line = positive(row.after().get("item_brand_id"));
+                    brandCodes.computeIfAbsent(line, ignored -> new ArrayList<>()).add(row);
+                }
+                if (!"product_item".equals(row.table())) continue;
+                Map<String, Object> image = removing(row) ? row.before() : row.after();
+                if ("UPDATE".equals(row.operation())) {
+                    require(Objects.equals(row.before().get("owner_set_id"), row.after().get("owner_set_id")),
+                            "不能改挂内建子款");
+                }
+                if (image.get("owner_set_id") != null) {
+                    if (eventKey.startsWith("snapshot:") && !removing(row)
+                            && optional(target, "SELECT local_key FROM archive_sync_link WHERE " + RECEIPT
+                            + " AND kind='product_item_embedded' AND source_key=? FOR UPDATE", positive(image.get("id"))) != null) {
+                        continue;
+                    }
+                    ArchiveRow member = eventKey.startsWith("snapshot:") && removing(row)
+                            ? new ArchiveRow(row.table(), "DELETE", image, Map.of()) : row;
+                    require(embedded.put(positive(image.get("id")), member) == null, "同笔内建子款重复");
+                }
+            }
+            for (var entry : brandCodes.entrySet()) {
+                changeBrandCode(target, entry.getKey(), entry.getValue(), operator);
+            }
             for (ArchiveRow row : rows) {
                 // 先处理本事务中的明细删除，最后核对主档下是否还有未处理的地址。
-                if ("product_sku".equals(row.table())) {
+                if (eventKey.startsWith("snapshot:") && row.table().startsWith("product_")) {
+                    row = snapshotProduct(target, row, operator);
+                    if (row == null) continue;
+                }
+                if ("product_sku".equals(row.table()) && "UPDATE".equals(row.operation())
+                        && Set.of("tag_price", "out_price", "cost_price").containsAll(changed(row)) && !removing(row)) {
                     price(target, row, operator);
+                } else if ("product_item".equals(row.table())
+                        && (removing(row) ? row.before() : row.after()).get("owner_set_id") != null) {
+                    continue;
+                } else if ("product_set_part".equals(row.table())) {
+                    var image = removing(row) ? row.before() : row.after();
+                    String child = positive(image.get("child_item_id"));
+                    require(!"UPDATE".equals(row.operation()) || Objects.equals(row.before().get("child_item_id"),
+                            row.after().get("child_item_id")), "不能直接改挂套装子款");
+                    ArchiveRow member = embedded.remove(child);
+                    if (member != null || optional(target, "SELECT local_key FROM archive_sync_link WHERE " + RECEIPT
+                            + " AND kind='product_item_embedded' AND source_key=? FOR UPDATE", child) != null) {
+                        embeddedPart(target, row, member, operator);
+                    } else product(target, row, operator);
+                } else if ("product_item".equals(row.table()) && removing(row)) {
+                    removals.add(row);
+                } else if (Set.of("product_item_factory", "product_item_customer").contains(row.table())) {
+                    String owner = positive((removing(row) ? row.before() : row.after()).get("item_id"));
+                    parties.computeIfAbsent(owner, ignored -> new ArrayList<>()).add(row);
+                } else if ("product_set_sku".equals(row.table())) {
+                    setSku(target, row, operator);
+                } else if ("product_size_part_value".equals(row.table())) {
+                    partValues(target, row, operator);
+                } else if ("product_item_tech".equals(row.table())) {
+                    tech(target, row, operator, eventKey.startsWith("snapshot:"));
+                } else if (Set.of("product_item_tech_line", "product_item_tech_version").contains(row.table())) {
+                    techGroup(target, row, operator);
+                } else if (row.table().startsWith("product_")) {
+                    product(target, row, operator);
                 } else if (MATERIAL.equals(row.table())) {
                     material(target, row, operator, specs);
                 } else if (SPEC.equals(row.table())) {
@@ -105,6 +167,10 @@ final class YizhiWriter {
                     change(target, row, operator, addressOwners, created);
                 }
             }
+            for (ArchiveRow child : embedded.values()) embeddedPart(target, null, child, operator);
+            for (var entry : parties.entrySet()) {
+                itemParties(target, entry.getKey(), entry.getValue(), operator);
+            }
             for (var entry : specs.entrySet()) {
                 refreshSpecs(target, entry.getKey(), entry.getValue(), operator);
             }
@@ -117,7 +183,8 @@ final class YizhiWriter {
                 brands(target, entry.getKey(), entry.getValue(), operator, created.contains(entry.getKey()));
             }
             for (ArchiveRow row : removals) {
-                change(target, row, operator, addressOwners, created);
+                if ("product_item".equals(row.table())) product(target, row, operator);
+                else change(target, row, operator, addressOwners, created);
             }
             target.commit();
         } catch (Exception failure) {
@@ -507,7 +574,7 @@ final class YizhiWriter {
         Set<String> fields = new LinkedHashSet<>(image.keySet());
         if ("UPDATE".equals(row.operation())) {
             require(row.before().keySet().equals(row.after().keySet()) && Objects.equals(row.before().get("id"), image.get("id")),
-                    "物料行主键变化或缺少前后列");
+                    "档案行主键变化或缺少前后列");
             fields.removeIf(k -> Objects.equals(row.before().get(k), image.get(k)));
         }
         fields.removeAll(Set.of("id", "deleted"));
@@ -787,11 +854,21 @@ final class YizhiWriter {
 
     /** 原系统授权为个人与角色的并集。只配可查看、或操作清单不含本客户时拒绝；不补任何授权。 */
     private static void permission(Connection target, String object, String operator, boolean material) throws SQLException {
-        boolean limited = false, permitted = false;
         String direct = material ? "SELECT catgory_id,operable FROM sm_user_mate_catgory"
                 : "SELECT customer_id,operable FROM sm_user_customer";
         String kind = material ? "mateCategory" : "customer";
-        for (String sql : List.of(direct + " WHERE tenant_id=171 AND user_id=?"
+        permission(target, object, operator, direct, kind);
+    }
+
+    /** 个人与角色范围合并；存在限制时必须明确可操作。 */
+    private static void permission(Connection target, String object, String operator, String direct, String kind) throws SQLException {
+        boolean limited = false, permitted = false;
+        String scope = switch (kind) {
+            case "member" -> " AND type IN (1,6) AND IFNULL(bill_type,'')=''";
+            case "depot" -> " AND type=1 AND IFNULL(bill_type,'')=''";
+            default -> "";
+        };
+        for (String sql : List.of(direct + " WHERE tenant_id=171 AND user_id=?" + scope
                         + " AND (queryable=1 OR operable=1) FOR SHARE",
                 "SELECT v.data_id,v.operable FROM sm_role_user u JOIN sm_role r ON r.id=u.role_id AND r.tenant_id=171"
                         + " JOIN sm_role_data d ON d.role_id=r.id AND d.data_code='" + kind + "'"
@@ -802,12 +879,16 @@ final class YizhiWriter {
                 try (ResultSet rows = query.executeQuery()) {
                     while (rows.next()) {
                         limited = true;
-                        permitted |= rows.getBoolean(2) && object.equals(rows.getString(1));
+                        permitted |= rows.getBoolean(2) && object != null && object.equals(rows.getString(1));
                     }
                 }
             }
         }
-        require(!limited || permitted, material ? "衣智账号无此物料分类权限" : "衣智账号无此客户操作权限");
+        require(!limited || permitted, switch (kind) {
+            case "mateCategory" -> "衣智账号无此物料分类权限";
+            case "customer" -> "衣智账号无此客户操作权限";
+            default -> "衣智账号无操作权限：" + kind;
+        });
     }
 
     /** 子表也要锁定原客户并核对审核状态，防止仅修改地址或品牌绕开主档保护。 */
@@ -1144,6 +1225,1633 @@ final class YizhiWriter {
         return "1".equals(value);
     }
 
+    /** 仅允许已核实的实体表。多表聚合字段另行处理，不能将源主键直接用作目标键。 */
+    private static final Map<String, String> PRODUCT_TABLES = Map.ofEntries(
+            Map.entry("product_item", "ba_item"), Map.entry("product_item_color", "ba_item_colors"),
+            Map.entry("product_item_size", "ba_item_sizes"), Map.entry("product_item_brand", "ba_item_brand"),
+            Map.entry("product_item_material", "ba_item_mate"), Map.entry("product_set_part", "ba_item_suit"),
+            Map.entry("product_sku", "ba_sku"), Map.entry("product_brand", "ba_brand"),
+            Map.entry("product_style", "ba_item_style"), Map.entry("product_color", "ba_color"),
+            Map.entry("product_color_category", "ba_color_category"), Map.entry("product_size_group", "ba_size_group"),
+            Map.entry("product_size", "ba_size_group_list"), Map.entry("product_size_translate", "ba_size_translate"),
+            Map.entry("product_suit_part", "ba_part"), Map.entry("product_size_part", "ba_size_part"),
+            Map.entry("product_size_part_category", "ba_size_part_category"), Map.entry("product_standard", "ba_standard"),
+            Map.entry("product_craft", "ba_craft"), Map.entry("product_craft_category", "ba_craft_category"),
+            Map.entry("product_pattern", "ba_craft_bank"));
+    private static final Set<String> SEQUENCES = Set.of("ba_item", "ba_brand", "ba_sku", "ba_item_mate",
+            "ba_item_style", "ba_color_category", "ba_size_group", "ba_part", "ba_size_part", "ba_size_part_category",
+            "ba_item_part_size", "ba_item_other_cost", "ba_item_part_fill", "ba_item_customer_size", "ba_item_box",
+            "ba_item_std_pack", "ba_item_wash_mark");
+
+    private static void categoryPermission(Connection db, String category, String operator) throws SQLException {
+        permission(db, category, operator, "SELECT item_catgory_id,operable FROM sm_user_item_catgory", "itemCategory");
+    }
+
+    /** 子表不能绕过主档、分类范围及外部来源限制。 */
+    private static void lockItem(Connection db, String item, String operator) throws SQLException {
+        String category = one(db, "SELECT category_id FROM ba_item WHERE tenant_id=171 AND id=?"
+                + " AND (out_tenant_id IS NULL OR out_tenant_id=171) FOR UPDATE", item);
+        categoryPermission(db, category, operator);
+        String creator = optional(db, "SELECT create_user_id FROM ba_item WHERE tenant_id=171 AND id=? FOR SHARE", item);
+        permission(db, creator, operator, "SELECT user_members_id,operable FROM sm_user_members", "member");
+        permission(db, item, operator, "SELECT item_id,operable FROM sm_user_ba_item", "item");
+    }
+
+    private String productReference(Connection db, String kind, String value) throws SQLException {
+        String key = reference(db, kind, value);
+        String table = switch (kind) {
+            case "product_category" -> "ba_item_catgory";
+            case "user" -> "sm_user";
+            case "employee" -> "ba_employee";
+            case CUSTOMER -> "ba_customer";
+            case MATERIAL -> "ba_mate";
+            default -> PRODUCT_TABLES.get(kind);
+        };
+        require(table != null, "未核实的产品关联：" + kind);
+        return one(db, "SELECT id FROM " + table + " WHERE tenant_id=171 AND id=? FOR SHARE", key);
+    }
+
+    /** 由来源身份和业务键定位引用；字典文本须能唯一反查。 */
+    private String productValue(Connection db, String kind, String field, String column, String value) throws SQLException {
+        if ("parent_id".equals(field) && (value == null || value.equals("0"))) return "-1";
+        if ("quote_customer_id".equals(field) && value == null) return "0";
+        if (value == null) return null;
+        String ref = switch (field) {
+            case "item_id", "set_item_id", "child_item_id" -> "product_item";
+            case "item_color_id" -> "product_item_color";
+            case "item_size_id" -> "product_item_size";
+            case "category_id" -> switch (kind) {
+                case "product_item" -> "product_category";
+                case "product_color" -> "product_color_category";
+                case "product_size_part" -> "product_size_part_category";
+                case "product_craft" -> "product_craft_category";
+                default -> throw new IllegalStateException("未核实分类：" + kind);
+            };
+            case "style_id" -> "product_style";
+            case "group_id", "size_group_id" -> "product_size_group";
+            case "base_size_id", "size_id" -> "product_size";
+            case "color_id" -> "product_color";
+            case "brand_id" -> "product_brand";
+            case "quote_customer_id" -> CUSTOMER;
+            case "material_id" -> MATERIAL;
+            case "technologist_id", "marker_maker_id", "pattern_maker_id", "draftsman_id" -> "employee";
+            case "parent_id" -> kind;
+            default -> null;
+        };
+        if (ref != null) {
+            return productReference(db, ref, value);
+        }
+        return switch (field) {
+            case "production_minutes" -> new BigDecimal(value).multiply(BigDecimal.valueOf(60)).toPlainString();
+            case "work_minutes" -> new BigDecimal(value).divide(BigDecimal.valueOf(60), 2,
+                    java.math.RoundingMode.UNNECESSARY).toPlainString();
+            case "category" -> {
+                require(!value.isBlank(), "工艺库分类不能为空");
+                String category = local(db, "product_pattern_category", value);
+                yield one(db, "SELECT id FROM ba_craft_catgory WHERE tenant_id=171 AND id=? FOR SHARE", category);
+            }
+            case "approved_by", "barcode_approver_id", "confirmed_by" -> {
+                String id = productReference(db, "user", value);
+                String name = one(db, "SELECT name FROM sm_user WHERE tenant_id=171 AND id=? FOR SHARE", id);
+                require(id.equals(one(db, "SELECT id FROM sm_user WHERE tenant_id=171 AND name=? FOR SHARE", name)),
+                        "审核人姓名不能唯一反查");
+                yield name;
+            }
+            case "disabled_flag" -> {
+                require("1".equals(value) || "0".equals(value), "产品启停状态无效");
+                yield "state".equals(column) ? ("0".equals(value) ? "1" : "0") : value;
+            }
+            case "unit_id", "season_id", "gender_id", "sample_stage_id", "wave_id", "fabric_series_id", "series_id" -> {
+                String id = reference(db, "dict_data", value);
+                String text = Set.of("gender_id", "sample_stage_id").contains(field) ? "dict_value" : "dict_display";
+                String type = switch (column) {
+                    case "seq" -> "series";
+                    case "sample_stage" -> "sampleStage";
+                    default -> column;
+                };
+                String label = one(db, "SELECT " + text + " FROM ba_dict_value WHERE tenant_id=171 AND enabled=1"
+                        + " AND dict_code=? AND id=? FOR SHARE", type, id);
+                require(id.equals(one(db, "SELECT id FROM ba_dict_value WHERE tenant_id=171 AND enabled=1"
+                        + " AND dict_code=? AND " + text + "=? FOR SHARE", type, label)), "款号字典值不能唯一还原");
+                yield label;
+            }
+            default -> {
+                require(!field.endsWith("_id") && !field.endsWith("_ids"), "产品关联未准备：" + field);
+                yield value;
+            }
+        };
+    }
+
+    /** 只比较本次实际变化的共同字段；保留衣智独有资料。 */
+    private Map<String, String> productValues(Connection db, String kind, Map<String, Object> image,
+                                              Set<String> fields) throws SQLException {
+        Map<String, String> values = new LinkedHashMap<>();
+        for (var entry : catalog.fields(kind).entrySet()) {
+            String key = entry.getKey(), column = entry.getValue();
+            if (fields.contains(key)) {
+                values.put(column, productValue(db, kind, key, column, scalar(image.get(key))));
+            }
+        }
+        if ("product_item_material".equals(kind) && fields.contains("snapshot")) {
+            Object raw = image.get("snapshot");
+            JsonNode snapshot;
+            try {
+                snapshot = raw instanceof String json ? ArchiveDecoder.JSON.readTree(json) : ArchiveDecoder.JSON.valueToTree(raw);
+            } catch (java.io.IOException error) {
+                throw new IllegalStateException("用料快照无法解析", error);
+            }
+            require(snapshot != null && snapshot.isObject(), "用料快照缺失");
+            JsonNode weight = snapshot.path("gramWeight"), element = snapshot.path("composition");
+            require((weight.isMissingNode() || weight.isNull() || weight.isTextual() || weight.isNumber())
+                    && (element.isMissingNode() || element.isNull() || element.isTextual()), "用料快照字段格式不符");
+            String gram = weight.asText(null);
+            values.put("weight", gram == null ? null : new BigDecimal(gram)
+                    .setScale(4, java.math.RoundingMode.UNNECESSARY).toPlainString());
+            values.put("element", element.asText(null));
+        }
+        return values;
+    }
+
+    /** 业务表有共享序列和自增两种发号方式。业务行写入后立即登记来源，供同一事务后续明细使用。 */
+    private static String insertProduct(Connection db, String table, Map<String, String> values, String operator)
+            throws SQLException {
+        Map<String, String> input = new LinkedHashMap<>(values);
+        if (SEQUENCES.contains(table)) input.put("id", positive(one(db, "SELECT nextval('" + table + "')")));
+        if (!Set.of("ba_item_sizes", "ba_sku", "ba_size_part_list", "ba_size_part_skip_list", "ba_item_mate_color", "ba_item_mate_size",
+                "ba_item_part_size_list", "ba_item_part_size_original_list", "ba_item_part_size_wash_list",
+                "ba_item_part_size_customer_list", "ba_item_part_size_skip_list", "ba_item_part_fill_list",
+                "ba_item_customer_size", "ba_item_customer_size_list").contains(table)) {
+            input.put("modify_user_id", operator);
+        }
+        if (Set.of("ba_item", "ba_item_brand", "ba_item_mate", "ba_brand", "ba_color", "ba_craft", "ba_craft_bank",
+                "ba_part", "ba_size_group_list", "ba_size_translate", "ba_standard", "ba_item_part_size",
+                "ba_item_craft", "ba_item_other_cost", "ba_item_box", "ba_item_box_list", "ba_item_std_pack",
+                "ba_item_wash_mark", "ba_item_wash_mark_list").contains(table)) {
+            input.put("create_user_id", operator);
+        }
+        input.put("tenant_id", "171");
+        String sql = "INSERT INTO " + table + " (`" + String.join("`,`", input.keySet()) + "`) VALUES ("
+                + String.join(",", Collections.nCopies(input.size(), "?")) + ")";
+        try (PreparedStatement statement = db.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
+            bind(statement, input.values().toArray(String[]::new));
+            require(statement.executeUpdate() == 1 && statement.getWarnings() == null, "新增产品档案失败：" + table);
+            if (input.containsKey("id")) return input.get("id");
+            try (ResultSet keys = statement.getGeneratedKeys()) {
+                require(keys.next(), "未取得产品档案编号：" + table);
+                return positive(keys.getString(1));
+            }
+        }
+    }
+
+    /** 以接收端的款色、款码生成业务冗余列，不能借用别款的已配对行。 */
+    private void skuDetails(Connection db, Map<String, Object> image, Map<String, String> values, boolean create,
+                            String operator) throws SQLException {
+        String item = values.get("item_id");
+        String code = one(db, "SELECT code FROM ba_item WHERE tenant_id=171 AND id=? FOR SHARE", item);
+        values.put("item_code", code);
+        if ("".equals(values.get("sub_item_code"))) values.put("sub_item_code", code);
+        for (String detail : List.of("color", "size")) {
+            for (String suffix : List.of("_code", "_name")) {
+                String column = detail + suffix;
+                values.put(column, one(db, "SELECT " + column + " FROM ba_item_" + detail
+                        + "s WHERE tenant_id=171 AND item_id=? AND id=? FOR SHARE", item, values.get(detail + "_id")));
+            }
+        }
+        String brandCode = scalar(image.get("brand_item_code"));
+        require(image.get("item_brand_id") != null || brandCode == null || brandCode.isBlank(), "品牌款号缺少款号品牌关系");
+        if (image.get("item_brand_id") != null) {
+            String brand = productReference(db, "product_item_brand", positive(image.get("item_brand_id")));
+            String id = one(db, "SELECT brand_id FROM ba_item_brand WHERE tenant_id=171 AND item_id=? AND id=? FOR SHARE",
+                    item, brand);
+            values.put("brand_code", one(db, "SELECT code FROM ba_brand WHERE tenant_id=171 AND id=? FOR SHARE", id));
+            values.put("brand", one(db, "SELECT name FROM ba_brand WHERE tenant_id=171 AND id=? FOR SHARE", id));
+            require(brand.equals(one(db, "SELECT id FROM ba_item_brand WHERE tenant_id=171 AND item_id=? AND brand_id=?"
+                    + " FOR UPDATE", item, id)), "本款品牌关系不唯一");
+            String actual = optional(db, "SELECT brand_item_code FROM ba_item_brand WHERE tenant_id=171 AND item_id=?"
+                    + " AND id=? FOR UPDATE", item, brand);
+            if (create && (actual == null || actual.isBlank()) && brandCode != null && !brandCode.isBlank()) {
+                permission(db, id, operator, "SELECT brand,operable FROM sm_user_brand", "brand");
+                execute(db, "UPDATE ba_item_brand SET brand_item_code=?,modify_user_id=? WHERE tenant_id=171"
+                        + " AND item_id=? AND id=?", brandCode, operator, item, brand);
+                verify(db, "ba_item_brand", brand, Map.of("brand_item_code", brandCode));
+                refreshProduct(db, "ba_item_brand", item);
+            } else {
+                require(Objects.equals(actual, brandCode) || (actual == null || actual.isBlank())
+                        && (brandCode == null || brandCode.isBlank()), "同一款号品牌的品牌款号不一致");
+            }
+        }
+        values.put("is_delete", "0");
+    }
+
+    private static void productUnique(Connection db, String table, Map<String, String> values, String id) throws SQLException {
+        String key = switch (table) {
+            case "ba_item", "ba_brand", "ba_color", "ba_size_group", "ba_part" -> "code";
+            case "ba_sku" -> "barcode";
+            case "ba_item_colors" -> "color_code";
+            case "ba_item_sizes" -> "size_code";
+            case "ba_item_brand" -> "brand_id";
+            default -> null;
+        };
+        if (key == null || !values.containsKey(key)) return;
+        String value = values.get(key);
+        require(value != null && !value.isBlank(), "产品编码为空：" + table);
+        String comparison = table.equals("ba_item") ? "REPLACE(TRIM(code),CHAR(9),'')=REPLACE(TRIM(?),CHAR(9),'')" : key + "=?";
+        String sql = "SELECT 1 FROM " + table + " WHERE tenant_id=171 AND " + comparison + " AND id<>?";
+        String other = Set.of("ba_item_sizes", "ba_item_colors", "ba_item_brand").contains(table)
+                ? optional(db, sql + " AND item_id=? FOR UPDATE", value, id, values.get("item_id"))
+                : optional(db, sql + " FOR UPDATE", value, id);
+        require(other == null, "产品编码已占用：" + table);
+    }
+
+    private static void productPermission(Connection db, String table, String id, Map<String, String> values,
+                                          String operator) throws SQLException {
+        switch (table) {
+            case "ba_item" -> {
+                if (id != null) lockItem(db, id, operator);
+                if (values.containsKey("category_id")) categoryPermission(db, values.get("category_id"), operator);
+            }
+            case "ba_color", "ba_color_category" -> permission(db,
+                    table.equals("ba_color") ? values.get("category_id") : id, operator,
+                    "SELECT category_id,operable FROM sm_user_color_category", "colorCategory");
+            case "ba_size_group", "ba_size_group_list" -> permission(db,
+                    table.equals("ba_size_group") ? id : values.get("size_group_id"), operator,
+                    "SELECT size_group,operable FROM sm_user_size_group", "sizeGroup");
+            case "ba_brand", "ba_item_brand" -> permission(db, table.equals("ba_brand") ? id : values.get("brand_id"),
+                    operator, "SELECT brand,operable FROM sm_user_brand", "brand");
+            default -> { }
+        }
+        if (values.containsKey("item_id") && values.get("item_id") != null) lockItem(db, values.get("item_id"), operator);
+    }
+
+    /** 同一来源行只能写其既有对照，新增不得认领同码旧档。变更前核对归属、状态和实际改动列。 */
+    private void product(Connection db, ArchiveRow row, String operator) throws Exception {
+        String kind = row.table(), table = PRODUCT_TABLES.get(kind);
+        require(table != null, "产品资料需要专用映射：" + kind);
+        boolean create = row.operation().equals("INSERT"), remove = removing(row);
+        require(!remove || !create, "已删产品须先核对历史对应");
+        Map<String, Object> image = remove ? row.before() : row.after();
+        String key = positive(image.get("id"));
+        String id = create ? null : local(db, kind, key);
+        Set<String> fields = changed(row);
+        if (table.equals("ba_sku") && !create && !remove) {
+            require(fields.stream().noneMatch(Set.of("item_color_id", "item_size_id", "item_brand_id", "item_id")::contains),
+                    "规格归属变化须重新核对");
+            require(!fields.contains("barcode") || !flag(row.before(), "barcode_approved_flag"), "已审条码不得修改");
+            require(Collections.disjoint(fields, Set.of("tag_price", "out_price", "cost_price"))
+                    || !flag(row.before(), "price_approved_flag"), "已审价格不得修改");
+        }
+        if (table.equals("ba_item") && create) {
+            require(image.get("category_id") != null && image.get("name") != null && image.get("code") != null,
+                    "款号缺少分类、名称或编码");
+        }
+        if (table.equals("ba_sku") && create) {
+            require(image.get("barcode") != null && image.get("item_id") != null && image.get("item_color_id") != null
+                    && image.get("item_size_id") != null, "规格缺少条码、款号、款色或款码");
+        }
+        if (table.equals("ba_craft_bank")) {
+            require("BANK".equals(image.get("kind")), "版单不属于工艺库");
+            require(image.get("category") != null, "工艺库分类缺少人工核实的对应");
+            if (flag(image, "approved")) {
+                Object raw = image.get("actions");
+                JsonNode actions = raw instanceof String json ? ArchiveDecoder.JSON.readTree(json) : ArchiveDecoder.JSON.valueToTree(raw);
+                require(actions != null && actions.isArray() && !actions.isEmpty(), "已审工艺库缺少真实动作");
+            }
+        }
+        // 更新时把归属列带入核对，不允许改挂到其他主档。
+        Set<String> verifyFields = new LinkedHashSet<>(fields);
+        if (remove) verifyFields.addAll(image.keySet());
+        for (String field : List.of("item_id", "set_item_id", "brand_id", "group_id", "category_id", "material_id",
+                "approved_flag", "approved", "category", "price_approved_flag", "barcode_approved_flag")) {
+            if (image.containsKey(field)) verifyFields.add(field);
+        }
+        Map<String, String> old = create ? Map.of() : productValues(db, kind, row.before(), verifyFields);
+        Map<String, String> values = productValues(db, kind, image, verifyFields);
+        if (table.equals("ba_craft_bank") && !create && fields.contains("approved") && !flag(image, "approved")) {
+            values.put("check_name", null);
+            values.put("check_time", null);
+        }
+        if (table.equals("ba_sku") && !create && fields.contains("price_approved_flag") && !flag(image, "price_approved_flag")) {
+            values.put("check_name", null);
+            values.put("check_time", null);
+        }
+        if (table.equals("ba_item_mate")) {
+            if (!create) materialFlags(old, row.before());
+            materialFlags(values, image);
+        }
+        productGrants(db, row, operator, fields, values);
+        if (!create) {
+            require(!old.isEmpty(), "无可核对的产品原值：" + table);
+            require(Objects.equals(old.get("item_id"), values.get("item_id")), "产品明细归属变更");
+            productPermission(db, table, id, old, operator);
+            verify(db, table, id, old);
+        }
+        if (remove) {
+            if (table.equals("ba_item")) {
+                deleteItem(db, id);
+                return;
+            }
+            if (table.equals("ba_sku")) {
+                deleteSku(db, id, old.get("item_id"), operator);
+                return;
+            }
+            if (table.equals("ba_item_mate")) {
+                require("0".equals(old.get("confirm_state")) && "0".equals(old.get("state")), "已确认或审核用料不得删除");
+                materialCells(db, row, id, old.get("item_id"), operator);
+            }
+            if (Set.of("ba_item_colors", "ba_item_sizes", "ba_item_suit").contains(table)) {
+                one(db, "SELECT id FROM " + table + " WHERE tenant_id=171 AND id=? AND IFNULL(is_gen_sku,0)=0 FOR UPDATE", id);
+            } else if (table.equals("ba_item_brand")) {
+                require(optional(db, "SELECT 1 FROM ba_sku s JOIN ba_brand b ON s.brand_code=b.code AND s.tenant_id=b.tenant_id"
+                        + " WHERE s.tenant_id=171 AND s.item_id=? AND b.id=? LIMIT 1 FOR UPDATE",
+                        old.get("item_id"), old.get("brand_id")) == null, "品牌仍有规格");
+            }
+            checkProductReferences(db, table, id);
+            execute(db, "DELETE FROM " + table + " WHERE tenant_id=171 AND id=?", id);
+            refreshProduct(db, table, old.get("item_id"));
+            return;
+        }
+        if (create || !old.equals(values)) productPermission(db, table, id, values, operator);
+        productUnique(db, table, values, create ? "0" : id);
+        if (values.containsKey("parent_id") && (create || !Objects.equals(values.get("parent_id"), old.get("parent_id")))) {
+            String parent = values.get("parent_id");
+            String prefix = parent.equals("-1") ? "" : one(db, "SELECT treeid FROM " + table
+                    + " WHERE tenant_id=171 AND id=? FOR UPDATE", parent);
+            String last = optional(db, "SELECT treeid FROM " + table
+                    + " WHERE tenant_id=171 AND parent_id=? ORDER BY LENGTH(treeid) DESC,treeid DESC LIMIT 1 FOR UPDATE", parent);
+            require(last == null || last.startsWith(prefix), "分类树父级不符");
+            int position = last == null ? 1 : Integer.parseInt(last.substring(prefix.length())) + 1;
+            require(position <= 9999, "分类同级序号超限");
+            String path = prefix.isEmpty() ? Integer.toString(position) : prefix + String.format(java.util.Locale.ROOT, "%04d", position);
+            if (!create) {
+                require(!id.equals(parent) && optional(db, "SELECT id FROM " + table
+                        + " WHERE tenant_id=171 AND parent_id=? LIMIT 1 FOR UPDATE", id) == null, "移动非叶分类须先核对子树");
+            }
+            values.put("treeid", path);
+        }
+        if (create) {
+            require(!values.isEmpty(), "缺少产品业务列：" + kind);
+            if (table.equals("ba_sku")) skuDetails(db, image, values, true, operator);
+            if (table.equals("ba_item_suit")) {
+                String child = values.get("sub_item_id");
+                lockItem(db, child, operator);
+                values.put("code", one(db, "SELECT code FROM ba_item WHERE tenant_id=171 AND id=? FOR SHARE", child));
+                values.put("name", one(db, "SELECT name FROM ba_item WHERE tenant_id=171 AND id=? FOR SHARE", child));
+            }
+            id = insertProduct(db, table, values, operator);
+            link(db, kind, key, id);
+            if (table.equals("ba_sku")) {
+                for (String detail : List.of("ba_item", "ba_item_colors", "ba_item_sizes")) {
+                    String column = detail.equals("ba_item") ? "item_id" : detail.equals("ba_item_colors") ? "color_id" : "size_id";
+                    execute(db, "UPDATE " + detail + " SET is_gen_sku=1 WHERE tenant_id=171 AND id=?", values.get(column));
+                }
+            }
+        } else {
+            values.entrySet().removeIf(e -> old.containsKey(e.getKey()) && Objects.equals(old.get(e.getKey()), e.getValue()));
+            if (values.isEmpty()) {
+                require(table.equals("ba_item_mate") && !Collections.disjoint(fields, Set.of("style_color", "style_size"))
+                        || table.equals("ba_sku") && fields.equals(Set.of("brand_item_code")),
+                        "未核实产品变化：" + kind);
+            } else {
+                List<String> args = new ArrayList<>(values.values());
+                args.add(id);
+                execute(db, "UPDATE " + table + " SET `" + String.join("`=?,`", values.keySet())
+                        + "`=? WHERE tenant_id=171 AND id=?", args.toArray(String[]::new));
+            }
+        }
+        if (table.equals("ba_item_mate")) {
+            materialCells(db, row, id, create ? values.get("item_id") : old.get("item_id"), operator);
+        }
+        if (!values.isEmpty()) verify(db, table, id, values);
+        refreshProduct(db, table, create ? values.get("item_id") : old.get("item_id"));
+    }
+
+    /** 衣智桌面端按角色或部门授权，租户排除的模块不接受写入。 */
+    private static void productGrants(Connection db, ArchiveRow row, String operator, Set<String> fields,
+                                      Map<String, String> values) throws SQLException {
+        boolean create = "INSERT".equals(row.operation());
+        String module = switch (row.table()) {
+            case "product_brand" -> "baBrand";
+            case "product_style" -> "baItemStyle";
+            case "product_color" -> "baColor";
+            case "product_color_category" -> "baColorCategory";
+            case "product_size", "product_size_group" -> "baSizeGroupList";
+            case "product_size_part_category", "product_size_part", "product_size_part_value" -> "baSizePart";
+            case "product_size_translate" -> "baSizeTranslate";
+            case "product_suit_part" -> "baPart";
+            case "product_standard" -> "baStandard";
+            case "product_craft", "product_craft_category" -> "baCraft";
+            case "product_pattern" -> "baCraftBank";
+            case "product_item_tech_line" -> {
+                Map<String, Object> image = removing(row) ? row.before() : row.after();
+                yield "standard".equals(image.get("group_code")) ? "baItemStdPack" : "baItem";
+            }
+            default -> "baItem";
+        };
+        Set<String> grants = new LinkedHashSet<>();
+        grants.add(removing(row) && !row.table().equals("product_sku") ? "delete" : "edit");
+        if (module.equals("baItem")) {
+            switch (row.table()) {
+                case "product_item" -> {
+                    if (create) grants.add("1".equals(values.get("is_design")) ? "newDesign" : "newItem");
+                    if (!create && fields.contains("code")) grants.add("editCode");
+                    if (!create && fields.contains("name")) grants.add("editName");
+                    if (!create && fields.contains("disabled_flag")) grants.add("stoped");
+                    if (!removing(row)) {
+                        for (String field : List.of("images_approved_flag", "attachments_approved_flag")) {
+                            if (!fields.contains(field)) continue;
+                            boolean approved = flag(row.after(), field);
+                            if (create && !approved) continue;
+                            grants.add(field.equals("images_approved_flag") ? approved ? "pictureCheck" : "unPictureCheck"
+                                    : approved ? "fileCheck" : "unFileCheck");
+                        }
+                    }
+                }
+                case "product_item_color" -> grants.add(create ? "colorAdd" : "colorEdit");
+                case "product_item_size" -> grants.add(create ? "sizeAdd" : "sizeEdit");
+                case "product_set_part", "product_set_sku" -> grants.add("suitEdit");
+                case "product_item_tech" -> grants.add(fields.contains("crafts") ? "craftEdit" : "partSizeEdit");
+                case "product_item_tech_line" -> {
+                    Map<String, Object> image = removing(row) ? row.before() : row.after();
+                    if ("grade".equals(image.get("group_code")) || "fitting".equals(image.get("group_code"))) {
+                        grants.add("partSizeEdit");
+                    }
+                    for (String grant : List.of("fabricBomEdit", "accessBomEdit")) {
+                        if (fields.contains(grant)) grants.add(grant);
+                    }
+                    if ("wash".equals(image.get("group_code"))) grants.add(removing(row) ? "washMarkDelete" : "washMarkEdit");
+                    if ("customs".equals(image.get("group_code"))) grants.add("customsInfo");
+                }
+                case "product_sku" -> {
+                    if (create) grants.add("genSKU");
+                    if (removing(row) || !create && !Collections.disjoint(fields,
+                            Set.of("barcode", "old_barcode", "external_barcode", "disabled_flag"))) {
+                        productGrant(db, operator, "baSku", "edit");
+                    }
+                }
+                case "product_item_material" -> {
+                    String category = one(db, "SELECT category_id FROM ba_mate WHERE tenant_id=171 AND id=? FOR SHARE",
+                            values.get("mate_id"));
+                    permission(db, category, operator, true);
+                    String type = one(db, "SELECT CASE WHEN treeid LIKE '101%' AND mate_type=1 THEN 1"
+                            + " WHEN treeid LIKE '102%' AND mate_type IN (2,3) THEN 2 END FROM ba_mate_category"
+                            + " WHERE tenant_id=171 AND id=? FOR SHARE", category);
+                    grants.add(type.equals("1") ? "fabricBomEdit" : "accessBomEdit");
+                    if (!removing(row) && (fields.contains("approved_at") || fields.contains("approved_by_name")
+                            || fields.contains("approved_by")) && (!create || row.after().get("approved_at") != null)) {
+                        boolean approved = row.after().get("approved_at") != null;
+                        grants.add(type.equals("1") ? approved ? "fabricBomCheck" : "unFabricBomCheck"
+                                : approved ? "accessBomCheck" : "unAccessBomCheck");
+                    }
+                    if (create || fields.contains("material_id")) values.put("mate_type", type);
+                }
+                default -> { }
+            }
+            if (fields.contains("cost_price") && (!create || values.get("cost_price") != null)) {
+                grants.add("displayPriceAmount");
+                grants.add("costPriceEdit");
+            }
+            if (fields.contains("out_price") && (!create || values.get("out_price") != null)) {
+                one(db, "SELECT u.id FROM sm_user u WHERE u.tenant_id=171 AND u.id=? AND (u.code='admin'"
+                        + " OR NOT EXISTS (SELECT 1 FROM sm_parameter_value WHERE tenant_id=171 AND module_code='pmPlan'"
+                        + " AND code='priceAuthority' AND value='1') OR EXISTS (SELECT 1 FROM sm_role_price p"
+                        + " JOIN sm_role_user ru ON ru.role_id=p.role_id JOIN sm_role r ON r.id=ru.role_id"
+                        + " WHERE r.tenant_id=171 AND ru.user_id=u.id AND p.price_type=3)) FOR SHARE", operator);
+            }
+        }
+        for (String approval : List.of("approved_flag", "approved", "barcode_approved_flag", "price_approved_flag")) {
+            if (fields.contains(approval) && !removing(row)) {
+                if ("product_item_tech_version".equals(row.table()) && "grade".equals(row.after().get("group_code"))) {
+                    boolean approved = flag(row.after(), approval);
+                    if (!create || approved) grants.add(approved ? "partSizeCheck" : "unPartSizeCheck");
+                    continue;
+                }
+                if ("product_sku".equals(row.table())) {
+                    boolean checked = flag(row.after(), approval);
+                    if (!create || checked) productGrant(db, operator,
+                            approval.equals("price_approved_flag") ? "pmSkuPrice" : "baSku", checked ? "check" : "unCheck");
+                    continue;
+                }
+                if (flag(row.after(), approval)) grants.add("check");
+                else if (!create) grants.add("unCheck");
+            }
+        }
+        for (String grant : grants) productGrant(db, operator, module, grant);
+    }
+
+    private static void productGrant(Connection db, String operator, String module, String grant) throws SQLException {
+            String allowed = optional(db, "SELECT p.code FROM sm_user u JOIN sm_role_module rm ON"
+                    + " ((rm.type=2 AND rm.role_id=u.depot_id) OR (IFNULL(rm.type,1)=1 AND EXISTS"
+                    + " (SELECT 1 FROM sm_role_user ru JOIN sm_role r ON r.id=ru.role_id AND r.tenant_id=171"
+                    + " WHERE ru.user_id=u.id AND ru.role_id=rm.role_id))) JOIN sm_module m ON m.id=rm.module_id"
+                    + " JOIN sm_role_permission rp ON rp.role_module_id=rm.id JOIN sm_module_permission p"
+                    + " ON p.module_code=m.code AND p.grant_code=rp.grant_code AND p.grant_code<>''"
+                    + " WHERE u.tenant_id=171 AND u.id=? AND m.code=? AND p.grant_code=? AND NOT EXISTS"
+                    + " (SELECT 1 FROM sm_tenant_module_exclude x WHERE x.tenant_id=171 AND x.module_id=m.id)"
+                    + " LIMIT 1 FOR SHARE", operator, module, grant);
+        require(allowed != null, "衣智账号缺少操作权限：" + module + "." + grant);
+    }
+
+    /** 衣智列表依赖主档汇总；真实明细仍逐行保存，汇总只按原页面长度展示。 */
+    private static void refreshProduct(Connection db, String table, String item) throws SQLException {
+        if ("ba_item_brand".equals(table)) {
+            String from = "),500) FROM ba_item_brand ib JOIN ba_brand b ON b.tenant_id=ib.tenant_id AND b.id=ib.brand_id"
+                    + " WHERE ib.tenant_id=171 AND ib.item_id=ba_item.id)";
+            execute(db, "UPDATE ba_item SET brands=(SELECT LEFT(GROUP_CONCAT(DISTINCT b.name" + from
+                    + ",brand_codes=(SELECT LEFT(GROUP_CONCAT(DISTINCT b.code" + from
+                    + ",brand_item_codes=(SELECT LEFT(GROUP_CONCAT(DISTINCT ib.brand_item_code" + from
+                    + " WHERE tenant_id=171 AND id=?", item);
+        } else if (Set.of("ba_item_colors", "ba_item_sizes", "ba_item_suit").contains(table)) {
+            // 以同一笔事务下的最终明细归并，不依赖来源库的后续状态。
+            String from = " FROM " + table + " WHERE tenant_id=171 AND item_id=ba_item.id)";
+            String assignment = switch (table) {
+                case "ba_item_colors" -> "color_codes=(SELECT LEFT(GROUP_CONCAT(color_code ORDER BY order_id,id),500)" + from
+                        + ",color_names=(SELECT LEFT(GROUP_CONCAT(color_name ORDER BY order_id,id),500)" + from;
+                case "ba_item_sizes" -> "size_names=(SELECT LEFT(GROUP_CONCAT(size_name ORDER BY order_id,id),500)" + from
+                        + ",models=(SELECT LEFT(GROUP_CONCAT(DISTINCT model),500)" + from;
+                default -> "suit_qty=(SELECT COUNT(*)" + from;
+            };
+            execute(db, "UPDATE ba_item SET " + assignment + " WHERE tenant_id=171 AND id=?", item);
+        }
+    }
+
+    /** 尺寸和跳码各自拥有衣智行号，同一来源行按用途分别建立对照。 */
+    private void partValues(Connection db, ArchiveRow row, String operator) throws SQLException {
+        boolean create = row.operation().equals("INSERT"), remove = removing(row);
+        Map<String, Object> image = remove ? row.before() : row.after();
+        String part = productReference(db, "product_size_part", positive(image.get("size_part_id")));
+        String size = productReference(db, "product_size", positive(image.get("size_id")));
+        productGrants(db, row, operator, changed(row), Map.of());
+        one(db, "SELECT p.id FROM ba_size_part p JOIN ba_size_part_category c ON c.id=p.category_id"
+                + " AND c.tenant_id=p.tenant_id JOIN ba_size_group_list s ON s.size_group_id=c.size_group_id"
+                + " AND s.tenant_id=p.tenant_id WHERE p.tenant_id=171 AND p.id=? AND s.id=? FOR SHARE", part, size);
+        for (String field : List.of("size_value", "skip_value")) {
+            boolean skip = "skip_value".equals(field);
+            String kind = skip ? "ba_size_part_skip_list" : "product_size_part_value";
+            String table = skip ? "ba_size_part_skip_list" : "ba_size_part_list";
+            String sourceId = positive(image.get("id"));
+            Map<String, String> values = new LinkedHashMap<>(Map.of("part_size_id", part, "size_id", size));
+            values.put("size", scalar(image.get(field)));
+            if (create) {
+                require(!remove, "已删除的尺寸行须先核实存量");
+                String id = insertProduct(db, table, values, operator);
+                link(db, kind, sourceId, id);
+                verify(db, table, id, values);
+            } else {
+                String id = local(db, kind, sourceId);
+                Map<String, String> old = new LinkedHashMap<>(values);
+                old.put("size", scalar(row.before().get(field)));
+                verify(db, table, id, old);
+                if (remove) execute(db, "DELETE FROM " + table + " WHERE tenant_id=171 AND id=?", id);
+                else if (!old.equals(values)) {
+                    execute(db, "UPDATE " + table + " SET size=? WHERE tenant_id=171 AND id=?", values.get("size"), id);
+                    verify(db, table, id, values);
+                }
+            }
+        }
+    }
+
+    /** 将技术资料按稳定行号展开，未提交的组保持不变。 */
+    private void tech(Connection db, ArchiveRow row, String operator, boolean snapshot) throws Exception {
+        Map<String, Object> image = removing(row) ? row.before() : row.after();
+        String key = positive(image.get("id"));
+        String item = local(db, "product_item", key);
+        lockItem(db, item, operator);
+        for (String group : changed(row)) {
+            if (image.get(group) == null && row.before().get(group) == null) continue;
+            boolean craft = "crafts".equals(group);
+            Map<String, JsonNode> old = techRows(row.before().get(group));
+            Map<String, JsonNode> next = removing(row) ? Map.of() : techRows(image.get(group));
+            if (old.isEmpty() && next.isEmpty()) continue;
+            require(craft || "measurements".equals(group), "款号技术组待核实：" + group);
+            productGrants(db, row, operator, Set.of(group), Map.of());
+            String table = craft ? "ba_item_craft" : "ba_item_part_size";
+            String kind = table;
+            String status = craft ? "craft_state" : "size_state";
+            Set<String> keys = new LinkedHashSet<>(old.keySet());
+            keys.addAll(next.keySet());
+            for (String line : keys) {
+                String sourceId = key + ":" + line;
+                JsonNode previous = old.get(line), current = next.get(line);
+                String id = previous == null ? null : local(db, kind, sourceId);
+                Map<String, String> before = techColumns(item, previous, craft);
+                Map<String, String> values = techColumns(item, current, craft);
+                if (snapshot && optional(db, "SELECT local_key FROM archive_sync_link WHERE " + RECEIPT
+                        + " AND kind=? AND source_key=? FOR UPDATE", kind, sourceId) != null) {
+                    id = local(db, kind, sourceId);
+                    verify(db, table, id, values);
+                    if (!craft) measurement(db, item, id, sourceId, current, current, operator);
+                    continue;
+                }
+                one(db, "SELECT id FROM ba_item WHERE tenant_id=171 AND id=? AND IFNULL(" + status + ",0)=0 FOR UPDATE", item);
+                if (id != null) verify(db, table, id, before);
+                if (previous == null) {
+                    id = insertProduct(db, table, values, operator);
+                    link(db, kind, sourceId, id);
+                }
+                if (!craft) measurement(db, item, id, sourceId, previous, current, operator);
+                if (current == null) {
+                    execute(db, "DELETE FROM " + table + " WHERE tenant_id=171 AND id=? AND item_id=?", id, item);
+                } else {
+                    if (previous != null && !before.equals(values)) {
+                        List<String> args = new ArrayList<>(values.values());
+                        args.add(id);
+                        execute(db, "UPDATE " + table + " SET `" + String.join("`=?,`", values.keySet())
+                                + "`=? WHERE tenant_id=171 AND id=?", args.toArray(String[]::new));
+                    }
+                    verify(db, table, id, values);
+                }
+            }
+        }
+    }
+
+    private static Map<String, JsonNode> techRows(Object data) throws Exception {
+        Map<String, JsonNode> rows = new LinkedHashMap<>();
+        if (data == null) return rows;
+        JsonNode array = data instanceof String text ? ArchiveDecoder.JSON.readTree(text) : ArchiveDecoder.JSON.valueToTree(data);
+        require(array.isArray(), "技术资料须为有序明细");
+        for (JsonNode line : array) {
+            String id = positive(line.path("id").asText());
+            require(rows.put(id, line) == null, "技术明细行号重复");
+            ((com.fasterxml.jackson.databind.node.ObjectNode) line).put("idx", rows.size());
+        }
+        return rows;
+    }
+
+    private static Map<String, String> techColumns(String item, JsonNode line, boolean craft) {
+        if (line == null) return Map.of();
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put("item_id", item);
+        values.put("idx", line.get("idx").asText());
+        values.put(craft ? "name" : "part_name", line.required("position").asText());
+        values.put(craft ? "remarks" : "remark", line.path(craft ? "instruction" : "remark").asText(null));
+        if (!craft) values.put("error", line.path("tolerance").asText(null));
+        return values;
+    }
+
+    private static void measurement(Connection db, String item, String part, String key, JsonNode before,
+                                    JsonNode after, String operator) throws SQLException {
+        String table = "ba_item_part_size_list", kind = table;
+        String old = before == null ? null : local(db, kind, key);
+        Map<String, String> values = new LinkedHashMap<>(Map.of("item_id", item, "part_size_id", part));
+        if (before != null) {
+            values.put("size_id", itemSize(db, item, before));
+            values.put("size", before.required("length").asText());
+            verify(db, table, old, values);
+            if (before.equals(after)) return;
+        }
+        if (after == null) {
+            execute(db, "DELETE FROM ba_item_part_size_list WHERE tenant_id=171 AND id=?", old);
+            return;
+        }
+        values.put("size_id", itemSize(db, item, after));
+        values.put("size", after.required("length").asText());
+        if (before == null) {
+            old = insertProduct(db, table, values, operator);
+            link(db, kind, key, old);
+        } else {
+            execute(db, "UPDATE ba_item_part_size_list SET size_id=?,size=? WHERE tenant_id=171 AND id=?",
+                    values.get("size_id"), values.get("size"), old);
+        }
+        verify(db, table, old, values);
+    }
+
+    private static String itemSize(Connection db, String item, JsonNode line) throws SQLException {
+        return one(db, "SELECT id FROM ba_item_sizes WHERE tenant_id=171 AND item_id=? AND size_code=? FOR SHARE",
+                item, line.path("sizeCode").asText(null));
+    }
+
+    /** 多条客户及指定工厂共用款号汇总列。先撤出原值，再加入新值，允许同事务交换主选。 */
+    private void itemParties(Connection db, String key, List<ArchiveRow> rows, String operator) throws SQLException {
+        String item = local(db, "product_item", key);
+        lockItem(db, item, operator);
+        Map<String, String> current = new LinkedHashMap<>();
+        try (PreparedStatement query = db.prepareStatement("SELECT customer_id,customer_item,customer_item_name,"
+                + "customer_ids,factory_id,factory_item_code FROM ba_item WHERE tenant_id=171 AND id=? FOR UPDATE")) {
+            query.setString(1, item);
+            try (ResultSet result = query.executeQuery()) {
+                require(result.next(), "款号客户或指定工厂缺少主档");
+                for (String column : List.of("customer_id", "customer_item", "customer_item_name", "customer_ids",
+                        "factory_id", "factory_item_code")) current.put(column, result.getString(column));
+            }
+        }
+        List<String> factories = new ArrayList<>(split(current.get("factory_id")));
+        List<String> customers = new ArrayList<>(split(current.get("customer_ids")));
+        boolean factoryChange = false, customerChange = false;
+        for (boolean previous : List.of(true, false)) {
+            for (ArchiveRow row : rows) {
+                if (verifyOnly(row) && !previous) continue;
+                Map<String, Object> image = previous ? row.before() : row.after();
+                if (image.isEmpty() || flag(image, "deleted")) continue;
+                require(key.equals(positive(image.get("item_id"))), "客户或工厂不可跨款改挂");
+                productGrants(db, row, operator, changed(row), Map.of());
+                boolean factory = "product_item_factory".equals(row.table());
+                String partner = factory ? resolve(db, "factory_id", positive(image.get("factory_id")))
+                        : productReference(db, CUSTOMER, positive(image.get("customer_id")));
+                String line = positive(image.get("id")), relation = item + ":" + partner;
+                if (!previous && row.before().isEmpty()) {
+                    link(db, row.table(), line, relation);
+                } else {
+                    require(relation.equals(one(db, "SELECT local_key FROM archive_sync_link WHERE " + RECEIPT
+                            + " AND kind=? AND source_key=? FOR UPDATE", row.table(), line)), "客户或工厂明细归属不符");
+                }
+                if (factory) {
+                    permission(db, partner, operator, "SELECT depot_id,operable FROM sm_user_depot", "depot");
+                    String number = scalar(image.get("factory_item_code"));
+                    if (verifyOnly(row)) {
+                        require(Collections.frequency(factories, partner) == 1 && Objects.equals(current.get("factory_item_code"), number),
+                                "存量工厂或工厂款号不符");
+                        continue;
+                    }
+                    factoryChange = true;
+                    if (previous) {
+                        require(factories.remove(partner) && Objects.equals(current.get("factory_item_code"), number),
+                                "指定工厂原值不符");
+                        if (factories.isEmpty()) current.put("factory_item_code", null);
+                    } else {
+                        require(!factories.contains(partner) && (factories.isEmpty()
+                                || Objects.equals(current.get("factory_item_code"), number)), "工厂重复或工厂款号无法无损对应");
+                        factories.add(partner);
+                        current.put("factory_item_code", number);
+                    }
+                } else {
+                    permission(db, partner, operator, false);
+                    if (verifyOnly(row)) {
+                        if (flag(image, "primary_flag")) {
+                            require(partner.equals(current.get("customer_id")) && !customers.contains(partner)
+                                    && Objects.equals(scalar(image.get("customer_item_code")), current.get("customer_item"))
+                                    && Objects.equals(scalar(image.get("customer_item_name")), current.get("customer_item_name")),
+                                    "存量主选客户原值不符");
+                        } else require(Collections.frequency(customers, partner) == 1 && !partner.equals(current.get("customer_id")),
+                                "存量其他客户原值不符");
+                        continue;
+                    }
+                    customerChange = true;
+                    if (flag(image, "primary_flag")) {
+                        String code = scalar(image.get("customer_item_code")), name = scalar(image.get("customer_item_name"));
+                        if (previous) {
+                            require(partner.equals(current.get("customer_id")) && Objects.equals(code, current.get("customer_item"))
+                                    && Objects.equals(name, current.get("customer_item_name")), "主选客户原值不符");
+                        } else require(current.get("customer_id") == null, "款号已有主选客户");
+                        current.put("customer_id", previous ? null : partner);
+                        current.put("customer_item", previous ? null : code);
+                        current.put("customer_item_name", previous ? null : name);
+                    } else if (previous) require(customers.remove(partner), "其他客户原值不符");
+                    else {
+                        require(!customers.contains(partner), "其他客户重复");
+                        customers.add(partner);
+                    }
+                }
+            }
+        }
+        Map<String, String> values = new LinkedHashMap<>();
+        if (customerChange) {
+            require(!customers.contains(current.get("customer_id")), "主选与其他客户重复");
+            for (String field : List.of("customer_id", "customer_item", "customer_item_name")) values.put(field, current.get(field));
+            values.put("customer_ids", String.join(",", customers));
+            values.put("customer_names", partyLabels(db, "ba_customer", "name", customers));
+        }
+        if (factoryChange) {
+            values.put("factory_id", String.join(",", factories));
+            values.put("factory_item_code", current.get("factory_item_code"));
+            values.put("factory_codes", partyLabels(db, "ba_depot", "code", factories));
+            values.put("factory_names", partyLabels(db, "ba_depot", "name", factories));
+        }
+        if (values.isEmpty() && rows.stream().allMatch(YizhiWriter::verifyOnly)) return;
+        require(!values.isEmpty(), "客户或指定工厂缺少有效变化");
+        List<String> args = new ArrayList<>(values.values());
+        args.add(item);
+        execute(db, "UPDATE ba_item SET `" + String.join("`=?,`", values.keySet())
+                + "`=? WHERE tenant_id=171 AND id=?", args.toArray(String[]::new));
+        verify(db, "ba_item", item, values);
+    }
+
+    private static String partyLabels(Connection db, String table, String field, List<String> ids) throws SQLException {
+        StringJoiner labels = new StringJoiner(",");
+        for (String id : ids) {
+            String value = one(db, "SELECT " + field + " FROM " + table + " WHERE tenant_id=171 AND id=? FOR SHARE", positive(id));
+            require(!value.contains(","), "往来单位原文含分隔符");
+            labels.add(value);
+        }
+        return labels.toString();
+    }
+
+    /** 衣智的套装关系以子款为单位分别存颜色和尺码；共享组合不得重复插入。 */
+    private void setSku(Connection db, ArchiveRow row, String operator) throws SQLException {
+        boolean remove = removing(row), insert = "INSERT".equals(row.operation());
+        boolean restore = !insert && flag(row.before(), "deleted");
+        boolean create = insert || restore;
+        require(!create || !remove, "已删套装规格须先核对存量");
+        Map<String, Object> image = remove ? row.before() : row.after();
+        String key = positive(image.get("id"));
+        String parent = local(db, "product_sku", positive(image.get("set_sku_id")));
+        String part = local(db, "product_set_part", positive(image.get("part_id")));
+        String child = reference(db, "product_sku", positive(image.get("child_sku_id")));
+        String oldChild = insert ? null : reference(db, "product_sku", positive(row.before().get("child_sku_id")));
+        String prefix = parent + ":" + part + ":";
+        String previous = (restore ? "deleted:" : "") + prefix + oldChild;
+        String linkWhere = RECEIPT + " AND kind='product_set_sku' AND source_key=?";
+        if (!insert) {
+            require(Objects.equals(row.before().get("set_sku_id"), image.get("set_sku_id"))
+                    && Objects.equals(row.before().get("part_id"), image.get("part_id"))
+                    && previous.equals(one(db, "SELECT local_key FROM archive_sync_link WHERE " + linkWhere
+                            + " FOR UPDATE", key)), "套装规格对照归属或原值不符");
+        }
+        String item = one(db, "SELECT i.item_id FROM ba_sku i JOIN ba_item_suit p ON p.tenant_id=i.tenant_id"
+                + " AND p.item_id=i.item_id JOIN ba_sku c ON c.tenant_id=i.tenant_id AND c.item_id=p.sub_item_id"
+                + " WHERE i.tenant_id=171 AND i.id=? AND p.id=? AND c.id=? AND i.is_delete=0 AND c.is_delete=0 FOR UPDATE",
+                parent, part, child);
+        lockItem(db, item, operator);
+        lockItem(db, one(db, "SELECT item_id FROM ba_sku WHERE tenant_id=171 AND id=? FOR SHARE", child), operator);
+        productGrants(db, row, operator, changed(row), Map.of());
+        for (String kind : List.of("color", "size")) {
+            String table = "ba_item_suit_" + kind;
+            String detail = one(db, "SELECT " + kind + "_id FROM ba_sku WHERE tenant_id=171 AND id=? FOR SHARE", parent);
+            String code = one(db, "SELECT " + kind + "_code FROM ba_sku WHERE tenant_id=171 AND id=? FOR SHARE", child);
+            String name = one(db, "SELECT " + kind + "_name FROM ba_sku WHERE tenant_id=171 AND id=? FOR SHARE", child);
+            Map<String, String> values = Map.of("item_id", item, "suit_id", part, "item_" + kind + "_id", detail,
+                    kind + "_code", code, kind + "_name", name);
+            String id = optional(db, "SELECT id FROM " + table + " WHERE tenant_id=171 AND item_id=? AND suit_id=?"
+                    + " AND item_" + kind + "_id=? FOR UPDATE", item, part, detail);
+            boolean shared = optional(db, "SELECT 1 FROM archive_sync_link l JOIN ba_sku s"
+                    + " ON l.local_key LIKE CONCAT(s.id,':',?,':%') WHERE " + RECEIPT
+                    + " AND l.kind='product_set_sku' AND l.source_key<>? AND s.tenant_id=171 AND s.item_id=?"
+                    + " AND s." + kind + "_id=? LIMIT 1 FOR UPDATE", part, key, item, detail) != null;
+            if (!create) {
+                require(id != null, "套装规格对照已丢失");
+                Map<String, String> old = new LinkedHashMap<>(values);
+                for (String column : List.of(kind + "_code", kind + "_name")) {
+                    old.put(column, one(db, "SELECT " + column + " FROM ba_sku WHERE tenant_id=171 AND id=? FOR SHARE", oldChild));
+                }
+                verify(db, table, id, old);
+                if (remove) {
+                    if (!shared) execute(db, "DELETE FROM " + table + " WHERE tenant_id=171 AND id=? AND suit_id=?", id, part);
+                    continue;
+                }
+                if (!old.equals(values)) {
+                    require(!shared, "套装规格与其他规格共用，不能单独调整：" + kind);
+                    execute(db, "UPDATE " + table + " SET " + kind + "_code=?," + kind
+                            + "_name=?,modify_user_id=? WHERE tenant_id=171 AND id=?", code, name, operator, id);
+                }
+            } else if (id == null) {
+                require(!shared, "套装共用对照已丢失");
+                id = insertProduct(db, table, values, operator);
+            } else require(shared, "不能认领衣智原有套装规格");
+            verify(db, table, id, values);
+        }
+        String current = (remove ? "deleted:" : "") + prefix + child;
+        if (insert) link(db, row.table(), key, current);
+        else if (!current.equals(previous)) execute(db, "UPDATE archive_sync_link SET local_key=? WHERE " + linkWhere
+                + " AND local_key=?", current, key, previous);
+    }
+
+    /** 对照 BaItemDAO.checkCanDeleteByIds；保留未随本次删除的关联资料，不做跨企业级联。 */
+    private static void deleteItem(Connection db, String id) throws SQLException {
+        for (String table : List.of("ba_sku", "ba_item_mate", "ba_item_part_fill", "ba_item_wp", "ba_item_cut_route",
+                "ba_item_customer_size", "aps_order", "aps_mps", "ims_order_list", "ims_in_list", "ims_out_list",
+                "ims_allot_list", "ims_quote", "aps_item_ie", "ba_gst_item_ie_group", "ba_item_std_pack",
+                "ba_item_picture", "ba_item_part_size", "ba_item_craft", "ba_item_sizes", "ba_item_colors",
+                "ba_item_suit", "ba_item_brand", "ba_item_box", "ba_item_pack", "ba_item_other_cost", "ba_craft_bank")) {
+            require(optional(db, "SELECT 1 FROM " + table + " WHERE tenant_id=171 AND item_id=? LIMIT 1 FOR UPDATE", id)
+                    == null, "衣智款号仍有引用：" + table);
+        }
+        require(optional(db, "SELECT 1 FROM ba_item_suit WHERE tenant_id=171 AND sub_item_id=? LIMIT 1 FOR UPDATE", id)
+                == null, "衣智款号属于其他套装");
+        execute(db, "DELETE FROM ba_item WHERE tenant_id=171 AND id=? AND IFNULL(check_state,0)=0", id);
+    }
+
+    /** 不同技术组在衣智分表保存，分组审核则保存在款号。同组变更沿用该组自己的审核保护。 */
+    private void techGroup(Connection db, ArchiveRow row, String operator) throws SQLException {
+        boolean remove = removing(row), create = "INSERT".equals(row.operation());
+        Map<String, Object> image = remove ? row.before() : row.after();
+        String item = local(db, "product_item", positive(image.get("item_id")));
+        String group = scalar(image.get("group_code"));
+        String prefix = switch (group) {
+            case "pack" -> "pack";
+            case "fee" -> "other_cost";
+            case "grade", "fitting" -> "size";
+            case "fill" -> "part_fill";
+            case "customer", "box", "consumption", "standard", "customs", "wash" -> null;
+            default -> throw new IllegalStateException("款号技术组未核实：" + group);
+        };
+        lockItem(db, item, operator);
+        require(create || group.equals(row.before().get("group_code")), "技术资料跨组移动");
+        productGrants(db, row, operator, changed(row), Map.of());
+        if (row.table().equals("product_item_tech_version")) {
+            require(prefix != null, "仅本地管理的技术版本不应提交");
+            require(!remove, "技术组版本删除须先核实审核记录");
+            String key = positive(image.get("id"));
+            String localKey = item + ":" + group;
+            if (create) link(db, row.table(), key, localKey);
+            else require(localKey.equals(one(db, "SELECT local_key FROM archive_sync_link WHERE " + RECEIPT
+                    + " AND kind=? AND source_key=? FOR UPDATE", row.table(), key)), "技术组与款号不符");
+            String state = prefix + "_state";
+            String audit = prefix.equals("other_cost") ? "other_cost_check" : prefix;
+            String actor = audit + "_name", time = audit + "_time";
+            boolean approved = flag(image, "approved_flag");
+            String old = create ? "0" : scalar(row.before().get("approved_flag"));
+            verify(db, "ba_item", item, Map.of(state, old));
+            if (verifyOnly(row)) {
+                Map<String, String> expected = new LinkedHashMap<>();
+                expected.put(actor, approved ? productValue(db, row.table(), "approved_by", actor, positive(image.get("approver_id"))) : null);
+                expected.put(time, scalar(image.get("approve_time")));
+                verify(db, "ba_item", item, expected);
+                return;
+            }
+            if (old.equals(approved ? "1" : "0")) return;
+            String name = approved ? productValue(db, row.table(), "approved_by", actor, positive(image.get("approver_id"))) : null;
+            String date = scalar(image.get("approve_time"));
+            require(approved == (date != null), "技术组审核资料不全");
+            execute(db, "UPDATE ba_item SET " + state + "=?," + actor + "=?," + time
+                    + "=? WHERE tenant_id=171 AND id=? AND " + state + "=?", approved ? "1" : "0", name, date, item, old);
+            return;
+        }
+        if (prefix != null && !verifyOnly(row)) {
+            one(db, "SELECT id FROM ba_item WHERE tenant_id=171 AND id=? AND IFNULL(" + prefix + "_state,0)=0 FOR UPDATE", item);
+        }
+        if (group.equals("grade") || group.equals("fitting")) {
+            String unit = scalar(image.get("measure_unit"));
+            require("cm".equals(unit) || "in".equals(unit), "尺寸单位不明确");
+            String actual = optional(db, "SELECT size_unit FROM ba_item WHERE tenant_id=171 AND id=? FOR UPDATE", item);
+            String expected = unit.equals("cm") ? "cm" : "英寸";
+            if ((actual == null || actual.isBlank()) && !remove && !verifyOnly(row)) {
+                execute(db, "UPDATE ba_item SET size_unit=? WHERE tenant_id=171 AND id=?", expected, item);
+                verify(db, "ba_item", item, Map.of("size_unit", expected));
+            } else {
+                require(expected.equals(actual) || unit.equals("cm") && "CM".equals(actual), "与全款尺寸单位不一致");
+            }
+            require(create || unit.equals(scalar(row.before().get("measure_unit"))), "不能单行更换全款尺寸单位");
+        }
+        if (group.equals("box") || group.equals("customer") || group.equals("fitting")) {
+            boxOrCustomer(db, row, operator, item, group.equals("box"));
+            return;
+        }
+        if (group.equals("consumption")) {
+            consumption(db, row, operator, item);
+            return;
+        }
+        if (Set.of("standard", "customs", "wash").contains(group)) {
+            productLabels(db, row, operator, item, group);
+            return;
+        }
+        String key = positive(image.get("id"));
+        String table = switch (group) {
+            case "pack" -> "ba_item_pack";
+            case "fee" -> "ba_item_other_cost";
+            case "fill" -> "ba_item_part_fill";
+            default -> "ba_item_part_size";
+        };
+        Map<String, String> columns = switch (group) {
+            case "pack" -> Map.of("name", "name", "remark", "remarks");
+            case "fee" -> Map.of("name", "item", "price", "price", "remark", "group_remark");
+            case "fill" -> Map.of("name", "part_name", "fill_rate", "rate");
+            default -> Map.of("name", "part_name", "positive_error", "error",
+                    "negative_error", "neg_error", "step_before", "pre_rule", "step_after", "next_rule", "remark", "remark");
+        };
+        require(image.get("picture") == null, "技术资料须先核实文件原件");
+        String id = create ? null : local(db, row.table(), key);
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put("item_id", item);
+        values.put("idx", scalar(image.get("sort_order")));
+        columns.forEach((field, column) -> values.put(column, scalar(image.get(field))));
+        if (create) {
+            require(!remove, "已删技术明细须先核对存量");
+            id = insertProduct(db, table, values, operator);
+            link(db, row.table(), key, id);
+        } else {
+            Map<String, String> before = new LinkedHashMap<>();
+            before.put("item_id", item);
+            before.put("idx", scalar(row.before().get("sort_order")));
+            columns.forEach((field, column) -> before.put(column, scalar(row.before().get(field))));
+            verify(db, table, id, before);
+            if (!remove && !before.equals(values)) {
+                List<String> args = new ArrayList<>(values.values());
+                args.add(id);
+                execute(db, "UPDATE " + table + " SET `" + String.join("`=?,`", values.keySet())
+                        + "`=? WHERE tenant_id=171 AND id=?", args.toArray(String[]::new));
+            }
+        }
+        if (group.equals("grade") || group.equals("fill")) {
+            Map<String, String> parts = group.equals("grade") ? Map.of("measure_value", "ba_item_part_size_list",
+                    "step_override", "ba_item_part_size_skip_list", "wash_value", "ba_item_part_size_wash_list",
+                    "original_value", "ba_item_part_size_original_list", "customer_value", "ba_item_part_size_customer_list")
+                    : Map.of("fill_area", "ba_item_part_fill_list");
+            String size = one(db, "SELECT id FROM ba_item_sizes WHERE tenant_id=171 AND item_id=? AND size_code=? FOR SHARE",
+                    item, scalar(image.get("style_size")));
+            require(create || Objects.equals(image.get("style_size"), row.before().get("style_size")), "技术明细款码改变须核对");
+            for (var entry : parts.entrySet()) {
+                String child = entry.getValue();
+                boolean fill = group.equals("fill");
+                Map<String, String> data = new LinkedHashMap<>(Map.of("item_id", item,
+                        fill ? "part_fill_id" : "part_size_id", id, "size_id", size));
+                String column = fill ? "area" : "size";
+                String sourceKey = row.table() + ":" + key;
+                if (create) {
+                    data.put(column, scalar(image.get(entry.getKey())));
+                    String childId = insertProduct(db, child, data, operator);
+                    link(db, child, sourceKey, childId);
+                    verify(db, child, childId, data);
+                } else {
+                    String childId = local(db, child, sourceKey);
+                    data.put(column, scalar(row.before().get(entry.getKey())));
+                    verify(db, child, childId, data);
+                    if (remove) execute(db, "DELETE FROM " + child + " WHERE tenant_id=171 AND id=?", childId);
+                    else if (changed(row).contains(entry.getKey())) {
+                        data.put(column, scalar(image.get(entry.getKey())));
+                        execute(db, "UPDATE " + child + " SET " + column + "=? WHERE tenant_id=171 AND id=?",
+                                data.get(column), childId);
+                        verify(db, child, childId, data);
+                    }
+                }
+            }
+        }
+        if (remove) execute(db, "DELETE FROM " + table + " WHERE tenant_id=171 AND id=?", id);
+        else verify(db, table, id, values);
+    }
+
+    private static void materialFlags(Map<String, String> values, Map<String, Object> image) {
+        values.put("confirm_state", image.get("confirmed_at") == null ? "0" : "1");
+        values.put("state", image.get("approved_at") == null ? "0" : "1");
+    }
+
+    /** 色、码只在本款匹配，用料行号与物料主档编号不可混用。 */
+    private static void materialCells(Connection db, ArchiveRow row, String mate, String item, String operator)
+            throws SQLException {
+        for (String dimension : List.of("color", "size")) {
+            boolean color = dimension.equals("color");
+            String table = "ba_item_mate_" + dimension;
+            String key = positive((removing(row) ? row.before() : row.after()).get("id"));
+            String field = "style_" + dimension;
+            boolean hasOld = row.before().get(field) != null, hasNew = !removing(row) && row.after().get(field) != null;
+            if (!hasOld && !hasNew) continue;
+            String id = hasOld ? local(db, table, key) : null;
+            Map<String, String> old = hasOld ? cellValues(db, row.before(), mate, item, color) : Map.of();
+            if (hasOld) verify(db, table, id, old);
+            if (!hasNew) {
+                execute(db, "DELETE FROM " + table + " WHERE tenant_id=171 AND id=? AND mate_id=?", id, mate);
+                if (!removing(row)) refreshMaterialDimension(db, item, mate, dimension);
+                continue;
+            }
+            Map<String, String> next = cellValues(db, row.after(), mate, item, color);
+            if (!hasOld) {
+                id = insertProduct(db, table, next, operator);
+                link(db, table, key, id);
+            } else if (!old.equals(next)) {
+                List<String> args = new ArrayList<>(next.values());
+                args.add(id);
+                execute(db, "UPDATE " + table + " SET `" + String.join("`=?,`", next.keySet())
+                        + "`=? WHERE tenant_id=171 AND id=?", args.toArray(String[]::new));
+            }
+            verify(db, table, id, next);
+            refreshMaterialDimension(db, item, mate, dimension);
+        }
+    }
+
+    private static Map<String, String> cellValues(Connection db, Map<String, Object> image, String mate,
+                                                   String item, boolean color) throws SQLException {
+        String dimension = color ? "color" : "size";
+        String line = one(db, "SELECT id FROM ba_item_" + dimension + "s WHERE tenant_id=171 AND item_id=? AND "
+                + dimension + "_code=? FOR SHARE", item, scalar(image.get("style_" + dimension)));
+        Map<String, String> values = new LinkedHashMap<>(Map.of("item_id", item, "mate_id", mate));
+        values.put(color ? "item_color_id" : "size_id", line);
+        values.put(color ? "color_code" : "model", scalar(image.get(color ? "color_number" : "spec_name")));
+        values.put(color ? "size_qty" : "qty", scalar(image.get("quantity")));
+        values.put(color ? "wast_rate" : "wast", scalar(image.get("loss_rate")));
+        return values;
+    }
+
+    /** 箱规和量体单在衣智各分两表，一条来源明细须同时保存表头及其尺码或尺寸原文。 */
+    private void boxOrCustomer(Connection db, ArchiveRow row, String operator, String item, boolean box) throws SQLException {
+        boolean create = row.operation().equals("INSERT"), remove = removing(row);
+        require(!create || !remove, "已删箱规和量体单须先核实存量");
+        Map<String, Object> image = remove ? row.before() : row.after();
+        String key = positive(image.get("id"));
+        String table = box ? "ba_item_box" : "ba_item_customer_size";
+        String detail = table + "_list";
+        String id = create ? null : local(db, row.table(), key);
+        String child = create ? null : local(db, detail, key);
+        for (boolean previous : List.of(true, false)) {
+            if (previous && create || !previous && (remove || verifyOnly(row))) continue;
+            Map<String, Object> sourceRow = previous ? row.before() : image;
+            Map<String, String> head = new LinkedHashMap<>(Map.of("item_id", item));
+            Map<String, String> cell = new LinkedHashMap<>(head);
+            if (box) {
+                String scheme = scalar(sourceRow.get("scheme_name"));
+                require(scheme != null && !scheme.isBlank(), "箱规方案缺少原文");
+                String boxId = local(db, "product_item_box_scheme", scheme);
+                one(db, "SELECT id FROM ba_box WHERE tenant_id=171 AND id=? FOR SHARE", boxId);
+                head.put("box_id", boxId);
+                head.put("unit", "cm");
+                BigDecimal volume = BigDecimal.ONE;
+                for (String dimension : List.of("length", "width", "height")) {
+                    String value = scalar(sourceRow.get("box_" + dimension));
+                    head.put(dimension, value);
+                    volume = volume == null || value == null ? null : volume.multiply(new BigDecimal(value));
+                }
+                head.put("volume", volume == null ? null : volume.toPlainString());
+                head.put("nw", scalar(sourceRow.get("net_weight")));
+                cell.put("box_id", boxId);
+                cell.put("size_id", one(db, "SELECT id FROM ba_item_sizes WHERE tenant_id=171 AND item_id=? AND size_code=? FOR SHARE",
+                        item, scalar(sourceRow.get("style_size"))));
+                cell.put("box_number", scalar(sourceRow.get("pieces")));
+            } else {
+                head.put("name", scalar(sourceRow.get("person_name")));
+                head.put("employee_code", scalar(sourceRow.get("person_code")));
+                boolean fitting = "fitting".equals(sourceRow.get("group_code"));
+                if (fitting) {
+                    require(sourceRow.get("department_name") == null, "量体部门名称缺少可还原的对应");
+                    head.put("idx", scalar(sourceRow.get("sort_order")));
+                } else head.put("idx", scalar(sourceRow.get("internal_cut_no")));
+                for (String field : List.of("match_no", "dept_no", "cut_no", "sex", "deploy", "remark")) {
+                    head.put(field, scalar(sourceRow.get(field)));
+                }
+                cell.put("part_size_id", one(db, "SELECT id FROM ba_item_part_size WHERE tenant_id=171 AND item_id=?"
+                        + " AND part_name=? FOR SHARE", item, scalar(sourceRow.get("name"))));
+                cell.put("size_value", scalar(sourceRow.get(fitting ? "measure_value" : "size_text")));
+            }
+            if (!previous) {
+                id = saveProductRow(db, table, row.table(), key, id, head, operator);
+            }
+            cell.put(box ? "item_box_id" : "customer_size_id", id);
+            if (!previous) child = saveProductRow(db, detail, detail, key, child, cell, operator);
+            verify(db, table, id, head);
+            verify(db, detail, child, cell);
+        }
+        if (remove) {
+            execute(db, "DELETE FROM " + detail + " WHERE tenant_id=171 AND item_id=? AND id=?", item, child);
+            execute(db, "DELETE FROM " + table + " WHERE tenant_id=171 AND item_id=? AND id=?", item, id);
+        }
+    }
+
+    private static String saveProductRow(Connection db, String table, String kind, String key, String id,
+                                         Map<String, String> values, String operator) throws SQLException {
+        if (id == null) {
+            id = insertProduct(db, table, values, operator);
+            link(db, kind, key, id);
+        } else {
+            List<String> args = new ArrayList<>(values.values());
+            args.add(id);
+            execute(db, "UPDATE " + table + " SET `" + String.join("`=?,`", values.keySet())
+                    + "`=? WHERE tenant_id=171 AND id=?", args.toArray(String[]::new));
+        }
+        return id;
+    }
+
+    private static void refreshMaterialDimension(Connection db, String item, String mate, String dimension) throws SQLException {
+        execute(db, "UPDATE ba_item_mate SET diff_" + dimension + "=EXISTS(SELECT 1 FROM ba_item_mate_" + dimension
+                + " WHERE tenant_id=171 AND item_id=? AND mate_id=?) WHERE tenant_id=171 AND item_id=? AND id=?",
+                item, mate, item, mate);
+    }
+
+    /** 衣智差色、差码各以款用料和对应款色或款码为唯一键，不能把多套方案合为一条。 */
+    private void consumption(Connection db, ArchiveRow row, String operator, String item) throws SQLException {
+        boolean create = row.operation().equals("INSERT"), remove = removing(row);
+        Map<String, Object> image = remove ? row.before() : row.after();
+        String key = positive(image.get("id"));
+        String mate = local(db, "product_item_material", positive(image.get("material_line_id")));
+        String type = one(db, "SELECT mate_type FROM ba_item_mate WHERE tenant_id=171 AND item_id=? AND id=?"
+                + (verifyOnly(row) ? "" : " AND IFNULL(state,0)=0") + " FOR UPDATE", item, mate);
+        require(Set.of("1", "2").contains(type), "款号用料类型错误");
+        productGrants(db, row, operator, Set.of(type.equals("1") ? "fabricBomEdit" : "accessBomEdit"), Map.of());
+        require(create || Objects.equals(row.before().get("material_line_id"), image.get("material_line_id")),
+                "改挂款号用料须核实原对应");
+        require(image.get("style_color") != null || image.get("style_size") != null, "用量缺少款色或款码");
+        for (String dimension : List.of("color", "size")) {
+            String field = "style_" + dimension;
+            if (!create) require(Objects.equals(row.before().get(field), image.get(field)), "用量款色或款码变化须先核对");
+            if (image.get(field) == null) continue;
+            boolean color = dimension.equals("color");
+            String table = "ba_item_mate_" + dimension;
+            String sourceId = row.table() + ":" + key;
+            String id = create ? null : local(db, table, sourceId);
+            for (boolean previous : List.of(true, false)) {
+                if (previous && create || !previous && (remove || verifyOnly(row))) continue;
+                Map<String, Object> sourceRow = previous ? row.before() : image;
+                Map<String, String> values = cellValues(db, sourceRow, mate, item, color);
+                values.put("price", scalar(sourceRow.get("price")));
+                values.put(color ? "remark" : "remarks1", scalar(sourceRow.get("remark")));
+                if (!previous) id = saveProductRow(db, table, table, sourceId, id, values, operator);
+                verify(db, table, id, values);
+            }
+            if (remove) execute(db, "DELETE FROM " + table + " WHERE tenant_id=171 AND id=? AND mate_id=?", id, mate);
+            if (!verifyOnly(row)) refreshMaterialDimension(db, item, mate, dimension);
+        }
+    }
+
+    /** 标准配置包、报关和洗标使用独立分类及国家对照；不按展示名称认领衣智档案。 */
+    private void productLabels(Connection db, ArchiveRow row, String operator, String item, String group) throws SQLException {
+        boolean create = row.operation().equals("INSERT"), remove = removing(row);
+        require(!create || !remove, "已删技术资料须核对存量");
+        String key = positive((remove ? row.before() : row.after()).get("id"));
+        String table = switch (group) {
+            case "standard" -> "ba_item_std_pack";
+            case "customs" -> "ba_item_customs";
+            default -> "ba_item_wash_mark";
+        };
+        String id = create ? null : local(db, table, key);
+        for (boolean previous : List.of(true, false)) {
+            if (previous && create || !previous && (remove || verifyOnly(row))) continue;
+            Map<String, Object> image = previous ? row.before() : row.after();
+            Map<String, String> values = new LinkedHashMap<>(Map.of("item_id", item));
+            String color = scalar(image.get("style_color"));
+            if (group.equals("standard")) {
+                String category = local(db, "product_item_std_pack_category", scalar(image.get("scheme_name")));
+                one(db, "SELECT id FROM ba_item_std_pack_category WHERE tenant_id=171 AND id=? FOR SHARE", category);
+                values.put("category_id", category);
+                String parent = "-1", owner = item;
+                if (image.get("pack_part_id") != null) {
+                    String part = local(db, "product_set_part", positive(image.get("pack_part_id")));
+                    owner = one(db, "SELECT sub_item_id FROM ba_item_suit WHERE tenant_id=171 AND item_id=? AND id=? FOR SHARE",
+                            item, part);
+                    lockItem(db, owner, operator);
+                    parent = one(db, "SELECT p.id FROM ba_item_std_pack p JOIN ba_item_colors c ON c.tenant_id=p.tenant_id"
+                            + " AND c.item_id=p.item_id AND c.id=p.item_color_id WHERE p.tenant_id=171 AND p.item_id=?"
+                            + " AND p.category_id=? AND p.parent_id=-1 AND c.color_code=? FOR UPDATE", item, category, color);
+                    one(db, "SELECT source_key FROM archive_sync_link WHERE " + RECEIPT
+                            + " AND kind='ba_item_std_pack' AND local_key=? FOR SHARE", parent);
+                }
+                values.put("item_id", owner);
+                values.put("parent_id", parent);
+                values.put("item_color_id", one(db, "SELECT id FROM ba_item_colors WHERE tenant_id=171 AND item_id=?"
+                        + " AND color_code=? FOR SHARE", owner, color));
+                values.put("price", scalar(image.get("price")));
+                values.put("issue_qty", scalar(image.get("issue_qty")));
+                require(create || Objects.equals(row.before().get("scheme_name"), image.get("scheme_name"))
+                        && Objects.equals(row.before().get("pack_part_id"), image.get("pack_part_id")), "标准配置包不得改挂分类或子款");
+            } else {
+                values.put("idx", scalar(image.get("sort_order")));
+                String country = image.get("country") == null ? null : local(db, "product_item_country", scalar(image.get("country")));
+                if (country != null) one(db, "SELECT id FROM ba_country WHERE tenant_id=171 AND id=? FOR SHARE", country);
+                if (group.equals("customs")) {
+                    values.put("country_region_id", country);
+                    values.put("country_code", one(db, "SELECT short_code FROM ba_country WHERE tenant_id=171 AND id=? FOR SHARE", country));
+                    values.put("tariff_no", scalar(image.get("code")));
+                    values.put("customs_product_name", scalar(image.get("name")));
+                    values.put("customs_product_name_en", scalar(image.get("english_name")));
+                    values.put("item_color_codes", color == null ? "" : color);
+                    values.put("item_color_names", color == null ? "" : one(db,
+                            "SELECT color_name FROM ba_item_colors WHERE tenant_id=171 AND item_id=? AND color_code=? FOR SHARE",
+                            item, color));
+                    for (String field : List.of("customs_unit", "tag_rate", "formula")) values.put(field, scalar(image.get(field)));
+                } else {
+                    require(image.get("picture") == null, "洗标图示缺少已核实的文件原件");
+                    values.put("country_id", country);
+                    for (String field : List.of("name", "code", "remark")) values.put(field, scalar(image.get(field)));
+                }
+            }
+            if (!previous) id = saveProductRow(db, table, table, key, id, values, operator);
+            verify(db, table, id, values);
+            if (group.equals("wash") && image.get("wash_symbol") != null) {
+                String detail = "ba_item_wash_mark_list";
+                Map<String, String> line = Map.of("item_wash_mark_id", id, "idx", "1", "name", scalar(image.get("wash_symbol")));
+                String child = create || row.before().get("wash_symbol") == null ? null : local(db, detail, key);
+                if (!previous) child = saveProductRow(db, detail, detail, key, child, line, operator);
+                verify(db, detail, child, line);
+                if (previous && (remove || row.after().get("wash_symbol") == null)) {
+                    execute(db, "DELETE FROM ba_item_wash_mark_list WHERE tenant_id=171 AND id=? AND item_wash_mark_id=?", child, id);
+                }
+            }
+        }
+        if (remove) {
+            if (group.equals("standard")) require(optional(db, "SELECT id FROM ba_item_std_pack WHERE tenant_id=171"
+                    + " AND parent_id=? LIMIT 1 FOR UPDATE", id) == null, "配置包仍有子款");
+            if (group.equals("wash")) require(optional(db, "SELECT id FROM ba_item_wash_mark_list WHERE tenant_id=171"
+                    + " AND item_wash_mark_id=? LIMIT 1 FOR UPDATE", id) == null, "洗标仍有图示");
+            execute(db, "DELETE FROM " + table + " WHERE tenant_id=171 AND id=?", id);
+        }
+    }
+
+    /** 与 BaSkuDAO.deleteById 一致：冻结引用，删除后重算本款各关联行的生成标记。 */
+    private static void deleteSku(Connection db, String id, String item, String operator) throws SQLException {
+        require(optional(db, "SELECT 1 FROM archive_sync_link WHERE " + RECEIPT + " AND kind='product_set_sku'"
+                + " AND local_key NOT LIKE 'deleted:%' AND (local_key LIKE CONCAT(?,':%') OR local_key LIKE CONCAT('%:',?))"
+                + " LIMIT 1 FOR UPDATE", id, id) == null, "规格仍被套装引用");
+        for (String table : List.of("ims_in_list", "ims_out_list", "mes_customer_sku")) {
+            require(optional(db, "SELECT 1 FROM " + table + " WHERE tenant_id=171 AND sku_id=? LIMIT 1 FOR UPDATE", id)
+                    == null, "规格已被引用：" + table);
+        }
+        execute(db, "DELETE FROM ba_sku WHERE tenant_id=171 AND id=? AND item_id=? AND item_check_state=0"
+                + " AND price_state=0 AND is_delete=0", id, item);
+        for (String detail : List.of("colors", "sizes", "suit")) {
+            String match = switch (detail) {
+                case "colors" -> "s.color_id=d.id";
+                case "sizes" -> "s.size_id=d.id";
+                default -> "s.sub_item_code=d.code";
+            };
+            try (PreparedStatement statement = db.prepareStatement("UPDATE ba_item_" + detail + " d SET is_gen_sku="
+                    + "CASE WHEN EXISTS(SELECT 1 FROM ba_sku s WHERE s.tenant_id=d.tenant_id AND s.item_id=d.item_id AND "
+                    + match + ") THEN 1 ELSE NULL END WHERE d.tenant_id=171 AND d.item_id=?")) {
+                statement.setString(1, item);
+                statement.executeUpdate();
+                require(statement.getWarnings() == null, "规格生成状态更新异常");
+            }
+        }
+        execute(db, "UPDATE ba_item SET is_gen_sku=EXISTS(SELECT 1 FROM ba_sku WHERE tenant_id=171 AND item_id=?),"
+                + "modify_user_id=?,modify_time=NOW() WHERE tenant_id=171 AND id=?", item, operator, item);
+    }
+
+    /** 仅删除无引用的产品资料。衣智原有的级联行必须先逐条核对，不能借主档删除未同步的资料。 */
+    private static void checkProductReferences(Connection db, String table, String id) throws SQLException {
+        if (Set.of("ba_color_category", "ba_craft_category").contains(table)) {
+            one(db, "SELECT id FROM " + table + " WHERE tenant_id=171 AND id=? AND treeid<>'1' FOR UPDATE", id);
+        }
+        List<String> references = switch (table) {
+            case "ba_item_style" -> List.of("ba_item.item_type_id");
+            case "ba_brand" -> List.of("ba_item_brand.brand_id");
+            case "ba_standard" -> List.of("ba_item.standard_id", "ba_item_mate.standard_id");
+            case "ba_part" -> List.of("ba_item.part_id");
+            case "ba_color" -> List.of("ba_wp_price.color_id", "ba_item_colors.color_id");
+            case "ba_color_category" -> List.of("ba_color_category.parent_id", "ba_color.category_id");
+            case "ba_size_group" -> List.of("ba_item.size_id", "ba_size_group_list.size_group_id",
+                    "ba_item_suit.size_group_id", "ba_size_part_category.size_group_id");
+            case "ba_size_group_list" -> List.of("ba_wp_price.size_id", "ba_item_sizes.size_id", "ba_item.base_size_id",
+                    "ba_size_part_category.base_size_id", "ba_size_part_list.size_id", "ba_size_part_skip_list.size_id");
+            case "ba_size_part" -> List.of("ba_item_part_size.part_id", "ba_size_part_list.part_size_id",
+                    "ba_size_part_skip_list.part_size_id");
+            case "ba_size_part_category" -> List.of("ba_size_part_category.parent_id", "ba_size_part.category_id");
+            case "ba_craft_category" -> List.of("ba_craft_category.parent_id", "ba_craft.category_id");
+            case "ba_item_colors" -> List.of("ba_sku.color_id", "ba_item_suit_color.item_color_id",
+                    "ba_item_mate_color.item_color_id", "ba_item_mate_process_color.item_color_id", "ba_item_std_pack.item_color_id");
+            case "ba_item_sizes" -> List.of("ba_sku.size_id", "ba_item_suit_size.item_size_id", "ba_item_mate_size.size_id");
+            case "ba_item_suit" -> List.of("ba_item_suit_color.suit_id", "ba_item_suit_size.suit_id");
+            case "ba_item_mate" -> List.of("ba_item_mate_color.mate_id", "ba_item_mate_size.mate_id",
+                    "ba_item_mate_country.mate_id", "ba_item_mate_part.mate_id", "ba_item_mate_price.mate_id",
+                    "ba_item_mate_process.item_mate_id", "ba_item_mate_process_color.item_mate_id",
+                    "ba_item_mate.process_mate_id", "ba_item_mate.main_item_mate_id");
+            case "ba_item_brand", "ba_craft", "ba_size_translate" -> List.of();
+            default -> throw new IllegalStateException("产品删除须先核实业务引用：" + table);
+        };
+        for (String field : references) {
+            int dot = field.indexOf('.');
+            require(optional(db, "SELECT 1 FROM " + field.substring(0, dot) + " WHERE tenant_id=171 AND "
+                    + field.substring(dot + 1) + "=? LIMIT 1 FOR UPDATE", id) == null, "产品资料仍被引用：" + field);
+        }
+        if (table.equals("ba_standard") || table.equals("ba_part")) {
+            String list = table.equals("ba_standard") ? "standard_ids" : "part_ids";
+            require(optional(db, "SELECT 1 FROM ba_item WHERE tenant_id=171 AND FIND_IN_SET(?," + list
+                    + ") LIMIT 1 FOR UPDATE", id) == null, "款号仍引用：" + list);
+        }
+    }
+
+    /** 内建子款由衣智套装行承载，不能另建独立款号，也不能将套装行号当作款号主键。 */
+    private void embeddedPart(Connection db, ArchiveRow part, ArchiveRow child, String operator) throws SQLException {
+        ArchiveRow action = part == null ? child : part;
+        boolean create = "INSERT".equals(action.operation()), remove = removing(action);
+        if (create || remove) {
+            require(part != null && child != null && part.operation().equals(child.operation())
+                    && removing(child) == remove && !(create && remove), "内建子款增删须与套装关系同笔");
+        }
+        Map<String, Object> member = child == null ? Map.of() : remove ? child.before() : child.after();
+        Map<String, Object> image = part == null ? Map.of() : remove ? part.before() : part.after();
+        String key = positive(child == null ? image.get("child_item_id") : member.get("id"));
+        String owner = positive(part == null ? member.get("owner_set_id") : image.get("set_item_id"));
+        String item = local(db, "product_item", owner);
+        lockItem(db, item, operator);
+        String id = create ? null : local(db, "product_item_embedded", key);
+        Map<String, String> old = new LinkedHashMap<>(), next = new LinkedHashMap<>();
+        next.put("item_id", item);
+        next.put("sub_item_id", null);
+        if (part != null) {
+            productGrants(db, part, operator, changed(part), Map.of());
+            if (!create) {
+                require(id.equals(local(db, "product_set_part", positive(image.get("id"))))
+                        && owner.equals(positive(part.before().get("set_item_id"))), "内建子款套装归属不符");
+            }
+            for (var field : catalog.fields("product_set_part").entrySet()) {
+                if (Set.of("child_item_id", "set_item_id").contains(field.getKey())) continue;
+                if (!create) old.put(field.getValue(), scalar(part.before().get(field.getKey())));
+                next.put(field.getValue(), scalar(image.get(field.getKey())));
+            }
+        } else {
+            productGrant(db, operator, "baItem", "edit");
+            productGrant(db, operator, "baItem", "suitEdit");
+        }
+        if (child != null) {
+            require(owner.equals(positive(member.get("owner_set_id"))) && (create || !"INSERT".equals(child.operation()))
+                    && removing(child) == remove, "内建子款与主款不匹配");
+            productGrants(db, child, operator, changed(child), Map.of());
+            for (String field : changed(child)) {
+                if (Set.of("code", "name", "owner_set_id", "department_id").contains(field)) continue;
+                require(create && (member.get(field) == null || field.endsWith("_flag")
+                        && "0".equals(scalar(member.get(field)))), "内建子款无法无损保存：" + field);
+            }
+            for (String field : List.of("code", "name")) {
+                if (!create) old.put(field, scalar(child.before().get(field)));
+                String text = scalar(member.get(field));
+                require(text != null && !text.isBlank(), "内建子款缺少编码或名称");
+                next.put(field, text);
+            }
+            require(optional(db, "SELECT 1 FROM ba_item_suit WHERE tenant_id=171 AND item_id=? AND code=?"
+                    + " AND id<>? LIMIT 1 FOR UPDATE", item, next.get("code"), create ? "0" : id) == null, "套装子款编码重复");
+        }
+        if (create) {
+            id = insertProduct(db, "ba_item_suit", next, operator);
+            link(db, "product_set_part", positive(image.get("id")), id);
+            link(db, "product_item_embedded", key, id);
+        } else {
+            old.put("item_id", item);
+            old.put("sub_item_id", null);
+            verify(db, "ba_item_suit", id, old);
+            one(db, "SELECT id FROM ba_item_suit WHERE tenant_id=171 AND id=? AND IFNULL(is_gen_sku,0)=0"
+                    + " AND next_item_id IS NULL AND (out_tenant_id IS NULL OR out_tenant_id=171) FOR UPDATE", id);
+            if (remove) {
+                checkProductReferences(db, "ba_item_suit", id);
+                execute(db, "DELETE FROM ba_item_suit WHERE tenant_id=171 AND item_id=? AND id=?", item, id);
+            } else {
+                next.entrySet().removeIf(e -> Objects.equals(old.get(e.getKey()), e.getValue()));
+                require(!next.isEmpty(), "内建子款缺少可写变更");
+                List<String> args = new ArrayList<>(next.values());
+                args.add(id);
+                execute(db, "UPDATE ba_item_suit SET `" + String.join("`=?,`", next.keySet())
+                        + "`=? WHERE tenant_id=171 AND id=?", args.toArray(String[]::new));
+            }
+        }
+        if (!remove) verify(db, "ba_item_suit", id, next);
+        if (create || remove) refreshProduct(db, "ba_item_suit", item);
+    }
+
+    /** 同一前后像只使用已有的原值核验分支，不可产生写入。 */
+    private static boolean verifyOnly(ArchiveRow row) {
+        return row.before().equals(row.after());
+    }
+
+    /** 存量行是当前事实，不是新增指令。已对照行只核实，缺失不能自动重建。 */
+    private ArchiveRow snapshotProduct(Connection db, ArchiveRow row, String operator) throws SQLException {
+        require("INSERT".equals(row.operation()), "产品存量行类型不符");
+        String kind = row.table(), table = PRODUCT_TABLES.get(kind);
+        Map<String, Object> image = row.after();
+        if (!image.containsKey("id")) {
+            require(!removing(row), "缺少可核实的存量删除键：" + kind);
+            return row;
+        }
+        String key = positive(image.get("id"));
+        String identity = image.get("owner_set_id") == null ? kind : "product_item_embedded";
+        String lookupKey = key;
+        if ("product_item_tech_line".equals(kind)) {
+            identity = switch (scalar(image.get("group_code"))) {
+                case "standard" -> "ba_item_std_pack";
+                case "customs" -> "ba_item_customs";
+                case "wash" -> "ba_item_wash_mark";
+                case "consumption" -> image.get("style_color") == null ? "ba_item_mate_size" : "ba_item_mate_color";
+                default -> kind;
+            };
+            if ("consumption".equals(image.get("group_code"))) lookupKey = kind + ":" + key;
+        }
+        String id = optional(db, "SELECT local_key FROM archive_sync_link WHERE " + RECEIPT
+                + " AND kind=? AND source_key=? FOR UPDATE", identity, lookupKey);
+        if (id == null && !removing(row)) return row;
+        if (Set.of("product_item_customer", "product_item_factory").contains(kind) && removing(row)) {
+            String item = local(db, "product_item", positive(image.get("item_id")));
+            lockItem(db, item, operator);
+            boolean factory = "product_item_factory".equals(kind);
+            String partner = factory ? resolve(db, "factory_id", positive(image.get("factory_id")))
+                    : productReference(db, CUSTOMER, positive(image.get("customer_id")));
+            require(id == null || id.equals(item + ":" + partner), "已删往来单位归属不符");
+            String column = factory ? "factory_id" : "customer_ids";
+            List<String> others = split(optional(db, "SELECT " + column + " FROM ba_item WHERE tenant_id=171 AND id=? FOR UPDATE", item));
+            if (!others.contains(partner) && (factory || !partner.equals(optional(db,
+                    "SELECT customer_id FROM ba_item WHERE tenant_id=171 AND id=? FOR UPDATE", item)))) return null;
+            require(id != null, "已删往来单位仍有未对应的目标关系");
+            var active = new LinkedHashMap<>(image);
+            active.put("deleted", "0");
+            return new ArchiveRow(kind, "DELETE", active, Map.of());
+        }
+        if ("product_item_embedded".equals(identity)) {
+            require(id != null, "已删内建子款缺少对应");
+            if (removing(row)) return new ArchiveRow(kind, "DELETE", image, Map.of());
+            String item = local(db, "product_item", positive(image.get("owner_set_id")));
+            lockItem(db, item, operator);
+            Map<String, String> expected = new LinkedHashMap<>();
+            expected.put("item_id", item);
+            expected.put("sub_item_id", null);
+            expected.put("code", scalar(image.get("code")));
+            expected.put("name", scalar(image.get("name")));
+            verify(db, "ba_item_suit", positive(id), expected);
+            return null;
+        }
+        if ("product_set_part".equals(kind) && id != null) {
+            String embeddedId = optional(db, "SELECT local_key FROM archive_sync_link WHERE " + RECEIPT
+                    + " AND kind='product_item_embedded' AND source_key=? FOR UPDATE", positive(image.get("child_item_id")));
+            if (embeddedId != null) {
+                require(id.equals(embeddedId), "套装与内建子款对应不一致");
+                if (removing(row)) return new ArchiveRow(kind, "DELETE", image, Map.of());
+                var fields = new LinkedHashSet<>(image.keySet());
+                fields.remove("child_item_id");
+                var expected = productValues(db, kind, image, fields);
+                expected.put("sub_item_id", null);
+                lockItem(db, expected.get("item_id"), operator);
+                verify(db, "ba_item_suit", positive(id), expected);
+                return null;
+            }
+        }
+        if (id != null && Set.of("product_item_customer", "product_item_factory", "product_item_tech_version",
+                "product_item_tech_line", "product_set_sku", "product_size_part_value").contains(kind)) {
+            if (removing(row)) return new ArchiveRow(kind, "DELETE", image, Map.of());
+            return new ArchiveRow(kind, "UPDATE", image, image);
+        }
+        require(table != null && identity.equals(kind), "专用产品明细须核对存量对应：" + kind);
+        if (id != null) {
+            id = positive(id);
+            String actual = optional(db, "SELECT id FROM " + table + " WHERE tenant_id=171 AND id=? FOR UPDATE", id);
+            if (!removing(row)) {
+                require(actual != null, "存量对应目标缺失：" + kind);
+                Map<String, String> values = productValues(db, kind, image, image.keySet());
+                require(!values.isEmpty(), "存量缺少可核对的共同字段：" + kind);
+                productPermission(db, table, id, values, operator);
+                if (table.equals("ba_sku")) skuDetails(db, image, values, false, operator);
+                if (table.equals("ba_item_mate")) {
+                    productGrants(db, row, operator, image.keySet(), values);
+                    materialFlags(values, image);
+                    for (String dimension : List.of("color", "size")) {
+                        String detail = "ba_item_mate_" + dimension;
+                        if (image.get("style_" + dimension) != null) {
+                            verify(db, detail, local(db, detail, key),
+                                    cellValues(db, image, id, values.get("item_id"), dimension.equals("color")));
+                        } else require(optional(db, "SELECT local_key FROM archive_sync_link WHERE " + RECEIPT
+                                + " AND kind=? AND source_key=? FOR UPDATE", detail, key) == null, "存量用料有额外色码");
+                    }
+                }
+                verify(db, table, id, values);
+                return null;
+            }
+            if (actual != null) return new ArchiveRow(kind, "DELETE", image, Map.of());
+        }
+        // 对照残留但原目标已删，仍须排除业务键被其他行占用。明细只在已核实的所属档案内查询。
+        String field = switch (kind) {
+            case "product_sku" -> "barcode";
+            case "product_style", "product_standard", "product_pattern" -> "name";
+            case "product_item_brand" -> "brand_id";
+            case "product_set_part" -> "child_item_id";
+            case "product_item_material" -> "material_id";
+            case "product_size_translate" -> "size_code";
+            default -> "code";
+        };
+        String column = catalog.fields(kind).get(field);
+        String raw = scalar(image.get(field));
+        require(column != null && raw != null && !raw.isBlank(), "已删存量缺少可核实的业务键：" + kind);
+        String value = productValue(db, kind, field, column, raw);
+        String condition = table.equals("ba_item") ? "REPLACE(TRIM(code),CHAR(9),'')=REPLACE(TRIM(?),CHAR(9),'')" : column + "=?";
+        List<String> args = new ArrayList<>(List.of(value));
+        String owner = switch (kind) {
+            case "product_size" -> "group_id";
+            case "product_set_part" -> "set_item_id";
+            default -> kind.startsWith("product_item_") ? "item_id" : null;
+        };
+        if (owner != null) {
+            String parent = catalog.fields(kind).get(owner);
+            condition += " AND " + parent + "=?";
+            args.add(productValue(db, kind, owner, parent, positive(image.get(owner))));
+        }
+        require(optional(db, "SELECT 1 FROM " + table + " WHERE tenant_id=171 AND " + condition
+                + " LIMIT 1 FOR UPDATE", args.toArray(String[]::new)) == null, "已删存量仍有目标记录：" + kind);
+        return null;
+    }
+
+    /** 衣智每个款号品牌共用一个品牌款号。必须由同一笔提交覆盖该关系下全部规格。 */
+    private void changeBrandCode(Connection db, String line, List<ArchiveRow> rows, String operator) throws SQLException {
+        ArchiveRow first = rows.get(0);
+        String owner = positive(first.after().get("item_id"));
+        String item = local(db, "product_item", owner);
+        lockItem(db, item, operator);
+        productGrant(db, operator, "baItem", "edit");
+        String relation = local(db, "product_item_brand", line);
+        String brand = one(db, "SELECT brand_id FROM ba_item_brand WHERE tenant_id=171 AND item_id=? AND id=? FOR UPDATE",
+                item, relation);
+        permission(db, brand, operator, "SELECT brand,operable FROM sm_user_brand", "brand");
+        require(relation.equals(one(db, "SELECT id FROM ba_item_brand WHERE tenant_id=171 AND item_id=?"
+                + " AND brand_id=? FOR UPDATE", item, brand)), "本款品牌关系不唯一");
+        String code = one(db, "SELECT code FROM ba_brand WHERE tenant_id=171 AND id=? FOR SHARE", brand);
+        require(!code.isBlank() && brand.equals(one(db, "SELECT id FROM ba_brand WHERE tenant_id=171 AND code=? FOR SHARE", code)),
+                "规格品牌编码无法唯一还原");
+        String before = scalar(first.before().get("brand_item_code")), after = scalar(first.after().get("brand_item_code"));
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put("brand_item_code", before);
+        verify(db, "ba_item_brand", relation, values);
+        Set<String> submitted = new LinkedHashSet<>();
+        for (ArchiveRow row : rows) {
+            require(owner.equals(positive(row.before().get("item_id"))) && owner.equals(positive(row.after().get("item_id")))
+                    && line.equals(positive(row.before().get("item_brand_id")))
+                    && Objects.equals(before, scalar(row.before().get("brand_item_code")))
+                    && Objects.equals(after, scalar(row.after().get("brand_item_code"))), "同款同品牌的规格品牌款号不一致");
+            require(submitted.add(local(db, "product_sku", positive(row.after().get("id")))), "规格重复修改品牌款号");
+        }
+        try (PreparedStatement query = db.prepareStatement("SELECT id,is_delete FROM ba_sku WHERE tenant_id=171"
+                + " AND item_id=? AND brand_code=? FOR UPDATE")) {
+            bind(query, item, code);
+            try (ResultSet result = query.executeQuery()) {
+                while (result.next()) {
+                    require("0".equals(result.getString(2)) && submitted.remove(result.getString(1)),
+                            "品牌款号仍有未同笔修改的共享规格");
+                }
+            }
+        }
+        require(submitted.isEmpty(), "规格与本款品牌关系不符");
+        execute(db, "UPDATE ba_item_brand SET brand_item_code=?,modify_user_id=? WHERE tenant_id=171 AND item_id=? AND id=?",
+                after, operator, item, relation);
+        values.put("brand_item_code", after);
+        verify(db, "ba_item_brand", relation, values);
+        refreshProduct(db, "ba_item_brand", item);
+    }
+
     /** 只允许已对应、未审核规格的三个价格字段变化。先锁款号及实际规格，再按原值和精度核验。 */
     private void price(Connection target, ArchiveRow row, String operator) throws SQLException {
         Map<String, Object> old = row.before(), next = row.after();
@@ -1156,7 +2864,7 @@ final class YizhiWriter {
         require(!changes.isEmpty() && prices.containsAll(changes), "规格变更包含价格以外字段");
         String id = local(target, "product_sku", positive(old.get("id")));
         String item = reference(target, "product_item", positive(old.get("item_id")));
-        one(target, "SELECT id FROM ba_item WHERE tenant_id=171 AND id=? FOR SHARE", item);
+        lockItem(target, item, operator);
         Map<String, String> before = new LinkedHashMap<>(), after = new LinkedHashMap<>();
         before.put("price_state", "0");
         before.put("item_id", item);
@@ -1171,6 +2879,7 @@ final class YizhiWriter {
             before.put(key, scalar(old.get(key)));
             after.put(key, value);
         }
+        productGrants(target, row, operator, changes, after);
         verify(target, "ba_sku", id, before);
         List<String> args = new ArrayList<>(after.values());
         Collections.addAll(args, operator, id, item);

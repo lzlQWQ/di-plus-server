@@ -92,6 +92,9 @@ public interface ProductColorService extends IService<ProductColorEntity> {
      */
     void updateApproval(ProductColorUpdateDTO.Approval input);
 
+    /** 从已核实的来源接收审核人和时间。 */
+    void updateSourceApproval(ProductColorUpdateDTO.Approval input, Long reviewer, java.time.LocalDateTime time);
+
     /**
      * 颜色档案启停。
      *

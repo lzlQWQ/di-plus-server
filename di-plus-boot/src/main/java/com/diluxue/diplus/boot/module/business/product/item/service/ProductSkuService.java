@@ -146,4 +146,7 @@ public interface ProductSkuService {
      * @param approved 审核时为真，撤审时为假
      */
     void reviewBarcode(ProductBarcodeUpdateDTO.Review input, boolean approved);
+
+    /** 接收已审核条码，保留来源实际审核人和审核时间。 */
+    void reviewSourceBarcode(ProductBarcodeUpdateDTO.Review input, Long reviewer, java.time.LocalDateTime time);
 }

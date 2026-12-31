@@ -29,7 +29,7 @@ public class ProductItemQueryDTO extends PageParam {
     private String keyword;
 
     /** 按条码精确定位款号。 */
-    @Size(max = 64)
+    @Size(max = 150)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String barcode;
 

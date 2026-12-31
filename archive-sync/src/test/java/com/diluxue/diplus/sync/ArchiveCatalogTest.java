@@ -26,6 +26,75 @@ class ArchiveCatalogTest {
     /** 流程：加载随包发布的配置，缺文件时让构建直接失败。 */
     ArchiveCatalogTest() throws IOException {}
 
+    /** 衣智套装先写空值再删除：临时插入抵消，原有行按最早前值删除，中间断档则拒绝。 */
+    @Test
+    void suitPlaceholderCleanupDoesNotCreateFalseMappings() {
+        for (String dimension : List.of("color", "size")) {
+            // 用同一个来源行模拟批量保存与该事务末尾的清理语句。
+            String table = "ba_item_suit_" + dimension;
+            var original = Map.<String, Object>of("tenant_id", "171", "id", "2", "suit_id", "3",
+                    "item_id", "5", "item_" + dimension + "_id", "8", dimension + "_name", "A");
+            var blank = new HashMap<>(original);
+            blank.put(dimension + "_name", "");
+            var insert = new ArchiveRow(table, "INSERT", Map.of(), blank);
+            var update = new ArchiveRow(table, "UPDATE", original, blank);
+            var delete = new ArchiveRow(table, "DELETE", blank, Map.of());
+            assertTrue(catalog.select("cy", List.of(insert, delete)).isEmpty());
+            assertEquals(List.of(new ArchiveRow(table, "DELETE", original, Map.of())),
+                    catalog.select("cy", List.of(update, delete)));
+            assertThrows(IllegalStateException.class, () -> catalog.select("cy", List.of(delete, insert)));
+            assertThrows(IllegalStateException.class, () -> catalog.select("cy", List.of(insert, update)));
+        }
+    }
+
+    /** 共同主档只投递一次，套装组成、工艺库、工艺说明和工艺路线不得混淆。 */
+    @Test
+    void productRoutesRespectSharedTablesAndBusinessBoundaries() throws Exception {
+        // 实际订阅以发布包为准；衣智增量和存量都需要租户列和稳定主键。
+        var routes = catalog.productTables("cy");
+        assertEquals("product_item", routes.get("ba_item"));
+        assertEquals("product_set_part", routes.get("ba_item_suit"));
+        assertEquals("product_item_tech", routes.get("ba_item_craft"));
+        assertEquals("product_pattern", routes.get("ba_craft_bank"));
+        assertEquals("product_craft_category", routes.get("ba_craft_category"));
+        assertFalse(routes.containsKey("ba_craft_catgory"));
+        assertFalse(routes.containsKey("ba_item_wp"));
+        assertFalse(routes.containsKey("ba_item_catgory"));
+        try (var stream = ArchiveCatalog.class.getResourceAsStream("/archive-tables.json")) {
+            // 任一来源丢失租户或主键都会令整笔变更无法核对归属。
+            var source = JSON.readTree(stream).required("yizhi");
+            for (String table : routes.keySet()) {
+                // 两个字段均须列入实际投影，不能把同名片段当作完整列名。
+                var columns = JSON.treeToValue(source.required(table), String[].class);
+                assertTrue(List.of(columns).containsAll(List.of("tenant_id", "id")), table);
+            }
+        }
+        // 排除单据、规格历史、字典和款工艺路线，保留主档及技术资料。
+        var targets = catalog.productTables("di_plus");
+        assertTrue(targets.keySet().containsAll(List.of("product_item", "product_item_tech_line", "product_sku")));
+        assertTrue(List.of("product_price_history", "product_item_route", "product_category", "dict_data")
+                .stream().noneMatch(targets::containsKey));
+    }
+
+    /** 款号或规格保存后同事务回填结果，发送最终值；遇到非连续前值则整笔拒绝。 */
+    @Test
+    void itemAndSkuKeepFinalValuesWithinOneTransactionOnly() {
+        for (String table : List.of("ba_item", "ba_sku", "product_item", "product_sku")) {
+            // 相同编号但不同企业不得误合并；原值与零价均按精确文本保留。
+            String database = table.startsWith("ba_") ? "cy" : "di_plus";
+            Map<String, Object> first = Map.of("id", "23", "tenant_id", "171", "tag_price", "0.0000");
+            Map<String, Object> last = Map.of("id", "23", "tenant_id", "171", "tag_price", "8.9012");
+            var insert = new ArchiveRow(table, "INSERT", Map.of(), first);
+            var update = new ArchiveRow(table, "UPDATE", first, last);
+            var rows = catalog.select(database, List.of(insert, update));
+            assertEquals(1, rows.size());
+            assertEquals("INSERT", rows.get(0).operation());
+            assertEquals("8.9012", rows.get(0).after().get("tag_price"));
+            assertEquals("0.0000", catalog.select(database, List.of(update)).get(0).before().get("tag_price"));
+            assertThrows(IllegalStateException.class, () -> catalog.select(database, List.of(insert, update, update)));
+        }
+    }
+
     /** 流程：核对远程 HTTP 和 HTTPS 原样保留 -> 确认其他协议、回环主机及错误路径仍被拒绝。 */
     @Test
     void deliveryPreservesConfiguredHttpOrHttpsOnly() {
@@ -58,7 +127,7 @@ class ArchiveCatalogTest {
         assertEquals(catalog.select("cy", List.of(sku)), selected);
         assertEquals(1, selected.size());
         // 核验交付协议而不是仅断言表名出现在清单。
-        try (var delivery = new ArchiveDelivery("cy", mock(Connection.class))) {
+        try (var delivery = new ArchiveDelivery("cy", mock(Connection.class, RETURNS_DEEP_STUBS))) {
             var change = delivery.change(selected.get(0));
             assertEquals("product_sku", change.get("kind"));
             assertEquals(Map.of("item_id","31","out_price","90.0123","tag_price","0.0000"), change.get("after"));

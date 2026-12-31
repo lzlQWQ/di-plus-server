@@ -46,6 +46,11 @@ public class ProductMaterialDTO implements DetailColumn {
     @com.fasterxml.jackson.annotation.JsonIgnore
     private boolean alternateSubmitted;
 
+    /** 仅档案接收服务可填写来源用料的历史克重和成分。保留显式空值，普通表单不能提交。 */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @lombok.ToString.Exclude
+    private java.util.Map<String, String> archiveValues;
+
     public void setAlternateColor(String value) {
         alternateColor = value;
         alternateSubmitted = true;

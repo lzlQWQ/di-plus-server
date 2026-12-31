@@ -71,7 +71,7 @@ public class ProductSkuQueryDTO extends ExtensionQuery {
     private String brandName;
 
     /** 条码文本，保留前导零、大小写和分隔符。 */
-    @Size(max = 64, groups = {Default.class, Filter.class})
+    @Size(max = 150, groups = {Default.class, Filter.class})
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String barcode;
 
@@ -96,7 +96,7 @@ public class ProductSkuQueryDTO extends ExtensionQuery {
     private String oldBarcode;
 
     /** 外部码。 */
-    @Size(max = 64, groups = {Default.class, Filter.class})
+    @Size(max = 100, groups = {Default.class, Filter.class})
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String externalBarcode;
 

@@ -61,6 +61,62 @@ class ProductMaterialConfirmationTest {
     }
 
     @Test
+    void sourceSnapshotKeepsHistoricalValuesAndRefreshesOnlyExplicitVisibleFields() throws Exception {
+        row.getSnapshot().setGramWeight("190");
+        row.getSnapshot().setComposition("棉");
+        var form = new ProductMaterialDTO();
+        form.setId(20L);
+        form.setMaterialId(30L);
+        form.setSourceVersion(2);
+        form.setQuantity(BigDecimal.ONE);
+        var values = new java.util.LinkedHashMap<String,String>();
+        values.put("gramWeight", "190");
+        values.put("composition", "棉");
+        form.setArchiveValues(values);
+        try (var auth = mockStatic(StpAdminUtil.class)) {
+            auth.when(() -> StpAdminUtil.hasPermission("material:item:query")).thenReturn(true);
+            when(fields.canView("materialItem", "gramWeight")).thenReturn(true);
+            assertThrows(BusinessException.class, () -> service.save(10L, List.of(form), new ArrayList<>()));
+            when(fields.canView("materialItem", "composition")).thenReturn(true);
+            assertFalse(service.save(10L, List.of(form), new ArrayList<>()));
+            values.put("gramWeight", "180");
+            values.put("composition", null);
+            when(links.updateById(any(ProductItemMaterialEntity.class))).thenReturn(1);
+            assertTrue(service.save(10L, List.of(form), new ArrayList<>()));
+            verify(links).updateById(argThat((ProductItemMaterialEntity saved) -> "180".equals(saved.getSnapshot().getGramWeight())
+                    && saved.getSnapshot().getComposition() == null && "80".equals(saved.getSnapshot().getPurchasePrice())));
+            verifyNoInteractions(sources);
+            assertEquals("190", row.getSnapshot().getGramWeight());
+            assertEquals("棉", row.getSnapshot().getComposition());
+            var publicInput = new com.fasterxml.jackson.databind.ObjectMapper().readValue(
+                    "{\"archiveValues\":{\"gramWeight\":\"900\"}}", ProductMaterialDTO.class);
+            assertNull(publicInput.getArchiveValues());
+        }
+    }
+
+    @Test
+    void sourceConfirmationKeepsReviewerTimeAndRejectsConflictingOriginal() {
+        try (var auth = mockStatic(StpAdminUtil.class)) {
+            auth.when(() -> StpAdminUtil.hasPermission("product:item:query")).thenReturn(true);
+            auth.when(() -> StpAdminUtil.hasPermission("material:item:query")).thenReturn(true);
+            var before = new ProductItemMaterialEntity();
+            var after = new ProductItemMaterialEntity();
+            after.setConfirmedBy(99L);
+            after.setConfirmedByName("来源确认人");
+            after.setConfirmedAt(LocalDateTime.of(2026,12,30,13,20));
+            assertThrows(BusinessException.class, () -> service.syncState(10L,20L,false,before,after));
+            auth.when(() -> StpAdminUtil.hasPermission("product:item:confirmMaterial")).thenReturn(true);
+            when(links.update(eq(row), any())).thenReturn(1);
+            service.syncState(10L,20L,false,before,after);
+            assertEquals(99L, row.getConfirmedBy());
+            assertEquals("来源确认人", row.getConfirmedByName());
+            assertEquals(after.getConfirmedAt(), row.getConfirmedAt());
+            assertThrows(BusinessException.class, () -> service.syncState(10L,20L,false,before,after));
+            verify(links).update(eq(row), any());
+        }
+    }
+
+    @Test
     void batchIsScopedAndIdempotentAndRevokeRequiresOwnPermission() {
         try (var auth = mockStatic(StpAdminUtil.class); var request = mockStatic(RequestUtil.class)) {
             auth.when(() -> StpAdminUtil.hasPermission("product:item:query")).thenReturn(true);
