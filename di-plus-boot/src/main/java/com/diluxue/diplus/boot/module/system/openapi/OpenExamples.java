@@ -1489,6 +1489,20 @@ final class OpenExamples {
                     "PUT /openapi/product/price-ratio/activation",
                     "PUT /openapi/product/price-ratio/suspension" ->
                     Map.of("body", Map.of("id", "10001", "version", 0));
+            case "PUT /openapi/product/item/images/rows/approve", "PUT /openapi/product/item/images/rows/revoke",
+                    "PUT /openapi/product/item/attachments/rows/approve", "PUT /openapi/product/item/attachments/rows/revoke" -> {
+                // 两组各自使用下方详情的初始版本。连续办理多个动作时须重新读取主档和行版本。
+                boolean approve = key.endsWith("/approve");
+                int version = approve ? 0 : 1;
+                var row = key.contains("/images/") ? Map.of("imageId", "10005", "fileId", "20001", "version", version)
+                        : Map.of("fileId", "20002", "version", version);
+                yield Map.of("body", Map.of("id", "10001", "version", approve ? 1 : 2, "rows", List.of(row)));
+            }
+            // 两组各自从已保存的未审版本开始，撤审必须使用审核后的新版本。
+            case "PUT /openapi/product/item/measurements/approve", "PUT /openapi/product/item/crafts/approve" ->
+                    Map.of("body", Map.of("id", "10001", "version", 1));
+            case "PUT /openapi/product/item/measurements/revoke", "PUT /openapi/product/item/crafts/revoke" ->
+                    Map.of("body", Map.of("id", "10001", "version", 2));
             case "DELETE /openapi/product/price-ratio/charges" ->
                     Map.of("body", Map.of("dispatchId", "123", "id", "124"));
             case "GET /openapi/product/application/page" ->
@@ -1548,6 +1562,30 @@ final class OpenExamples {
                     Map.of("data", Map.of("adjustPrice", "11.5", "amount", "115", "basePrice", "10",
                     "dispatchId", "123", "id", "124", "multiple", "0.15", "quantity", "10", "skuId", "10"), "query", Map.of("dispatchId",
                     "123"));
+            // 以同一独立款展示授权后的只读字段。款号未审核也可以已有下单许可。
+            case "GET /openapi/product/item/page", "GET /openapi/product/item/{id}" -> {
+                // 版本一对应允许下单成功后的档案，用于下一步取消下单。
+                var item = Map.of("id", "10001", "version", 1, "code", "DEMO-01", "name", "示例上装",
+                        "approvedFlag", false, "orderAllowedFlag", true, "orderAllowedTime", "2026-12-30 09:00:00",
+                        "designFlag", false, "disabledFlag", false);
+                // 生产订单使用实际归属于本款的启用配码，示例中的规格主键与款色款码逐一对应。
+                var detail = new java.util.LinkedHashMap<String, Object>(item);
+                detail.put("colors", List.of(Map.of("id", "10002", "itemId", "10001", "code", "NV", "name", "藏青",
+                        "disabledFlag", false)));
+                detail.put("sizes", List.of(Map.of("id", "10003", "itemId", "10001", "code", "M", "name", "M",
+                        "disabledFlag", false)));
+                detail.put("skus", List.of(Map.of("id", "10004", "itemId", "10001", "itemColorId", "10002",
+                        "itemSizeId", "10003", "disabledFlag", false)));
+                detail.put("imagesApprovedFlag", false);
+                detail.put("attachmentsApprovedFlag", false);
+                detail.put("images", List.of(Map.of("id", "10005", "itemId", "10001", "fileId", "20001",
+                        "imageType", 1, "sortOrder", 1, "version", 0, "approvedFlag", false)));
+                detail.put("attachments", List.of("20002"));
+                detail.put("attachmentReviews", List.of(Map.of("fileId", "20002", "version", 0, "approvedFlag", false)));
+                // 分页保留分页结构，详情只返回本款，实际页容量由公司设置提供。
+                yield key.endsWith("/page") ? Map.of("data", Map.of("emptyFlag", false, "list", List.of(item),
+                        "pageNum", 1, "pageSize", 20, "pages", 1, "total", 1)) : Map.of("data", detail);
+            }
             case "GET /openapi/product/price-ratio/page" ->
                     Map.of("data", Map.of("emptyFlag", false, "list", List.of(Map.ofEntries(Map.entry("categoryId",
                     "220"), Map.entry("dispatchType", "整理"), Map.entry("effectiveDate", "2026-12-29"), Map.entry("id",
@@ -1656,8 +1694,12 @@ final class OpenExamples {
             case "PUT /openapi/product/item/approvals",
                     "PUT /openapi/product/item/designs",
                     "PUT /openapi/product/item/formalizations",
+                    "PUT /openapi/product/item/order-allowances",
                     "PUT /openapi/product/item/revocations" ->
                     Map.of("body", Map.of("rows", List.of(Map.of("id", "10001", "version", 0))));
+            // 取消时须重新读取当前版本，不能沿用允许下单前的版本。
+            case "PUT /openapi/product/item/order-cancellations" ->
+                    Map.of("body", Map.of("rows", List.of(Map.of("id", "10001", "version", 1))));
             case "PUT /openapi/product/item/corrections" ->
                     Map.of("body", Map.of("id", "10001", "remark", "核对款式信息", "version", 0));
             case "PUT /openapi/product/item/generated-colors" ->

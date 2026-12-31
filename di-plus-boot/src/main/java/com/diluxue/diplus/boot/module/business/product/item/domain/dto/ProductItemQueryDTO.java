@@ -16,7 +16,7 @@ import lombok.EqualsAndHashCode;
  */
 @Data
 @EqualsAndHashCode(callSuper = true)
-@PageParam.Headers(resource = "productItem", value = {"images", "code", "name", "setFlag", "splitBrandFlag", "designNo", "productYear", "tagPrice", "outPrice", "volume", "disabledFlag", "createByName:createBy", "updateByName:updateBy", "createTime"})
+@PageParam.Headers(resource = "productItem", value = {"images", "code", "name", "setFlag", "splitBrandFlag", "designNo", "productYear", "tagPrice", "outPrice", "volume", "disabledFlag", "orderAllowedFlag", "orderAllowedTime", "createByName:createBy", "updateByName:updateBy", "createTime"})
 public class ProductItemQueryDTO extends PageParam {
     /** 动态筛选，JSON 对象，按字段编码指定字符串数组。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -59,6 +59,16 @@ public class ProductItemQueryDTO extends PageParam {
 
     /** 按款号启停筛选。 */
     private Boolean disabledFlag;
+
+    /** 按当前是否允许下单筛选，不传则不限制。 */
+    private Boolean orderAllowedFlag;
+
+    /** false 正式款，true 设计款。未指定时保留已有查询范围内的全部款号。 */
+    private Boolean designFlag;
+
+    /** 订单选择窗口的目标单据。保存仍须在原单事务重新校验。 */
+    @jakarta.validation.constraints.Pattern(regexp = "PRODUCTION|SAMPLE|SALES", message = "请选择有效的下单场景")
+    private String orderScene;
 
     /** 按套装标记筛选。 */
     private Boolean setFlag;

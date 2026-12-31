@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.annotation.Version;
 import com.diluxue.diplus.base.common.domain.BaseEntity;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.boot.module.business.product.item.constant.ProductImageTypeEnum;
+import java.time.LocalDateTime;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -39,6 +40,15 @@ public class ProductItemImageEntity extends BaseEntity {
 
     /** 排序号。 */
     private Integer sortOrder;
+
+    /** 当前款图行审核状态。 */
+    private Boolean approvedFlag;
+
+    /** 本次审核人。迁移时无法确定的旧记录保留空值。 */
+    private Long approvedBy;
+
+    /** 本次审核时间。 */
+    private LocalDateTime approvedTime;
 
     /** 乐观锁版本号。 */
     @Version

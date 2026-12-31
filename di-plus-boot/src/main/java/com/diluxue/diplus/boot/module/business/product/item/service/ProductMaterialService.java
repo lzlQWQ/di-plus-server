@@ -66,7 +66,8 @@ public class ProductMaterialService {
 
     private List<ProductItemMaterialEntity> rows(Long itemId) {
         return links.selectList(Wrappers.lambdaQuery(ProductItemMaterialEntity.class)
-                .eq(ProductItemMaterialEntity::getItemId, itemId).orderByAsc(ProductItemMaterialEntity::getSortOrder));
+                .eq(ProductItemMaterialEntity::getItemId, itemId)
+                .orderByAsc(ProductItemMaterialEntity::getSortOrder, ProductItemMaterialEntity::getId));
     }
 
     /** 面料和辅料分别使用自身的数据范围，按确定的类别顺序批量锁定。 */
@@ -413,14 +414,46 @@ public class ProductMaterialService {
         return n == null ? null : n.stripTrailingZeros().toPlainString();
     }
 
+    /** 确认、审核及来源范围对正文、扩展值和调序使用相同的锁定条件。 */
+    private static boolean locked(ProductItemMaterialEntity row, Set<Long> visible) {
+        return row.getConfirmedAt() != null || row.getApprovedAt() != null || !visible.contains(row.getMaterialId());
+    }
+
+    /**
+     * 旧行不得跨过锁定行。两个锁定行之间的可编辑行仍可互换，新增或移除可编辑行可以使后续序号自然平移。
+     *
+     * @param original 按原排序和主键读取的用料
+     * @param submitted 本次提交的整组用料
+     * @param visible 本次操作可访问的物料主键
+     */
+    private static void verifyLockedOrder(List<ProductItemMaterialEntity> original, List<ProductMaterialDTO> submitted,
+                                          Set<Long> visible) {
+        // 每个锁定行独占一个顺序号，相邻的普通行共享一个顺序号。
+        Map<Long, Integer> positions = new HashMap<>();
+        int position = 0;
+        for (var row : original) {
+            if (locked(row, visible)) {
+                positions.put(row.getId(), ++position);
+                position++;
+            } else {
+                positions.put(row.getId(), position);
+            }
+        }
+        int last = 0;
+        for (var form : submitted) {
+            if (form.getId() == null) continue;
+            var current = positions.get(form.getId());
+            require(current != null && current >= last, "用料顺序无效，不能跨过锁定行调序");
+            last = current;
+        }
+    }
+
     /** 确认过的行及来源不可访问的行只接受未变动的可见扩展值，不允许用整单保存绕过行锁。 */
     private void verifyLockedColumns(Long itemId, List<ProductMaterialDTO> input,
                                     Map<Long, ProductItemMaterialEntity> existing, Set<Long> visible) {
         var submitted = input.stream().filter(line -> line.getId() != null && line.getRowExtensions() != null
-                && !line.getRowExtensions().isEmpty() && existing.containsKey(line.getId())).filter(line -> {
-                    var old = existing.get(line.getId());
-                    return old.getConfirmedAt() != null || old.getApprovedAt() != null || !visible.contains(old.getMaterialId());
-                }).toList();
+                && !line.getRowExtensions().isEmpty() && existing.containsKey(line.getId()))
+                .filter(line -> locked(existing.get(line.getId()), visible)).toList();
         if (submitted.isEmpty()) return;
         var baseline = submitted.stream().map(line -> {
             var original = new ProductMaterialDTO();
@@ -530,6 +563,7 @@ public class ProductMaterialService {
         var previousRows = rows(itemId);
         var visible = sourcesInScope(previousRows, true, false);
         for (var row : previousRows) existing.put(row.getId(), row);
+        verifyLockedOrder(previousRows, input, visible);
         verifyLockedColumns(itemId, input, existing, visible);
         boolean changed = false;
         require(input.stream().filter(v -> Boolean.TRUE.equals(v.getPrimaryFlag())).count() <= 1, "每款最多指定一条主面料");

@@ -5,7 +5,12 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.module.support.dict.dao.DictDataDao;
@@ -23,6 +28,8 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.entity.Produc
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemSequenceEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemMaterialEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemTechLineEntity;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import jakarta.validation.Validation;
@@ -30,6 +37,7 @@ import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -40,8 +48,10 @@ class ProductItemPolicyServiceTest {
     private final ProductItemDao items = mock(ProductItemDao.class);
     private final ProductItemSequenceDao sequences = mock(ProductItemSequenceDao.class);
     private final FieldAccess fields = mock(FieldAccess.class);
+    /** 生产、样品与销售均按款号正常写入范围核验，不能沿用关联只读范围。 */
+    private final DataScopeResolver resolver = mock(DataScopeResolver.class);
     private final ProductItemPolicyService policy = new ProductItemPolicyService(automation, items, sequences,
-            null, mock(DataScopeResolver.class), fields);
+            null, resolver, new DataScopeOperations(resolver), fields);
 
     ProductItemPolicyServiceTest() {
         when(automation.get(any())).thenAnswer(call -> {
@@ -64,11 +74,92 @@ class ProductItemPolicyServiceTest {
         verifyNoInteractions(items, sequences);
         var keys = new ProductItemPolicies().keys();
         assertTrue(keys.contains(QUOTATION));
-        assertEquals(17, keys.stream().map(AutomationService.Key::code).distinct().count());
+        // 三项配置沿用衣智键名，例外必须随主开关启用。
+        assertEquals(20, keys.stream().map(AutomationService.Key::code).distinct().count());
+        // 复查依赖与默认值，不能把样品例外接成销售例外。
+        assertTrue(keys.containsAll(List.of(ITEM_ORDERS, APS_ORDERS, IMS_ORDERS)));
+        assertEquals("itemOrders", ITEM_ORDERS.code());
+        assertEquals("apsOrders", APS_ORDERS.code());
+        assertEquals("imsOrders", IMS_ORDERS.code());
+        assertEquals(List.of(ITEM_ORDERS), APS_ORDERS.dependencies());
+        assertEquals(List.of(ITEM_ORDERS), IMS_ORDERS.dependencies());
         assertFalse(policy.confirmNewMaterials());
         for (var key : keys) {
             if (key.type() == AutomationService.Type.BOOLEAN) assertEquals("false", key.defaultValue());
         }
+    }
+
+    /** 执行流程：枚举主开关、样单和销售例外，验证三个场景选择与落单共用的判断。 */
+    @Test
+    void selectionPolicyUsesOnlyTheTargetSceneExemption() {
+        for (int flags = 0; flags < 8; flags++) {
+            // 每个开关独立，不能让样单和销售的豁免影响转生产或对方的下单行为。
+            boolean required = (flags & 1) != 0;
+            boolean sample = (flags & 2) != 0;
+            boolean sales = (flags & 4) != 0;
+            when(automation.get(ITEM_ORDERS)).thenReturn(required);
+            when(automation.get(APS_ORDERS)).thenReturn(sample);
+            when(automation.get(IMS_ORDERS)).thenReturn(sales);
+            // 选择器只读取配置，不应自行查询业务主键或扩大数据范围。
+            assertEquals(required, policy.requiresOrderAllowance(BizOrderTypeEnum.PRODUCTION_ORDER));
+            assertEquals(required && !sample, policy.requiresOrderAllowance(BizOrderTypeEnum.SAMPLE_ORDER));
+            assertEquals(required && !sales, policy.requiresOrderAllowance(BizOrderTypeEnum.SALES_ORDER));
+        }
+        verifyNoInteractions(items, resolver);
+    }
+
+    /** 执行流程：关闭主开关 -> 开启各自例外 -> 核对历史单和豁免目标均无需额外读取档案。 */
+    @Test
+    void orderPermissionIsOptInAndSkipsEmptyReferences() {
+        // 历史公司的三类单据沿用原条件。
+        policy.requireOrderable(BizOrderTypeEnum.PRODUCTION_ORDER, Set.of(3L));
+        policy.requireOrderable(BizOrderTypeEnum.SAMPLE_ORDER, Set.of(3L));
+        policy.requireOrderable(BizOrderTypeEnum.SALES_ORDER, Set.of(3L));
+        // 启用后，无新引用的历史单和明确豁免的目标仍不核验主款。
+        when(automation.get(ITEM_ORDERS)).thenReturn(true);
+        when(automation.get(APS_ORDERS)).thenReturn(true);
+        when(automation.get(IMS_ORDERS)).thenReturn(true);
+        policy.requireOrderable(BizOrderTypeEnum.PRODUCTION_ORDER, Set.of());
+        policy.requireOrderable(BizOrderTypeEnum.SAMPLE_ORDER, Set.of(3L));
+        policy.requireOrderable(BizOrderTypeEnum.SALES_ORDER, Set.of(3L));
+        // 不发生任何档案查询，避免扩大旧单维护权限要求。
+        verifyNoInteractions(items, resolver);
+    }
+
+    /** 执行流程：模拟本人范围 -> 交叉启用例外 -> 两个例外都开启时仍校验生产单 -> 全部主款命中才放行。 */
+    @Test
+    void orderPermissionChecksEveryVisibleStyleAndNeverExemptsProduction() {
+        // 初始化真实字段映射，确保被比较的是独立许可列和正常写入范围。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "order-policy"), ProductItemEntity.class);
+        // 权限仅来自所建记录，关联只读记录不参与。
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(
+                new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 81L, List.of()));
+        // 两个主款中仅一个可用，最后一次全部可用。
+        when(items.selectCount(any())).thenReturn(1L, 1L, 1L, 2L);
+        // 仅开启样单例外，销售仍须校验。
+        when(automation.get(ITEM_ORDERS)).thenReturn(true);
+        when(automation.get(APS_ORDERS)).thenReturn(true);
+        var styles = Set.of(521L, 522L);
+        // 错误不能暴露某个主款或其他客户的资料。
+        var denied = assertThrows(BusinessException.class, () -> policy.requireOrderable(BizOrderTypeEnum.SALES_ORDER, styles));
+        assertFalse(denied.getMessage().contains("521"));
+        assertFalse(denied.getMessage().contains("522"));
+        // 仅开启销售例外，样单仍须校验。
+        when(automation.get(APS_ORDERS)).thenReturn(false);
+        when(automation.get(IMS_ORDERS)).thenReturn(true);
+        assertThrows(BusinessException.class, () -> policy.requireOrderable(BizOrderTypeEnum.SAMPLE_ORDER, styles));
+        // 转产只认目标生产订单，不继承两个来源的例外。
+        when(automation.get(APS_ORDERS)).thenReturn(true);
+        assertThrows(BusinessException.class, () -> policy.requireOrderable(BizOrderTypeEnum.PRODUCTION_ORDER, styles));
+        policy.requireOrderable(BizOrderTypeEnum.PRODUCTION_ORDER, styles);
+        // 一批只执行一次计数，条件必须限定主款、启用状态、允许下单和本人范围。
+        var filters = ArgumentCaptor.forClass(LambdaQueryWrapper.class);
+        verify(items, times(4)).selectCount(filters.capture());
+        // 展开绑定参数后复核范围和实际主键，空许可或未许可都不能满足等于真的条件。
+        var where = filters.getValue().getSqlSegment();
+        assertTrue(where.contains("owner_set_id IS NULL") && where.contains("disabled_flag")
+                && where.contains("order_allowed_flag") && where.contains("create_by"));
+        assertTrue(filters.getValue().getParamNameValuePairs().values().containsAll(List.of(521L, 522L, 81L, true, false)));
     }
 
     @Test

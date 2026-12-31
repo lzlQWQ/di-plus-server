@@ -579,6 +579,64 @@ public class OrderReferences {
         } else row.setStandardName(old.getStandardName());
     }
 
+    /**
+     * 复核生产配码实际引用的档案。调用者已通过 items 对该款号执行范围校验和共享锁定。
+     * 执行流程：按当前权限重读锁内主款 -> 比对选款版本 -> 匹配启用色码 -> 核验已生成的规格组合。
+     *
+     * @param itemId 唯一主款主键
+     * @param itemVersion 页面选款时的档案版本，旧调用可省略
+     * @param selected 新增、换款或换色码后的行，保留未变历史行
+     */
+    public void checkProductionSelection(Long itemId, Integer itemVersion, List<OrderLineEntity> selected) {
+        // 共用真实款号的来源权限和详情范围，不采信请求里的名称、审核或许可状态。
+        require("product:item", "productItem", "code");
+        require("product:item", "productItem", "name");
+        if (!selected.isEmpty() && !(visible("productItem", "colors") && visible("productItem", "sizes")
+                && visible("productItem", "skus") && visible("productItemColor", "disabledFlag")
+                && visible("productItemSize", "disabledFlag") && visible("productSku", "disabledFlag"))) {
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "请核对款色、款码、规格及启停状态的查看权限");
+        }
+        // 共用主档详情的范围复核。锁定后读取最新版本，避免列表选款与提交之间的并发变化。
+        var style = productItem.queryDetail(itemId, null);
+        check(style != null && itemId.equals(style.getId()) && style.getOwnerSetId() == null
+                && Boolean.FALSE.equals(style.getDisabledFlag()), "款号不可用，请重新选择");
+        if (itemVersion != null && !itemVersion.equals(style.getVersion())) {
+            throw new BusinessException(UserErrorCode.AUTHORIZATION_CONFLICT, "款号已变更，请重新选择后保存");
+        }
+        if (selected.isEmpty()) return;
+        check(style.getColors() != null && style.getSizes() != null && style.getSkus() != null,
+                "未能读取款号的有效配码，请核对授权");
+        // 同一色码可能有多个品牌，订单行只保存色码；只认实际启用的组合，全部停用时不能退回自由组合。
+        Map<Long, Set<Long>> active = new HashMap<>();
+        for (var sku : style.getSkus()) {
+            if (itemId.equals(sku.getItemId()) && Boolean.FALSE.equals(sku.getDisabledFlag())
+                    && sku.getItemColorId() != null && sku.getItemSizeId() != null) {
+                active.computeIfAbsent(sku.getItemColorId(), key -> new HashSet<>()).add(sku.getItemSizeId());
+            }
+        }
+        for (var line : selected) {
+            // 色号能区分同名颜色；色号和颜色同时提交时须指向同一行。旧单据可用编码或名称。
+            check(itemId.equals(line.getItemId()) && StringUtils.isNotBlank(line.getColor())
+                    && StringUtils.isNotBlank(line.getSizeName()), "请为选定款号填写有效颜色和尺码");
+            var colors = style.getColors().stream().filter(color -> itemId.equals(color.getItemId())
+                    && Boolean.FALSE.equals(color.getDisabledFlag())
+                    && (StringUtils.isBlank(line.getColorCode()) || line.getColorCode().equals(color.getCode()))
+                    && (line.getColor().equals(color.getName()) || line.getColor().equals(color.getCode()))).limit(2).toList();
+            var sizes = style.getSizes().stream().filter(size -> itemId.equals(size.getItemId())
+                    && Boolean.FALSE.equals(size.getDisabledFlag())
+                    && (line.getSizeName().equals(size.getName()) || line.getSizeName().equals(size.getCode()))).limit(2).toList();
+            check(colors.size() == 1 && sizes.size() == 1, "颜色或尺码不属于该款、不可用或不唯一，请重新选择");
+            // 尚未生成规格时沿用已启用的款色和款码，不能强制旧款先发条码。
+            check(style.getSkus().isEmpty() || active.getOrDefault(colors.getFirst().getId(), Set.of())
+                    .contains(sizes.getFirst().getId()), "款号没有该颜色和尺码的启用规格，请重新选择");
+            // 新关联使用锁定后的码名。原行换色码时仍保留建单时的历史款名。
+            if (line.getItemName() == null) {
+                line.setItemCode(style.getCode());
+                line.setItemName(style.getName());
+            }
+        }
+    }
+
     /** 仅查询需要的物料或款号字段。新关联要求启用，历史快照保留停用来源的可见性。 */
     public Map<Long,OrderLineEntity> items(Set<Long> ids, boolean write) {
         return items(ids, write, current());

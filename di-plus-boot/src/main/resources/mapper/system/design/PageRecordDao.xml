@@ -204,6 +204,8 @@
             <!-- 排期锁定后，动态工作簿与原排产单同时只读，不能只看草稿状态。 -->
             <when test="module == 'supplySchedule'">t.status='DRAFT' AND t.schedule_locked=0</when>
             <when test="table == 'sample_document' or table == 'supply_record' or table == 'trade_order' or table == 'finance_document' or table == 'sales_order' or table == 'mps_order'">t.status='DRAFT'</when>
+            <!-- 工作簿和通用动态维护只走普通编辑。已审或已允许下单的款号不能从这里直接修改。 -->
+            <when test="source == 'productItem'">t.approved_flag=0 AND t.order_allowed_flag=0 AND t.quote_customer_id IS NULL</when>
             <when test="source == 'productColor'">t.approved_flag=0</when>
             <when test="source == 'partnerSupplier'">EXISTS (SELECT 1 FROM partner_supplier ps WHERE ps.id=t.id AND ps.deleted=0 AND ps.check_state=0)</when>
             <when test="source == 'customer'">t.check_state=0</when>
@@ -258,7 +260,8 @@
         WHERE 1=1
         <!-- 日历不删除日期，未生成日期没有持久主键。 -->
         <if test="!route and table != 'basic_workday' and table != 'material_pricing'">AND t.deleted=0</if>
-        <if test="module == 'productBarcode' or module == 'productPrice'">AND t.owner_set_id IS NULL</if>
+        <!-- 未携带套装主档和组成关系的入口只能访问独立款。内建款在原业务详情内读取。 -->
+        <if test="source == 'productItem'">AND t.owner_set_id IS NULL</if>
         <if test="module == 'productPrice'">
             AND (sku.tag_price IS NOT NULL OR sku.out_price IS NOT NULL OR sku.cost_price IS NOT NULL OR sku.price_approved_flag=1)
         </if>
@@ -349,7 +352,6 @@
         <if test="module == 'productBarcode' or module == 'productPrice'">,t.id item_id</if>
         <include refid="from"/>
         <if test="ids == null or ids.size == 0 or ids.size > 100">AND 1=0</if>
-        <if test="source == 'productItem'">AND t.owner_set_id IS NULL</if>
         <if test="route or style">AND pi.owner_set_id IS NULL</if>
         ORDER BY <include refid="selectionKey"/> DESC
     </select>
@@ -418,14 +420,15 @@
         <!-- 工作日历、品质方案的动态值、版本和审计在原服务一并处理，通用更新不允许旁路。 -->
         <if test="table == 'basic_workday' or table == 'quality_plan'">AND 1=0</if>
         <if test="!route and table != 'basic_workday' and table != 'material_pricing'">AND t.deleted=0</if>
-        <!-- 版本推进复核档案身份、审核和来源条件。面辅料另有部门范围，不能通过本人关联取得修改权。 -->
-        <if test="table == 'material_pricing' or table == 'material_item' or table == 'partner_category'
+        <!-- 版本推进复核档案身份、审核和来源条件。款号及面辅料只使用原写入范围。 -->
+        <if test="table == 'material_pricing' or table == 'material_item' or table == 'product_item' or table == 'partner_category'
                 or table == 'partner_archive' or table == 'partner_supplier_address' or table == 'customer_archive'">
             <bind name="source" value="q.source"/>
             <bind name="writable" value="q.writable"/>
             <include refid="archiveIdentity"/>
             AND (<include refid="editable"/>)
-            <if test="table == 'material_item'">
+            <if test="table == 'product_item'">AND t.owner_set_id IS NULL</if>
+            <if test="table == 'material_item' or table == 'product_item'">
                 <bind name="scope" value="q.scope"/>
                 <bind name="style" value="q.style"/>
                 <choose>

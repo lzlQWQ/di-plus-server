@@ -18,6 +18,15 @@ import org.springframework.stereotype.Component;
 public final class ProductItemPolicies implements AutomationService.Policies {
     private static final String STYLE = "款号档案";
     private static final String BOM = "款号用料";
+    /** 下单许可独立于启停、报价审核和下单后的用料锁定。 */
+    public static final Key<Boolean> ITEM_ORDERS = Key.flag("itemOrders", STYLE, "下单前检查款号许可",
+            "新建生产、样品或销售订单，以及增行或换款时，款号须已允许下单。样品订单按单头款号检查");
+    /** 只豁免样品订单本身，样品转生产仍须满足生产订单规则。 */
+    static final Key<Boolean> APS_ORDERS = Key.flag("apsOrders", STYLE, "样品订单免查款号许可",
+            "未允许下单的款号也可下样品订单，转生产时仍检查许可").requires(ITEM_ORDERS);
+    /** 不放宽销售转产、生产通知转产和审核自动转产。 */
+    static final Key<Boolean> IMS_ORDERS = Key.flag("imsOrders", STYLE, "销售订单免查款号许可",
+            "未允许下单的款号也可下销售订单，手动或自动转生产时仍检查许可").requires(ITEM_ORDERS);
     /** 仅对独立款号申请生成的款号生效，历史送审不补单。 */
     public static final Key<Boolean> QUOTATION = Key.flag("applicationQuoteOnSubmit", STYLE, "申请款送审自动生成报价草稿",
             "按送审客户、款号单耗和采购价快照生成草稿。多组款色尺码、单位不一致或缺价时整批退回。撤回送审前须先作废关联报价");
@@ -55,6 +64,7 @@ public final class ProductItemPolicies implements AutomationService.Policies {
     @Override
     public List<Key<?>> keys() {
         return List.of(LEAF, CUSTOMER, DESIGN, NAME, PARTS.get(0), WIDTHS.get(0), PARTS.get(1), WIDTHS.get(1),
-                PARTS.get(2), WIDTHS.get(2), SERIAL, FROZEN, FABRIC, ACCESSORY, SIZES, CONFIRM, QUOTATION);
+                PARTS.get(2), WIDTHS.get(2), SERIAL, ITEM_ORDERS, APS_ORDERS, IMS_ORDERS,
+                FROZEN, FABRIC, ACCESSORY, SIZES, CONFIRM, QUOTATION);
     }
 }

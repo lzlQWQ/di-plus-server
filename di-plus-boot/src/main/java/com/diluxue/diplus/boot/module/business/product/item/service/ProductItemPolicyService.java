@@ -5,6 +5,7 @@ import static com.diluxue.diplus.boot.module.business.product.item.service.Produ
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.module.support.excelimport.service.ExcelImportErrors;
@@ -19,6 +20,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.entity.Produc
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemSequenceEntity;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import java.math.BigDecimal;
 import java.text.Normalizer;
@@ -27,6 +29,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -50,6 +53,7 @@ public class ProductItemPolicyService {
     private final ProductItemSequenceDao sequences;
     private final ProductCategoryDao categories;
     private final DataScopeResolver resolver;
+    private final DataScopeOperations scopes;
     private final FieldAccess fields;
 
     private static void check(boolean valid, String message) {
@@ -245,6 +249,42 @@ public class ProductItemPolicyService {
         int writes = sequence.getId() == null ? sequences.insert(sequence) : sequences.updateById(sequence);
         check(writes == 1, "款名流水保存失败");
         return result;
+    }
+
+    /**
+     * 选择窗口和最终保存使用同一份规则。转生产后依据目标单据重新判断。
+     *
+     * 执行流程：步骤一 -> 检查主开关 -> 步骤二 -> 按目标单据核对独立例外。
+     *
+     * @param target 本次选择或保存的目标单据
+     * @return 是否必须是已允许下单的款号
+     */
+    public boolean requiresOrderAllowance(BizOrderTypeEnum target) {
+        // 仅当公司启用了主开关，才读取对应例外。未识别的目标不得沿用来源例外。
+        if (!automation.get(ITEM_ORDERS)) return false;
+        if (target == BizOrderTypeEnum.SAMPLE_ORDER) return !automation.get(APS_ORDERS);
+        if (target == BizOrderTypeEnum.SALES_ORDER) return !automation.get(IMS_ORDERS);
+        return true;
+    }
+
+    /**
+     * 仅在订单保存事务已经锁定来源后复核新增或替换的款号，不接收客户端提交的许可值。
+     * 执行流程：无新款或公司未启用时返回 -> 仅样品、销售目标可按各自开关豁免 ->
+     * 其余情况在原共享锁内按款号写入范围统计已许可主款，任一缺失则整单退回。
+     * @param target 实际落库的目标单据类型，转产始终传生产订单
+     * @param itemIds 由已校验的订单行、销售规格或样品单头取得的去重款号主键
+     * @throws BusinessException 存在未许可、已停用或超出范围的主款
+     */
+    public void requireOrderable(BizOrderTypeEnum target, Set<Long> itemIds) {
+        // 关闭主开关时保留原有下单条件，不额外查询档案或读取例外配置。
+        if (itemIds.isEmpty() || !requiresOrderAllowance(target)) return;
+        // 三个保存入口均已按来源取得共享锁，批量复核不升级排他锁。旧值为空不能视为允许。
+        var allowed = Wrappers.lambdaQuery(ProductItemEntity.class)
+                .in(ProductItemEntity::getId, itemIds).isNull(ProductItemEntity::getOwnerSetId)
+                .eq(ProductItemEntity::getDisabledFlag, false).eq(ProductItemEntity::getOrderAllowedFlag, true);
+        // 只核对总数，不读取款号详情，也不在错误中区分越权、缺失或未许可的具体记录。
+        check(items.selectCount(scopes.query(allowed, DataScopeTypeEnum.PRODUCT_ITEM,
+                ProductItemEntity::getDepartmentId)) == itemIds.size(), "所选款号未允许下单或已不可用，请核对后重试");
     }
 
     /** 限制所有实际改动，包括删除、调整顺序、同步物料快照和明细扩展列。 */

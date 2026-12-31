@@ -29,7 +29,11 @@ public enum ProductItemFlowEnum implements BaseEnum {
     /** 同步同类款。 */
     SYNC(7, "同步同类款"),
     /** 生成款色。 */
-    COLORS(8, "生成款色");
+    COLORS(8, "生成款色"),
+    /** 允许指定款号下单。 */
+    ALLOW_ORDER(9, "允许下单"),
+    /** 取消指定款号的下单许可。 */
+    CANCEL_ORDER(10, "取消下单");
 
     /** 持久化的类型编码。 */
     private final Integer value;

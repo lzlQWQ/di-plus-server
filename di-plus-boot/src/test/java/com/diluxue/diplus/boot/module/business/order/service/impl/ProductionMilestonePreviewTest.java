@@ -10,6 +10,7 @@ import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
@@ -34,6 +35,13 @@ import com.diluxue.diplus.boot.module.business.order.dao.ProductionMilestoneDao;
 import com.diluxue.diplus.boot.module.business.order.dao.ProductionRatioPlanDao;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.OrderLineAddDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.OrderLineUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemColorVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemSizeVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSkuVO;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemPolicyService;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.ProductionMilestonePreviewDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.ProductionMilestoneUpdateDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderAddDTO;
@@ -64,6 +72,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.method.HandlerMethod;
@@ -101,6 +110,8 @@ class ProductionMilestonePreviewTest {
     private final FieldAccess fields = mock(FieldAccess.class);
     private final BizNoUtil numbers = mock(BizNoUtil.class);
     private final OrderReferences refs = mock(OrderReferences.class);
+    /** 复用真实订单保存流程，隔离主款策略本身的数据库读取。 */
+    private final ProductItemPolicyService itemPolicy = mock(ProductItemPolicyService.class);
     private final UserService users = mock(UserService.class);
     private final UserDao userDao = mock(UserDao.class);
     private final PageDesignService pageFields = mock(PageDesignService.class);
@@ -172,6 +183,8 @@ class ProductionMilestonePreviewTest {
         service = new TradeOrderServiceImpl(demand, orders, lines, settlement, snapshots, bindings, adjustments,
                 scopes, resolver, fields, numbers, refs, users, null, userDao, null, null);
         service.bindApsDependencies(apsPeriodService, apsPeriodDao, apsWorkflowDao, apsNodeDao, pageFields);
+        // 模拟正式入口注入的款号许可检查，用于核对锁定、校验、保存的先后次序。
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "itemPolicy", itemPolicy);
         org.springframework.test.util.ReflectionTestUtils.setField(service, "mpsService",
                 mock(com.diluxue.diplus.boot.module.business.mps.service.MpsService.class));
         org.springframework.test.util.ReflectionTestUtils.setField(service, "pricingMatch",
@@ -498,6 +511,11 @@ class ProductionMilestonePreviewTest {
         TradeOrderAddDTO addDto = buildCreateOrderWithReschedule(preview, 0);
         String createdId = service.create(addDto);
         assertEquals("9001", createdId);
+        // 新建生产订单必须先锁定款号，再按生产目标复核许可，最后才写单头。
+        var saving = inOrder(refs, itemPolicy, orders);
+        saving.verify(refs).items(Set.of(100L), true);
+        saving.verify(itemPolicy).requireOrderable(BizOrderTypeEnum.PRODUCTION_ORDER, Set.of(100L));
+        saving.verify(orders).insert(any(TradeOrderEntity.class));
 
         ArgumentCaptor<TradeOrderEntity> orderCaptor = ArgumentCaptor.forClass(TradeOrderEntity.class);
         verify(orders).insert(orderCaptor.capture());
@@ -628,6 +646,295 @@ class ProductionMilestonePreviewTest {
         assertThrows(BusinessException.class, () -> service.update(updateDto));
     }
 
+    /** 手工新增和复制不得凭展示名建单，也不能提交混款明细或无效款号。 */
+    @Test
+    void manualProductionRequiresOneRealStyleBeforeAllocatingNumber() {
+        var form = new TradeOrderAddDTO();
+        var first = new OrderLineAddDTO();
+        form.setLines(List.of(first));
+        assertThrows(BusinessException.class, () -> service.createManualProduction(form));
+        first.setItemId(0L);
+        assertThrows(BusinessException.class, () -> service.createManualProduction(form));
+        first.setItemId(100L);
+        var second = new OrderLineAddDTO();
+        second.setItemId(101L);
+        form.setLines(List.of(first, second));
+        // 直接通过手工控制器验证生产入口不会落到内部转单通道。
+        var controller = new ProductionOrderController(service, null, null);
+        assertThrows(BusinessException.class, () -> controller.create(form));
+        verify(numbers, never()).generateOrderNo(any());
+        verify(orders, never()).insert(any(TradeOrderEntity.class));
+    }
+
+    /** 同一真实款的不同 PO 和交期允许重复配码，后端汇总件数。 */
+    @Test
+    void manualProductionChecksLockedVersionBeforeSavingRepeatedVariants() {
+        var form = new TradeOrderAddDTO();
+        form.setPartyId(50L);
+        form.setOrderDate(LocalDate.of(2026, 12, 6));
+        form.setDeliveryDate(LocalDate.of(2026, 12, 20));
+        form.setItemVersion(3);
+        var rows = new ArrayList<OrderLineAddDTO>();
+        for (int day : List.of(12, 16)) {
+            var line = new OrderLineAddDTO();
+            line.setItemId(100L);
+            line.setColor("藏青");
+            line.setSizeName("M");
+            line.setPo("PO-" + day);
+            line.setDueDate(LocalDate.of(2026, 12, day));
+            line.setQuantity(BigDecimal.TEN);
+            rows.add(line);
+        }
+        form.setLines(rows);
+        when(orders.insert(any(TradeOrderEntity.class))).thenAnswer(inv -> {
+            TradeOrderEntity row = inv.getArgument(0);
+            assertEquals(0, BigDecimal.valueOf(20).compareTo(row.getTotalQty()));
+            assertEquals("DRAFT", row.getStatus());
+            row.setId(9001L);
+            return 1;
+        });
+        var ids = new AtomicLong(9100L);
+        when(lines.insert(any(OrderLineEntity.class))).thenAnswer(inv -> {
+            inv.<OrderLineEntity>getArgument(0).setId(ids.incrementAndGet());
+            return 1;
+        });
+        assertEquals("9001", service.createManualProduction(form));
+        var saving = inOrder(refs, itemPolicy, orders);
+        saving.verify(refs).items(Set.of(100L), true);
+        saving.verify(itemPolicy).requireOrderable(BizOrderTypeEnum.PRODUCTION_ORDER, Set.of(100L));
+        saving.verify(refs).checkProductionSelection(eq(100L), eq(3), argThat(group -> group.size() == 2));
+        saving.verify(orders).insert(any(TradeOrderEntity.class));
+        verify(lines, times(2)).insert(any(OrderLineEntity.class));
+        // 数量校验仍走统一生产单规则，不能把零格或小数格作为有效明细入库。
+        for (var invalid : List.of(BigDecimal.ZERO, new BigDecimal("1.5"))) {
+            rows.getFirst().setQuantity(invalid);
+            assertThrows(BusinessException.class, () -> service.createManualProduction(form));
+        }
+        verify(orders).insert(any(TradeOrderEntity.class));
+    }
+
+    /** 同款换色码时也要复核许可和选款版本，过期即终止，不能只凭原行主键改写。 */
+    @Test
+    void changedVariantOfExistingStyleCannotSkipPermissionAndVersionChecks() {
+        when(orders.selectOne(any())).thenReturn(draftProductionOrder(77L, 5, null, null));
+        when(lines.selectList(any())).thenReturn(List.of(existingOrderLine(771L, 77L)));
+        var row = new OrderLineUpdateDTO();
+        row.setId(771L);
+        row.setSizeName("L");
+        RequestUtil.recordSubmittedProperties(row, Set.of("id", "sizeName"));
+        var form = new TradeOrderUpdateDTO();
+        form.setId(77L);
+        form.setVersion(5);
+        form.setItemVersion(4);
+        form.setLines(List.of(row));
+        RequestUtil.recordSubmittedProperties(form, Set.of("id", "version", "itemVersion", "lines"));
+        var stale = new BusinessException(UserErrorCode.AUTHORIZATION_CONFLICT);
+        doThrow(stale).when(refs).checkProductionSelection(eq(100L), eq(4), anyList());
+        assertSame(stale, assertThrows(BusinessException.class, () -> service.update(form)));
+        verify(itemPolicy).requireOrderable(BizOrderTypeEnum.PRODUCTION_ORDER, Set.of(100L));
+        verify(orders, never()).update(any(TradeOrderEntity.class), any());
+        verify(lines, never()).update(any(OrderLineEntity.class), any());
+    }
+
+    /** 从真实档案核对设计款、过期版本、隐藏权限、停用项和已生成的规格关系。 */
+    @Test
+    void styleSelectionUsesAuthorizedActiveVariantsAndHonoursLegacyMissingVersion() {
+        setUserPermissions(false, List.of("product:item:query"));
+        var products = mock(ProductItemService.class);
+        var source = mock(OrderReferences.class, CALLS_REAL_METHODS);
+        ReflectionTestUtils.setField(source, "fields", fields);
+        ReflectionTestUtils.setField(source, "productItem", products);
+        // 设计款与正式款同样受来源可见性和启用限制。
+        var style = new ProductItemVO();
+        style.setId(100L);
+        style.setCode("ST-001");
+        style.setName("衬衫款");
+        style.setVersion(3);
+        style.setDesignFlag(true);
+        style.setDisabledFlag(false);
+        var color = new ProductItemColorVO();
+        color.setItemId(100L);
+        color.setId(20L);
+        color.setCode("NV");
+        color.setName("藏青");
+        color.setDisabledFlag(false);
+        style.setColors(List.of(color));
+        var size = new ProductItemSizeVO();
+        size.setItemId(100L);
+        size.setId(30L);
+        size.setName("中码");
+        size.setCode("M");
+        size.setDisabledFlag(false);
+        style.setSizes(List.of(size));
+        style.setSkus(List.of());
+        when(products.queryDetail(100L, null)).thenReturn(style);
+        var line = new OrderLineEntity();
+        line.setItemId(100L);
+        line.setColor("藏青");
+        line.setColorCode("NV");
+        line.setSizeName("M");
+        var selected = List.of(line);
+        // 没有 SKU 的款号也能按真实款色和尺码下单，旧调用可以不带版本。
+        source.checkProductionSelection(100L, null, selected);
+        assertEquals("ST-001", line.getItemCode());
+        assertEquals("衬衫款", line.getItemName());
+        var stale = assertThrows(BusinessException.class, () -> source.checkProductionSelection(100L, 2, selected));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, stale.getErrorCode());
+        style.setDisabledFlag(true);
+        assertThrows(BusinessException.class, () -> source.checkProductionSelection(100L, 3, selected));
+        style.setDisabledFlag(false);
+        line.setColorCode("其他色号");
+        assertThrows(BusinessException.class, () -> source.checkProductionSelection(100L, 3, selected));
+        line.setColorCode("NV");
+        size.setDisabledFlag(true);
+        assertThrows(BusinessException.class, () -> source.checkProductionSelection(100L, 3, selected));
+        size.setDisabledFlag(false);
+        // 已经发过规格后，不能从任意两条独立档案拼出不存在的组合。
+        var sku = new ProductSkuVO();
+        sku.setItemId(100L);
+        sku.setItemColorId(20L);
+        sku.setItemSizeId(31L);
+        sku.setDisabledFlag(false);
+        style.setSkus(List.of(sku));
+        assertThrows(BusinessException.class, () -> source.checkProductionSelection(100L, 3, selected));
+        sku.setItemSizeId(30L);
+        sku.setDisabledFlag(true);
+        assertThrows(BusinessException.class, () -> source.checkProductionSelection(100L, 3, selected));
+        sku.setDisabledFlag(false);
+        source.checkProductionSelection(100L, 3, selected);
+        when(fields.canView("productItem", "skus")).thenReturn(false);
+        var denied = assertThrows(BusinessException.class, () -> source.checkProductionSelection(100L, 3, selected));
+        assertEquals(UserErrorCode.NO_PERMISSION, denied.getErrorCode());
+    }
+
+    /** 历史多款订单的原行换码、换色号和同款增行须归入各自的档案，任一款不通过则全单不写。 */
+    @Test
+    void legacyMultiStyleChecksOnlyChangedAndAddedVariantsByStyle() {
+        when(orders.selectOne(any())).thenReturn(draftProductionOrder(77L, 5, null, null));
+        var first = existingOrderLine(771L, 77L);
+        first.setColor("藏青");
+        first.setSizeName("M");
+        var second = existingOrderLine(772L, 77L);
+        second.setItemId(101L);
+        second.setColor("黑");
+        second.setColorCode("BK1");
+        second.setSizeName("S");
+        var unchanged = existingOrderLine(773L, 77L);
+        unchanged.setItemId(102L);
+        when(lines.selectList(any())).thenReturn(List.of(first, second, unchanged));
+
+        var resized = new OrderLineUpdateDTO();
+        resized.setId(771L);
+        resized.setSizeName("L");
+        RequestUtil.recordSubmittedProperties(resized, Set.of("id", "sizeName"));
+        var recolored = new OrderLineUpdateDTO();
+        recolored.setId(772L);
+        recolored.setColorCode("BK2");
+        RequestUtil.recordSubmittedProperties(recolored, Set.of("id", "colorCode"));
+        var kept = new OrderLineUpdateDTO();
+        kept.setId(773L);
+        RequestUtil.recordSubmittedProperties(kept, Set.of("id"));
+        var added = new OrderLineUpdateDTO();
+        added.setItemId(100L);
+        added.setColor("藏青");
+        added.setSizeName("L");
+        added.setPo("PO-2");
+        added.setQuantity(BigDecimal.ONE);
+        RequestUtil.recordSubmittedProperties(added, Set.of("itemId", "color", "sizeName", "po", "quantity"));
+        var form = new TradeOrderUpdateDTO();
+        form.setId(77L);
+        form.setVersion(5);
+        form.setLines(List.of(resized, recolored, kept, added));
+        RequestUtil.recordSubmittedProperties(form, Set.of("id", "version", "lines"));
+
+        // 第一款的两行合并校验。第二款即使只改了色号也要按真实配码重验。
+        var denied = new BusinessException("该色码已停用");
+        doThrow(denied).when(refs).checkProductionSelection(eq(101L), isNull(), anyList());
+        assertSame(denied, assertThrows(BusinessException.class, () -> service.update(form)));
+        var saving = inOrder(refs, itemPolicy);
+        saving.verify(refs).items(Set.of(100L, 101L), true);
+        saving.verify(itemPolicy).requireOrderable(BizOrderTypeEnum.PRODUCTION_ORDER, Set.of(100L, 101L));
+        saving.verify(refs).checkProductionSelection(eq(100L), isNull(), argThat(group -> group.size() == 2
+                && group.stream().allMatch(line -> Long.valueOf(100L).equals(line.getItemId()) && "L".equals(line.getSizeName()))));
+        saving.verify(refs).checkProductionSelection(eq(101L), isNull(), argThat(group -> group.size() == 1
+                && "BK2".equals(group.getFirst().getColorCode())));
+        verify(refs, never()).checkProductionSelection(eq(102L), any(), anyList());
+        verify(orders, never()).update(any(TradeOrderEntity.class), any());
+        verify(lines, never()).insert(any(OrderLineEntity.class));
+        verify(lines, never()).update(any(OrderLineEntity.class), any());
+    }
+
+    /** 只改数量、备注时保留历史配码，即使旧款不再允许下单，也不需要当前档案的额外权限。 */
+    @Test
+    void legacyMultiStyleKeepsSnapshotsForQuantityAndRemarkOnly() {
+        when(orders.selectOne(any())).thenReturn(draftProductionOrder(77L, 5, null, null));
+        when(orders.update(any(TradeOrderEntity.class), any())).thenReturn(1);
+        var first = existingOrderLine(771L, 77L);
+        var second = existingOrderLine(772L, 77L);
+        second.setItemId(101L);
+        second.setPositionNo(2);
+        when(lines.selectList(any())).thenReturn(List.of(first, second));
+        var quantity = new OrderLineUpdateDTO();
+        quantity.setId(771L);
+        quantity.setQuantity(BigDecimal.ONE);
+        RequestUtil.recordSubmittedProperties(quantity, Set.of("id", "quantity"));
+        var kept = new OrderLineUpdateDTO();
+        kept.setId(772L);
+        RequestUtil.recordSubmittedProperties(kept, Set.of("id"));
+        var form = new TradeOrderUpdateDTO();
+        form.setId(77L);
+        form.setVersion(5);
+        form.setRemark("仅第一行减量");
+        form.setLines(List.of(quantity, kept));
+        RequestUtil.recordSubmittedProperties(form, Set.of("id", "version", "remark", "lines"));
+
+        service.update(form);
+
+        verifyNoInteractions(itemPolicy);
+        verify(refs, never()).checkProductionSelection(anyLong(), any(), anyList());
+        var saved = ArgumentCaptor.forClass(TradeOrderEntity.class);
+        verify(orders).update(saved.capture(), any());
+        assertEquals("仅第一行减量", saved.getValue().getRemark());
+        assertEquals(0, BigDecimal.valueOf(11).compareTo(saved.getValue().getTotalQty()));
+    }
+
+    /** 执行流程：准备已有配码的历史生产单 -> 原行换款并追加另一行 -> 许可拒绝时不得落库。 */
+    @Test
+    void productionRejectsReplacedAndAddedStylesBeforeAnyWrite() {
+        // 旧款 100 已经在单上出现，新增同款行仍须校验。
+        when(orders.selectOne(any())).thenReturn(draftProductionOrder(77L, 5, null, null));
+        when(lines.selectList(any())).thenReturn(List.of(existingOrderLine(771L, 77L)));
+        // 两款均在现有范围内且已取得来源锁，避免以来源缺失冒充许可失败。
+        var nextStyle = new OrderLineEntity();
+        nextStyle.setItemId(101L);
+        nextStyle.setItemCode("ST-002");
+        nextStyle.setItemName("新款");
+        when(refs.items(Set.of(100L, 101L), true)).thenReturn(Map.of(100L, existingOrderLine(771L, 77L), 101L, nextStyle));
+        // 以原行主键换至另一主款。
+        var replacement = new OrderLineUpdateDTO();
+        replacement.setId(771L);
+        replacement.setItemId(101L);
+        RequestUtil.recordSubmittedProperties(replacement, Set.of("id", "itemId"));
+        // 新行没有历史身份，不能借原单中的旧款跳过检查。
+        var added = new OrderLineUpdateDTO();
+        added.setItemId(100L);
+        added.setQuantity(BigDecimal.ONE);
+        RequestUtil.recordSubmittedProperties(added, Set.of("itemId", "quantity"));
+        // 按真实更新入口合并字段并校验两种新引用。
+        var input = new TradeOrderUpdateDTO();
+        input.setId(77L);
+        input.setVersion(5);
+        input.setLines(List.of(replacement, added));
+        RequestUtil.recordSubmittedProperties(input, Set.of("id", "version", "lines"));
+        // 许可失败应直接抛出，原单和明细均未更新。
+        var denied = new BusinessException("款号未允许下单");
+        doThrow(denied).when(itemPolicy).requireOrderable(BizOrderTypeEnum.PRODUCTION_ORDER, Set.of(100L, 101L));
+        assertSame(denied, assertThrows(BusinessException.class, () -> service.update(input)));
+        verify(refs).items(Set.of(100L, 101L), true);
+        verify(orders, never()).update(any(TradeOrderEntity.class), any());
+        verify(lines, never()).insert(any(OrderLineEntity.class));
+    }
+
     /** 历史与绑定保护：绑定未变不因禁用周期阻断无关改备注、解绑同步清空方案名、禁止纯文本替代绑定、无变化不更新。 */
     @Test
     void preservesUnchangedBoundSnapshotClearsOnUnbindAndRejectsPlainTextBinding() {
@@ -644,6 +951,8 @@ class ProductionMilestonePreviewTest {
         remarkOnly.setRemark("仅修改备注");
         RequestUtil.recordSubmittedProperties(remarkOnly, Set.of("id", "version", "remark"));
         service.update(remarkOnly);
+        // 已保留的同款旧行不因许可被收回而阻断备注维护。
+        verifyNoInteractions(itemPolicy);
         verify(apsPeriodService, never()).queryForOrder(anyLong(), anyBoolean());
         ArgumentCaptor<TradeOrderEntity> savedCaptor = ArgumentCaptor.forClass(TradeOrderEntity.class);
         verify(orders).update(savedCaptor.capture(), any());

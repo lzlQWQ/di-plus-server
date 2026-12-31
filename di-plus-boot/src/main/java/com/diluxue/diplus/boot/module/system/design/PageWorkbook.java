@@ -35,6 +35,12 @@ public class PageWorkbook {
 
     /** 使用已裁剪的款号详情 -> 对照按当前套装规格缩小范围 -> 复核导入动作和停用状态。 */
     public void scopeProductRows(ProductItemVO detail, String section, Long skuId, boolean writing) {
+        if (writing && ("measurements".equals(section) || "crafts".equals(section))) {
+            // 预览先复核当前状态，正式保存仍在主档锁内校验版本和实际变化。
+            require(access.canView("productItem", section + "ApprovedFlag"));
+            var approved = "measurements".equals(section) ? detail.getMeasurementsApprovedFlag() : detail.getCraftsApprovedFlag();
+            check(Boolean.FALSE.equals(approved), "当前资料不可导入，请先核对审核状态");
+        }
         if (!"mappings".equals(section)) return;
         require(detail.getSkus() != null && detail.getMappings() != null && detail.getParts() != null);
         check(skuId != null, "请指定套装规格");

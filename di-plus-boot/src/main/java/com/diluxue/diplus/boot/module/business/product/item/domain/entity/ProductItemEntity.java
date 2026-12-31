@@ -9,6 +9,7 @@ import com.diluxue.diplus.base.common.domain.BaseEntity;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.boot.module.business.product.item.constant.ProductProductionTypeEnum;
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -189,13 +190,22 @@ public class ProductItemEntity extends BaseEntity {
     /** 各组独立审撤，普通编辑不接受审核标志。 */
     private Boolean imagesApprovedFlag;
     private Boolean attachmentsApprovedFlag;
+    /** 尺寸表及工艺说明分别锁定，二次工艺仍独立维护。 */
+    private Boolean measurementsApprovedFlag;
+    private Boolean craftsApprovedFlag;
     private Boolean partsApprovedFlag;
 
-    /** 仅转设计和转正动作修改，保留款号主键和编码。 */
+    /** 初始阶段由新增入口决定，保存后只允许转设计和转正动作修改，保留款号主键和编码。 */
     private Boolean designFlag;
 
     /** 款号主资料是否已经审核。 */
     private Boolean approvedFlag;
+
+    /** 下单许可只由允许和取消动作变更，与审核和设计状态相互独立。 */
+    private Boolean orderAllowedFlag;
+
+    /** 最近一次允许下单的时间，取消时清空。 */
+    private LocalDateTime orderAllowedTime;
 
     /** 送审报价时锁定的客户，禁止作为主档普通字段直接返回。 */
     private Long quoteCustomerId;

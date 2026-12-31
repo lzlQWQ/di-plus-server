@@ -34,6 +34,10 @@ public class ProductItemAddDTO {
     private Map<String,List<String>> extensions;
 
 
+    /** 建档时所选的入口，默认新建正式款。不得用同码恢复替代转款。 */
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    private Boolean initialDesignFlag;
+
     /** 款号。 */
     @FieldProperty
     @AuditField(policy = AuditFieldPolicy.IGNORE)

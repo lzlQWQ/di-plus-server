@@ -18,6 +18,12 @@ import lombok.Data;
 @Data
 @FieldResource(value = "fabricPurchaseCreate", purpose = FieldResource.Purpose.CREATE)
 public class TradeOrderAddDTO {
+    /** 手工生产订单选款时读取的款号版本，兼容未传版本的原调用。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.PLAIN)
+    @PositiveOrZero
+    private Integer itemVersion;
+
     /** 本次用户确认低等级提示，不能由申购建议自动产生。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP)

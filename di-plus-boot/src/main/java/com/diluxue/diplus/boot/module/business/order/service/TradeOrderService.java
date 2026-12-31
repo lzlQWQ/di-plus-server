@@ -51,6 +51,14 @@ public interface TradeOrderService {
      */
     ProductionMilestonePreviewVO previewMilestones(ProductionMilestonePreviewDTO input);
     String create(TradeOrderAddDTO input);
+
+    /**
+     * 直接从生产订单页面或开放接口建单，所有配码共用用户选定的一个主款。
+     * @param input 已按生产订单及行字段权限过滤的正文
+     * @return 新建草稿主键
+     */
+    String createManualProduction(TradeOrderAddDTO input);
+
     /**
      * 按已审样品订单转一张有效生产草稿。来源变动、重复转单或权限不足整笔回滚。
      * @param sampleOrderId 样品订单主键

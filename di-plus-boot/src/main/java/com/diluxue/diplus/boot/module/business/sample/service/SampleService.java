@@ -43,6 +43,7 @@ import com.diluxue.diplus.boot.module.business.product.item.dao.*;
 import com.diluxue.diplus.boot.module.business.product.application.dao.ProductApplicationDao;
 import com.diluxue.diplus.boot.module.business.product.application.domain.entity.ProductApplicationEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.*;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemPolicyService;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleQueryDTO;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleWageBatchDTO;
 import com.diluxue.diplus.boot.module.business.product.pattern.service.ProductPatternService;
@@ -108,6 +109,8 @@ public class SampleService {
     private OrderLineDao productionLines;
     private final DataScopeResolver resolver;
     private final ProductItemDao styles;
+    @Resource
+    private ProductItemPolicyService itemPolicy;
     private final ProductItemColorDao colors;
     private final ProductItemSizeDao sizes;
     private final ProductItemMaterialDao styleMaterials;
@@ -2298,7 +2301,31 @@ public class SampleService {
                 .eq(OrderLineEntity::getItemId, doc.styleId)), "生产订单、款号或审核版本已变更，请重新转入");
     }
 
-    /** 草稿保存。单据头、明细、扩展列与来源占用在同一事务内更新。 */
+    /**
+     * 执行流程：过滤非样品订单 -> 新建或换单头款号时检查许可，同款改数量或增删色码保持原规则。
+     * 仅限草稿保存。审核也会传空的原单，不能在共用的单据校验里据此认定是新单。
+     * @param kind 当前入口
+     * @param previous 锁定的历史单头，新建为空
+     * @param doc 已完成来源授权、款号锁定和必填校验的单头
+     * @throws BusinessException 新引用款号未通过下单许可校验
+     */
+    void checkOrderStyle(SampleKind kind, SampleDocument previous, SampleDocument doc) {
+        // 样品订单的款号只在表头，与配色行数无关。报价和借样等其他入口不参与。
+        if (kind == order && (previous == null || !Objects.equals(previous.styleId, doc.styleId))) {
+            // 项目转样单和直接新建使用同一目标类型，包括样单专属例外。
+            itemPolicy.requireOrderable(order.number, Set.of(doc.styleId));
+        }
+    }
+
+    /**
+     * 执行流程：校验角色和单头 -> 合并草稿并锁定来源 -> 核验字段及新增样品款号 ->
+     * 涉及借样或返修时处理相应占用 -> 在同一事务保存单头、明细和扩展列。
+     * @param k 当前业务入口
+     * @param input 本次提交的草稿
+     * @param add 是否为新单
+     * @return 保存的单据主键
+     * @throws BusinessException 授权、版本、来源或下单许可校验失败，整次保存回滚
+     */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String save(SampleKind k,SampleUpdateDTO input,boolean add) {
         require(granted(k.permission+"query") && granted(k.permission+(add?"add":"update")) && authorized(k,"status"));
@@ -2340,6 +2367,8 @@ public class SampleService {
         var rows=merge(k,input,stored,add);
         lockSources(doc,rows);
         validate(k,doc,rows,previous);
+        // 来源合法且已锁定，在占用库存、发号和保存前检查本次新增的样品订单款号。
+        checkOrderStyle(k, previous, doc);
         // 原单与标签已锁定。专仓实物按草稿占用，审核时才产生实际扣减。
         if (k==loan && stock.active(doc.sourceId)) {
             require(authorized(loan,"pieceCode"));

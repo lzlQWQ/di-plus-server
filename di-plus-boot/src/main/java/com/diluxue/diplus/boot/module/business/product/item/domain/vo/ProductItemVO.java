@@ -12,6 +12,7 @@ import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.business.product.item.constant.ProductProductionTypeEnum;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -327,6 +328,18 @@ public class ProductItemVO implements UserService.AuditRow, PageDesignService.Ro
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Boolean attachmentsApprovedFlag;
 
+    /** 审核状态只读，按组独立授权。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺寸表审核状态", editable = false, order = 129)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @io.swagger.v3.oas.annotations.media.Schema(accessMode = io.swagger.v3.oas.annotations.media.Schema.AccessMode.READ_ONLY)
+    private Boolean measurementsApprovedFlag;
+
+    /** 工艺说明审核不锁定二次工艺。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "工艺说明审核状态", editable = false, order = 130)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @io.swagger.v3.oas.annotations.media.Schema(accessMode = io.swagger.v3.oas.annotations.media.Schema.AccessMode.READ_ONLY)
+    private Boolean craftsApprovedFlag;
+
     /** 停用状态。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "停用状态", editable = true, order = 47)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -446,7 +459,13 @@ public class ProductItemVO implements UserService.AuditRow, PageDesignService.Ro
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private List<FileVO> attachmentFiles;
 
-    /** 设计款由状态流转产生。 */
+    /** 只读附件行审核信息，文件身份与附件正文一致。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "attachments")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @io.swagger.v3.oas.annotations.media.Schema(accessMode = io.swagger.v3.oas.annotations.media.Schema.AccessMode.READ_ONLY)
+    private List<ProductItemAttachmentVO> attachmentReviews;
+
+    /** 建档时确定初始阶段，已存款号通过独立流转变更。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "设计款", editable = false, order = 124)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Boolean designFlag;
@@ -460,4 +479,16 @@ public class ProductItemVO implements UserService.AuditRow, PageDesignService.Ro
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "报价送审", editable = false, order = 126)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Boolean quoteSubmittedFlag;
+
+    /** 款号是否允许下单，只读且不参与普通表单提交。 */
+    @Schema(description = "允许下单", accessMode = Schema.AccessMode.READ_ONLY)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "允许下单", editable = false, order = 127)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean orderAllowedFlag;
+
+    /** 当前下单许可的授予时间，取消下单后为空。 */
+    @Schema(description = "允许下单时间", accessMode = Schema.AccessMode.READ_ONLY)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "允许下单时间", editable = false, order = 128)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private LocalDateTime orderAllowedTime;
 }

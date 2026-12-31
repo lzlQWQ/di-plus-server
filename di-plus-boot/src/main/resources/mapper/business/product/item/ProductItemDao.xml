@@ -70,13 +70,68 @@
         LEFT JOIN product_item p ON p.id=r.item_id AND p.deleted=0 <include refid="scope"/>
     </select>
 
+    <!-- 技术资料正文维护显示顺序，归属关系仅按真实文件主键核对。 -->
+    <select id="readAttachments" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemAttachmentVO">
+        SELECT a.file_id, a.version, a.approved_flag FROM product_item_attachment a
+        JOIN product_item p ON p.id=a.item_id AND p.deleted=0
+        WHERE a.item_id=#{itemId} AND a.deleted=0
+        <include refid="scope"/>
+        ORDER BY a.file_id
+    </select>
+    <select id="hasApprovedFiles" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM product_item p WHERE p.id=#{itemId} AND p.deleted=0
+            <include refid="scope"/>
+            AND (EXISTS (SELECT 1 FROM product_item_image i
+                         WHERE i.item_id=p.id AND i.deleted=0 AND i.approved_flag=1)
+              OR EXISTS (SELECT 1 FROM product_item_attachment a
+                         WHERE a.item_id=p.id AND a.deleted=0 AND a.approved_flag=1)))
+    </select>
+    <!-- 审核组别只由固定路由决定。行操作要求相反的原状态，整组操作覆盖本组所有有效行。 -->
+    <update id="changeFileReviews">
+        UPDATE
+        <choose>
+            <when test="images">product_item_image</when>
+            <otherwise>product_item_attachment</otherwise>
+        </choose> d
+        JOIN product_item p ON p.id=d.item_id AND p.deleted=0 AND p.disabled_flag=0
+        SET d.approved_flag=#{approve},
+        <choose>
+            <when test="approve">d.approved_by=#{actor}, d.approved_time=#{time},</when>
+            <otherwise>d.approved_by=NULL, d.approved_time=NULL,</otherwise>
+        </choose>
+        <if test="images">d.update_by=#{actor}, d.update_time=#{time},</if>
+        d.version=d.version+1
+        WHERE d.item_id=#{item.id} AND d.deleted=0 AND p.version=#{item.version}
+        <include refid="scope"/>
+        <if test="!whole">AND d.approved_flag != #{approve}</if>
+        <choose>
+            <when test="images">
+                AND p.images_approved_flag=#{item.imagesApprovedFlag}
+                AND (d.id,d.file_id,d.version) IN
+                <foreach collection="rows" item="row" open="(" separator="," close=")">
+                    (#{row.imageId},#{row.fileId},#{row.version})
+                </foreach>
+            </when>
+            <otherwise>
+                AND p.attachments_approved_flag=#{item.attachmentsApprovedFlag}
+                AND (d.file_id,d.version) IN
+                <foreach collection="rows" item="row" open="(" separator="," close=")">
+                    (#{row.fileId},#{row.version})
+                </foreach>
+            </otherwise>
+        </choose>
+    </update>
     <update id="retireAttachments">
-        UPDATE product_item_attachment SET deleted=1 WHERE item_id=#{itemId} AND deleted=0
+        UPDATE product_item_attachment a JOIN product_item p ON p.id=a.item_id AND p.deleted=0
+        SET a.deleted=1, a.version=a.version+1
+        WHERE a.item_id=#{itemId} AND a.deleted=0 AND a.approved_flag=0
+        AND a.file_id IN <foreach collection="ids" item="key" open="(" separator="," close=")">#{key}</foreach>
+        <include refid="scope"/>
     </update>
     <insert id="bindAttachments">
         INSERT INTO product_item_attachment (item_id,file_id) VALUES
         <foreach collection="ids" item="key" separator=",">(#{itemId},#{key})</foreach>
-        ON DUPLICATE KEY UPDATE deleted=0
+        ON DUPLICATE KEY UPDATE version=IF(deleted=1,version+1,version), deleted=0
     </insert>
     <select id="materialSources" resultType="java.lang.Long">
         SELECT p.id FROM material_item p
@@ -106,6 +161,8 @@
             <when test="header.field == 'outPrice'">p.out_price</when>
             <when test="header.field == 'volume'">p.volume</when>
             <when test="header.field == 'disabledFlag'">p.disabled_flag</when>
+            <when test="header.field == 'orderAllowedFlag'">p.order_allowed_flag</when>
+            <when test="header.field == 'orderAllowedTime'">p.order_allowed_time</when>
             <when test="header.field == 'createByName'">(SELECT u.real_name FROM `user` u WHERE u.id=p.create_by AND u.deleted=0)</when>
             <when test="header.field == 'updateByName'">(SELECT u.real_name FROM `user` u WHERE u.id=p.update_by AND u.deleted=0)</when>
             <when test="header.field == 'createTime'">p.create_time</when>
@@ -167,6 +224,9 @@
         <if test="q.styleId != null">AND p.style_id = #{q.styleId}</if>
         <if test="q.sizeGroupId != null">AND p.size_group_id = #{q.sizeGroupId}</if>
         <if test="q.disabledFlag != null">AND p.disabled_flag = #{q.disabledFlag}</if>
+        <if test="q.orderAllowedFlag != null">AND p.order_allowed_flag = #{q.orderAllowedFlag}</if>
+        <!-- 两种入口必须在分页和计数前分开，false 也是明确选择的正式款。 -->
+        <if test="q.designFlag != null">AND p.design_flag = #{q.designFlag}</if>
         <if test="q.setFlag != null">AND p.set_flag = #{q.setFlag}</if>
         <if test="q.hasVolume != null">
             AND p.volume IS <if test="q.hasVolume">NOT</if> NULL
@@ -301,6 +361,21 @@
           AND NOT EXISTS (SELECT 1 FROM product_color_category c
                           WHERE c.id = p.category_id AND c.deleted = 0 AND c.category_type = 2)
         <include refid="scope"/> FOR UPDATE
+    </select>
+
+    <!-- 先复核本页独立款的最新范围，主选在前，不携带关系版本和可编辑的客户资料。 -->
+    <select id="pageBrandLinks" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemBrandVO">
+        SELECT d.item_id, d.brand_id
+        FROM product_item_brand d JOIN product_item p ON p.id=d.item_id
+        WHERE p.deleted=0 AND p.owner_set_id IS NULL AND d.deleted=0
+        <choose>
+            <when test="ids != null and !ids.isEmpty()">
+                AND p.id IN <foreach collection="ids" item="key" open="(" close=")" separator=",">#{key}</foreach>
+            </when>
+            <otherwise>AND 1=0</otherwise>
+        </choose>
+        <include refid="scope"/>
+        ORDER BY d.item_id, d.primary_flag DESC, d.id
     </select>
 
     <!-- 按品牌自身范围查询授权回显 -->
@@ -486,9 +561,11 @@
         UPDATE product_item_image d
          JOIN product_item p ON p.id = d.item_id AND p.deleted = 0
         SET d.deleted = #{deleted}, d.version = d.version + 1,
+            d.approved_flag=0, d.approved_by=NULL, d.approved_time=NULL,
             d.image_type = #{row.imageType},
             d.update_by = #{row.updateBy}, d.update_time = #{row.updateTime}
         WHERE d.id = #{row.id} AND d.item_id = #{row.itemId} AND d.deleted != #{deleted} AND d.version = #{row.version}
+        AND d.file_id=#{row.fileId} AND d.approved_flag=0
         <include refid="scope"/>
     </update>
 
@@ -553,7 +630,8 @@
 
     <update id="restore">
         UPDATE product_item p
-        SET deleted = 0, version = version + 1, update_by = #{actor}, update_time = #{now}
+        SET deleted = 0, version = version + 1, update_by = #{actor}, update_time = #{now},
+            order_allowed_flag = 0, order_allowed_time = NULL
         WHERE p.id = #{id} AND p.deleted = 1 AND p.version = #{version}
         <include refid="scope"/>
     </update>
