@@ -433,6 +433,140 @@ class SupplyServiceTest {
         }
     }
 
+    /** 可查入库不等于可转退货。没有可操作仓时不能先查出库存标签再在客户端过滤。 */
+    @Test
+    void purchaseReturnOptionsRequireTransferAndAnOperableWarehouse() {
+        var builder = new MapperBuilderAssistant(new MybatisConfiguration(), "returnOptions");
+        builder.setCurrentNamespace("returnOptions");
+        TableInfoHelper.initTableInfo(builder, SupplyRecord.class);
+        var user = mock(RequestUser.class);
+        RequestUtil.setRequestUser(user);
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        try {
+            var permissions = new UserPermission();
+            permissions.setPermissionList(List.of("supply:return:query", "supply:inbound:query"));
+            RequestUtil.setPermissionSource(() -> permissions);
+            var fields = mock(FieldAccess.class);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            var resolver = mock(DataScopeResolver.class);
+            when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE))
+                    .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.NONE, 1L, List.of()));
+            var dao = mock(SupplyDao.class);
+            var service = new SupplyService(dao, null, fields, null, new DataScopeOperations(resolver), resolver,
+                    null, null, null, null, null, null, null, null, null);
+            assertThrows(BusinessException.class, () -> service.options(SupplyKind.Return, "sourceId", null, null));
+            permissions.setPermissionList(List.of("supply:return:query", "supply:return:transfer", "supply:inbound:query"));
+            assertTrue(service.options(SupplyKind.Return, "sourceId", null, null).isEmpty());
+            verify(resolver).resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE);
+            verifyNoInteractions(dao);
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 手工退货和不良退货换源必须同时有数量编辑和旧来源权限，无关备注编辑不新增查询。 */
+    @Test
+    void returnChangeCannotMoveHiddenQuantityFromAnUnreadableBatch() {
+        for (var kind : List.of(SupplyKind.Return, SupplyKind.Reject)) {
+            var fields = mock(FieldAccess.class);
+            var service = new SupplyService(null, null, fields, null, null, null, null, null, null, null, null, null, null, null, null);
+            var original = claim(3, kind.name(), "DRAFT", 4);
+            var draft = claim(3, kind.name(), "DRAFT", 4);
+            original.sourceId = draft.sourceId = 11L;
+            draft.materialBarcode = "00063";
+            service.requireReturnChange(kind, original, draft);
+            verifyNoInteractions(fields);
+            draft.sourceId = 12L;
+            doThrow(new IllegalStateException("无数量编辑权")).doNothing().when(fields).requireEdit(kind.resource, "quantity");
+            assertThrows(IllegalStateException.class, () -> service.requireReturnChange(kind, original, draft));
+            assertThrows(BusinessException.class, () -> service.requireReturnChange(kind, original, draft));
+            verify(fields).canView(kind.resource, "sourceId");
+            assertEquals("00063", draft.materialBarcode);
+            original.autoReturnOf = 7L;
+            assertThrows(BusinessException.class, () -> service.requireReturnChange(kind, original, draft));
+        }
+    }
+
+    /** 两条历史来源均复核原始单、采购行和仓。仅在旧源可释放时清除只读条码。 */
+    @Test
+    void returnHistoryLocksOriginalRowAndChecksOriginalPurchaseBeforeRebinding() {
+        var builder = new MapperBuilderAssistant(new MybatisConfiguration(), "returnHistory");
+        builder.setCurrentNamespace("returnHistory");
+        for (var type : List.of(SupplyRecord.class, OrderLineEntity.class, TradeOrderEntity.class)) {
+            TableInfoHelper.initTableInfo(builder, type);
+        }
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+        try {
+            for (var kind : List.of(SupplyKind.Return, SupplyKind.Reject)) {
+                var resolver = mock(DataScopeResolver.class);
+                when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 1L, List.of()));
+                var fields = mock(FieldAccess.class);
+                when(fields.canView(anyString(), anyString())).thenReturn(true);
+                var dao = mock(SupplyDao.class);
+                var orders = mock(TradeOrderDao.class);
+                var lines = mock(OrderLineDao.class);
+                var service = new SupplyService(dao, null, fields, null, new DataScopeOperations(resolver), resolver,
+                        orders, lines, null, null, null, null, null, null, null);
+                var original = claim(3, kind.name(), "DRAFT", 4);
+                var draft = claim(3, kind.name(), "DRAFT", 4);
+                var source = claim(11, kind.sources.getFirst(), kind == SupplyKind.Return ? "POSTED" : "APPROVED", 9);
+                source.warehouseId = original.warehouseId = 24L;
+                source.purchaseOrderId = original.purchaseOrderId = 96L;
+                source.materialId = original.materialId = 72L;
+                original.sourceId = original.lotId = source.id;
+                draft.sourceId = 12L;
+                draft.materialBarcode = "00063";
+                when(dao.selectById(source.id)).thenReturn(source);
+                when(dao.lock(source.id)).thenReturn(source.id);
+                doReturn(new Page<SupplyRecord>(1, 1, false).setRecords(List.of(source))).when(dao).selectPage(any(), any());
+                var order = new TradeOrderEntity();
+                order.setId(96L);
+                order.setKind((kind == SupplyKind.Return ? OrderKind.FABRIC_PURCHASE : OrderKind.ACCESSORY_PURCHASE).name());
+                when(orders.selectById(order.getId())).thenReturn(order);
+                when(orders.selectOne(any())).thenReturn(order);
+                when(lines.selectOne(any())).thenReturn(new OrderLineEntity()).thenReturn(null);
+                service.requireReturnChange(kind, original, draft);
+                assertNull(draft.materialBarcode);
+                verify(dao).lock(11L);
+                assertThrows(BusinessException.class, () -> service.requireReturnHistory(kind, original));
+                source.warehouseId = 25L;
+                assertThrows(BusinessException.class, () -> service.requireReturnHistory(kind, original));
+                verify(lines, times(2)).selectOne(any());
+            }
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 正反两种建单顺序共用额度，忽略本单及已作废、已冲销、其他业务的行。 */
+    @Test
+    void returnsAndSettlementsShareTheSameInboundLimitInEitherOrder() {
+        var lot = claim(1, "Inbound", "POSTED", 10);
+        var approved = claim(2, "Return", "APPROVED", 2);
+        var paid = claim(3, "Settlement", "POSTED", 4);
+        var pending = claim(4, "Settlement", "DRAFT", 1);
+        var claims = List.of(approved, paid, pending, claim(5, "Return", "VOID", 10),
+                claim(6, "Settlement", "REVERSED", 10), claim(7, "Issue", "DRAFT", 2));
+        for (var kind : List.of(SupplyKind.Return, SupplyKind.Settlement)) {
+            var draft = claim(8, kind.name(), "DRAFT", 3);
+            SupplyService.checkReturnAndSettlement(kind, draft, lot, claims);
+            draft.quantity = new BigDecimal("3.0000000001");
+            assertThrows(BusinessException.class, () -> SupplyService.checkReturnAndSettlement(kind, draft, lot, claims));
+        }
+        approved.quantity = BigDecimal.valueOf(5);
+        SupplyService.checkReturnAndSettlement(SupplyKind.Return, approved, lot, claims);
+        pending.quantity = BigDecimal.TWO;
+        assertThrows(BusinessException.class,
+                () -> SupplyService.checkReturnAndSettlement(SupplyKind.Settlement, pending, lot, claims));
+        var accepted = claim(9, "Accept", "APPROVED", 10);
+        accepted.rejected = BigDecimal.TWO;
+        assertThrows(BusinessException.class,
+                () -> SupplyService.checkReturnAndSettlement(SupplyKind.Settlement, claim(10, "Settlement", "DRAFT", 9), accepted, List.of()));
+    }
+
     /** 旧退料未关联制单，换到另一领料时仍须可改数量并可见原来源。 */
     @Test
     void historicalRefundRequiresQuantityAndPreviousSourceWhenReassigned() {
