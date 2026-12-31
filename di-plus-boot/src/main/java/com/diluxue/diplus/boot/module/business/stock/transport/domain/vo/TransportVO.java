@@ -35,12 +35,25 @@ public class TransportVO extends TransportVOBase {
      * @param sourceParentKind 所属采购单的业务资源，面料和辅料独立授权
      * @param itemId 可见成品批次对应的款号主键
      * @param skuId 已按批次与款号核对的规格主键，历史未分规格时省略
+     * @param saleId 经装箱计划及库存单两层授权的真实销售出库单键
+     * @param saleNumber 同一张销售出库单的可见单号
+     * @param visibleRemaining 仅扣减可见同类装运任务的建议量，保存时另按全局占量复核
      */
     public record Source(String value, String label, String available,
                          @Schema(hidden = true) @JsonInclude(JsonInclude.Include.NON_NULL) String sourceParentId,
                          @Schema(hidden = true) @JsonInclude(JsonInclude.Include.NON_NULL) String sourceParentKind,
                          @Schema(hidden = true) @JsonInclude(JsonInclude.Include.NON_NULL) String itemId,
-                         @Schema(hidden = true) @JsonInclude(JsonInclude.Include.NON_NULL) String skuId) {
+                         @Schema(hidden = true) @JsonInclude(JsonInclude.Include.NON_NULL) String skuId,
+                         @Schema(hidden = true) @JsonInclude(JsonInclude.Include.NON_NULL) String saleId,
+                         @Schema(hidden = true) @JsonInclude(JsonInclude.Include.NON_NULL) String saleNumber,
+                         @Schema(hidden = true) @JsonInclude(JsonInclude.Include.NON_NULL) String visibleRemaining) {
+        /** 保留已授权的采购或批次键 -> 省略无关的装箱引用和装柜余量。 */
+        public Source(String value, String label, String available, String sourceParentId, String sourceParentKind,
+                      String itemId, String skuId) {
+            // 保持原来源及投影键。
+            this(value, label, available, sourceParentId, sourceParentKind, itemId, skuId, null, null, null);
+        }
+
         /** 保留原候选的标识、标签与可用量 -> 省略不适用或未授权的关联键。 */
         public Source(String value, String label, String available) {
             // 原选项不根据文案推测采购、款号和规格归属。

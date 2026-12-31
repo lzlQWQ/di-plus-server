@@ -29,6 +29,7 @@ import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
+import com.diluxue.diplus.boot.module.business.stock.packing.domain.vo.PackingVO;
 import com.diluxue.diplus.boot.module.business.stock.packing.service.PackingService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReferences;
@@ -546,6 +547,11 @@ public class TransportService implements PageRecords.ReferenceSource {
                         // 采购行键保留为 sourceId，不会被替换为采购单键。
                         out.put("sourceParentId", source.sourceParentId());
                         out.put("sourceParentKind", source.sourceParentKind());
+                    } else if ("PACKING".equals(row.getSourceType()) && Kind.CABINET.name().equals(doc.getKind())
+                            && row.getSourceId().toString().equals(source.value()) && source.saleId() != null) {
+                        // 仅给本行真实装箱来源附带已授权的原销售出库单，作废历史仍只显示计划号。
+                        out.put("saleId", source.saleId());
+                        out.put("saleNumber", source.saleNumber());
                     } else if ("LOT".equals(row.getSourceType())) {
                         // 只复制目标档案键，避免其他库存维度或余额随投影流出。
                         var keys = lots.get(row.getSourceId());
@@ -605,7 +611,79 @@ public class TransportService implements PageRecords.ReferenceSource {
         require(view("lines", "sourceType", "sourceId", "quantity"));
         if ("LOT".equals(type)) require(view("warehouseId") && input.warehouseId() != null);
         // 入口不能指定排除自己的单据，避免回加其他草稿占量。
-        return candidates(type, input.keyword(), input.warehouseId(), null, false, true);
+        var options = candidates(type, input.keyword(), input.warehouseId(), null, false, true);
+        // 公开代办、无可见状态或不属于装柜和发货的任务保持原候选。
+        if (options.isEmpty() || !Set.of("SALE", "PACKING", "ALLOCATE").contains(type)
+                || !adminReferences() || !view("kind", "status")) return options;
+        // 仅追加页面建议量，候选主键与原数量不变。
+        return shipmentSuggestions(type, options);
+    }
+
+    /**
+     * 沿用已获授权的来源行 -> 按任务单头范围和有效状态过滤 -> 只扣减同类同键的可见占用。
+     * @param type 预装柜的销售出库或装箱计划，或发货计划的配货单
+     * @param options 原业务已经过来源、仓库和行授权的候选
+     * @return 保留原单数量，并给出本范围建议量。保存时仍锁定来源并复核全局占用。
+     */
+    private List<Source> shipmentSuggestions(String type, List<Source> options) {
+        // 发货计划和预装柜不共享来源键，异类同号的记录不能相互抵扣。
+        var kind = "ALLOCATE".equals(type) ? Kind.PLAN : Kind.CABINET;
+        // 候选来自已授权的来源服务，按真实主键去重。
+        var ids = options.stream().map(row -> Long.valueOf(row.value())).collect(Collectors.toSet());
+        // 只取与本批来源直接关联的装运量、来源键和归属任务键，未复核单头前不能据此抵扣。
+        var related = lines.selectList(Wrappers.lambdaQuery(TransportLine.class)
+                .select(TransportLine::getTransportId, TransportLine::getSourceId, TransportLine::getQuantity)
+                .eq(TransportLine::getSourceType, type).in(TransportLine::getSourceId, ids));
+        // 只处理挂在当前用户可见单头下的货品行。作废释放，已完结仍计入。
+        var tasks = related.stream().map(TransportLine::getTransportId).distinct().toList();
+        // 已通过装运查询范围检查且仍占量的任务键，整批去重。
+        var visible = new HashSet<Long>();
+        // 每批最多绑定 500 个单头参数，防止历史分批过多使查询过长。
+        for (int i = 0; i < tasks.size(); i += 500) {
+            // 两类装运任务不带仓库键，来源仓权限已由各自候选入口复核。
+            var query = Wrappers.lambdaQuery(Transport.class).select(Transport::getId)
+                    .in(Transport::getId, tasks.subList(i, Math.min(i + 500, tasks.size())))
+                    .eq(Transport::getKind, kind.name()).isNull(Transport::getWarehouseId)
+                    .notIn(Transport::getStatus, State.VOID.name(), State.CONVERTED.name());
+            // 叠加部门及本人权限，只追加已获准读取的任务。
+            documents.selectList(scoped(query, false)).forEach(doc -> visible.add(doc.getId()));
+        }
+        // 扣减仅在授权交集内进行，不输出全局余额、其他任务主键或数量。
+        var used = new HashMap<Long, BigDecimal>();
+        // 只遍历本批候选下的实际持久化装运行。
+        for (var row : related) {
+            if (visible.contains(row.getTransportId()) && row.getQuantity().signum() > 0) {
+                // 按来源主键汇总已授权的正数，保留完整小数位。
+                used.merge(row.getSourceId(), row.getQuantity(), BigDecimal::add);
+            }
+        }
+        // 按原检索顺序构建页面候选，便于与初次选中结果复核。
+        return options.stream().map(item -> {
+            // 没有本范围占用时使用原单总量作为建议上限。
+            var occupied = used.getOrDefault(Long.valueOf(item.value()), BigDecimal.ZERO);
+            // 历史超量最多显示零，禁止负数作为本次建议数量。
+            var remaining = new BigDecimal(item.available()).subtract(occupied).max(BigDecimal.ZERO);
+            // 保留原销售关联和来源量，建议量使用十进制文本避免精度损失。
+            return new Source(item.value(), item.label(), item.available(), null, null, null, null,
+                    item.saleId(), item.saleNumber(), remaining.toPlainString());
+        }).toList();
+    }
+
+    /** 复用装箱与原库存单的授权投影 -> 仅销售装箱附带真实出库单键及可见单号。 */
+    private Source packingSource(PackingVO row) {
+        // 计划可用于入库或出库，不根据计划号、同号主键或标签推断销售单。
+        var value = row.getId().toString();
+        // 计划整件数量始终属于计划，由原装箱入口核准。
+        var quantity = row.getQuantity().toString();
+        // 仅管理端且装箱类别、单号、原销售单权限均有效才能附加原单信息。
+        if (!adminReferences() || !StockKind.sale.name().equals(row.getKind()) || row.getDocumentId() == null
+                || row.getDocumentNumber() == null || row.getDocumentNumber().isBlank()
+                || !view("kind") || !StpAdminUtil.hasPermission("stock:sale:query") || !stock.authorized(StockKind.sale, "number")) {
+            return new Source(value, row.getNumber(), quantity);
+        }
+        // 原库存单键只供反查，实际装运来源仍为装箱计划。
+        return new Source(value, row.getNumber(), quantity, null, null, null, null,
+                row.getDocumentId().toString(), row.getDocumentNumber(), null);
     }
 
     /** 读取当前可用来源 -> 编辑和提交时按主键锁定，查询时按授权的单号过滤。 */
@@ -641,7 +719,7 @@ public class TransportService implements PageRecords.ReferenceSource {
             case "SALE", "ALLOCATE" -> stock.transportSources("SALE".equals(type) ? StockKind.sale : StockKind.allocate, keyword, id, lock)
                     .stream().map(row -> new Source(row.id.toString(), row.number, row.totalQuantity.toPlainString())).toList();
             case "PACKING" -> (id == null ? packing.transportSources(keyword) : List.of(packing.loadForTransport(id)))
-                    .stream().map(row -> new Source(row.getId().toString(), row.getNumber(), row.getQuantity().toString())).toList();
+                    .stream().map(this::packingSource).toList();
             case "FABRIC", "ACCESSORY" -> supply.transportDeliveries("FABRIC".equals(type)
                     ? SupplyKind.FabricDelivery : SupplyKind.AccessoryDelivery, id, keyword, lock, active)
                     .stream().map(row -> new Source(row.value(), row.label(), row.remaining())).toList();

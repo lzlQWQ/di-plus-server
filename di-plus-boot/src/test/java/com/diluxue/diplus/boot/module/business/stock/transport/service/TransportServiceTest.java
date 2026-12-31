@@ -22,6 +22,8 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperatio
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
+import com.diluxue.diplus.boot.module.business.stock.packing.domain.vo.PackingVO;
 import com.diluxue.diplus.boot.module.business.stock.packing.service.PackingService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockService;
@@ -686,6 +688,219 @@ class TransportServiceTest {
         row.setSourceId(id);
         row.setQuantity(BigDecimal.ONE);
         return row;
+    }
+
+    /** 分批装运保留原数量 -> 建议量仅扣可见装运，保存仍按锁定的全局占量，开放代办和状态失权不附加信息。 */
+    @Test
+    void suggestionsCannotExposeOrReplaceGlobalReservations() {
+        // 按真实单头、明细映射编译查询条件，断言有效状态与范围限制。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "transport-held"), Transport.class);
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "transport-held-lines"), TransportLine.class);
+        // 当前用户只能读取自己的装运单。
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(DataScopeTypeEnum.STOCK_TRANSPORT)).thenReturn(new ResolvedDataScope(
+                ResolvedDataScope.Kind.SELF, 7L, List.of()));
+        // 首轮开放全部装运展示字段，后续单独撤销状态权限。
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(eq("stockTransport"), anyString())).thenReturn(true);
+        // 独立拦截装运单头范围查询，测试不连接数据库。
+        var documents = mock(TransportDao.class);
+        // 保留一条已经完结的可见占用。
+        var visible = new Transport();
+        visible.setId(302L);
+        visible.setStatus("FINISHED");
+        // 检验先按任务有效期及权限取交集，再提供限定单头主键。
+        when(documents.selectList(any())).thenAnswer(call -> {
+            // 只接受本人、同类、非作废的单头。完结仍然占用。
+            LambdaQueryWrapper<Transport> query = call.getArgument(0);
+            // 去除换行和空格，核对真实字段及有效状态。
+            var sql = query.getSqlSegment().replaceAll("\\s+", "");
+            assertTrue(sql.contains("create_by=") && sql.contains("kind=") && sql.contains("statusNOTIN"));
+            // 检查绑定的操作人和任务集合，避免把完结任务误作释放。
+            var args = query.getParamNameValuePairs().values();
+            assertTrue(args.containsAll(List.of(7L, 302L, 303L, "VOID", "CONVERTED")));
+            assertFalse(args.contains("FINISHED"));
+            assertTrue(args.contains("CABINET") || args.contains("PLAN"));
+            return List.of(visible);
+        });
+        // 同一来源并存本人和其他部门的装运记录。
+        var lines = mock(TransportLineDao.class);
+        // 本人曾装运带有六位小数的数量，验证精度。
+        var mine = source("SALE", 91L);
+        mine.setTransportId(302L);
+        mine.setQuantity(new BigDecimal("3.999999"));
+        // 另一个部门已占用一件，不能从建议量推断。
+        var other = source("SALE", 91L);
+        other.setTransportId(303L);
+        // 建议量与保存检查均查询同一批来源明细，分别断言范围。
+        when(lines.selectList(any())).thenAnswer(call -> {
+            // 捕获实际来源类型及主键条件。
+            LambdaQueryWrapper<TransportLine> query = call.getArgument(0);
+            // 检查写入时使用的全局状态子查询。
+            var sql = query.getSqlSegment().replaceAll("\\s+", "");
+            // 来源键和排除的本单键均使用参数绑定。
+            var args = query.getParamNameValuePairs().values();
+            assertTrue(sql.contains("source_type=") && args.contains(91L));
+            // 全局限额只排除本单和已释放的记录，不排除其他部门或人员。
+            if (sql.contains("stock_transport")) {
+                assertTrue(sql.contains("statusNOTIN('VOID','CONVERTED')"));
+                assertFalse(sql.contains("create_by"));
+                assertTrue(args.contains(304L));
+            } else {
+                assertTrue(args.contains("SALE") || args.contains("ALLOCATE"));
+                assertTrue(sql.contains("source_idIN"));
+            }
+            return List.of(mine, other);
+        });
+        // 分离库存候选和写事务内的精确锁单。
+        var stock = mock(StockService.class);
+        // 原来源十件，保持数据库小数精度。
+        var sale = new StockDocument();
+        sale.id = 91L;
+        sale.number = "XS-91";
+        sale.totalQuantity = new BigDecimal("10.000000");
+        // 普通选单和锁单必须读取同一个真实来源。
+        when(stock.transportSources(StockKind.sale, null, null, false)).thenReturn(List.of(sale));
+        when(stock.transportSources(StockKind.sale, null, sale.id, true)).thenReturn(List.of(sale));
+        when(stock.transportSources(StockKind.allocate, null, null, false)).thenReturn(List.of(sale));
+        // 使用真实服务执行字段复核及按范围扣减。
+        var service = new TransportService(documents, lines, fields, new DataScopeOperations(resolver), resolver,
+                null, stock, null, null, null, null, null, null, null, null);
+        // 单号条件留空，不传任何可排除的任务主键。
+        var request = new TransportUpdateDTO.Lookup("SALE", null, null);
+        // 隔离当前管理端与开放代办身份。
+        try (var auth = mockStatic(StpAdminUtil.class); var current = mockStatic(RequestUtil.class)) {
+            // 赋予页面查询操作与管理端登录身份。
+            auth.when(() -> StpAdminUtil.hasPermission("stock:transport:query")).thenReturn(true);
+            adminRequest(current);
+            // 读取同源原始数量和扣除本人成交量后的建议值。
+            var item = service.sources(request).getFirst();
+            assertEquals("10.000000", item.available());
+            assertEquals("6.000001", item.visibleRemaining());
+            // 按建议量提交仍可能与其他部门冲突。先验证拒绝超限，再验证最后一件。
+            var task = new Transport();
+            task.setId(304L);
+            // 尝试以可见余额下单时，仍由原事务复核全局余额。
+            var row = source("SALE", 91L);
+            row.setQuantity(new BigDecimal(item.visibleRemaining()));
+            assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "verifySource", task, row));
+            // 缩减到实际允许值后才应通过原单锁校验。
+            row.setQuantity(new BigDecimal("5.000001"));
+            ReflectionTestUtils.invokeMethod(service, "verifySource", task, row);
+            verify(stock, times(2)).transportSources(StockKind.sale, null, sale.id, true);
+            // 切换为配货来源，模拟可见的发货计划用尽额度。
+            mine.setSourceType("ALLOCATE");
+            other.setSourceType("ALLOCATE");
+            mine.setQuantity(BigDecimal.TEN);
+            // 发货计划按同样规则返回零余额。
+            var plan = service.sources(new TransportUpdateDTO.Lookup("ALLOCATE", null, null)).getFirst();
+            assertEquals(0, BigDecimal.ZERO.compareTo(new BigDecimal(plan.visibleRemaining())));
+            // 隐藏状态时不得根据有效或作废的差异反推数量。
+            when(fields.canView("stockTransport", "status")).thenReturn(false);
+            assertNull(service.sources(request).getFirst().visibleRemaining());
+            // 即使人员有字段授权，开放代办也不能得到管理端提示。
+            when(fields.canView("stockTransport", "status")).thenReturn(true);
+            current.when(RequestUtil::getOpenAccount).thenReturn(7L);
+            // 最终序列化结果不含隐藏键和余额，失权分支不能查询占量。
+            var json = new ObjectMapper().valueToTree(service.sources(request)).get(0);
+            assertFalse(json.has("visibleRemaining"));
+            assertFalse(json.has("saleId"));
+            verify(documents, times(2)).selectList(any());
+        }
+    }
+
+    /** 装箱候选按授权关联销售出库 -> 对照详情原键 -> 核对入库、撤权、代办和作废历史均不借用销售关联。 */
+    @Test
+    void cabinetPackingRequiresCurrentSaleKeysAndBothPermissions() {
+        // 使用正式列映射检查柜单及装箱行查询。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "packing-links"), Transport.class);
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "packing-links-lines"), TransportLine.class);
+        // 限定测试为装运来源字段和单据身份检查。
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 7L, List.of()));
+        // 先提供完整装运字段，独立控制原销售授权。
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(eq("stockTransport"), anyString())).thenReturn(true);
+        // 按单号加载原计划所属的柜单。
+        var documents = mock(TransportDao.class);
+        // 本柜尚在草稿阶段，其已保存数量也要计入。
+        var doc = new Transport();
+        doc.setId(305L);
+        doc.setKind("CABINET");
+        doc.setStatus("DRAFT");
+        // 详情精确读取当前单头。
+        when(documents.selectOne(any())).thenReturn(doc);
+        // 复用同一条原始装运明细。
+        var lines = mock(TransportLineDao.class);
+        // 行主键、来源计划和所属柜单分别设置。
+        var row = source("PACKING", 92L);
+        row.setId(201L);
+        row.setTransportId(doc.getId());
+        // 候选占用和详情只返回当前单的真实行。
+        when(lines.selectList(any())).thenReturn(List.of(row));
+        when(documents.selectList(any())).thenReturn(List.of(doc));
+        // 原销售单号字段允许读取，操作许可稍后授予。
+        var stock = mock(StockService.class);
+        when(stock.authorized(StockKind.sale, "number")).thenReturn(true);
+        // 通过装箱服务模拟已通过范围检查的计划。
+        var packing = mock(PackingService.class);
+        // 销售出库键超出前端安全整数，必须按字符串传递。
+        var plan = new PackingVO();
+        plan.id = 92L;
+        plan.kind = "sale";
+        plan.number = "ZX-92";
+        plan.quantity = 10;
+        plan.documentNumber = "XS-91";
+        plan.documentId = 90071992547409923L;
+        // 有效计划与作废历史使用不同回查，后者只提供原标签。
+        when(packing.transportSources(null)).thenReturn(List.of(plan));
+        when(packing.loadForTransport(92L)).thenReturn(plan);
+        when(packing.transportHistoryLabel(92L)).thenReturn(plan.number);
+        // 真实校验装箱与出库单权限及明细所属。
+        var service = new TransportService(documents, lines, fields, new DataScopeOperations(resolver), resolver,
+                mock(PageDesignService.class), stock, null, null, null, packing, null, null, null, null);
+        // 选择装箱来源，不以出库单代替计划主键。
+        var request = new TransportUpdateDTO.Lookup("PACKING", null, null);
+        // 核验前端看到的响应字段。
+        var mapper = new ObjectMapper();
+        // 在同一测试线程切换授权与入口。
+        try (var auth = mockStatic(StpAdminUtil.class); var current = mockStatic(RequestUtil.class)) {
+            // 仅授权装运入口，原销售单号和主键都不能回传。
+            adminRequest(current);
+            auth.when(() -> StpAdminUtil.hasPermission("stock:transport:query")).thenReturn(true);
+            assertNull(service.sources(request).getFirst().saleId());
+            // 授予原销售单查询权后重读候选。
+            auth.when(() -> StpAdminUtil.hasPermission("stock:sale:query")).thenReturn(true);
+            // 确认计划量扣减当前草稿，双键按各自角色回显。
+            var item = service.sources(request).getFirst();
+            assertEquals("92", item.value());
+            assertEquals("9", item.visibleRemaining());
+            assertEquals("90071992547409923", item.saleId());
+            assertEquals("XS-91", item.saleNumber());
+            // 明细仍以计划为主键，只读归属值不能当作建议余额。
+            var detail = mapper.valueToTree(service.detail(doc.getId(), false)).path("lines").get(0);
+            assertEquals("92", detail.path("sourceId").textValue());
+            assertEquals("90071992547409923", detail.path("saleId").textValue());
+            assertFalse(detail.has("visibleRemaining"));
+            // 作废后只显示原计划标签。
+            doc.setStatus("VOID");
+            assertFalse(mapper.valueToTree(service.detail(doc.getId(), false)).path("lines").get(0).has("saleId"));
+            // 入库计划不能附带销售键。
+            plan.kind = "selfin";
+            assertNull(service.sources(request).getFirst().saleNumber());
+            plan.kind = "sale";
+            // 来源字段撤权时计划服务不提供原单键。
+            plan.documentId = null;
+            assertNull(service.sources(request).getFirst().saleNumber());
+            // 即使计划字段完整，也须检查原出库单号字段。
+            plan.documentId = 91L;
+            when(stock.authorized(StockKind.sale, "number")).thenReturn(false);
+            assertNull(service.sources(request).getFirst().saleId());
+            // 开放应用代办不能额外读取页面引用。
+            when(stock.authorized(StockKind.sale, "number")).thenReturn(true);
+            current.when(RequestUtil::getOpenAccount).thenReturn(7L);
+            assertFalse(mapper.valueToTree(service.sources(request)).get(0).has("saleNumber"));
+        }
     }
 
     /** 同柜同时提交原销售和装箱两种来源，应在读取其他柜单前拒绝。 */
