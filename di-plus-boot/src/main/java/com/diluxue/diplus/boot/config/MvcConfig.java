@@ -246,6 +246,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductIte
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemColorVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemCustomerVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemFactoryVO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemAttachmentVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemImageVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemSizeVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductMaterialConfirmationVO;
@@ -488,6 +489,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 com.diluxue.diplus.boot.module.business.dispatch.domain.dto.DispatchUpdateDTO.class,
                 com.diluxue.diplus.boot.module.business.dispatch.domain.vo.DispatchVO.class,
                 com.diluxue.diplus.boot.module.business.dispatch.domain.vo.DispatchVO.Create.class,
+                com.diluxue.diplus.boot.module.business.dispatch.domain.vo.DispatchVO.TicketProcess.class,
                 com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceFields.Receivableexpense.class,
                 com.diluxue.diplus.boot.module.business.finance.domain.vo.FinanceFields.ReceivableexpenseCreate.class,
                 com.diluxue.diplus.boot.module.business.finance.monthcost.domain.vo.MonthCostVO.class,
@@ -972,6 +974,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 // 用料确认人、确认时间与状态独立只读，普通编辑不接收。
                 ProductMaterialConfirmationVO.class,
                 ProductItemImageVO.class,
+                ProductItemAttachmentVO.class,
                 ProductSetPartVO.class,
                 ProductSetSkuVO.class,
                 ProductSkuVO.class,
