@@ -4470,8 +4470,12 @@ public class SupplyService {
         execute(kind, action, new Command(row.id, row.version, null, null));
     }
 
-    /** 解析受控方式 -> 将来源限定在检验、已审收货或已过账采购退货之一。 */
-    static List<String> inboundSources(SupplyRecord row) {
+    /**
+     * 解析受控方式，采购入库与采购进度追溯共用相同的直接来源规则。调用方另验原单状态、字段及范围。
+     * @param row 含真实入库方式的采购入库行
+     * @return 与入库方式对应的检验、收货或采购退货类型
+     */
+    public static List<String> inboundSources(SupplyRecord row) {
         // 只有既有合格入库可省略方式，非法值不回退到普通入库。
         if (row.inboundMode == null || InboundMode.DEVIATION.equalsValue(row.inboundMode)) return Inbound.sources;
         if (InboundMode.FRAME.equalsValue(row.inboundMode)) return List.of(AccessoryQuality.name());

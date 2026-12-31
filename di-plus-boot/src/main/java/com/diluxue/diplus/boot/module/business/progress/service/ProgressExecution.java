@@ -9,6 +9,7 @@ import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEnt
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.progress.domain.vo.PurchaseProgressVO;
 import com.diluxue.diplus.boot.module.business.progress.domain.vo.PurchaseTraceVO;
+import com.diluxue.diplus.boot.module.business.supply.constant.InboundMode;
 import com.diluxue.diplus.boot.module.business.supply.constant.InspectionSource;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
@@ -80,6 +81,7 @@ class ProgressExecution {
                         SupplyRecord::getWarehouseId, SupplyRecord::getPurchaseId, SupplyRecord::getPurchaseOrderId,
                         SupplyRecord::getSourceId, SupplyRecord::getSourceType, SupplyRecord::getQuantity,
                         SupplyRecord::getRejected, SupplyRecord::getOrderId, SupplyRecord::getStyleLineId,
+                        SupplyRecord::getInboundMode, SupplyRecord::getLotId,
                         SupplyRecord::getMaterialId, SupplyRecord::getBomId)
                 .in(SupplyRecord::getKind, grants.keySet().stream().map(Enum::name).toList())
                 .in(SupplyRecord::getPurchaseId, rows.keySet())
@@ -103,7 +105,10 @@ class ProgressExecution {
             }
             var plans = kind == Transit ? sources.transit(plans(docs), docs, order) : Set.of();
             // 未入仓的送货和在途记录没有仓库；有关联仓库的单据必须有对应授权。
+            // 特殊入库按原入库的方式字段授权，不能通过采购进度恢复不可见的来源关系。
+            boolean mode = kind != Inbound || fields.canView(Inbound.resource, "inboundMode");
             for (var doc : docs) {
+                if (!mode && doc.inboundMode != null) continue;
                 if (kind == Transit && !plans.contains(doc.id)) continue;
                 if (kind == Receipt && doc.sourceId != null && !fields.canView(kind.resource, "sourceId")) continue;
                 if (ids.contains(doc.id) && (doc.warehouseId == null || warehouse.kind() == ResolvedDataScope.Kind.ALL
@@ -133,17 +138,32 @@ class ProgressExecution {
 
     /** 归集前验证链条。跨采购行、链条断裂或已撤销的上游不能为有效下游背书。 */
     static boolean linked(SupplyRecord row, Map<Long, SupplyRecord> byId, Set<Long> visible) {
-        for (int depth = 0; depth < 6; depth++) {
-            if (row == null || !visible.contains(row.id)) return false;
+        // 采购退货可以多次合法回引。按真实主键判环，不用固定层数截断收货来源。
+        var visited = new HashSet<Long>();
+        while (row != null && visible.contains(row.id) && visited.add(row.id)) {
             var kind = SupplyKind.valueOf(row.kind);
             if (kind.delivery() || kind == Transit || kind == Receipt && row.sourceId == null) return true;
             var parent = byId.get(row.sourceId);
             if (parent == null) return false;
-            if (kind == Receipt ? !SupplyKind.valueOf(parent.kind).delivery() : !kind.sources.contains(parent.kind)) return false;
+            if (kind == Inbound) {
+                // 历史普通入库的方式为空。未检入库直接查收货，回引沿退货追至原批次。
+                if (row.inboundMode != null && !validMode(row.inboundMode)) return false;
+                if (!SupplyService.inboundSources(row).contains(parent.kind)) return false;
+            } else if (kind == Receipt ? !SupplyKind.valueOf(parent.kind).delivery() : !kind.sources.contains(parent.kind)) {
+                return false;
+            }
+            if ((kind == Return || kind == Inbound) && (!Objects.equals(row.warehouseId, parent.warehouseId)
+                    || !Objects.equals(row.materialId, parent.materialId))) return false;
+            if (kind == Return && row.lotId != null && !parent.id.equals(row.lotId)) return false;
             if (effective(row) && !effective(parent)) return false;
             row = parent;
         }
         return false;
+    }
+
+    /** 异常方式只遮蔽当前来源链，不中断其余采购行的查询。 */
+    private static boolean validMode(String mode) {
+        return Arrays.stream(InboundMode.values()).anyMatch(value -> value.equalsValue(mode));
     }
 
     /** 有过账要求的单据在过账后才形成库存，不良退货单则在审核通过后生效。 */

@@ -144,7 +144,7 @@ class PurchaseProgressTest {
     private static PurchaseProgressVO calculate(List<SupplyRecord> docs, Set<Long> hidden, Set<String> readable) {
         var visible = docs.stream().map(v -> v.id).filter(id -> !hidden.contains(id)).collect(Collectors.toSet());
         var access = new EnumMap<SupplyKind, ProgressExecution.Access>(SupplyKind.class);
-        for (var kind : List.of(FabricDelivery, Receipt, Quality, FabricQuality, Inbound, Reject, Return, Transit)) {
+        for (var kind : List.of(FabricDelivery, Receipt, Quality, FabricQuality, AccessoryQuality, Inbound, Reject, Return, Transit)) {
             access.put(kind, new ProgressExecution.Access(true, true, true));
         }
         var output = new PurchaseProgressVO();
@@ -173,6 +173,76 @@ class PurchaseProgressTest {
         assertEquals("5", row.getReservedQty());
         assertEquals(2, row.getDelayDays());
         assertEquals(13, row.getTraces().size());
+    }
+
+    /** 两种物料共用未检入库规则。多轮分批退货、回引仅改变净入库，不能重算送收检或被深度截断。 */
+    @Test
+    void followsUntestedAndRepeatedReentryWithoutInventingInspectionOrReceipt() {
+        var receipt = doc(1, Receipt, null, "90");
+        var stock = doc(2, Inbound, 1L, "80");
+        stock.inboundMode = "UNTESTED";
+        var first = doc(3, Return, 2L, "12");
+        first.lotId = 2L;
+        var reentry = doc(4, Inbound, 3L, "10");
+        reentry.inboundMode = "REENTRY";
+        var second = doc(5, Return, 4L, "6");
+        second.lotId = 4L;
+        var again = doc(6, Inbound, 5L, "4");
+        again.inboundMode = "REENTRY";
+        var last = doc(7, Return, 6L, "1.00000001");
+        last.lotId = 6L;
+        var docs = List.of(receipt, stock, first, reentry, second, again, last, first);
+        var row = calculate(docs, Set.of(), KEYS);
+        assertEquals("90", row.getReceivedQty());
+        assertEquals("0", row.getInspectedQty());
+        assertEquals("94", row.getStockInQty());
+        assertEquals("19.00000001", row.getReturnedQty());
+        assertEquals("74.99999999", row.getNetQty());
+        assertEquals("25.00000001", row.getPendingQty());
+        assertEquals(7, row.getTraces().size());
+        var revoked = calculate(docs, Set.of(3L), KEYS);
+        assertNull(revoked.getStockInQty());
+        assertNull(revoked.getReturnedQty());
+        assertNull(revoked.getNetQty());
+        assertNull(revoked.getPendingQty());
+        assertEquals(List.of(1L, 2L), revoked.getTraces().stream().map(PurchaseTraceVO::getId).toList());
+        last.status = "REVERSED";
+        assertEquals("76", calculate(docs, Set.of(), KEYS).getNetQty());
+        last.status = "POSTED";
+        last.lotId = 2L;
+        assertNull(calculate(docs, Set.of(), KEYS).getReturnedQty());
+    }
+
+    /** 只追踪真实采购行。错配方式、跨仓、跨物料及循环键不能用合法行的数量补齐。 */
+    @Test
+    void rejectsWrongModeWrongDimensionsAndReentryCycle() {
+        var receipt = doc(1, Receipt, null, "20");
+        var quality = doc(2, AccessoryQuality, 1L, "20");
+        quality.sourceType = "RECEIPT";
+        quality.rejected = BigDecimal.ZERO;
+        var inbound = doc(3, Inbound, 2L, "20");
+        inbound.inboundMode = "FRAME";
+        var returned = doc(4, Return, 3L, "5");
+        var docs = List.of(receipt, quality, inbound, returned);
+        assertEquals("15", calculate(docs, Set.of(), KEYS).getNetQty());
+        inbound.inboundMode = "UNKNOWN";
+        assertNull(calculate(docs, Set.of(), KEYS).getStockInQty());
+        inbound.inboundMode = "UNTESTED";
+        assertNull(calculate(docs, Set.of(), KEYS).getStockInQty());
+        inbound.inboundMode = "REENTRY";
+        inbound.sourceId = 4L;
+        var cycle = calculate(docs, Set.of(), KEYS);
+        assertNull(cycle.getNetQty());
+        assertEquals(2, cycle.getTraces().size());
+        inbound.inboundMode = "DEVIATION";
+        inbound.sourceId = 2L;
+        quality.rejected = quality.quantity;
+        assertEquals("15", calculate(docs, Set.of(), KEYS).getNetQty());
+        returned.materialId = 9L;
+        assertNull(calculate(docs, Set.of(), KEYS).getReturnedQty());
+        returned.materialId = null;
+        returned.warehouseId = 8L;
+        assertNull(calculate(docs, Set.of(), KEYS).getReturnedQty());
     }
 
     @Test
