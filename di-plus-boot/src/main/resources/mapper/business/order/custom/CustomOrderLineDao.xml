@@ -4,6 +4,6 @@
     <!-- 仅撤转复核使用，包含已删原目标防止误把越权目标当作已解除。条件含类型、原主键、操作范围及行锁。 -->
     <select id="lockTargetsIncludingDeleted" resultType="com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity"
             flushCache="true" useCache="false">
-        SELECT id, status, deleted FROM trade_order ${ew.customSqlSegment}
+        SELECT id, status, version, deleted FROM trade_order ${ew.customSqlSegment}
     </select>
 </mapper>

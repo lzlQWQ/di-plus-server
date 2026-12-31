@@ -26,6 +26,16 @@ public record CustomOrderUpdateDTO(
                        @Size(max = 500) @AuditField(policy = AuditFieldPolicy.IGNORE) String lineRemark,
                        @AuditField(policy = AuditFieldPolicy.IGNORE) Map<String,List<String>> rowExtensions) {}
 
+    /** 选择当前通知的真实行键，既不接受销售行替代，也不接受目标生产单主键。 */
+    public record Selection(@NotNull @Positive @SerializeAsString Long id) {}
+
+    /** 不传 rows 沿用整单操作。分组确认可指定加工厂、周期，分组撤销须提供原生产单版本。 */
+    public record ProductionAction(
+            @NotNull @Positive @SerializeAsString Long id, @NotNull @PositiveOrZero Integer version,
+            @PositiveOrZero Integer salesVersion, @Size(min = 1, max = 500) List<@NotNull @Valid Selection> rows,
+            @Positive @SerializeAsString Long factoryId, @Positive @SerializeAsString Long periodId,
+            @PositiveOrZero Integer targetVersion) {}
+
     /** 专用状态操作拒绝普通编辑字段。 */
     public record Action(@NotNull @Positive @SerializeAsString Long id, @NotNull @PositiveOrZero Integer version) {}
 }

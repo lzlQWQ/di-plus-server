@@ -120,6 +120,7 @@ public class OrderTrackService {
             Map.entry("po", OrderTrackVO::getPo),
             Map.entry("color", OrderTrackVO::getColor),
             Map.entry("skuBarcode", OrderTrackVO::getSkuBarcode),
+            Map.entry("salesSkuBarcode", OrderTrackVO::getSalesSkuBarcode),
             Map.entry("colorCode", OrderTrackVO::getColorCode),
             Map.entry("lineDueDate", OrderTrackVO::getLineDueDate),
             Map.entry("price", OrderTrackVO::getPrice),
@@ -242,6 +243,7 @@ public class OrderTrackService {
             // 仅导出已经按原单与来源权限裁剪的值。规格主键留作内部关联，不作为业务条码导出。
             columns.add(new DynamicColumn("订单规格条码", rows.stream().map(row -> Boolean.FALSE.equals(row.getSkuRecorded())
                     ? "未记录 SKU" : row.getSkuBarcode()).map(Object.class::cast).toList()));
+            if (references.canReadSalesSku()) addSkuColumn(columns, rows, "来源销售规格", "salesSkuBarcode");
             if (fields.canView(LINE, "colorCode")) addSkuColumn(columns, rows, "色号", "colorCode");
             if (fields.canView(LINE, "dueDate")) addSkuColumn(columns, rows, "明细交期", "lineDueDate");
             if (fields.canView(LINE, "price")) addSkuColumn(columns, rows, "单价", "price");
@@ -311,7 +313,7 @@ public class OrderTrackService {
         allowed.addAll(List.of("lines", "materials", "completed", "overdue", "ready"));
         // 来源展示列无需新授权目录，不能把同名报表字段当成来源字段。
         allowed.removeAll(List.of("factoryName", "factoryDueDate", "nodeName", "plannedDate", "actualDate",
-                "nodeState", "nodeRemark", "orderCount", "itemCount", "skuBarcode", "colorCode", "lineDueDate", "price", "cycleDays"));
+                "nodeState", "nodeRemark", "orderCount", "itemCount", "skuBarcode", "salesSkuBarcode", "colorCode", "lineDueDate", "price", "cycleDays"));
         allowed.removeIf(key -> !fields.canView(TRACK, key));
         // 工厂名称对应原单指定加工厂及档案引用授权，配码交期还需配码明细权。
         if (allowed.contains("orderNo") && fields.canView(PRODUCTION_ORDER.resource, "factoryId")
@@ -323,6 +325,7 @@ public class OrderTrackService {
                     "订单明细-SKU 只能按原订单行查看");
             require(allowed.contains("lines") && references.canReadOrderSku());
             allowed.add("skuBarcode");
+            if (references.canReadSalesSku()) allowed.add("salesSkuBarcode");
             if (fields.canView(LINE, "colorCode")) allowed.add("colorCode");
             if (fields.canView(LINE, "dueDate")) allowed.add("lineDueDate");
             if (fields.canView(LINE, "price")) allowed.add("price");
@@ -633,6 +636,7 @@ public class OrderTrackService {
                 .map(OrderLineEntity::getOrderId).collect(Collectors.toSet());
         // 仅按本批已记录的真实规格查来源。无主键的旧行不再扫描同色同码的档案。
         var skus = access.contains("skuBarcode") ? references.visibleOrderSkus(raw) : Map.<Long, Long>of();
+        var salesSkus = access.contains("salesSkuBarcode") ? references.salesSkuBarcodes(raw) : Map.<Long, String>of();
         // 平铺映射供跨域执行记录一次性加载。
         var byId = new LinkedHashMap<Long, OrderTrackVO>();
         // 保持明细排序供详情和整单汇总使用。
@@ -648,6 +652,7 @@ public class OrderTrackService {
             if (access.contains("color")) row.setColor(line.getColor());
             if (access.contains("skuBarcode")) {
                 row.setSkuRecorded(OrderReferences.skuRecorded(line, skus));
+                row.setSalesSkuBarcode(salesSkus.get(line.getId()));
                 if (Boolean.TRUE.equals(row.getSkuRecorded())) {
                     row.setSkuId(line.getSkuId());
                     row.setSkuBarcode(line.getSkuBarcode());
@@ -915,6 +920,7 @@ public class OrderTrackService {
         // 订单头和明细值已按各自来源权限投影。
         return Stream.of(row.getOrderNo(), row.getExternalNo(), row.getFactoryName(), row.getNodeName(), row.getNodeRemark(),
                         access.contains("skuBarcode") ? row.getSkuBarcode() : null,
+                access.contains("salesSkuBarcode") ? row.getSalesSkuBarcode() : null,
                         access.contains("colorCode") ? row.getColorCode() : null,
                         access.contains("hideItems") ? null : row.getItemCode(),
                         access.contains("hideItems") ? null : row.getItemName(), access.contains("hidePo") ? null : row.getPo())

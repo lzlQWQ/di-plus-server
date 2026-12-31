@@ -19,6 +19,6 @@ public class CustomOrderQueryDTO extends ExtensionQuery {
     @Pattern(regexp = "CUSTOM|PRODUCTION|NOTICE")
     private String kind;
     /** 业务状态。 */
-    @Pattern(regexp = "DRAFT|SUBMITTED|APPROVED|FINANCED|PRODUCED|VOID")
+    @Pattern(regexp = "DRAFT|SUBMITTED|APPROVED|FINANCED|PART_PRODUCED|PRODUCED|VOID")
     private String status;
 }

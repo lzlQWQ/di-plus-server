@@ -25,6 +25,8 @@ import com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
 import com.diluxue.diplus.boot.module.business.order.service.TradeOrderService;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.OrderLineAddDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderAddDTO;
 import com.diluxue.diplus.boot.module.business.sales.dao.SalesProductionDao;
 import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesProduction;
 import jakarta.validation.Validator;
@@ -276,6 +278,16 @@ class SalesAutomationTest {
         product.setItemId(90L);
         var target = new OrderLineEntity();
         target.setId(100L);
+        target.setOrderId(91L);
+        target.setPositionNo(1);
+        target.setItemId(90L);
+        target.setQuantity(new BigDecimal("5.00"));
+        target.setPo("P1");
+        target.setDueDate(java.time.LocalDate.of(2027, 1, 21));
+        target.setColorCode("00-B");
+        product.setSourceColorCode("00-B");
+        when(fields.canEdit("productionOrderLineCreate", "dueDate")).thenReturn(true);
+        when(fields.canEdit("productionOrderLineCreate", "colorCode")).thenReturn(true);
         when(settings.get(SalesPolicies.PRODUCTION)).thenReturn(true);
         when(settings.get(SalesPolicies.APPROVE_PRODUCTION)).thenReturn(false);
         when(settings.get(SalesPolicies.ALLOCATE)).thenReturn(false);
@@ -285,6 +297,13 @@ class SalesAutomationTest {
         when(sales.products(List.of(11L), null, true, true, false)).thenReturn(List.of(product));
         when(trade.create(any())).thenAnswer(invocation -> {
             assertSame(OrderKind.PRODUCTION_ORDER, OrderKind.current());
+            TradeOrderAddDTO input = invocation.getArgument(0);
+            var actual = input.getLines().getFirst();
+            assertEquals(input.getDeliveryDate(), actual.getDueDate());
+            assertEquals("00-B", actual.getColorCode());
+            assertEquals("P1", actual.getPo());
+            assertNull(actual.getSkuId());
+            assertNull(actual.getSkuVersion());
             return "91";
         });
         when(saved.selectList(any())).thenReturn(List.of(target));
@@ -294,11 +313,38 @@ class SalesAutomationTest {
         var doc = new SalesOrder();
         doc.id = 21L;
         doc.version = 3;
+        doc.dueDate = target.getDueDate();
         automation.approved(doc, List.of(line(8, 11, "P1", "5")));
         verify(links).insert(argThat((SalesProduction link) -> link.getId().equals(100L)
                 && link.getSalesLineId().equals(8L) && link.getSalesId().equals(21L)
                 && link.getProductionId().equals(91L) && link.getSalesVersion().equals(3)));
         verify(trade, never()).transition(any(), anyString());
+    }
+
+    /** 同码同量也必须核对目标主键、行序、PO 及交期。 */
+    @Test
+    void mappedSalesLineRejectsSwappedOrdersAndDates() {
+        var source = new OrderLineAddDTO();
+        source.setItemId(9L);
+        source.setQuantity(BigDecimal.ONE);
+        source.setPo("P1");
+        source.setDueDate(java.time.LocalDate.of(2027, 1, 2));
+        var line = new OrderLineEntity();
+        line.setId(11L);
+        line.setOrderId(7L);
+        line.setItemId(9L);
+        line.setPositionNo(1);
+        line.setQuantity(new BigDecimal("1.00"));
+        line.setPo("P1");
+        line.setDueDate(source.getDueDate());
+        SalesAutomation.verifyProductionLine(7L, 1, source, line);
+        assertThrows(BusinessException.class, () -> SalesAutomation.verifyProductionLine(17L, 1, source, line));
+        assertThrows(BusinessException.class, () -> SalesAutomation.verifyProductionLine(7L, 2, source, line));
+        line.setPo("P2");
+        assertThrows(BusinessException.class, () -> SalesAutomation.verifyProductionLine(7L, 1, source, line));
+        line.setPo("P1");
+        line.setDueDate(null);
+        assertThrows(BusinessException.class, () -> SalesAutomation.verifyProductionLine(7L, 1, source, line));
     }
 
     @Test

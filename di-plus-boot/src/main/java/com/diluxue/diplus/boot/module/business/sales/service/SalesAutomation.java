@@ -77,7 +77,7 @@ public class SalesAutomation {
     public void approved(SalesOrder doc, List<SalesLine> rows) {
         if (policies.get(PRODUCTION)) {
             sales.require("production");
-            generate(doc, rows, true);
+            generate(doc, rows, true, null, null);
         }
         if (policies.get(ALLOCATE)) allocateStock(doc, rows);
     }
@@ -127,6 +127,15 @@ public class SalesAutomation {
     /** 手工或生产通知转产。先锁定授权销售订单，精确校验关联行及占用，始终只生成草稿。 */
     @Transactional(propagation = Propagation.MANDATORY)
     public List<Long> produceSelected(Long salesId, Integer version, List<Long> lineIds) {
+        return produceSelected(salesId, version, lineIds, null, null);
+    }
+
+    /**
+     * 生产通知选定一组销售行，可在转产时显式指定加工厂、生产周期方案。
+     * 行归属、可下达数量和厂商、周期授权均在事务内复核。
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<Long> produceSelected(Long salesId, Integer version, List<Long> lineIds, Long factoryId, Long periodId) {
         sales.require("produce");
         permit(sales.authorized("lineClosed"));
         var doc = sales.lockApproved(salesId, version);
@@ -135,7 +144,7 @@ public class SalesAutomation {
         check(rows.stream().noneMatch(row -> Boolean.TRUE.equals(row.lineClosed)), "销售明细已关闭");
         check(!salesLines.hasProduction(salesId, lineIds), "所选销售明细已转生产，请勿重复下达");
         sales.recordProduction(doc, false);
-        return generate(doc, rows, false);
+        return generate(doc, rows, false, factoryId, periodId);
     }
 
     /** 校验通知持有的销售转产关联，按目标主键顺序逐单作废草稿。原关联保留备查。 */
@@ -171,7 +180,8 @@ public class SalesAutomation {
     }
 
     /** 只按来源真实款主键生成，自动审单权限不能被手工或通知转产复用。 */
-    private List<Long> generate(SalesOrder doc, List<SalesLine> rows, boolean automatic) {
+    private List<Long> generate(SalesOrder doc, List<SalesLine> rows, boolean automatic,
+                                Long factoryId, Long periodId) {
         permit(List.of("number", "date", "dueDate", "customerId", "skuId", "po", "quantity", "price")
                 .stream().allMatch(sales::authorized));
         var products = sales.products(rows.stream().map(SalesLine::getSkuId).distinct().sorted().toList(),
@@ -182,7 +192,20 @@ public class SalesAutomation {
             requireProduction("add");
             RequestUtil.requireOpenRoute("POST /openapi/order/production-order");
             RequestUtil.requireOpenRoute("GET /openapi/order/production-order/snapshots");
-            for (var group : byStyle(rows, products).values()) result.add(produce(doc, group, products, automatic));
+            // 只在经办人确实指定时核对可写权；传统整单和销售审核自动转产不新增必填字段。
+            if (factoryId != null) {
+                fields.requireEdit("productionOrderCreate", "factoryId");
+                permit(fields.canView("productionOrder", "factoryId") && sales.granted("partner:factory:query")
+                        && fields.canView("partnerFactory", "code") && fields.canView("partnerFactory", "name"));
+            }
+            if (periodId != null) {
+                fields.requireEdit("productionOrderCreate", "periodName");
+                permit(fields.canView("productionOrder", "periodName") && sales.granted("order:productionorder:apsSelect")
+                        && sales.granted("aps:period:query") && sales.granted("aps:workflow:query") && fields.canView("apsPeriod", "name"));
+            }
+            for (var group : byStyle(rows, products).values()) {
+                result.add(produce(doc, group, products, automatic, factoryId, periodId));
+            }
             return null;
         });
         return result;
@@ -242,7 +265,8 @@ public class SalesAutomation {
     }
 
     /** 显式检查全部映射列 -> 生产服务创建草稿 -> 持久化真实行键 -> 独立审核。 */
-    private Long produce(SalesOrder doc, List<SalesLine> rows, Map<Long, ProductCustomerPriceVO> products, boolean automatic) {
+    private Long produce(SalesOrder doc, List<SalesLine> rows, Map<Long, ProductCustomerPriceVO> products,
+                         boolean automatic, Long factoryId, Long periodId) {
         for (var key : List.of("orderDate", "deliveryDate", "partyId", "externalNo", "lines")) {
             fields.requireEdit("productionOrderCreate", key);
             permit(fields.canView("productionOrder", key));
@@ -253,15 +277,24 @@ public class SalesAutomation {
         }
         var input = new TradeOrderAddDTO();
         input.setPartyId(doc.customerId);
+        input.setFactoryId(factoryId);
+        input.setPeriodId(periodId);
         input.setOrderDate(doc.date);
         input.setDeliveryDate(doc.dueDate);
         input.setExternalNo(doc.number);
         input.setProductionBom(productionBom(products.get(rows.getFirst().skuId).getItemId()));
+        boolean copyDate = fields.canView("productionOrderLine", "dueDate")
+                && fields.canEdit("productionOrderLineCreate", "dueDate");
+        boolean copyCode = fields.canView("productionOrderLine", "colorCode")
+                && fields.canEdit("productionOrderLineCreate", "colorCode");
         input.setLines(rows.stream().map(row -> {
             var sku = products.get(row.skuId);
             var line = new OrderLineAddDTO();
             line.setItemId(sku.getItemId());
             line.setColor(sku.getColorName());
+            // 销售单只有表头交期；来源色号直接取锁内有效 SKU 的款色编码。
+            if (copyDate) line.setDueDate(doc.dueDate);
+            if (copyCode) line.setColorCode(sku.getSourceColorCode());
             line.setSizeName(sku.getSizeName());
             line.setPo(row.po);
             line.setQuantity(row.quantity);
@@ -274,8 +307,11 @@ public class SalesAutomation {
                 .eq(OrderLineEntity::getOrderId, target).orderByAsc(OrderLineEntity::getPositionNo));
         check(saved.size() == rows.size(), "生产明细数量不一致");
         for (int index = 0; index < rows.size(); index++) {
+            var line = saved.get(index);
+            // 只在目标行键、归属、行序及原授权值都吻合时建立两端关系。
+            verifyProductionLine(target, index + 1, input.getLines().get(index), line);
             var link = new SalesProduction();
-            link.setId(saved.get(index).getId());
+            link.setId(line.getId());
             link.setSalesId(doc.id);
             link.setSalesVersion(doc.version);
             link.setSalesLineId(rows.get(index).id);
@@ -291,6 +327,16 @@ public class SalesAutomation {
             trade.transition(action, "approve");
         }
         return target;
+    }
+
+    /** 即使同款同色同码，也不得把不同 PO 或交期的销售行静默串到别的生产行。 */
+    static void verifyProductionLine(Long orderId, int position, OrderLineAddDTO source, OrderLineEntity saved) {
+        check(saved.getId() != null && orderId.equals(saved.getOrderId()) && Objects.equals(saved.getPositionNo(), position)
+                && Objects.equals(source.getItemId(), saved.getItemId()) && Objects.equals(source.getPo(), saved.getPo())
+                && Objects.equals(source.getColor(), saved.getColor()) && Objects.equals(source.getColorCode(), saved.getColorCode())
+                && Objects.equals(source.getSizeName(), saved.getSizeName()) && Objects.equals(source.getDueDate(), saved.getDueDate())
+                && source.getQuantity() != null && saved.getQuantity() != null && source.getQuantity().compareTo(saved.getQuantity()) == 0,
+                "生产明细与来源销售行不一致，请核对款色、尺码、PO、交期及数量");
     }
 
     /** 锁定目标仓 -> 取可见的完整候选集 -> 复用配货单保存及独立流转。 */

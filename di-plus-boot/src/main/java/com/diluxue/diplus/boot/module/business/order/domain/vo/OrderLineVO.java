@@ -296,6 +296,12 @@ public class OrderLineVO implements DetailColumn {
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String skuBarcode;
 
+    /** 来源销售规格的当前已审条码，须同时核验销售行与产品范围。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "skuId")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private String salesSkuBarcode;
+
     /** 仅授权核对时返回，有权但未选用为 false，不可见则不返回。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "skuId")

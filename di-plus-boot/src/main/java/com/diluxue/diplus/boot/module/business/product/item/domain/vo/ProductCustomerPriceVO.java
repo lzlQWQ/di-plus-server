@@ -70,6 +70,13 @@ public class ProductCustomerPriceVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String colorName;
 
+    /** 销售转产用款色编码，只读内部映射，不从客户价或销售接口输出。 */
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    @Schema(hidden = true)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "colorName")
+    private String sourceColorCode;
+
     /** 标准颜色的只读来源键，未绑定、无权或失效不返回。 */
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "colorName")
     @AuditField(policy = AuditFieldPolicy.IGNORE)

@@ -416,6 +416,7 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             var visible = fields.canView("fabricPurchaseLine","itemId") ? refs.items(ids,false).keySet() : Set.of();
             boolean readSkus = current() == PRODUCTION_ORDER && refs.canReadOrderSku();
             var skus = readSkus ? refs.visibleOrderSkus(children) : Map.<Long, Long>of();
+            var salesSkus = readSkus ? refs.salesSkuBarcodes(children) : Map.<Long, String>of();
             var sourceIds = children.stream().map(OrderLineEntity::getSourceOrderId).filter(Objects::nonNull).collect(Collectors.toSet());
             Set<String> keys = sourceIds.isEmpty() ? Set.of() : refs.productionSourceKeys();
             var sources = visibleSources(sourceIds, keys);
@@ -439,7 +440,10 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                 if (!fields.canView("fabricPurchaseLine", "po")) line.setRequestedPo(null);
                 if (!fields.canView("fabricPurchaseLine", "quantity")) line.setRequestedQuantity(null);
                 // 仅原款和原规格均可核验时返回。历史未选与无权查看不能使用同一展示值。
-                if (readSkus && visible.contains(line.getItemId())) line.setSkuRecorded(OrderReferences.skuRecorded(child, skus));
+                if (readSkus && visible.contains(line.getItemId())) {
+                    line.setSkuRecorded(OrderReferences.skuRecorded(child, skus));
+                    line.setSalesSkuBarcode(salesSkus.get(child.getId()));
+                }
                 if (!Boolean.TRUE.equals(line.getSkuRecorded())) {
                     line.setSkuId(null);
                     line.setSkuVersion(null);

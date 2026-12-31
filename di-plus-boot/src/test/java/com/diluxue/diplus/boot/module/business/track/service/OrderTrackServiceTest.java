@@ -85,6 +85,15 @@ class OrderTrackServiceTest {
         assertTrue(OrderTrackService.keyword(query, row, access));
         assertTrue(OrderTrackService.matches(query, row, access));
         assertFalse(OrderTrackService.matches(query, line(3, "0"), access));
+        assertFalse(access.contains("salesSkuBarcode"));
+        row.setSalesSkuBarcode("SALE-001");
+        query.setKeyword("SALE-001");
+        assertFalse(OrderTrackService.keyword(query, row, access));
+        when(source.canReadSalesSku()).thenReturn(true);
+        assertTrue(OrderTrackService.keyword(query, row, tracking.visible(query)));
+        when(source.canReadSalesSku()).thenReturn(false);
+        assertFalse(OrderTrackService.keyword(query, row, tracking.visible(query)));
+        query.setKeyword(barcode);
         when(fields.canView("productionOrderLine", "price")).thenReturn(false);
         assertFalse(tracking.visible(query).contains("price"));
         when(source.canReadOrderSku()).thenReturn(false);

@@ -20,6 +20,8 @@ import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesUpdateDTO;
 import com.diluxue.diplus.boot.module.business.sales.dao.SalesOrderDao;
 import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesLine;
 import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesCost;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesProduction;
 import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockLine;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
@@ -84,6 +86,60 @@ class SalesServiceTest {
                     assertThrows(BusinessException.class, () -> sales.lockForStock(42L)).getMessage());
         }
         assertSame(failure, assertThrows(DataAccessResourceFailureException.class, () -> sales.lockForStock(42L)));
+    }
+
+    /** 仅按两端实际行键追溯销售条码，目标归属、销售范围或产品失配均不得回显。 */
+    @Test
+    void productionSourceIsReadOnlyAndDualScoped() {
+        var config = new MybatisConfiguration();
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(config, "sales-source"), SalesOrder.class);
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(config, "sales-source-line"), SalesLine.class);
+        var orders = mock(SalesOrderDao.class);
+        var lines = mock(SalesLineDao.class);
+        var sales = spy(new SalesService(null, orders, lines, null, null, null, null, null, null, null, null, null, null, null));
+        var target = new OrderLineEntity();
+        target.setId(100L);
+        target.setOrderId(11L);
+        target.setItemId(77L);
+        doReturn(false).when(sales).canReadProductionSource();
+        assertTrue(sales.productionSourceBarcodes(List.of(target)).isEmpty());
+        verifyNoInteractions(lines, orders);
+        doReturn(true).when(sales).canReadProductionSource();
+        var link = new SalesProduction();
+        link.setId(100L);
+        link.setProductionId(19L);
+        link.setSalesId(8L);
+        link.setSalesLineId(9L);
+        when(lines.productionSources(Set.of(100L))).thenReturn(List.of(link));
+        assertTrue(sales.productionSourceBarcodes(List.of(target)).isEmpty());
+        verifyNoInteractions(orders);
+        link.setProductionId(11L);
+        doAnswer(call -> new LambdaQueryWrapper<>(SalesOrder.class)).when(sales).query(true);
+        var sale = new SalesOrder();
+        sale.id = 8L;
+        when(orders.selectList(any())).thenReturn(List.of(), List.of(sale));
+        assertTrue(sales.productionSourceBarcodes(List.of(target)).isEmpty());
+        var source = new SalesLine();
+        source.id = 9L;
+        source.orderId = 8L;
+        source.skuId = 14L;
+        when(lines.selectList(any())).thenReturn(List.of(source));
+        var sku = new ProductCustomerPriceVO();
+        sku.setSkuId(14L);
+        sku.setItemId(77L);
+        sku.setBarcode("000088");
+        doReturn(List.of(sku)).when(sales).products(List.of(14L), null, false, false, false);
+        assertEquals(Map.of(100L, "000088"), sales.productionSourceBarcodes(List.of(target)));
+        assertNull(target.getSkuId());
+        assertNull(target.getSkuBarcode());
+        source.orderId = 88L;
+        assertTrue(sales.productionSourceBarcodes(List.of(target)).isEmpty());
+        source.orderId = 8L;
+        sku.setItemId(88L);
+        assertTrue(sales.productionSourceBarcodes(List.of(target)).isEmpty());
+        sku.setItemId(77L);
+        sku.setBarcode(null);
+        assertTrue(sales.productionSourceBarcodes(List.of(target)).isEmpty());
     }
 
     /** 只按未关闭的整件订单签发，防止重号、分数件及整单超限。 */

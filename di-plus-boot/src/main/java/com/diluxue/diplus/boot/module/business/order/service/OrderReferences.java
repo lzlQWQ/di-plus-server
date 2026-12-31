@@ -57,6 +57,7 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSkuVO;
+import com.diluxue.diplus.boot.module.business.sales.service.SalesService;
 import com.diluxue.diplus.boot.module.business.stock.service.StockSkuCatalog;
 import jakarta.annotation.Resource;
 import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemService;
@@ -92,6 +93,8 @@ public class OrderReferences {
     private final ProductItemService productItem;
     @Resource
     private StockSkuCatalog skuCatalog;
+    @Resource
+    private SalesService salesService;
     private final MaterialItemService materialItem;
 
     public static void check(boolean valid, String message) {
@@ -591,6 +594,16 @@ public class OrderReferences {
         return visible("productionOrderLine", "skuId") && visible("productionOrderLine", "itemId")
                 && visible("productionOrderLine", "color") && visible("productionOrderLine", "sizeName")
                 && canRead("product:barcode", "productBarcode", "barcode") && skuCatalog.allowed();
+    }
+
+    /** 来源销售规格还需销售单、明细规格、条码及目标状态查看权。 */
+    public boolean canReadSalesSku() {
+        return canReadOrderSku() && visible("productionOrder", "status") && salesService.canReadProductionSource();
+    }
+
+    /** 只读回显销售来源当前已审条码。不得据此替换生产订单显式选定的规格。 */
+    public Map<Long, String> salesSkuBarcodes(Collection<OrderLineEntity> rows) {
+        return canReadSalesSku() ? salesService.productionSourceBarcodes(rows) : Map.of();
     }
 
     /**

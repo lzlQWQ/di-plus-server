@@ -4,7 +4,7 @@
     <!-- 复用价格档案的款号、品牌和子款权限条件。具体条码只在审码后对外展示。 -->
     <select id="skus" resultType="com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO">
         SELECT s.id AS sku_id, s.version AS sku_version, p.id AS item_id, p.code AS item_code,
-               p.name AS item_name, c.name AS color_name, z.name AS size_name, b.name AS brand_name,
+               p.name AS item_name, c.code AS source_color_code, c.name AS color_name, z.name AS size_name, b.name AS brand_name,
                s.sub_item_code, IF(s.barcode_approved_flag=1,s.barcode,NULL) AS barcode
         <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao.sku"/>
         WHERE <include refid="com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao.visible"/>
@@ -85,6 +85,16 @@
              </if>)
          ORDER BY d.id
     </select>
+    <!-- 只采用真实生产行关联；目标作废后销售原行可能改款，不得回推原规格。 -->
+    <select id="productionSources" resultType="com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesProduction">
+        SELECT sp.id, sp.production_id, sp.sales_id, sp.sales_line_id
+          FROM sales_production sp
+          JOIN trade_order_line l ON l.id=sp.id AND l.order_id=sp.production_id AND l.deleted=0
+          JOIN trade_order p ON p.id=sp.production_id AND p.kind='PRODUCTION_ORDER'
+         WHERE p.deleted=0 AND p.status!='CANCELLED'
+           AND sp.id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+    </select>
+
     <select id="activeProduction" resultType="com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesProduction">
         SELECT sp.id, sp.production_id
           FROM sales_production sp

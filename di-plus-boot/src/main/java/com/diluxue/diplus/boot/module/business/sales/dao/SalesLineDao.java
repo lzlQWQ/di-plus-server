@@ -36,6 +36,10 @@ public interface SalesLineDao extends BaseMapper<SalesLine> {
     List<Long> deliveryDocuments(@Param("kind") String kind, @Param("direct") Collection<Long> direct,
                                  @Param("sources") Collection<Long> sources);
 
+    /** 仅查仍生效且生产行、生产单同时对应的转产关系；销售数据随后按原范围读取。 */
+    List<com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesProduction> productionSources(
+            @Param("ids") Collection<Long> ids);
+
     /** 在销售锁内定位唯一有效关联，返回前还须按目标生产订单操作范围授权。 */
     com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesProduction activeProduction(
             @Param("salesId") Long salesId, @Param("lineId") Long lineId);

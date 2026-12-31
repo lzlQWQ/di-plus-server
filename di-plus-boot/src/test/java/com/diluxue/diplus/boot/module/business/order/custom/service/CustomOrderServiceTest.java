@@ -4,6 +4,9 @@ import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import java.util.List;
+import com.diluxue.diplus.boot.module.business.order.custom.domain.dto.CustomOrderUpdateDTO.Selection;
+import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesProduction;
+import com.diluxue.diplus.boot.module.business.order.custom.domain.entity.CustomOrderLine;
 import com.diluxue.diplus.boot.module.business.order.custom.domain.entity.CustomOrder;
 import com.diluxue.diplus.boot.module.business.order.custom.domain.entity.CustomOrder.Technical;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductTechDTO;
@@ -141,6 +144,82 @@ class CustomOrderServiceTest {
             assertThrows(BusinessException.class,() -> CustomOrderService.validate(doc,doc.version,action));
         }
         assertEquals("VOID",doc.status);
+    }
+
+    /** 先转部分行，再撤销另一张整单，不允许混组或撤掉一半。 */
+    @Test void partialProductionRequiresExactMembership() {
+        var first = new CustomOrderLine();
+        first.id = 1L;
+        first.productionId = 11L;
+        var second = new CustomOrderLine();
+        second.id = 2L;
+        second.productionId = 11L;
+        var another = new CustomOrderLine();
+        another.id = 3L;
+        another.productionId = 22L;
+        var pending = new CustomOrderLine();
+        pending.id = 4L;
+        var rows = List.of(first, second, another, pending);
+        assertEquals(List.of(pending), CustomOrderService.productionGroup(rows, Action.produce, null));
+        assertEquals(List.of(pending), CustomOrderService.productionGroup(rows, Action.produce, List.of(new Selection(4L))));
+        assertEquals(List.of(first, second), CustomOrderService.productionGroup(rows, Action.reverse,
+                List.of(new Selection(2L), new Selection(1L))));
+        for (var keys : List.of(List.of(1L), List.of(1L, 3L), List.of(1L, 2L, 3L), List.of(3L, 3L), List.of(4L), List.of(7L))) {
+            assertThrows(BusinessException.class, () -> CustomOrderService.productionGroup(rows, Action.reverse,
+                    keys.stream().map(Selection::new).toList()));
+        }
+        assertThrows(BusinessException.class, () -> CustomOrderService.productionGroup(rows, Action.produce, List.of(new Selection(2L))));
+        assertThrows(BusinessException.class, () -> CustomOrderService.productionGroup(rows, Action.produce, List.of()));
+    }
+
+    /** 锁定目标必须仍为原版本。即便销售行相同，也不可跨销售单、跨生产单或漏行撤回。 */
+    @Test void reverseUsesTargetVersionAndBothEndsOfTheLink() {
+        var draft = new TradeOrderEntity();
+        draft.setId(32L);
+        draft.setVersion(2);
+        CustomOrderService.verifyTargetVersion(List.of(draft),2);
+        assertThrows(BusinessException.class,() -> CustomOrderService.verifyTargetVersion(List.of(draft),1));
+        assertThrows(BusinessException.class,() -> CustomOrderService.verifyTargetVersion(List.of(draft,draft),2));
+        assertThrows(BusinessException.class,() -> CustomOrderService.pendingTargets(List.of(32L,35L),List.of(draft,draft)));
+        var row = new CustomOrderLine();
+        row.salesId = 8L;
+        row.salesLineId = 17L;
+        row.productionId = 32L;
+        var link = new SalesProduction();
+        link.setId(86L);
+        link.setSalesId(8L);
+        link.setSalesLineId(17L);
+        link.setProductionId(32L);
+        var rows = List.of(row);
+        var links = List.of(link);
+        CustomOrderService.verifyTargetLinks(8L,rows,links);
+        assertThrows(BusinessException.class,() -> CustomOrderService.verifyTargetLinks(8L,rows,List.of()));
+        assertThrows(BusinessException.class,() -> CustomOrderService.verifyTargetLinks(8L,rows,List.of(link,link)));
+        link.setSalesId(77L);
+        assertThrows(BusinessException.class,() -> CustomOrderService.verifyTargetLinks(8L,rows,links));
+        link.setSalesId(8L);
+        link.setProductionId(66L);
+        assertThrows(BusinessException.class,() -> CustomOrderService.verifyTargetLinks(8L,rows,links));
+        link.setProductionId(32L);
+        link.setSalesLineId(18L);
+        assertThrows(BusinessException.class,() -> CustomOrderService.verifyTargetLinks(8L,rows,links));
+    }
+
+    /** 部分转产期间禁止撤财审或进入普通修改，撤清后才恢复财审态。 */
+    @Test void partialProductionLocksHigherTransitions() {
+        var doc = new CustomOrder();
+        doc.kind = "NOTICE";
+        doc.version = 3;
+        doc.status = CustomOrderService.productionStatus(1, 2);
+        assertEquals("PART_PRODUCED", doc.status);
+        CustomOrderService.validate(doc, 3, Action.produce);
+        CustomOrderService.validate(doc, 3, Action.reverse);
+        assertThrows(BusinessException.class, () -> CustomOrderService.validate(doc, 2, Action.reverse));
+        assertThrows(BusinessException.class, () -> CustomOrderService.validate(doc, 3, Action.unfinance));
+        assertThrows(BusinessException.class, () -> CustomOrderService.validate(doc, 3, Action.update));
+        assertEquals("FINANCED", CustomOrderService.productionStatus(0, 2));
+        assertEquals("PRODUCED", CustomOrderService.productionStatus(2, 2));
+        assertThrows(BusinessException.class, () -> CustomOrderService.productionStatus(3, 2));
     }
 
     /** 定制单即使已财审也不得绕过销售来源核对。 */

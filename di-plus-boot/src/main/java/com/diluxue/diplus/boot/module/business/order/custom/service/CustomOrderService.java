@@ -88,7 +88,7 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
     private static final String RESOURCE = "orderCustom";
     /** 状态在操作入口受控，禁止通过普通编辑修改。 */
     private static final Map<String,String> STATUS = Map.of("DRAFT","草稿","SUBMITTED","已提交",
-            "APPROVED","已审核","FINANCED","已财审","PRODUCED","已转产","VOID","已作废");
+            "APPROVED","已审核","FINANCED","已财审","PART_PRODUCED","部分转产","PRODUCED","已转产","VOID","已作废");
     /** 通知必须引入销售明细，另两类由业务人员填写。 */
     private static final Map<String,String> KINDS = Map.of("CUSTOM","定制单","PRODUCTION","生产定制单","NOTICE","生产通知");
     /** 公司级开关，沿用旧系统键名。 */
@@ -404,7 +404,8 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
 
     /** 校验原单类型、版本和状态 -> 防止重复操作产生副作用。 */
     static void validate(CustomOrder doc, Integer version, Action action) {
-        check(Objects.equals(doc.version,version) && Objects.equals(doc.status,action.from),"状态或版本已变化，请刷新单据");
+        boolean part = "PART_PRODUCED".equals(doc.status) && (action == Action.produce || action == Action.reverse);
+        check(Objects.equals(doc.version,version) && (part || Objects.equals(doc.status,action.from)),"状态或版本已变化，请刷新单据");
         if (action == Action.produce || action == Action.reverse) check("NOTICE".equals(doc.kind),"请从生产通知办理转产");
     }
 
@@ -489,7 +490,9 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
             check(src != null && seen.add(row.salesLineId) && !Boolean.TRUE.equals(src.lineClosed)
                     && row.skuId.equals(src.skuId) && row.quantity.compareTo(src.quantity) == 0,"销售行重复、已关闭或内容已变化");
         }
-        if (active && !"PRODUCED".equals(doc.status)) check(!salesLines.hasProduction(sale.id,seen),"所选明细已转生产");
+        // 已在本通知下达的行保持占用，分组确认只复核尚未下达的销售行。
+        var pending = rows.stream().filter(row -> row.productionId == null).map(CustomOrderLine::getSalesLineId).toList();
+        if (active && !pending.isEmpty()) check(!salesLines.hasProduction(sale.id,pending),"所选明细已转生产");
         return authorized;
     }
 
@@ -715,16 +718,22 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
 
     /** 保存前重验会话 -> 带旧状态和版本原子更新 -> 审计随事务提交。 */
     private void persist(CustomOrder doc,Action action) {
+        persist(doc, action, action.to);
+    }
+
+    /** 分组可能仍停留在部分转产状态，更新和审计均使用实际的前后状态。 */
+    private void persist(CustomOrder doc, Action action, String next) {
         RequestUtil.verifyCurrentSession();
-        doc.status = action.to;
+        var previous = doc.status;
+        doc.status = next;
         if (action == Action.add) {
             check(orders.insert(doc) == 1,"新建单据失败");
         } else {
             // @Version 由乐观锁插件处理，原状态及操作范围作为附加条件。
-            var q = Wrappers.lambdaUpdate(CustomOrder.class).eq(CustomOrder::getId,doc.id).eq(CustomOrder::getStatus,action.from);
+            var q = Wrappers.lambdaUpdate(CustomOrder.class).eq(CustomOrder::getId,doc.id).eq(CustomOrder::getStatus,previous);
             check(orders.update(doc,scopes.update(q,ORDER_CUSTOM,CustomOrder::getDepartmentId)) == 1,"版本、状态或权限已变化");
         }
-        record(doc,action);
+        record(doc,action,previous);
     }
 
     /** 锁定原单 -> 合并草稿 -> 锁销售来源 -> 写单头、明细与扩展，同步占用。 */
@@ -770,49 +779,123 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
         return doc.id.toString();
     }
 
-    /** 在原单范围内按状态和版本更新 -> 按来源行转产或撤销 -> 同事务记录目标和占用。 */
+    /** 传统单据状态操作不接受转产专用的选择字段。 */
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
-    public String transition(CustomOrderUpdateDTO.Action input,Action action) {
+    public String transition(CustomOrderUpdateDTO.Action input, Action action) {
+        return transition(input, action, null);
+    }
+
+    /**
+     * 生产通知转产和撤销使用原动作接口。无分组参数时保留整单语义。
+     * 执行流程：限制动作专属参数 → 校验通知与销售版本 → 转入同一事务处理。
+     */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public String productionAction(CustomOrderUpdateDTO.ProductionAction input, Action action) {
+        check(action == Action.produce || action == Action.reverse, "请核对通知转产动作");
+        if (input.rows() == null) {
+            if (input.salesVersion() != null) {
+                permit(RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null);
+            }
+            check(input.factoryId() == null && input.periodId() == null && input.targetVersion() == null, "请先选定通知明细组");
+        } else {
+            // 分组入口只向管理端开放，外部应用继续沿用已授权的整单动作。
+            permit(RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null);
+            check(input.salesVersion() != null, "请刷新销售单版本");
+            check(action == Action.produce ? input.targetVersion() == null
+                    : input.factoryId() == null && input.periodId() == null && input.targetVersion() != null,
+                    "请核对加工厂、生产周期及撤销目标版本");
+        }
+        return transition(new CustomOrderUpdateDTO.Action(input.id(), input.version()), action, input);
+    }
+
+    /** 按当前有效目标数区分已财审、部分转产和整单转产。 */
+    static String productionStatus(long count, int size) {
+        check(size > 0 && count >= 0 && count <= size, "通知转产行数不一致");
+        return count == 0 ? "FINANCED" : count == size ? "PRODUCED" : "PART_PRODUCED";
+    }
+
+    /**
+     * 锁定原行后按通知行键选择，行序由原单确定。整单操作处理全部待办行。
+     * 撤销不允许只撤一张生产单中的部分明细，也不允许分组选中多个目标。
+     */
+    static List<CustomOrderLine> productionGroup(List<CustomOrderLine> rows, Action action,
+                                                 List<CustomOrderUpdateDTO.Selection> selection) {
+        boolean produce = action == Action.produce;
+        var pending = rows.stream().filter(row -> (row.productionId == null) == produce).toList();
+        check(!pending.isEmpty(), "没有符合当前状态的生产通知明细");
+        if (selection == null) return pending;
+        var keys = selection.stream().map(CustomOrderUpdateDTO.Selection::id).collect(Collectors.toSet());
+        check(!keys.isEmpty() && keys.size() == selection.size() && keys.size() <= 500, "重复或无效的通知行");
+        var chosen = pending.stream().filter(row -> keys.contains(row.id)).toList();
+        check(chosen.size() == keys.size(), "明细不属于该通知或已经办理，请刷新");
+        if (!produce) {
+            var target = chosen.getFirst().productionId;
+            check(chosen.stream().allMatch(row -> target.equals(row.productionId))
+                    && pending.stream().filter(row -> target.equals(row.productionId)).count() == chosen.size(),
+                    "请选择同一张生产单的全部通知行撤销");
+        }
+        return chosen;
+    }
+
+    /** 锁定通知及来源 → 核对技术资料和行归属 → 更新状态、生产关系并在同一事务记录审计。 */
+    private String transition(CustomOrderUpdateDTO.Action input, Action action, CustomOrderUpdateDTO.ProductionAction group) {
         permit(action != Action.add && action != Action.update && granted("order:custom:query")
                 && granted("order:custom:"+action) && view("status") && view("kind"));
         var doc = get(input.id(),true);
         validate(doc,input.version(),action);
         var rows = rows(doc.id);
-        var sale = source(doc,null);
-        // 复用已授权的有效规格，所有核对在写入和转产前完成。
+        var sale = source(doc,group == null ? null : group.salesVersion());
         var authorized = verify(doc,rows,sale,action != Action.cancel && action != Action.reverse);
-        // 资料与单头版本在同一事务中落库，失败时不产生下游。
         prepareTechnical(doc,authorized.values(),action);
-        persist(doc,action);
         if (action == Action.produce || action == Action.reverse) {
-            // 通知转产不复用销售自动审核，只允许生成和撤销原草稿。
             permit(view("productionId"));
+            check(sale != null, "缺少销售来源");
             RequestUtil.requireOpenRoute("POST /openapi/sales/order/produce");
+            // 旧版调用方不认识部分转产，不能按整单语义悄悄办理剩余行。
+            if ("PART_PRODUCED".equals(doc.status)) {
+                permit(RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null);
+                check(group != null && group.salesVersion() != null, "请重新读取部分转产通知");
+            }
+            var selected = productionGroup(rows,action,group == null ? null : group.rows());
+            long count = rows.stream().filter(row -> row.productionId != null).count();
+            check(productionStatus(count,rows.size()).equals(doc.status), "通知状态与转产记录不符，请核对");
+            long next = action == Action.produce ? count + selected.size() : count - selected.size();
+            persist(doc,action,productionStatus(next,rows.size()));
             if (action == Action.produce) {
-                var generated = production.produceSelected(sale.id,sale.version,rows.stream().map(CustomOrderLine::getSalesLineId).toList());
-                // 生产行与销售行按原系统真实映射关联，不按显示顺序猜测。
-                for (var row : rows) {
-                    var link = salesLines.activeProduction(sale.id,row.salesLineId);
-                    check(link != null && generated.contains(link.getProductionId()),"生成生产单与通知明细不匹配");
-                    row.productionId = link.getProductionId();
+                var keys = selected.stream().map(CustomOrderLine::getSalesLineId).toList();
+                var generated = group == null || group.rows() == null
+                        ? production.produceSelected(sale.id,sale.version,keys)
+                        : production.produceSelected(sale.id,sale.version,keys,group.factoryId(),group.periodId());
+                // 生产行与销售行按转产关系一一对应，不能按显示顺序推断。
+                check(!generated.isEmpty() && generated.size() <= keys.size(), "缺少转产目标");
+                var mapped = productionLinks.selectList(Wrappers.lambdaQuery(SalesProduction.class)
+                        .eq(SalesProduction::getSalesId,sale.id).in(SalesProduction::getProductionId,generated));
+                check(mapped.size() == keys.size(), "生成生产单与通知行数不匹配");
+                var lookup = mapped.stream().collect(Collectors.toMap(SalesProduction::getSalesLineId,SalesProduction::getProductionId));
+                for (var row : selected) {
+                    row.productionId = lookup.get(row.salesLineId);
+                    check(row.productionId != null, "生成生产单与通知明细不匹配");
                 }
             } else {
-                reverse(sale.id,rows);
-                rows.forEach(r -> r.productionId = null);
+                reverse(sale.id,selected,group == null ? null : group.targetVersion());
+                selected.forEach(row -> row.productionId = null);
             }
-        }
-        if (action == Action.produce || action == Action.reverse || action == Action.cancel) {
-            for (var row : rows) {
+            for (var row : selected) check(lines.updateById(row) == 1,"更新通知明细失败");
+        } else {
+            persist(doc,action);
+            if (action == Action.cancel) {
                 // 作废后保留原引用供历史查看，但释放销售占用。
-                if (action == Action.cancel) row.reserved = false;
-                check(lines.updateById(row) == 1,"更新通知明细失败");
+                for (var row : rows) {
+                    row.reserved = false;
+                    check(lines.updateById(row) == 1,"更新通知明细失败");
+                }
             }
         }
         return doc.id.toString();
     }
 
     /** 生产端允许直接作废或删除销售转产草稿。锁定所有目标后，仅对仍有效的草稿执行作废。 */
-    private void reverse(Long salesId,List<CustomOrderLine> rows) {
+    private void reverse(Long salesId,List<CustomOrderLine> rows,Integer targetVersion) {
         sales.require("produce");
         permit(granted("order:productionorder:cancel") && fields.canView("productionOrder","status"));
         RequestUtil.requireOpenRoute("PUT /openapi/order/production-order/cancel");
@@ -825,12 +908,41 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
         var current = lines.lockTargetsIncludingDeleted(scopes.query(condition,DataScopeTypeEnum.PRODUCTION_ORDER,
                 TradeOrderEntity::getDepartmentId).last("FOR UPDATE"));
         var pending = pendingTargets(ids,current);
+        verifyTargetVersion(current,targetVersion);
+        // 既核实通知行齐全，也核实生产单确实只来自本组。未按销售单过滤，避免漏掉不属于本组的关联。
+        var linked = productionLinks.selectList(Wrappers.lambdaQuery(SalesProduction.class)
+                .in(SalesProduction::getProductionId,ids));
+        verifyTargetLinks(salesId,rows,linked);
         if (!pending.isEmpty()) production.reverseSelected(salesId,pending);
+    }
+
+    /** 分组撤销必须使用打开通知时读到的生产单版本。 */
+    static void verifyTargetVersion(List<TradeOrderEntity> current,Integer version) {
+        if (version == null) return;
+        check(current.size() == 1 && version.equals(current.getFirst().getVersion()),
+                "目标生产单版本已变化，请刷新生产通知");
+    }
+
+    /** 按销售头、销售明细及目标生产单三项校验全部关联，禁止拆销或混撤。 */
+    static void verifyTargetLinks(Long salesId, List<CustomOrderLine> rows, List<SalesProduction> linked) {
+        var expected = new HashMap<Long,Long>();
+        for (var row : rows) {
+            check(salesId.equals(row.salesId) && row.salesLineId != null && row.productionId != null
+                    && expected.put(row.salesLineId,row.productionId) == null, "通知销售来源失效或重复");
+        }
+        check(!expected.isEmpty() && expected.size() == linked.size(), "生产单与通知的全部原行不一致");
+        var seen = new HashSet<Long>();
+        for (var link : linked) {
+            check(link.getId() != null && seen.add(link.getId()) && salesId.equals(link.getSalesId())
+                    && link.getProductionId() != null && link.getProductionId().equals(expected.remove(link.getSalesLineId())),
+                    "生产单与通知的销售来源不一致");
+        }
     }
 
     /** 核实目标完整性 -> 排除已解除的目标 -> 拒绝任一已审或已执行的生产单。 */
     static List<Long> pendingTargets(List<Long> ids,List<TradeOrderEntity> current) {
-        permit(current.size() == ids.size() && current.stream().allMatch(t -> ids.contains(t.getId())));
+        permit(current.size() == ids.size() && new HashSet<>(ids).size() == ids.size()
+                && current.stream().map(TradeOrderEntity::getId).collect(Collectors.toSet()).equals(new HashSet<>(ids)));
         var active = current.stream().filter(t -> !Boolean.TRUE.equals(t.getDeleted()) && !"CANCELLED".equals(t.getStatus())).toList();
         check(active.stream().allMatch(t -> "DRAFT".equals(t.getStatus())),"请先撤销生产审核及后续业务");
         return active.stream().map(TradeOrderEntity::getId).toList();
@@ -872,7 +984,7 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
                 "createTime",CustomOrder::getCreateTime,"updateTime",CustomOrder::getUpdateTime),
                 Map.of("kind","CASE kind WHEN 'CUSTOM' THEN '定制单' WHEN 'PRODUCTION' THEN '生产定制单' ELSE '生产通知' END",
                         "status","CASE status WHEN 'DRAFT' THEN '草稿' WHEN 'SUBMITTED' THEN '已提交' WHEN 'APPROVED' THEN '已审核'"
-                                + " WHEN 'FINANCED' THEN '已财审' WHEN 'PRODUCED' THEN '已转产' ELSE '已作废' END"));
+                                + " WHEN 'FINANCED' THEN '已财审' WHEN 'PART_PRODUCED' THEN '部分转产' WHEN 'PRODUCED' THEN '已转产' ELSE '已作废' END"));
         if (input.getExtensionFilter() != null && !input.getExtensionFilter().isBlank()) {
             // 原始明细动态值不能用于反推无权查看的销售行。
             var detail = design.schema(RESOURCE).fields().stream().filter(v -> v.field().detail())
@@ -891,20 +1003,20 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
     }
 
     /** 来源记录范围及原字段权限均满足时才展示来源。 */
-    private Map<Long,String> salesNames(List<CustomOrder> docs) {
+    private Map<Long,SalesOrder> salesSources(List<CustomOrder> docs) {
         var ids = docs.stream().map(CustomOrder::getSalesId).filter(Objects::nonNull).distinct().toList();
         if (ids.isEmpty() || !view("salesId")) return Map.of();
         RequestUtil.requireOpenRoute("GET /openapi/sales/order/{id}");
-        var q = Wrappers.lambdaQuery(SalesOrder.class).select(SalesOrder::getId,SalesOrder::getNumber).in(SalesOrder::getId,ids);
+        var q = Wrappers.lambdaQuery(SalesOrder.class).select(SalesOrder::getId,SalesOrder::getNumber,SalesOrder::getVersion).in(SalesOrder::getId,ids);
         return salesOrders.selectList(scopes.query(q,DataScopeTypeEnum.SALES_ORDER,SalesOrder::getDepartmentId)).stream()
-                .collect(Collectors.toMap(SalesOrder::getId,SalesOrder::getNumber));
+                .collect(Collectors.toMap(SalesOrder::getId,Function.identity()));
     }
 
     /** 批量解析可见客户和来源 -> 单头投影 -> 详情追加受控明细。 */
     private List<CustomOrderVO> render(List<CustomOrder> docs,boolean details) {
         if (docs.isEmpty()) return List.of();
         design.fill(RESOURCE,docs);
-        var sources = salesNames(docs);
+        var sources = salesSources(docs);
         var names = new HashMap<Long,String>();
         if (view("customerId")) {
             RequestUtil.requireOpenRoute("GET /openapi/sales/order/customerId/options");
@@ -928,7 +1040,9 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
             if (doc.salesId == null || sources.containsKey(doc.salesId)) {
                 if (doc.salesId != null) {
                     data.put("salesId",doc.salesId.toString());
-                    data.put("salesNumber",sources.get(doc.salesId));
+                    data.put("salesNumber",sources.get(doc.salesId).number);
+                if (details && view("salesLineId") && view("lines") && RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN
+                        && RequestUtil.getOpenAccount() == null) data.put("salesVersion",sources.get(doc.salesId).version);
                 }
                 if (names.containsKey(doc.customerId)) {
                     data.put("customerId",doc.customerId.toString());
@@ -973,6 +1087,13 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
         }
         // 有不可见明细时不做部分转单，避免经办人误以为已下达整单。
         var links = selected.size() == stored.size() ? transferLinks(doc,documents) : Map.<Long,SalesProduction>of();
+        // 只有整份通知、目标单和销售明细均可见时才提供分组入口。
+        boolean groups = doc.salesId != null && selected.size() == stored.size() && ids.size() == documents.size()
+                && view("productionId") && view("status") && view("quantity") && view("kind")
+                && sales.authorized("quantity") && sales.authorized("lineClosed")
+                && granted("sales:order:produce") && (granted("order:custom:produce") || granted("order:custom:reverse"))
+                && RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null;
+        if (groups) header.put("productionGroups", true);
         var result = new ArrayList<Map<String,Object>>();
         for (var row : selected) {
             var data = new LinkedHashMap<String,Object>();
@@ -980,6 +1101,11 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
             data.put("rowExtensions",row.rowExtensions);
             data.put("skuId",row.skuId.toString());
             data.put("skuLabel",label(visible.get(row.skuId)));
+            if (groups) {
+                var sku = visible.get(row.skuId);
+                data.put("itemId",sku.getItemId().toString());
+                data.put("itemCode",sku.getItemCode());
+            }
             if (row.salesLineId != null) data.put("salesLineId",row.salesLineId.toString());
             if (view("quantity") && (doc.salesId == null || sales.authorized("quantity"))) data.put("quantity",row.quantity.toPlainString());
             if (view("lineRemark")) data.put("lineRemark",row.lineRemark);
@@ -988,6 +1114,11 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
             if (target != null) {
                 data.put("productionId",row.productionId.toString());
                 data.put("productionNo",target.getOrderNo());
+                if (groups && granted("order:custom:reverse") && granted("order:productionorder:cancel")
+                        && fields.canView("productionOrder","status")) {
+                    data.put("targetVersion",target.getVersion());
+                    data.put("reversible","DRAFT".equals(target.getStatus()) || "CANCELLED".equals(target.getStatus()));
+                }
                 // 防止已撤转后的旧关系串到重新生成的生产单。
                 var link = links.get(row.salesLineId);
                 if (link != null && row.productionId.equals(link.getProductionId())) {
@@ -1009,7 +1140,7 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
      */
     private Map<Long,SalesProduction> transferLinks(CustomOrder doc,Map<Long,TradeOrderEntity> documents) {
         // 不给普通详情查看者附加生产状态、下游行号或转单权限。
-        if (documents.isEmpty() || doc.salesId == null || !"PRODUCED".equals(doc.status) || !view("status")
+        if (documents.isEmpty() || doc.salesId == null || !("PRODUCED".equals(doc.status) || "PART_PRODUCED".equals(doc.status)) || !view("status")
                 || !granted("order:productionorder:transfer") || !granted("cooperation:process:query")
                 || !granted("cooperation:process:add") || !granted("cooperation:process:transfer")
                 || !List.of("status","lines","adjustmentStatus").stream().allMatch(key -> fields.canView("productionOrder",key))
@@ -1164,7 +1295,7 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
     }
 
     /** 冻结动作、版本及状态 -> 仅在事务成功提交后投递审计，失败整单不留成功记录。 */
-    private void record(CustomOrder doc,Action action) {
+    private void record(CustomOrder doc,Action action,String previous) {
         var type = action == Action.add ? DataChangeLogActionEnum.INSERT : DataChangeLogActionEnum.UPDATE;
         var source = RequestUtil.getOpenAccount() == null ? AuditChangeSourceTypeEnum.HUMAN : AuditChangeSourceTypeEnum.THIRD_PARTY;
         // 业务类型已由事件独立记录。动作及摘要不固化查看权限可能变化的单据类型。
@@ -1172,8 +1303,8 @@ public class CustomOrderService implements PageRecords.ReferenceSource {
         var changes = new ArrayList<AuditFieldChange>();
         changes.add(AuditFieldChange.builder().field("version").label("版本")
                 .before(action == Action.add ? null : Integer.toString(doc.version-1)).after(doc.version.toString()).build());
-        if (!Objects.equals(action.from,action.to)) changes.add(AuditFieldChange.builder().field("status").label("状态")
-                .before(action.from).after(action.to).build());
+        if (!Objects.equals(previous,doc.status)) changes.add(AuditFieldChange.builder().field("status").label("状态")
+                .before(previous).after(doc.status).build());
         var event = new DataChangeAuditEventCommand(AuditContextHolder.get(),doc.id,DataChangeLogBusinessTypeEnum.ORDER_CUSTOM_VALUE,
                 type.getValue(),source.getValue(),null,operation,null,null,null,null,operation,changes);
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {

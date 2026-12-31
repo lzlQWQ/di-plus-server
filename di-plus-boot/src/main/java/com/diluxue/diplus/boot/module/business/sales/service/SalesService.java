@@ -20,6 +20,8 @@ import com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerP
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemPolicyService;
 import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesQueryDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesProduction;
 import com.diluxue.diplus.boot.module.business.sales.dao.SalesLineDao;
 import com.diluxue.diplus.boot.module.business.sales.dao.SalesOrderDao;
 import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesUpdateDTO;
@@ -143,6 +145,54 @@ public class SalesService {
                 authorized("subItemCode"), false, null);
         return lines.skus(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM),visibility,keys,word,active,lock,
                 authorized("barcode"),authorized("styleName"),exact);
+    }
+
+    /** 生产单追溯销售规格也必须经过销售来源和审码后的条码查看授权。 */
+    public boolean canReadProductionSource() {
+        // 不因取得生产明细路由就给外部应用增加销售条码读取能力。
+        return RequestUtil.getOpenAccount() == null && granted("sales:order:query") && authorized("barcode");
+    }
+
+    /**
+     * 有效转产行 → 可见销售单及原行 → 仍属于同一款的已审销售条码。
+     * 该值是销售档案当前条码，不写入生产订单的原规格快照。
+     *
+     * @param rows 已按生产订单范围加载的原始明细
+     * @return 生产行主键对应的可见销售条码
+     */
+    public Map<Long, String> productionSourceBarcodes(Collection<OrderLineEntity> rows) {
+        if (rows.isEmpty() || !canReadProductionSource()) return Map.of();
+        var targets = rows.stream().filter(row -> row.getId() != null && row.getItemId() != null)
+                .collect(Collectors.toMap(OrderLineEntity::getId, row -> row));
+        if (targets.isEmpty()) return Map.of();
+        var links = lines.productionSources(targets.keySet()).stream()
+                .filter(link -> targets.containsKey(link.getId()) && link.getProductionId() != null
+                        && link.getProductionId().equals(targets.get(link.getId()).getOrderId())).toList();
+        if (links.isEmpty()) return Map.of();
+        RequestUtil.requireOpenRoute("GET /openapi/sales/order/{id}");
+        var ids = links.stream().map(SalesProduction::getSalesId).collect(Collectors.toSet());
+        var ordersRead = orders.selectList(query(true).select(SalesOrder::getId).in(SalesOrder::getId, ids))
+                .stream().map(SalesOrder::getId).collect(Collectors.toSet());
+        var keys = links.stream().filter(link -> ordersRead.contains(link.getSalesId()))
+                .map(SalesProduction::getSalesLineId).collect(Collectors.toSet());
+        if (keys.isEmpty()) return Map.of();
+        var sources = lines.selectList(Wrappers.lambdaQuery(SalesLine.class)
+                .select(SalesLine::getId, SalesLine::getOrderId, SalesLine::getSkuId)
+                .in(SalesLine::getOrderId, ordersRead).in(SalesLine::getId, keys)).stream()
+                .collect(Collectors.toMap(SalesLine::getId, row -> row));
+        var products = products(sources.values().stream().map(SalesLine::getSkuId).distinct().toList(),
+                null, false, false, false).stream().collect(Collectors.toMap(ProductCustomerPriceVO::getSkuId, row -> row));
+        var result = new HashMap<Long, String>();
+        for (var link : links) {
+            var source = sources.get(link.getSalesLineId());
+            if (source == null || !source.orderId.equals(link.getSalesId())) continue;
+            var product = products.get(source.skuId);
+            if (product != null && targets.get(link.getId()).getItemId().equals(product.getItemId())
+                    && product.getBarcode() != null && !product.getBarcode().isBlank()) {
+                result.put(link.getId(), product.getBarcode());
+            }
+        }
+        return result;
     }
 
     List<CustomerArchiveEntity> clients(Collection<Long> keys, String word, boolean active, boolean lock, boolean exact) {

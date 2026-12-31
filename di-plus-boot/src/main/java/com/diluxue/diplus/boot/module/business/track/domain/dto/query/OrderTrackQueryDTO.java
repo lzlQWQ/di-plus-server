@@ -21,7 +21,7 @@ import lombok.EqualsAndHashCode;
 @EqualsAndHashCode(callSuper = true)
 @PageParam.Headers(resource = "orderTrack", value = {
         "orderNo", "externalNo", "status", "orderDate", "dueDate", "itemCode", "itemName", "po", "color",
-        "skuBarcode:lines", "colorCode:lines", "lineDueDate:lines", "price:lines", "cycleDays:lines",
+        "skuBarcode:lines", "salesSkuBarcode:lines", "colorCode:lines", "lineDueDate:lines", "price:lines", "cycleDays:lines",
         "size", "quantity", "issuedQty", "scheduledQty", "lastScheduledDate", "reportedQty", "outsourcedQty", "stockInQty", "pendingQty",
         "completionRate", "materialCount", "readyCount", "factoryName:orderNo", "factoryDueDate:lines",
         "nodeName:orderNo", "plannedDate:orderNo", "actualDate:orderNo", "nodeRemark:orderNo", "nodeState:orderNo",

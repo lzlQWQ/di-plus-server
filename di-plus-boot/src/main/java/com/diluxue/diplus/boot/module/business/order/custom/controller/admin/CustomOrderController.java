@@ -197,9 +197,9 @@ public class CustomOrderController {
     @RepeatSubmit
     @Operation(summary = "确认转生产通知")
     @SaCheckPermission(value = {"order:custom:query","order:custom:produce"}, type = "admin")
-    public ResponseDTO<String> executeProductionTransfer(@Valid @RequestBody CustomOrderUpdateDTO.Action input) {
+    public ResponseDTO<String> executeProductionTransfer(@Valid @RequestBody CustomOrderUpdateDTO.ProductionAction input) {
         // 单据与跨域操作在同一事务中办理。
-        return ResponseDTO.ok(service.transition(input, Action.produce));
+        return ResponseDTO.ok(service.productionAction(input, Action.produce));
     }
 
     /** 校验参数 -> 撤销转生产 -> 返回单据主键。 */
@@ -207,9 +207,9 @@ public class CustomOrderController {
     @RepeatSubmit
     @Operation(summary = "撤销转生产通知")
     @SaCheckPermission(value = {"order:custom:query","order:custom:reverse"}, type = "admin")
-    public ResponseDTO<String> executeReverse(@Valid @RequestBody CustomOrderUpdateDTO.Action input) {
+    public ResponseDTO<String> executeReverse(@Valid @RequestBody CustomOrderUpdateDTO.ProductionAction input) {
         // 单据与跨域操作在同一事务中办理。
-        return ResponseDTO.ok(service.transition(input, Action.reverse));
+        return ResponseDTO.ok(service.productionAction(input, Action.reverse));
     }
 
     /** 校验参数 -> 作废 -> 返回单据主键。 */

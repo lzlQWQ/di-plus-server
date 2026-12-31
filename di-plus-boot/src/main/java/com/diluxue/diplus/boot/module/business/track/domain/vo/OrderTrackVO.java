@@ -172,6 +172,11 @@ public class OrderTrackVO {
     @FieldProperty(resource = "productionOrderLine", value = "skuId")
     private String skuBarcode;
 
+    /** 来源销售规格的当前已审条码，须同时核验销售行与产品范围。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(resource = "productionOrderLine", value = "skuId")
+    private String salesSkuBarcode;
+
     /** 只在可核验的行上区分已选与未选规格。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(resource = "productionOrderLine", value = "skuId")

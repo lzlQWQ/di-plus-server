@@ -1364,6 +1364,12 @@ public class OpenSpecification {
                         properties.remove(List.of("processingLineId", "processingNo"));
                     }
                     if (!purchase && name.startsWith("TradeOrder")) properties.remove(List.of("autoCloseOddments", "recheckedAt", "factoryFinancedAt"));
+                    // 管理端独有的销售条码追溯与按组转产参数，不随原有开放权限扩展。
+                    if (name.equals("OrderLineVO") || name.equals("OrderTrackVO")) properties.remove("salesSkuBarcode");
+                    if ((path.equals("/openapi/order/custom/produce") || path.equals("/openapi/order/custom/reverse"))
+                            && properties.has("targetVersion") && properties.has("rows")) {
+                        properties.retain("id", "version");
+                    }
                     // 只有手工生产订单可以显式选规格。转产、导入和采购入口不接收订单行规格。
                     if (!path.equals("/openapi/order/production-order")
                             && (name.equals("OrderLineAddDTO") || name.equals("OrderLineUpdateDTO"))) {
