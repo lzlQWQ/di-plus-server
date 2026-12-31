@@ -12,6 +12,7 @@ import com.baomidou.mybatisplus.extension.conditions.update.LambdaUpdateChainWra
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.exception.BusinessException;
+import com.diluxue.diplus.boot.module.business.externalrecord.domain.entity.ExternalRecordEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
 import lombok.RequiredArgsConstructor;
@@ -42,6 +43,9 @@ public class DataScopeOperations {
     public <T> LambdaQueryWrapper<T> read(LambdaQueryWrapper<T> wrapper, DataScopeTypeEnum type,
                                          SFunction<T,Long> dept, SFunction<T,Long> self) {
         var entity=requireEntityClass(wrapper,type);
+        if (entity == ExternalRecordEntity.class && type == DataScopeTypeEnum.PRODUCT_ITEM) {
+            throw invalid(type, "外部已办记录不能使用款号关联只读范围");
+        }
         validateArguments(type,dept);
         validateCommon(wrapper,type);
         var base=dataScopeResolver.read(type);
@@ -225,7 +229,9 @@ public class DataScopeOperations {
         if (entityClass == null) {
             throw invalid(dataScopeType, "普通数据权限 Wrapper 必须显式设置实体类型");
         }
-        if ((entityClass == ProductItemEntity.class) != (dataScopeType == DataScopeTypeEnum.PRODUCT_ITEM)) {
+        // 外部已办只借用业务模块的归属范围，记录没有款号主键，不能套用款号表字段。
+        if (entityClass != ExternalRecordEntity.class
+                && (entityClass == ProductItemEntity.class) != (dataScopeType == DataScopeTypeEnum.PRODUCT_ITEM)) {
             throw invalid(dataScopeType, "款号实体与范围类型不匹配");
         }
         return entityClass;
@@ -234,7 +240,7 @@ public class DataScopeOperations {
     /** 业务条件和归属或关联条件均已分组，款类始终在外层求交，ALL 也不例外。 */
     private <T, W extends AbstractWrapper<T, SFunction<T, ?>, W>> void applyProductStage(
             W wrapper, DataScopeTypeEnum type, ResolvedDataScope scope) {
-        if (type != DataScopeTypeEnum.PRODUCT_ITEM) return;
+        if (type != DataScopeTypeEnum.PRODUCT_ITEM || wrapper.getEntityClass() == ExternalRecordEntity.class) return;
         switch (scope.productStage()) {
             case FORMAL -> wrapper.apply("design_flag = {0}", false);
             case DESIGN -> wrapper.apply("design_flag = {0}", true);

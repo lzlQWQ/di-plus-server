@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.archivesync;
 
 import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.UserPermission;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -17,6 +18,8 @@ import com.diluxue.diplus.boot.module.business.material.item.domain.dto.Material
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemSpecEntity;
 import com.diluxue.diplus.boot.module.business.material.item.service.MaterialItemService;
+import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Validation;
 import jakarta.validation.ValidatorFactory;
@@ -51,6 +54,7 @@ class MaterialSyncServiceTest {
              "after":{"item_id":"80","accessory_flag":"0","sort_order":"16","name":"规格甲","spec_price":"0.3400"}}
             """;
     private final ArchiveSyncDao sync = mock(ArchiveSyncDao.class);
+    private final DataScopeResolver resolver = mock(DataScopeResolver.class);
     private final MaterialItemService items = mock(MaterialItemService.class);
     private final MaterialItemSpecDao specs = mock(MaterialItemSpecDao.class);
     private final FieldAccess fields = mock(FieldAccess.class);
@@ -78,8 +82,8 @@ class MaterialSyncServiceTest {
         when(sync.findLocalKey("product_unit", "7")).thenReturn("107");
         when(sync.findLocalKey("product_unit", "8")).thenReturn("108");
         when(ids.nextLongId()).thenReturn(10L, 11L, 12L);
-        var material = new MaterialSyncService(items, specs, sync, ids, fields, VALIDATORS.getValidator());
-        receiver = new ArchiveSyncService(sync, null, null, null, null, material, fields, ids, VALIDATORS.getValidator(), json);
+        var material = new MaterialSyncService(items, specs, sync, ids, fields, VALIDATORS.getValidator(), resolver);
+        receiver = new ArchiveSyncService(sync, null, null, null, null, material, fields, ids, VALIDATORS.getValidator(), json, resolver);
     }
 
     @AfterEach
@@ -222,6 +226,57 @@ class MaterialSyncServiceTest {
         verify(sync).insertLink(10L, "material_item", "80", "880");
         verify(sync).insertLink(11L, "material_item_spec", "31", "331");
         assertEquals(MaterialArchive.FABRIC, MaterialArchive.current());
+    }
+
+    /** 面料建档保留自己的操作权限，引用款号还须具备原字段查看权并匹配当前阶段。 */
+    @Test
+    void itemBindingRequiresCurrentProductStageAndSourceFieldsBeforeCreatingMaterial() throws Exception {
+        var input = request(ITEM.replace("\"category_id\":\"2\"", "\"category_id\":\"2\",\"bind_item_id\":\"20\""));
+        var scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 91L, List.of())
+                .withProductStage(ResolvedDataScope.ProductStage.DESIGN);
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(scope);
+        RequestUtil.getUserPermission().setPermissionList(List.of("material:item:query", "product:item:query", "product:item:queryDesignItem"));
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        verify(sync, never()).findProductKey(any(), any());
+        when(fields.canView(eq("productItem"), anyString())).thenReturn(true);
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        verify(sync).findProductKey("20", scope);
+        verify(items, never()).create(any());
+        when(sync.findProductKey("20", scope)).thenReturn(42L);
+        var saved = item(false);
+        saved.setBindItemId(42L);
+        when(items.lockSource(880L)).thenReturn(saved);
+        when(items.create(any())).thenAnswer(call -> {
+            var add = call.<com.diluxue.diplus.boot.module.business.material.item.domain.dto.MaterialItemAddDTO>getArgument(0);
+            assertEquals(42L, add.getBindItemId());
+            return "880";
+        });
+        assertEquals("APPLIED", receiver.apply(input).getStatus());
+        verify(sync, never()).findLocalKey(eq("product_item"), any());
+        verify(fields, atLeastOnce()).requireEdit("materialItemCreate", "bindItemId");
+    }
+
+    /** 清空绑定时也先核实来源前值，隐藏款号不可通过原值比较或移除操作探知。 */
+    @Test
+    void hiddenOriginalItemCannotBeDetachedByArchiveSync() throws Exception {
+        var input = request("""
+                {"kind":"material_item","sourceKey":"80","operation":"UPDATE",
+                 "before":{"accessory_flag":"0","bind_item_id":"20"},
+                 "after":{"accessory_flag":"0","bind_item_id":null}}
+                """);
+        RequestUtil.getUserPermission().setPermissionList(List.of("material:item:query", "product:item:query", "product:item:queryFormalItem"));
+        var scope = new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 91L, List.of())
+                .withProductStage(ResolvedDataScope.ProductStage.FORMAL);
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(scope);
+        when(fields.canView(eq("productItem"), anyString())).thenReturn(true);
+        when(sync.findLocalKey("material_item", "80")).thenReturn("880");
+        var old = item(false);
+        old.setBindItemId(42L);
+        when(items.lockSource(880L)).thenReturn(old);
+        assertThrows(BusinessException.class, () -> receiver.apply(input));
+        verify(sync).findProductKey("20", scope);
+        verify(sync, never()).findLocalKey(eq("product_item"), any());
+        verify(items, never()).update(any(MaterialItemUpdateDTO.class));
     }
 
     @Test

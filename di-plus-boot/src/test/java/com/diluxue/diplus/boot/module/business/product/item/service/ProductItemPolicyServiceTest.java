@@ -9,6 +9,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.auth.StpAdminUtil;
+import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
@@ -246,9 +247,30 @@ class ProductItemPolicyServiceTest {
         verify(sequences, times(1)).insert(any(ProductItemSequenceEntity.class));
     }
 
+    /** 预检不按阶段缩小全局唯一性约束，但必须在检查占号前取得建档阶段。 */
+    private void importStage(ResolvedDataScope.ProductStage stage) {
+        when(resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM)).thenReturn(
+                new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 81L, List.of()).withProductStage(stage));
+    }
+
+    /** 仅有新增权限时，不能借重传查重询问已有款号、设计号或分类。 */
+    @Test
+    void importWithNoVisibleStageFailsBeforeCheckingGlobalUniqueness() {
+        var input = new ProductItemAddDTO();
+        input.setDesignNo("旧-01");
+        var errors = new ExcelImportErrors(List.of("name", "categoryId", "designNo"));
+        for (var stage : List.of(ResolvedDataScope.ProductStage.NONE, ResolvedDataScope.ProductStage.UNRESOLVED)) {
+            importStage(stage);
+            assertEquals(UserErrorCode.NO_PERMISSION, assertThrows(BusinessException.class,
+                    () -> policy.validateImport(List.of(input), List.of(3), errors)).getErrorCode());
+        }
+        verifyNoInteractions(automation, items, sequences);
+    }
+
     /** 执行流程：同批上传多个设计号和分类 -> 标记首行及重复行、不可用分类和空名称 -> 核实未占号。 */
     @Test
     void importChecksOriginalRowNumbersAndExistingDesignWithoutConsumingSerial() {
+        importStage(ResolvedDataScope.ProductStage.FORMAL);
         // 演示导入表包含空白行，实际错误位置不能按列表下标计算。
         var lines = List.of(2, 4, 7, 9);
         // 只允许修改实际有错误的模板字段。
@@ -288,6 +310,7 @@ class ProductItemPolicyServiceTest {
     /** 执行流程：允许自动命名 -> 关闭两项限制 -> 核实导入预检不查库、不生成流水。 */
     @Test
     void importLeavesAutoNameBlankAndRespectsDisabledPolicies() {
+        importStage(ResolvedDataScope.ProductStage.BOTH);
         // 不强制在导入时填写名称，保留后续落库发号阶段。
         when(automation.get(NAME)).thenReturn(true);
         // 关闭设计号和分类控制时保留历史重复用法。
@@ -323,6 +346,7 @@ class ProductItemPolicyServiceTest {
     /** 执行流程：通过标准 JSON 重传两行 -> 重复时拒绝整批 -> 修正后仅提交一次并保留前导零。 */
     @Test
     void fullImportRetryRechecksDesignBeforeSingleSave() {
+        importStage(ResolvedDataScope.ProductStage.DESIGN);
         // 通过公共导入器运行真实字段校验，保存层只记录调用。
         try (var factory = Validation.buildDefaultValidatorFactory();
              var permissions = mockStatic(StpAdminUtil.class)) {
