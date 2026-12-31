@@ -20,6 +20,8 @@ import com.diluxue.diplus.boot.module.business.supply.service.SupplyService;
 import java.math.BigDecimal;
 import java.util.Map;
 import java.util.List;
+import java.util.function.Function;
+import java.util.stream.Stream;
 import org.apache.ibatis.builder.xml.XMLMapperBuilder;
 import org.apache.ibatis.io.Resources;
 import org.apache.ibatis.session.Configuration;
@@ -107,7 +109,11 @@ class CooperationStockTest {
         when(documents.processingAncestors(List.of(lot.id))).thenReturn(List.of(self))
                 .thenReturn(List.of(other)).thenReturn(List.of(other, self));
         when(documents.lock(other.documentId)).thenReturn(other.documentId);
-        when(supply.cooperationLots(MaterialArchive.FABRIC, doc.warehouseId, lot.materialId, null)).thenReturn(List.of(lot));
+        when(supply.cooperationLots(eq(MaterialArchive.FABRIC), eq(doc.warehouseId), eq(lot.materialId), isNull(), any()))
+                .thenAnswer(call -> {
+                    Function<List<SupplyRecord>, Stream<Map<String, Object>>> options = call.getArgument(4);
+                    return options.apply(List.of(lot)).toList();
+                });
         assertTrue(service.options(CooperationKind.fabricissue, null, doc.warehouseId, lot.materialId, 4L, doc.sourceId).isEmpty());
         // 即使可用库存足够，闭环仍不得记账。
         assertThrows(BusinessException.class, () -> service.verify(CooperationKind.fabricissue, doc, List.of(line(3, 1)), "post"));
@@ -308,7 +314,11 @@ class CooperationStockTest {
         // 不借候选名称泄露规格或可用数。
         when(fields.canView("supplyInbound","available")).thenReturn(false);
         when(fields.canView("supplyInbound","spec")).thenReturn(false);
-        when(supply.cooperationLots(MaterialArchive.FABRIC,doc.warehouseId,lot.materialId,null)).thenReturn(List.of(lot));
+        when(supply.cooperationLots(eq(MaterialArchive.FABRIC), eq(doc.warehouseId), eq(lot.materialId), isNull(), any()))
+                .thenAnswer(call -> {
+                    Function<List<SupplyRecord>, Stream<Map<String, Object>>> options = call.getArgument(4);
+                    return options.apply(List.of(lot)).toList();
+                });
         // 仍允许复制授权的批次号与单位。
         var options = service.options(CooperationKind.fabricpick,null,doc.warehouseId,lot.materialId);
         assertEquals("A-1 · 米",options.getFirst().get("label"));

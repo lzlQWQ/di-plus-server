@@ -24,6 +24,8 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.List;
+import java.util.function.Function;
+import java.util.stream.Stream;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -496,8 +498,11 @@ class NoticeStockTest {
         var blue = lot(12L, "蓝");
         var empty = lot(13L, "红");
         // 选择器只查当前仓与当前物料，归零的批次不再可选。
-        when(supply.cooperationLots(MaterialArchive.FABRIC, doc.warehouseId, red.materialId, null))
-                .thenReturn(List.of(blue, empty, red));
+        when(supply.cooperationLots(eq(MaterialArchive.FABRIC), eq(doc.warehouseId), eq(red.materialId), isNull(), any()))
+                .thenAnswer(call -> {
+                    Function<List<SupplyRecord>, Stream<Map<String, Object>>> options = call.getArgument(4);
+                    return options.apply(List.of(blue, empty, red)).toList();
+                });
         when(supply.availableForStock(empty, null)).thenReturn(BigDecimal.ZERO);
         // 传输字符串主键和精确数量，不将整条库存记录暴露给选择器。
         var options = stock.options(NoticeKind.fabric, doc, need, null);

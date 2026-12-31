@@ -78,19 +78,20 @@ public class CooperationStock {
         boolean quantities = fields.canView(k.resource,"quantity") && fields.canView(k.resource,"available")
                 && fields.canView(SupplyKind.Inbound.resource,"available");
         // 保留已耗尽的历史批次，便于编辑已经占满库存的领料草稿。
-        var lots = supply.cooperationLots(archive(k),warehouseId,materialId,keyword);
-        // 先按批次追溯真实采购行，不按相同物料、规格或文本批号推定。
-        var allowed = eligible(k, lots, processingId, false);
-        return lots.stream().filter(lot -> allowed.test(rawId, lot)).map(lot -> {
-            // 标签独立于可用数，避免占用变化导致导入的批次名称失效。
-            Map<String,Object> option = new LinkedHashMap<>();
-            // 批次主键按字符串输出，避免浏览器精度丢失。
-            option.put("value",lot.id.toString());
-            option.put("label",title(k,lot));
-            // 与供货领料使用同一套预留扣减。
-            if (quantities) option.put("available",supply.cooperationAvailable(lot,null).stripTrailingZeros().toPlainString());
-            return option;
-        }).toList();
+        return supply.cooperationLots(archive(k), warehouseId, materialId, keyword, lots -> {
+            // 每段一次追溯真实采购行和加工链。被排除的专供或循环批次不占候选名额。
+            var allowed = eligible(k, lots, processingId, false);
+            return lots.stream().filter(lot -> allowed.test(rawId, lot)).map(lot -> {
+                // 标签独立于可用数，不能因扣量影响原草稿的历史批次回显。
+                Map<String, Object> option = new LinkedHashMap<>();
+                option.put("value", lot.id.toString());
+                option.put("label", title(k, lot));
+                if (quantities) {
+                    option.put("available", supply.cooperationAvailable(lot, null).stripTrailingZeros().toPlainString());
+                }
+                return option;
+            });
+        });
     }
 
     /**

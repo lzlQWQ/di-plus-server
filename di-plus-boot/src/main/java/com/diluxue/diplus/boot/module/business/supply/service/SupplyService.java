@@ -2213,25 +2213,51 @@ public class SupplyService {
                 && see(Inbound.resource,"warehouseId","materialId","batch");
     }
 
-    /** 检查授权仓库 -> 校验物料档案范围 -> 仅读取已过账的本仓本料批次。 */
-    public List<SupplyRecord> cooperationLots(MaterialArchive archive, Long warehouse, Long material, String keyword) {
-        // 选项不能跨仓或用另一个档案的主键探测可选库存。
+    /**
+     * 执行流程：先核仓库和物料范围 -> 按创建时间和主键分段取批 -> 仅统计通过领料规则的候选。
+     * @param archive 本次领料允许的物料档案
+     * @param warehouse 业务已选仓库
+     * @param material 实际物料主键
+     * @param keyword 可见的批次检索条件
+     * @param options 领料或通知对本段候选统一核验来源，并按原顺序投影授权字段
+     * @return 最新的一百个可见选项，不暴露已排除的批次和数量
+     */
+    public List<Map<String, Object>> cooperationLots(MaterialArchive archive, Long warehouse, Long material,
+            String keyword, Function<List<SupplyRecord>, Stream<Map<String, Object>>> options) {
+        // 权限只在本次选批内复用，查询仓和操作仓缺一不可。
         if (warehouse == null || material == null || !canReadLots()
-                || !includes(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY),warehouse)
-                || !includes(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE),warehouse)
-                || items(material,null).stream().noneMatch(r -> MaterialArchive.of(r.getAccessoryFlag()) == archive)) {
+                || !includes(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY), warehouse)
+                || !includes(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE), warehouse)
+                || items(material, null).stream().noneMatch(r -> MaterialArchive.of(r.getAccessoryFlag()) == archive)) {
             return List.of();
         }
-        // 只读取授权批次选项和服务内重算可用数所需的关联键，不读取采购价格等单据字段。
-        var query = Wrappers.lambdaQuery(SupplyRecord.class)
-                .select(SupplyRecord::getId, SupplyRecord::getKind, SupplyRecord::getPurchaseId,
-                        SupplyRecord::getBatch, SupplyRecord::getSpec, SupplyRecord::getColor, SupplyRecord::getUnit)
-                .in(SupplyRecord::getKind, Inbound.name(), SupplyRecord.PROCESSED_LOT, SupplyRecord.STOCK_LOT)
-                .eq(SupplyRecord::getStatus, POSTED).eq(SupplyRecord::getWarehouseId, warehouse)
-                .eq(SupplyRecord::getMaterialId, material).like(!blank(keyword), SupplyRecord::getBatch, keyword)
-                .orderByDesc(SupplyRecord::getCreateTime, SupplyRecord::getId);
-        // 与供货来源选项保持相同的数量上限。
-        return dao.selectPage(new Page<>(1,100,false),query).getRecords();
+        // 前一段的最后一条原始记录定位下一段。整段均不符合条件时也必须继续。
+        var result = new ArrayList<Map<String, Object>>();
+        SupplyRecord last = null;
+        while (result.size() < LINK_LIMIT) {
+            var query = Wrappers.lambdaQuery(SupplyRecord.class)
+                    .select(SupplyRecord::getId, SupplyRecord::getCreateTime, SupplyRecord::getKind,
+                            SupplyRecord::getMaterialId, SupplyRecord::getPurchaseId, SupplyRecord::getBatch,
+                            SupplyRecord::getSpec, SupplyRecord::getColor, SupplyRecord::getUnit)
+                    .in(SupplyRecord::getKind, Inbound.name(), SupplyRecord.PROCESSED_LOT, SupplyRecord.STOCK_LOT)
+                    .eq(SupplyRecord::getStatus, POSTED).eq(SupplyRecord::getWarehouseId, warehouse)
+                    .eq(SupplyRecord::getMaterialId, material).like(!blank(keyword), SupplyRecord::getBatch, keyword);
+            if (last != null) {
+                // 同一秒创建的批次用主键继续排序，括号内的 OR 不能越过当前仓库和物料条件。
+                var time = last.getCreateTime();
+                var id = last.id;
+                query.and(next -> next.lt(SupplyRecord::getCreateTime, time)
+                        .or(same -> same.eq(SupplyRecord::getCreateTime, time).lt(SupplyRecord::getId, id)));
+            }
+            query.orderByDesc(SupplyRecord::getCreateTime, SupplyRecord::getId);
+            // 不查询总数，不在取得真实可选批次之前按数据库行数截断。
+            var candidates = dao.selectPage(new Page<>(1, LINK_LIMIT, false), query).getRecords();
+            if (candidates.isEmpty()) break;
+            options.apply(candidates).limit(LINK_LIMIT - result.size()).forEachOrdered(result::add);
+            if (candidates.size() < LINK_LIMIT) break;
+            last = candidates.getLast();
+        }
+        return result;
     }
 
     /**

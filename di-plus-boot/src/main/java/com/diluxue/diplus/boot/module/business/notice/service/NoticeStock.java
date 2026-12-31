@@ -135,20 +135,20 @@ class NoticeStock {
     List<Map<String,Object>> options(NoticeKind k, NoticeDocument doc, Demand demand, String keyword) {
         access(k);
         if (NoticeKind.Source.independent(doc.sourceType)) return independent.options(k, doc, demand, keyword);
-        var result = new ArrayList<Map<String,Object>>();
-        // 一次性核对本页全部候选，避免逐个批次查询加工链。
-        var candidates = supply.cooperationLots(archive(k),doc.warehouseId,demand.materialId(),keyword);
-        var match = eligible(k, doc, candidates);
-        for (var lot : candidates) {
-            // 合作批次候选只投影库存维度，物料由 SQL 的精确条件决定。
-            lot.materialId = demand.materialId();
-            if (!match.test(demand,lot)) continue;
-            if (demand.unit()==null && !Objects.equals(lot.unit,lots.cooperationUnit(lot.materialId))) continue;
-            var amount = usable(supply.availableForStock(lot,null));
-            if (amount.signum()>0) result.add(Map.of("value",lot.id.toString(),"label",lot.batch,
-                    "remaining",amount.stripTrailingZeros().toPlainString()));
-        }
-        return result;
+        return supply.cooperationLots(archive(k), doc.warehouseId, demand.materialId(), keyword, candidates -> {
+            // 每段批量核对加工链，原计划仍需通过颜色、规格和单位匹配。
+            var match = eligible(k, doc, candidates);
+            var unit = demand.unit() == null ? lots.cooperationUnit(demand.materialId()) : null;
+            return candidates.stream().filter(lot -> match.test(demand, lot))
+                    .filter(lot -> demand.unit() != null || Objects.equals(lot.unit, unit))
+                    .map(lot -> {
+                        // 通知仅允许选择有可用量的批次。满额后不再查询本段余下记录的预留。
+                        var amount = usable(supply.availableForStock(lot, null));
+                        if (amount.signum() <= 0) return null;
+                        return Map.<String, Object>of("value", lot.id.toString(), "label", lot.batch,
+                                "remaining", amount.stripTrailingZeros().toPlainString());
+                    }).filter(Objects::nonNull);
+        });
     }
 
     /** 一张通知内同一批次按所有行累计，优先使用可用量大的批次，数量相同时按主键稳定排序。 */
