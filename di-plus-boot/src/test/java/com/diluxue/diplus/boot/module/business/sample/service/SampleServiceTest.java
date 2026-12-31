@@ -7,6 +7,8 @@ import org.apache.ibatis.builder.MapperBuilderAssistant;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemPolicyService;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleReturnDTO;
 import com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleReturnEntry;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
@@ -30,6 +32,32 @@ import static org.mockito.Mockito.*;
 
 /** 覆盖入口、字段、借还占用及高精度计薪与报价。 */
 class SampleServiceTest {
+    /** 执行流程：过滤报价及历史同款维护 -> 新订单和更换表头款号必须按样单检查许可。 */
+    @Test
+    void sampleOrderChecksOnlyNewOrReplacedHeaderStyle() {
+        // 只检查保存阶段取得授权款号后的分支，其他依赖不参与。
+        var service = new SampleService(null, null, null, null, null, null, null, null, null, null, null, null, null, null);
+        // 记录实际提交给款号策略的单据类型与主键。
+        var policy = mock(ProductItemPolicyService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "itemPolicy", policy);
+        // 同款维护和独立报价均不能被新增下单条件阻断。
+        var original = new SampleDocument();
+        original.styleId = 31L;
+        var current = new SampleDocument();
+        current.styleId = 31L;
+        service.checkOrderStyle(quote, null, current);
+        service.checkOrderStyle(order, original, current);
+        verifyNoInteractions(policy);
+        // 新建样品订单即使款号曾被其他单据使用，仍须单独核验。
+        service.checkOrderStyle(order, null, current);
+        verify(policy).requireOrderable(BizOrderTypeEnum.SAMPLE_ORDER, Set.of(31L));
+        // 换款以新主键为准，许可失败必须终止保存。
+        current.styleId = 32L;
+        doThrow(new BusinessException("款号未允许下单")).when(policy)
+                .requireOrderable(BizOrderTypeEnum.SAMPLE_ORDER, Set.of(32L));
+        assertThrows(BusinessException.class, () -> service.checkOrderStyle(order, original, current));
+    }
+
     /** 每类单据须有独立范围和单号、可复用的明细授权。 */
     @Test void eachDocumentHasItsOwnScope() {
         Set<Object> scopes=new HashSet<>(), numbers=new HashSet<>();

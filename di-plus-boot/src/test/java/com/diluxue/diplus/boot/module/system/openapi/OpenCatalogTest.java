@@ -10,11 +10,13 @@ import com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKi
 import com.diluxue.diplus.boot.module.business.externalrecord.service.ExternalRecordModule;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.business.personnel.domain.dto.CapacityPlanDTO;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBatchDTO;
 import com.diluxue.diplus.boot.module.business.schedule.domain.dto.ScheduleTeamDTO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockKind;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReportKind;
 import com.diluxue.diplus.boot.module.business.supply.service.SupplyKind;
 import com.diluxue.diplus.boot.module.system.design.PageModule;
+import io.swagger.v3.core.util.Json;
 import org.junit.jupiter.api.Test;
 import static org.mockito.Mockito.*;
 import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
@@ -185,6 +187,8 @@ class OpenCatalogTest {
                     () -> verifySales(routes, docs),
                     () -> verifySampleFlows(routes, docs),
                     () -> verifySkuAndMonth(routes, docs),
+                    // 下单许可不能继承款号审核权，也不能发布共享 DTO 中其他批量动作的参数。
+                    () -> verifyOrderAllowances(routes, docs),
                     () -> verifyLinkedRecords(routes, docs),
                     // 验证生产、通知及仓月和日历的独立授权与调用示例。
                     () -> verifyProductionAndNotices(routes, docs),
@@ -2186,6 +2190,111 @@ class OpenCatalogTest {
         verifyGrants(routes, "PUT /openapi/product/price/revocation", Set.of("product:item:query", "product:price:query", "product:price:revoke"));
         assertTrue(stockRequest(docs, "/openapi/product/barcode").containsKey("itemVersion"));
         assertTrue(stockRequest(docs, "/openapi/product/price").containsKey("version"));
+    }
+
+    /**
+     * 校验款号下单许可的两个独立操作及主档只读字段。
+     * 执行流程：从实际 MVC 目录分别核验权限和处理方法 -> 校验操作独有的请求模型与空回执 ->
+     * 分页和详情复核只读字段，普通保存和强改排除这两列 -> 确认其他批量契约未被裁剪。
+     *
+     * @param routes 已登记的真实业务入口
+     * @param docs 按单个操作解析模型与示例的文档服务
+     * @throws AssertionError 授权、示例或模型与约定不一致
+     */
+    private void verifyOrderAllowances(OpenRoutes routes, OpenSpecification docs) {
+        // 用文档实际使用的序列化器取出嵌套模型，核实样例可绑定控制器的 DTO。
+        var mapper = Json.mapper();
+        // 分别访问两个授权键，避免只对目录中已经存在的操作进行验证。
+        for (boolean allow : List.of(true, false)) {
+            // 操作码与处理方法分别核对，批量允许和批量取消不得互相借用。
+            String action = allow ? "allowOrder" : "cancelOrder";
+            // 以公开路径反查真实方法，不通过同名审批动作推导。
+            String path = "/openapi/product/item/" + (allow ? "order-allowances" : "order-cancellations");
+            // 授权键必须区分 HTTP 方法。
+            String key = "PUT " + path;
+            // 任缺查询或当前操作均拒绝，审批授权也不能替代下单许可。
+            verifyGrants(routes, key, Set.of("product:item:query", "product:item:" + action));
+            // 验证中文名称和对应的真实处理方法，防止动作交换。
+            var binding = routes.binding(key);
+            // 模块、标题和方法应与管理端一致。
+            assertEquals("款号档案", binding.route().group(), key);
+            assertEquals(allow ? "允许下单" : "取消下单", binding.route().title(), key);
+            assertEquals(allow ? "batchAllowOrder" : "batchCancelOrder", binding.handler().getMethod().getName(), key);
+            // 审批和来源写入都不能改变许可。
+            assertFalse(binding.route().allowed(List.of("product:item:query", "product:item:batchApprove", "product:item:batchRevoke")), key);
+            assertFalse(OpenSourceAspect.supports(binding.handler(), key), key);
+            // 从单接口的引用解析共享请求模型及行模型，防止文档误放开其他批量字段。
+            var doc = mapper.valueToTree(docs.document(key));
+            // 只检查本次映射的 PUT 正文和授权说明。
+            var op = doc.path("paths").path(path).path("put");
+            // 正文必须存在，还需独立的许可查看权。
+            assertTrue(op.at("/requestBody/required").asBoolean(), key);
+            assertTrue(op.path("description").asText().contains("productItem.orderAllowedFlag"), key);
+            // 对照请求引用和 DTO，避免无关或孤立的 schema 命中测试。
+            assertEquals("#/components/schemas/ProductBatchDTO", op.at("/requestBody/content/application~1json/schema/$ref").asText(), key);
+            // 共享 DTO 此处只允许 rows。
+            var batch = doc.at("/components/schemas/ProductBatchDTO");
+            // 拒绝省略 rows 或提交客户、分类及来源。
+            assertEquals(mapper.valueToTree(List.of("rows")), batch.path("required"), key);
+            assertEquals(1, batch.path("properties").size(), key);
+            assertFalse(batch.path("additionalProperties").asBoolean(true), key);
+            // 逐项检查条数、单行主键和版本，零版本须有效。
+            var rows = batch.at("/properties/rows");
+            // 上下限与生产 DTO 一致。
+            assertEquals(1, rows.path("minItems").asInt(), key);
+            assertEquals(500, rows.path("maxItems").asInt(), key);
+            // 只解析该数组项所引用的行，不能从另一接口借同名模型。
+            var item = rows.path("items");
+            // 按 OpenAPI 的本地引用解析，内联模型直接核验其属性。
+            var row = item.has("$ref") ? doc.at(item.path("$ref").asText().substring(1)) : item;
+            // 定位信息齐全，不得接受批量绑定图片的附加数据。
+            assertEquals(mapper.valueToTree(List.of("id", "version")), row.path("required"), key);
+            assertEquals(2, row.path("properties").size(), key);
+            assertFalse(row.path("additionalProperties").asBoolean(true), key);
+            assertEquals("string", row.at("/properties/id/type").asText(), key);
+            assertEquals("integer", row.at("/properties/version/type").asText(), key);
+            assertEquals(0, row.at("/properties/version/minimum").asInt(-1), key);
+            // 合成请求可还原业务主键，取消动作要使用允许之后的新版本。
+            var body = op.at("/x-request-example/body");
+            // 严格核对样本键集合及主键类型，避免混入任何业务资料。
+            assertEquals(mapper.valueToTree(Map.of("rows", List.of(Map.of("id", "10001", "version", allow ? 0 : 1)))), body, key);
+            // 将生成的结构实际绑定到生产输入，验证十进制字符串主键可以回传。
+            assertEquals(10001L, mapper.convertValue(body, ProductBatchDTO.class).getRows().getFirst().getId(), key);
+            // 原始成功回执应明确包含空 data，不能返回订单号。
+            var response = (Map<?, ?>) operation(docs, key).get("x-response-example");
+            // 核对业务成功码与无载荷协议。
+            assertEquals(0, response.get("code"), key);
+            assertTrue(response.containsKey("data"), key);
+            assertNull(response.get("data"), key);
+        }
+        // 分页和详情共用只读状态。时间会因取消而为空。
+        for (String suffix : List.of("page", "{id}")) {
+            // 仅从该次查询的 VO 检查对外类型。
+            var fields = mapper.valueToTree(docs.document("GET /openapi/product/item/" + suffix))
+                    .at("/components/schemas/ProductItemVO/properties");
+            // 授予查看不能使状态或时间成为可写项。
+            assertEquals("boolean", fields.at("/orderAllowedFlag/type").asText(), suffix);
+            assertTrue(fields.at("/orderAllowedFlag/readOnly").asBoolean(), suffix);
+            assertEquals("string", fields.at("/orderAllowedTime/type").asText(), suffix);
+            assertTrue(fields.at("/orderAllowedTime/readOnly").asBoolean(), suffix);
+            assertTrue(fields.at("/orderAllowedTime/nullable").asBoolean(), suffix);
+        }
+        // 列表与按条件导出使用同一可选布尔筛选，不能将是否允许下单设成必填。
+        for (String suffix : List.of("page", "exports")) {
+            // 逐个核对参数位置，避免把筛选项误写进请求体。
+            var parameters = (List<?>) operation(docs, "GET /openapi/product/item/" + suffix).get("parameters");
+            // 控制器实际接收名称、类型和绑定位置均应与接口手册一致。
+            assertTrue(parameters.stream().map(value -> (Map<?, ?>) value).anyMatch(parameter ->
+                    "orderAllowedFlag".equals(parameter.get("name")) && "query".equals(parameter.get("in"))
+                            && Boolean.FALSE.equals(parameter.get("required"))
+                            && "boolean".equals(mapper.valueToTree(parameter.get("schema")).path("type").asText())), suffix);
+        }
+        // 新建、编辑与已审核更正均不能直接指定状态和时间。
+        verifyProperties(docs, "POST /openapi/product/item", "ProductItemAddDTO", "name", "orderAllowedFlag", "orderAllowedTime");
+        verifyProperties(docs, "PUT /openapi/product/item", "ProductItemUpdateDTO", "id", "orderAllowedFlag", "orderAllowedTime");
+        verifyProperties(docs, "PUT /openapi/product/item/corrections", "ProductItemUpdateDTO", "id", "orderAllowedFlag", "orderAllowedTime");
+        // 下单许可的局部裁剪必须保留报价送审原有的客户字段。
+        verifyProperties(docs, "PUT /openapi/product/item/quotations", "ProductBatchDTO", "customerId");
     }
 
     /**

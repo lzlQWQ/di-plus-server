@@ -1181,6 +1181,14 @@ public class OpenSpecification {
                 JsonNode model = Json.mapper().valueToTree(s);
                 if (model.path("properties") instanceof ObjectNode properties) {
                     if (development) developmentSchema(name, (ObjectNode) model, properties);
+                    // 允许下单时间按 JsonConfig 的上海本地时间输出，取消后可空，沿用 VO 声明的只读属性。
+                    if (name.equals("ProductItemVO") && properties.get("orderAllowedTime") instanceof ObjectNode allowedTime) {
+                        // 移除通用 RFC 3339 标记，避免接入方把本地日期时间当成带时区的时间戳。
+                        allowedTime.remove("format");
+                        // 使用与脱敏详情相同的时间格式，字段无查看权时整个键省略。
+                        allowedTime.put("type", "string").put("nullable", true)
+                                .put("description", "允许下单时间，上海时间 yyyy-MM-dd HH:mm:ss，取消后为空");
+                    }
                     // Source、Target 等名称由局部请求模型生成，不得影响同名的其他业务模型。
                     if ((path.startsWith("/openapi/business/personnel/capacities")
                             || path.equals("/openapi/production/schedule/workloads/personnel")
@@ -1514,6 +1522,32 @@ public class OpenSpecification {
             if (body != null && deref(type) instanceof ObjectNode model) {
                 if (verb.equals("PUT") || verb.equals("DELETE")) describePatch(p.getType(), model);
                 if (examples.containsKey("body")) describeFlatInput(model);
+                // 两种下单许可只接收明确选中的款号。限制当前操作的局部模型，保留报价及图片动作的其他参数。
+                if (path.equals("/openapi/product/item/order-allowances") || path.equals("/openapi/product/item/order-cancellations")) {
+                    // 共享批量 DTO 不得在本操作中暴露来源、客户、分类或颜色等参数。
+                    var fields = (ObjectNode) model.path("properties");
+                    // 仅保留必填的选中行，拒绝将许可状态及时间当作可写字段。
+                    fields.retain("rows");
+                    model.put("additionalProperties", false).putArray("required").add("rows");
+                    // 选中行数沿用 ProductBatchDTO 的校验上限，主键不得重复。
+                    var rows = (ObjectNode) fields.path("rows");
+                    // 明确省略或留空均不代表全选。
+                    rows.put("minItems", 1).put("maxItems", 500).put("uniqueItems", true)
+                            .put("description", "逐款传入不同的款号主键和对应的最新版本");
+                    // 解析当前操作的行模型，保留原引用，避免改动其他模块的同名行。
+                    var row = (ObjectNode) deref(rows.path("items"));
+                    // 版本与主键成对提交，批量绑定图片的行参数不适用于此动作。
+                    row.put("additionalProperties", false).putArray("required").add("id").add("version");
+                    // 仅在上述请求体的行内限定字段及其传输格式。
+                    var columns = (ObjectNode) row.path("properties");
+                    // 去除图片相关参数，保留选中行的定位信息。
+                    columns.retain("id", "version");
+                    // 长整型主键表示为十进制字符串，版本零有效。
+                    columns.putObject("id").put("type", "string").put("pattern", "^[1-9][0-9]{0,18}$")
+                            .put("description", "款号档案主键");
+                    columns.putObject("version").put("type", "integer").put("format", "int32").put("minimum", 0)
+                            .put("description", "该款号的最新版本");
+                }
                 if (path.equals("/openapi/srm/selection/editions")) {
                     // 封存按筛选组检查，查询页码、排序和旧版主键不能指定封存内容。
                     model.set("required", Json.mapper().valueToTree(List.of("report")));
@@ -2544,7 +2578,24 @@ public class OpenSpecification {
                 case "POST /openapi/performance/account/bonus-batches", "POST /openapi/performance/account/generation-batches",
                         "PUT /openapi/performance/account/approval-batches" -> "rows 为 1 至 100 条单笔请求。另授权对应单笔路径。"
                         + "逐行核对来源和版本，失败整批回滚，成功按提交顺序返回字符串主键。";
-                case "PUT /openapi/product/item/peers" -> "仅同步同分类款号。peerFields 省略时只同步 designDescription。"
+                case "GET /openapi/product/item/{id}" ->
+                        "orderAllowedFlag 为只读下单许可，独立于审核和设计状态。orderAllowedTime 需同时能查看许可及时间，取消后为空。";
+                case "GET /openapi/product/item/page", "GET /openapi/product/item/exports" ->
+                        "按布尔值 orderAllowedFlag 筛选下单许可，省略时不限制。筛选或排序许可须能查看许可，按 orderAllowedTime 筛选或排序还须能查看时间。";
+                case "PUT /openapi/product/item/order-allowances", "PUT /openapi/product/item/order-cancellations" ->
+                        "须有 productItem.orderAllowedFlag 查看权。rows 只传 1 至 500 个不同款号的字符串主键 id 与最新整数版本 version。"
+                        + "仅限操作范围内已启用、未送审报价的非内建款号。与审核和设计状态独立，不生成或撤销订单。"
+                        + (key.endsWith("/order-allowances") ? "仅限尚未允许下单的款号，成功后记录允许下单时间。"
+                        : "仅限已允许下单的款号，成功后清空允许下单时间。")
+                        + "任一项不符整批回滚。成功时 data 为空，下一次操作前重新查询款号版本。";
+                case "PUT /openapi/product/item", "PUT /openapi/product/item/category", "PUT /openapi/product/item/pictures",
+                        "PUT /openapi/product/item/volumes", "PUT /openapi/product/item/generated-colors",
+                        "PUT /openapi/product/item/material/sample" -> "已允许下单的款号须先取消下单，再取最新版本编辑。";
+                case "PUT /openapi/material/item/merger", "PUT /openapi/material/item/references",
+                        "PUT /openapi/material/accessory/merger", "PUT /openapi/material/accessory/references" ->
+                        "若操作会改动款号用料，已允许下单的目标款号须先取消下单。";
+                case "PUT /openapi/product/item/corrections" -> "下单许可不赋予强改资格，仍限已审核、启用、未送审报价的非内建款号。";
+                case "PUT /openapi/product/item/peers" -> "仅同步同分类款号。已允许下单的目标须先取消下单。peerFields 省略时只同步 designDescription。"
                         + "所选字段必须有值且可查看和修改，目标逐个传最新版本。";
                 case "GET /openapi/product/item/{itemId}/tech/{group}", "PUT /openapi/product/item/{itemId}/tech/{group}" ->
                         "standard 行的 packPartId 引用已保存的套装组成行。主包装留空，子包装须有同分类、同款色主行。";
@@ -2559,7 +2610,17 @@ public class OpenSpecification {
                         + "从生产订单转入时另授生产订单详情。按可见节点和人员汇总已审来源，达成率可超过 100%。";
                 case "PUT /openapi/sample/quote/labor-cost" -> "仅限已保存的报价草稿。工序用量必须为正、工价非负，"
                         + "各行相乘四舍五入至八位小数再汇总，覆盖工费并重算利润及币种。";
-                case "POST /openapi/order/production-order/sample-transfers" -> "查询参数传已审样品订单主键及最新版本。"
+                case "POST /openapi/order/production-order", "PUT /openapi/order/production-order",
+                        "POST /openapi/order/production-order/imports", "POST /openapi/order/production-order/imports/excel",
+                        "POST /openapi/order/production-order/mps", "POST /openapi/sales/order/produce", "PUT /openapi/order/custom/produce" ->
+                        "公司启用 itemOrders 时，新建生产订单、新增行或原行换款须逐款检查下单许可。样品和销售的免查设置不适用于生产订单。";
+                case "POST /openapi/sample/order", "PUT /openapi/sample/order", "PUT /openapi/project/design/transfer" ->
+                        "启用 itemOrders 且未启用 apsOrders 时，新建样品订单或更换单头款号须检查下单许可。同款增删色码不重新检查。";
+                case "POST /openapi/sales/order", "PUT /openapi/sales/order",
+                        "POST /openapi/sales/order/imports", "POST /openapi/sales/order/imports/excel" ->
+                        "启用 itemOrders 且未启用 imsOrders 时，新建销售订单、新增行或原行换款须检查下单许可。同款换色码不重新检查。";
+                case "POST /openapi/order/production-order/sample-transfers" -> "启用 itemOrders 时，样品订单即使免查，转生产仍须检查款号下单许可。"
+                        + "查询参数传已审样品订单主键及最新版本。"
                         + "正文与新增生产订单一致，保留原客户、款号和全部配码，数量可放大。另授 GET /openapi/sample/order/{id} 和 POST /openapi/order/production-order。";
                 case "GET /openapi/order/production-order/snapshots" -> "套装传 childItemId 时复核当前套装组成及子款范围，仅返回子款用料，不带尺寸。";
                 case "POST /openapi/order/material-plan/reservations" -> "传生产订单主键、版本及 1 至 500 个不重复的物料计划行。"
@@ -2577,7 +2638,9 @@ public class OpenSpecification {
                 case "PUT /openapi/project/bid/deposit-returns/reversal" -> "按项目主键、当前版本和退回记录的 position 办理撤销。";
                 case "POST /openapi/sales/order/transitions/approve", "POST /openapi/sales/order/transitions/reopen",
                         "POST /openapi/sales/order/approveStyle", "PUT /openapi/sales/order/adjust" ->
-                        "公司启用客户授信控制时按本位币复核授权额度，超限整单拒绝。";
+                        "公司启用客户授信控制时按本位币复核授权额度，超限整单拒绝。"
+                        + (key.endsWith("/approve") || key.endsWith("/approveStyle")
+                        ? "审核联动生成生产订单时，启用 itemOrders 后仍须检查下单许可，销售免查设置不适用于生产订单。" : "");
                 case "POST /openapi/sales/order/closeLine", "POST /openapi/sales/order/reopenLine" ->
                         "公司启用结案转调拨时另授配货结案、转仓及调拨新增。恢复时另授配货恢复和未处理调拨草稿作废。已处理调拨须先冲销并作废。";
                 default -> "";

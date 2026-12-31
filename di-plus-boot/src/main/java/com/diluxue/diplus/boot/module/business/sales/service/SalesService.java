@@ -18,6 +18,7 @@ import com.diluxue.diplus.boot.module.business.order.custom.service.CustomOrderS
 import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductCustomerPriceDao.Visibility;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemPolicyService;
 import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesQueryDTO;
 import com.diluxue.diplus.boot.module.business.sales.dao.SalesLineDao;
 import com.diluxue.diplus.boot.module.business.sales.dao.SalesOrderDao;
@@ -73,6 +74,8 @@ public class SalesService {
     /** 配货服务也引用销售校验，在业务流转时再解析编排器。 */
     private final org.springframework.beans.factory.ObjectProvider<SalesAutomation> automation;
     private final SalesCosts costs;
+    @jakarta.annotation.Resource
+    private ProductItemPolicyService itemPolicy;
     private final org.springframework.beans.factory.ObjectProvider<CustomOrderService> custom;
 
     static void check(boolean ok, String message) {
@@ -702,11 +705,40 @@ public class SalesService {
         return output(List.of(doc),true).getFirst();
     }
 
+    /**
+     * 执行流程：按操作复核客户 -> 核对完整规格集合，历史查询、审核和反向操作不重新申请下单许可。
+     * @param doc 销售单头
+     * @param rows 当前销售明细
+     * @param active 是否要求启用来源
+     * @param lock 是否持有共享锁
+     * @throws BusinessException 来源缺失或越权
+     */
     void verifySources(SalesOrder doc,List<SalesLine> rows,boolean active, boolean lock) {
+        // 只在保存新引用时消费来源的款号归属，其他操作保持原有授权检查。
+        verifiedProducts(doc, rows, active, lock);
+    }
+
+    /**
+     * 执行流程：校验客户及明细 -> 去重并按规格顺序查询，写入时同时锁定来源 -> 数量匹配后返回可信规格。
+     * @param doc 销售单头
+     * @param rows 当前销售明细
+     * @param active 为真时不允许停用来源
+     * @param lock 保存时锁定客户、规格和对应款号
+     * @return 已通过范围、规格和关联权限的商品
+     * @throws BusinessException 客户或规格不可用，不透露具体来源
+     */
+    private List<ProductCustomerPriceVO> verifiedProducts(SalesOrder doc, List<SalesLine> rows, boolean active, boolean lock) {
+        // 任何来源检查都基于完整明细和实际客户。
         check(doc.customerId != null && !rows.isEmpty(), "请选择客户并填写明细");
+        // 先核对客户，避免无权访问客户时继续读取商品。
         permit(!clients(List.of(doc.customerId),null,active,lock,false).isEmpty());
+        // 同一规格在多行重复时只检查一次。
         var keys = rows.stream().map(SalesLine::getSkuId).distinct().sorted().toList();
-        permit(products(keys,null,active,lock,false).size()==keys.size());
+        // 复用原规格来源查询，禁止从请求传入所属款号。
+        var skus = products(keys,null,active,lock,false);
+        // 缺失或无权访问任意规格时整单拒绝。
+        permit(skus.size()==keys.size());
+        return skus;
     }
 
     static String clean(String v,int max) {
@@ -844,7 +876,14 @@ public class SalesService {
         design.saveRows(RESOURCE,doc.id,"lines",rows,old,rows.stream().map(SalesLine::getId).toList(),add);
     }
 
-    /** 只允许草稿合并提交字段，覆盖关联前也必须能访问原来源。 */
+    /**
+     * 执行流程：校验入口 -> 编辑时先锁定草稿并保留原行款号，新单无原行 ->
+     * 合并、计价并复核来源 -> 只检查新增行与换款行的下单许可 -> 保存销售单、成本和关联。
+     * @param input 本次提交的草稿字段及明细
+     * @param add 是否新建
+     * @return 保存的销售单主键
+     * @throws BusinessException 版本、来源、下单许可或保存校验失败，整单回滚
+     */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String save(SalesUpdateDTO input,boolean add) {
         require(add?"add":"update");
@@ -854,15 +893,37 @@ public class SalesService {
         var previous = add ? null : get(input.getId(),true);
         var doc = add ? init() : new SalesOrder();
         var stored = add ? List.<SalesLine>of() : children(previous.id);
+        // merge 会直接修改原行，须在合并前按行主键保留旧款号，不能靠修改后的规格反推。
+        var originalStyles = new HashMap<Long, Long>();
         if (!add) {
             check("DRAFT".equals(previous.status) && Objects.equals(previous.version,input.getVersion()),"草稿已变化，请刷新");
-            verifySources(previous,stored,false,true);
+            // 保留对原始来源的检查，并复用同一次锁定查询取得规格归属。
+            var prior = verifiedProducts(previous,stored,false,true);
+            if (input.getLines() != null) {
+                // 单头维护不比较款号。同一行换同款色码仍属于旧款。
+                var bySku = prior.stream().collect(Collectors.toMap(ProductCustomerPriceVO::getSkuId, ProductCustomerPriceVO::getItemId));
+                // 只按原单行键记录，复制行、删后新增均不享有旧行的保留条件。
+                stored.forEach(line -> originalStyles.put(line.id, bySku.get(line.skuId)));
+            }
             BeanUtils.copyProperties(previous,doc);
         }
         patch(doc,input.getValues(),add);
         var rows = merge(input,stored,add);
         calculate(doc,rows);
-        verifySources(doc,rows,true,true);
+        // 新旧规格均已持锁，复用本次实际选择的规格归属，逐行区分新增、换款和历史保留。
+        var current = verifiedProducts(doc,rows,true,true);
+        if (input.getLines() != null) {
+            // 颜色、尺码不同可能仍是同一主款，禁止仅按 SKU 变更判断换款。
+            var bySku = current.stream().collect(Collectors.toMap(ProductCustomerPriceVO::getSkuId, ProductCustomerPriceVO::getItemId));
+            // 原行即使调换显示顺序也按行键比较，新增的同款行仍须纳入许可检查。
+            var newStyles = rows.stream().filter(line -> line.id == null
+                            || !Objects.equals(originalStyles.get(line.id), bySku.get(line.skuId)))
+                    .map(line -> bySku.get(line.skuId)).collect(Collectors.toSet());
+            if (!newStyles.isEmpty()) {
+                // 保存前一次性校验，销售例外仅作用于当前销售单。
+                itemPolicy.requireOrderable(BizOrderTypeEnum.SALES_ORDER, newStyles);
+            }
+        }
         design.validateRequired(RESOURCE,doc,previous);
         if (add) doc.number = numbers.generateOrderNo(BizOrderTypeEnum.SALES_ORDER);
         persist(doc,add?null:"DRAFT");

@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.core.toolkit.support.SFunction;
+import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -12,6 +13,7 @@ import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerAr
 import com.diluxue.diplus.boot.module.business.finance.dao.FinanceDocumentDao;
 import com.diluxue.diplus.boot.module.business.order.custom.service.CustomOrderService;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductCustomerPriceVO;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemPolicyService;
 import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesCorrectionDTO;
 import com.diluxue.diplus.boot.module.business.sales.dao.SalesLineDao;
 import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesUpdateDTO;
@@ -160,6 +162,73 @@ class SalesServiceTest {
         assertSame(rows, sales.rowWorkbook(42L, true).lines);
         doReturn(false).when(sales).authorized("lines");
         assertThrows(BusinessException.class, () -> sales.rowWorkbook(42L, false));
+    }
+
+    /** 执行流程：锁定原销售行 -> 同款换码、跨款替换并增行 -> 仅核验新增关联，拒绝后终止保存。 */
+    @Test
+    void salesChecksNewStylesByOriginalLineBeforeMergeMutatesTheSku() {
+        // 使用真实合并、计算与来源核验，模拟当前人有权修改销售草稿。
+        var design = mock(PageDesignService.class);
+        var sales = spy(new SalesService(null, null, null, null, null, null, null, null, null, design, null, null, null, null));
+        var policy = mock(ProductItemPolicyService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(sales, "itemPolicy", policy);
+        doNothing().when(sales).require("update");
+        doReturn(true).when(sales).authorized("status");
+        doNothing().when(sales).writable(anyString(), eq(false));
+        // 已锁定的草稿及其两个原始明细，合并会原地修改 SKU。
+        var doc = new SalesOrder();
+        doc.id = 42L;
+        doc.status = "DRAFT";
+        doc.version = 1;
+        doc.customerId = 51L;
+        doc.date = doc.dueDate = java.time.LocalDate.of(2026, 12, 31);
+        doReturn(doc).when(sales).get(42L, true);
+        var first = orderLine();
+        var second = orderLine();
+        second.id = 17L;
+        second.skuId = 18L;
+        doReturn(List.of(first, second)).when(sales).children(42L);
+        // 客户和新旧规格均按锁定的原来源查询，禁止新增第二轮商品查询。
+        doReturn(List.of(new CustomerArchiveEntity())).when(sales).clients(eq(List.of(51L)), isNull(), anyBoolean(), eq(true), eq(false));
+        doReturn(List.of(skuForOrder(8L, 33L), skuForOrder(18L, 44L))).when(sales)
+                .products(List.of(8L, 18L), null, false, true, false);
+        doReturn(List.of(skuForOrder(9L, 33L), skuForOrder(19L, 55L), skuForOrder(28L, 44L))).when(sales)
+                .products(List.of(9L, 19L, 28L), null, true, true, false);
+        // 原行 7 仅换同款规格，原行 17 换款。新增行即使款号曾出现在旧单也要校验。
+        var same = new SalesUpdateDTO.Item();
+        same.setId(7L);
+        same.put("skuId", "9");
+        var changed = new SalesUpdateDTO.Item();
+        changed.setId(17L);
+        changed.put("skuId", "19");
+        var added = new SalesUpdateDTO.Item();
+        added.put("skuId", "28");
+        added.put("quantity", "1");
+        // 故意调序，确保按旧行标识比较。
+        var input = new SalesUpdateDTO();
+        input.setId(42L);
+        input.setVersion(1);
+        input.setLines(List.of(changed, same, added));
+        // 只允许触发一次批量校验，不能将同款换码的 33 误判为换款。
+        var denied = new BusinessException("款号未允许下单");
+        doThrow(denied).when(policy).requireOrderable(BizOrderTypeEnum.SALES_ORDER, Set.of(44L, 55L));
+        assertSame(denied, assertThrows(BusinessException.class, () -> sales.save(input, false)));
+        verify(sales, times(2)).products(anyCollection(), isNull(), anyBoolean(), eq(true), eq(false));
+        verifyNoInteractions(design);
+    }
+
+    /**
+     * 执行流程：构造已授权规格 -> 绑定真实所属主款，模拟销售来源的最小返回值。
+     * @param skuId 规格主键
+     * @param itemId 主款主键
+     * @return 仅用于关联校验的规格
+     */
+    private static ProductCustomerPriceVO skuForOrder(Long skuId, Long itemId) {
+        // 省略展示字段，许可判断不能依赖 SKU 名称、条码或前端款号。
+        var sku = new ProductCustomerPriceVO();
+        sku.setSkuId(skuId);
+        sku.setItemId(itemId);
+        return sku;
     }
 
     private static SalesLine orderLine() {

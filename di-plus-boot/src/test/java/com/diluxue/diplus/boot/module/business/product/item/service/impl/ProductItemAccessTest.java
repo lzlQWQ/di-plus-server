@@ -10,6 +10,7 @@ import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
 
 import com.diluxue.diplus.base.common.code.UserErrorCode;
+import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.UserPermission;
@@ -23,9 +24,12 @@ import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerAr
 import com.diluxue.diplus.boot.module.business.customer.service.CustomerArchiveService;
 import com.diluxue.diplus.boot.module.business.product.item.audit.ProductItemSnapshotProvider;
 import com.diluxue.diplus.boot.module.business.product.application.dao.ProductApplicationDao;
+import com.diluxue.diplus.boot.module.business.product.item.constant.ProductItemFlowEnum;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemService;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemCustomerDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemDao;
 import com.diluxue.diplus.boot.module.business.product.item.dao.ProductSkuDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductBatchDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductMaterialActionDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemActionDTO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.dto.ProductItemCustomerUpdateDTO;
@@ -47,6 +51,7 @@ import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSet
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSkuVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductPriceVO;
 import com.diluxue.diplus.boot.module.system.datascope.constant.DataScopeTypeEnum;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -55,11 +60,13 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentMatchers;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -67,6 +74,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -74,6 +82,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -138,6 +147,224 @@ class ProductItemAccessTest {
     @AfterEach
     void clearContext() {
         RequestUtil.remove();
+    }
+
+    /** 准备一个启用、未审、未授予下单许可的独立款号，仅授予测试指定的操作权限。 */
+    private ProductBatchDTO orderSelection(String... actions) {
+        RequestUtil.setRequestUser(requestUser(8L, false));
+        var permission = new UserPermission();
+        permission.setPermissionList(List.of(actions));
+        RequestUtil.setPermissionSource(() -> permission);
+        item.setDisabledFlag(false);
+        item.setApprovedFlag(false);
+        item.setDesignFlag(true);
+        item.setOrderAllowedFlag(false);
+        var row = new ProductBatchDTO.Row();
+        row.setId(item.getId());
+        row.setVersion(item.getVersion());
+        var batch = new ProductBatchDTO();
+        batch.setRows(List.of(row));
+        return batch;
+    }
+
+    /** 未审核设计款允许下单 -> 已审正式款取消 -> 确认旧版本及重复操作均无法再写。 */
+    @Test
+    void orderAllowanceUsesCurrentVersionAndClearsTimeWithoutChangingApprovalOrDesign() {
+        // 仅开放下单许可的查看权，不授权审核、设计或时间字段。
+        var batch = orderSelection("product:item:query", "product:item:allowOrder", "product:item:cancelOrder");
+        var row = batch.getRows().get(0);
+        when(fields.canView("productItem", "orderAllowedFlag")).thenReturn(true);
+        when(dao.lockItems(Set.of(item.getId()), scope)).thenReturn(List.of(item));
+        // 用真实的批量和逐款服务路径验证范围、列名、旧值及乐观锁版本。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "item-order"), ProductItemEntity.class);
+        var scopes = mock(DataScopeOperations.class);
+        ReflectionTestUtils.setField(service, "scopes", scopes);
+        when(scopes.update(ArgumentMatchers.<LambdaUpdateWrapper<ProductItemEntity>>any(),
+                eq(DataScopeTypeEnum.PRODUCT_ITEM), any())).thenAnswer(call -> call.getArgument(0));
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ProductItemService> audited = mock(ObjectProvider.class);
+        when(audited.getObject()).thenReturn(service);
+        ReflectionTestUtils.setField(service, "auditedItems", audited);
+        when(dao.update(any(), any())).thenAnswer(call -> {
+            ProductItemEntity patch = call.getArgument(0);
+            LambdaUpdateWrapper<ProductItemEntity> update = call.getArgument(1);
+            assertEquals(item.getVersion(), patch.getVersion());
+            assertNull(patch.getDesignFlag());
+            assertNull(patch.getApprovedFlag());
+            String where = update.getSqlSegment();
+            assertTrue(where.contains("order_allowed_flag") && where.contains("disabled_flag"));
+            assertTrue(where.contains("quote_customer_id IS NULL"));
+            assertFalse(where.contains("approved_flag") || where.contains("design_flag"));
+            assertEquals(!item.getOrderAllowedFlag(), patch.getOrderAllowedFlag());
+            if (patch.getOrderAllowedFlag()) {
+                assertNotNull(patch.getOrderAllowedTime());
+            } else {
+                // 清空时间需显式进入 SET，不能依赖空属性的默认更新策略。
+                assertNull(patch.getOrderAllowedTime());
+                assertTrue(update.getSqlSet().contains("order_allowed_time"));
+                assertTrue(update.getParamNameValuePairs().containsValue(null));
+            }
+            // 模拟数据库应用补丁并自增版本。
+            item.setOrderAllowedFlag(patch.getOrderAllowedFlag());
+            item.setOrderAllowedTime(patch.getOrderAllowedTime());
+            item.setVersion(item.getVersion() + 1);
+            return 1;
+        });
+        service.applyFlow(batch, ProductItemFlowEnum.ALLOW_ORDER);
+        assertTrue(item.getOrderAllowedFlag());
+        assertNotNull(item.getOrderAllowedTime());
+        var conflict = assertThrows(BusinessException.class, () -> service.applyFlow(batch, ProductItemFlowEnum.CANCEL_ORDER));
+        assertEquals(UserErrorCode.AUTHORIZATION_CONFLICT, conflict.getErrorCode());
+        row.setVersion(item.getVersion());
+        assertThrows(BusinessException.class, () -> service.applyFlow(batch, ProductItemFlowEnum.ALLOW_ORDER));
+        // 审核及转正不能改变许可，也不构成取消前置条件。
+        item.setApprovedFlag(true);
+        item.setDesignFlag(false);
+        service.applyFlow(batch, ProductItemFlowEnum.CANCEL_ORDER);
+        assertFalse(item.getOrderAllowedFlag());
+        assertNull(item.getOrderAllowedTime());
+        row.setVersion(item.getVersion());
+        assertThrows(BusinessException.class, () -> service.applyFlow(batch, ProductItemFlowEnum.CANCEL_ORDER));
+        verify(dao, times(2)).update(any(), any());
+        verify(fields, never()).requireEdit("productItem", "orderAllowedFlag");
+    }
+
+    /** 查询、允许、取消及标记查看相互独立，批量入口拒绝无关字段或重复目标。 */
+    @Test
+    void orderAllowanceRejectsMissingRightsAndUnrelatedBatchFieldsBeforeLocking() {
+        var noQuery = orderSelection("product:item:allowOrder");
+        assertThrows(BusinessException.class, () -> service.applyFlow(noQuery, ProductItemFlowEnum.ALLOW_ORDER));
+        var batch = orderSelection("product:item:query", "product:item:allowOrder");
+        var denied = assertThrows(BusinessException.class, () -> service.applyFlow(batch, ProductItemFlowEnum.ALLOW_ORDER));
+        assertEquals(UserErrorCode.NO_PERMISSION, denied.getErrorCode());
+        when(fields.canView("productItem", "orderAllowedFlag")).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.applyFlow(batch, ProductItemFlowEnum.CANCEL_ORDER));
+        var row = batch.getRows().get(0);
+        assertThrows(BusinessException.class, () -> service.applyFlowRow(row, batch, ProductItemFlowEnum.CANCEL_ORDER));
+        batch.setCategoryId(3L);
+        assertThrows(BusinessException.class, () -> service.applyFlow(batch, ProductItemFlowEnum.ALLOW_ORDER));
+        batch.setCategoryId(null);
+        row.setFileId(10L);
+        assertThrows(BusinessException.class, () -> service.applyFlow(batch, ProductItemFlowEnum.ALLOW_ORDER));
+        row.setFileId(null);
+        batch.setRows(List.of(row, row));
+        assertThrows(BusinessException.class, () -> service.applyFlow(batch, ProductItemFlowEnum.ALLOW_ORDER));
+        verifyNoInteractions(dao);
+    }
+
+    /** 停用、已送审、内建款或混入范围外目标时，不得只处理可见部分。 */
+    @Test
+    void orderAllowanceRejectsDisabledSubmittedOwnedAndPartlyVisibleSelections() {
+        var batch = orderSelection("product:item:query", "product:item:allowOrder");
+        var row = batch.getRows().get(0);
+        when(fields.canView("productItem", "orderAllowedFlag")).thenReturn(true);
+        when(dao.lockItems(Set.of(item.getId()), scope)).thenReturn(List.of(item));
+        item.setDisabledFlag(true);
+        assertThrows(BusinessException.class, () -> service.applyFlowRow(row, batch, ProductItemFlowEnum.ALLOW_ORDER));
+        item.setDisabledFlag(false);
+        item.setQuoteCustomerId(19L);
+        assertThrows(BusinessException.class, () -> service.applyFlowRow(row, batch, ProductItemFlowEnum.ALLOW_ORDER));
+        item.setQuoteCustomerId(null);
+        item.setOwnerSetId(9L);
+        assertThrows(BusinessException.class, () -> service.applyFlow(batch, ProductItemFlowEnum.ALLOW_ORDER));
+        item.setOwnerSetId(null);
+        var missing = new ProductBatchDTO.Row();
+        missing.setId(12L);
+        missing.setVersion(0);
+        batch.setRows(List.of(row, missing));
+        when(dao.lockItems(Set.of(7L, 12L), scope)).thenReturn(List.of(item));
+        assertThrows(BusinessException.class, () -> service.applyFlow(batch, ProductItemFlowEnum.ALLOW_ORDER));
+        verify(dao, never()).update(any(), any());
+    }
+
+    /** 仅改扩展、同步同类及生成款色均遵守下单锁，强改仍要求已审并通过独立授权。 */
+    @Test
+    void allowedOrdersLockExtensionsAndPeerEditsWithoutExpandingForcedUpdates() {
+        var batch = orderSelection("product:item:query", "product:item:force", "product:item:update");
+        var row = batch.getRows().get(0);
+        item.setOrderAllowedFlag(true);
+        when(dao.lockItems(Set.of(item.getId()), scope)).thenReturn(List.of(item));
+        when(fields.canView("productItem", "approvedFlag")).thenReturn(true);
+        var form = new ProductItemUpdateDTO();
+        form.setId(item.getId());
+        form.setVersion(item.getVersion());
+        form.setExtensions(Map.of("memo", List.of("修改")));
+        RequestUtil.recordSubmittedProperties(form, Set.of("id", "version", "extensions"));
+        var pageDesign = mock(PageDesignService.class);
+        ReflectionTestUtils.setField(service, "pageDesign", pageDesign);
+        // 隐藏状态时不能从拒绝提示推断许可。
+        var hidden = assertThrows(BusinessException.class, () -> service.update(form));
+        assertEquals("款号当前不可编辑", hidden.getMessage());
+        when(fields.canView("productItem", "orderAllowedFlag")).thenReturn(true);
+        assertTrue(assertThrows(BusinessException.class, () -> service.update(form)).getMessage().contains("先取消下单"));
+        assertThrows(BusinessException.class, () -> service.applyFlowRow(row, batch, ProductItemFlowEnum.SYNC));
+        assertThrows(BusinessException.class, () -> service.applyFlowRow(row, batch, ProductItemFlowEnum.COLORS));
+        assertThrows(BusinessException.class, () -> service.forceUpdate(form));
+        verifyNoInteractions(pageDesign);
+        item.setApprovedFlag(true);
+        service.forceUpdate(form);
+        verify(pageDesign).save("productItem", item.getId(), form.getExtensions(), false);
+        assertTrue(item.getOrderAllowedFlag());
+    }
+
+    /** 表头、导出、回显及历史日志不得通过授权时间反推已隐藏的许可。 */
+    @Test
+    void hiddenOrderAllowanceAlsoBlocksTimeFiltersAndHistory() {
+        var query = new ProductItemQueryDTO();
+        query.setOrderAllowedFlag(false);
+        assertThrows(BusinessException.class, () -> service.queryPage(query));
+        assertThrows(BusinessException.class, () -> service.exportDetails(query));
+        query.setOrderAllowedFlag(null);
+        var sort = new PageParam.HeaderSort();
+        sort.setField("orderAllowedTime");
+        sort.setAsc(true);
+        query.setHeaderSort(sort);
+        when(fields.canView("productItem", "orderAllowedTime")).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.exportDetails(query));
+        query.setHeaderSort(null);
+        var filter = new PageParam.HeaderFilter();
+        filter.setField("orderAllowedTime");
+        filter.setValue("2026");
+        query.setHeaderFilters(List.of(filter));
+        assertThrows(BusinessException.class, () -> service.queryPage(query));
+        verifyNoInteractions(dao);
+        // 实际字段目录必须只读，时间单独授权时也要清空服务层值。
+        var access = MvcConfig.fieldAccess();
+        assertFalse(access.definition("productItem", "orderAllowedFlag").editable());
+        assertFalse(access.definition("productItem", "orderAllowedTime").editable());
+        var view = new ProductItemVO();
+        view.setOrderAllowedFlag(true);
+        view.setOrderAllowedTime(LocalDateTime.of(2026, 12, 31, 10, 0));
+        ReflectionTestUtils.invokeMethod(service, "maskOrderAllowance", List.of(view));
+        assertNull(view.getOrderAllowedFlag());
+        assertNull(view.getOrderAllowedTime());
+        var provider = new ProductItemSnapshotProvider(dao, null, resolver, access, new ObjectMapper());
+        RequestUtil.setRequestUser(requestUser(8L, false));
+        for (boolean visible : List.of(false, true)) {
+            var permission = new UserPermission();
+            permission.setFieldPermissions(List.of(
+                    new UserPermission.FieldGrant("productItem", "orderAllowedFlag", visible, false),
+                    new UserPermission.FieldGrant("productItem", "orderAllowedTime", true, false)));
+            RequestUtil.setPermissionSource(() -> permission);
+            assertEquals(visible, Boolean.TRUE.equals(ReflectionTestUtils.invokeMethod(provider, "canViewChange", "orderAllowedTime")));
+        }
+    }
+
+    /** 即使内部复制来源带有下单许可，实际建档也必须清空标记和时间。 */
+    @Test
+    void newItemDoesNotInheritOrderAllowance() {
+        var actor = mock(RequestUser.class);
+        when(actor.getDepartmentId()).thenReturn(6L);
+        RequestUtil.setRequestUser(actor);
+        item.setId(null);
+        item.setOrderAllowedFlag(true);
+        item.setOrderAllowedTime(LocalDateTime.of(2026, 12, 31, 10, 0));
+        when(dao.insert(any(ProductItemEntity.class))).thenReturn(1);
+        ReflectionTestUtils.invokeMethod(service, "insertItem", item);
+        verify(dao).insert(item);
+        assertFalse(item.getOrderAllowedFlag());
+        assertNull(item.getOrderAllowedTime());
+        assertEquals(0, item.getVersion());
     }
 
     /** 读取有规格的系统发号档案 -> 只改主档号与来源 -> 重号时普通保存和已审强改均退回业务提示。 */

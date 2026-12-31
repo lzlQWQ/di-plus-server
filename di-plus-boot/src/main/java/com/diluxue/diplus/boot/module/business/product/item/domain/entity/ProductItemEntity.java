@@ -9,6 +9,7 @@ import com.diluxue.diplus.base.common.domain.BaseEntity;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.boot.module.business.product.item.constant.ProductProductionTypeEnum;
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 
@@ -196,6 +197,12 @@ public class ProductItemEntity extends BaseEntity {
 
     /** 款号主资料是否已经审核。 */
     private Boolean approvedFlag;
+
+    /** 下单许可只由允许和取消动作变更，与审核和设计状态相互独立。 */
+    private Boolean orderAllowedFlag;
+
+    /** 最近一次允许下单的时间，取消时清空。 */
+    private LocalDateTime orderAllowedTime;
 
     /** 送审报价时锁定的客户，禁止作为主档普通字段直接返回。 */
     private Long quoteCustomerId;

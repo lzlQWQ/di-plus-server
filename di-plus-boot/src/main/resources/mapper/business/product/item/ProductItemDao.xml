@@ -106,6 +106,8 @@
             <when test="header.field == 'outPrice'">p.out_price</when>
             <when test="header.field == 'volume'">p.volume</when>
             <when test="header.field == 'disabledFlag'">p.disabled_flag</when>
+            <when test="header.field == 'orderAllowedFlag'">p.order_allowed_flag</when>
+            <when test="header.field == 'orderAllowedTime'">p.order_allowed_time</when>
             <when test="header.field == 'createByName'">(SELECT u.real_name FROM `user` u WHERE u.id=p.create_by AND u.deleted=0)</when>
             <when test="header.field == 'updateByName'">(SELECT u.real_name FROM `user` u WHERE u.id=p.update_by AND u.deleted=0)</when>
             <when test="header.field == 'createTime'">p.create_time</when>
@@ -167,6 +169,7 @@
         <if test="q.styleId != null">AND p.style_id = #{q.styleId}</if>
         <if test="q.sizeGroupId != null">AND p.size_group_id = #{q.sizeGroupId}</if>
         <if test="q.disabledFlag != null">AND p.disabled_flag = #{q.disabledFlag}</if>
+        <if test="q.orderAllowedFlag != null">AND p.order_allowed_flag = #{q.orderAllowedFlag}</if>
         <if test="q.setFlag != null">AND p.set_flag = #{q.setFlag}</if>
         <if test="q.hasVolume != null">
             AND p.volume IS <if test="q.hasVolume">NOT</if> NULL
@@ -553,7 +556,8 @@
 
     <update id="restore">
         UPDATE product_item p
-        SET deleted = 0, version = version + 1, update_by = #{actor}, update_time = #{now}
+        SET deleted = 0, version = version + 1, update_by = #{actor}, update_time = #{now},
+            order_allowed_flag = 0, order_allowed_time = NULL
         WHERE p.id = #{id} AND p.deleted = 1 AND p.version = #{version}
         <include refid="scope"/>
     </update>

@@ -10,6 +10,7 @@ import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.base.common.enumeration.BizOrderTypeEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.BizNoUtil;
@@ -34,6 +35,8 @@ import com.diluxue.diplus.boot.module.business.order.dao.ProductionMilestoneDao;
 import com.diluxue.diplus.boot.module.business.order.dao.ProductionRatioPlanDao;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.OrderLineAddDTO;
+import com.diluxue.diplus.boot.module.business.order.domain.dto.OrderLineUpdateDTO;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemPolicyService;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.ProductionMilestonePreviewDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.ProductionMilestoneUpdateDTO;
 import com.diluxue.diplus.boot.module.business.order.domain.dto.TradeOrderAddDTO;
@@ -101,6 +104,8 @@ class ProductionMilestonePreviewTest {
     private final FieldAccess fields = mock(FieldAccess.class);
     private final BizNoUtil numbers = mock(BizNoUtil.class);
     private final OrderReferences refs = mock(OrderReferences.class);
+    /** 复用真实订单保存流程，隔离主款策略本身的数据库读取。 */
+    private final ProductItemPolicyService itemPolicy = mock(ProductItemPolicyService.class);
     private final UserService users = mock(UserService.class);
     private final UserDao userDao = mock(UserDao.class);
     private final PageDesignService pageFields = mock(PageDesignService.class);
@@ -172,6 +177,8 @@ class ProductionMilestonePreviewTest {
         service = new TradeOrderServiceImpl(demand, orders, lines, settlement, snapshots, bindings, adjustments,
                 scopes, resolver, fields, numbers, refs, users, null, userDao, null, null);
         service.bindApsDependencies(apsPeriodService, apsPeriodDao, apsWorkflowDao, apsNodeDao, pageFields);
+        // 模拟正式入口注入的款号许可检查，用于核对锁定、校验、保存的先后次序。
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "itemPolicy", itemPolicy);
         org.springframework.test.util.ReflectionTestUtils.setField(service, "mpsService",
                 mock(com.diluxue.diplus.boot.module.business.mps.service.MpsService.class));
         org.springframework.test.util.ReflectionTestUtils.setField(service, "pricingMatch",
@@ -498,6 +505,11 @@ class ProductionMilestonePreviewTest {
         TradeOrderAddDTO addDto = buildCreateOrderWithReschedule(preview, 0);
         String createdId = service.create(addDto);
         assertEquals("9001", createdId);
+        // 新建生产订单必须先锁定款号，再按生产目标复核许可，最后才写单头。
+        var saving = inOrder(refs, itemPolicy, orders);
+        saving.verify(refs).items(Set.of(100L), true);
+        saving.verify(itemPolicy).requireOrderable(BizOrderTypeEnum.PRODUCTION_ORDER, Set.of(100L));
+        saving.verify(orders).insert(any(TradeOrderEntity.class));
 
         ArgumentCaptor<TradeOrderEntity> orderCaptor = ArgumentCaptor.forClass(TradeOrderEntity.class);
         verify(orders).insert(orderCaptor.capture());
@@ -628,6 +640,43 @@ class ProductionMilestonePreviewTest {
         assertThrows(BusinessException.class, () -> service.update(updateDto));
     }
 
+    /** 执行流程：准备已有配码的历史生产单 -> 原行换款并追加另一行 -> 许可拒绝时不得落库。 */
+    @Test
+    void productionRejectsReplacedAndAddedStylesBeforeAnyWrite() {
+        // 旧款 100 已经在单上出现，新增同款行仍须校验。
+        when(orders.selectOne(any())).thenReturn(draftProductionOrder(77L, 5, null, null));
+        when(lines.selectList(any())).thenReturn(List.of(existingOrderLine(771L, 77L)));
+        // 两款均在现有范围内且已取得来源锁，避免以来源缺失冒充许可失败。
+        var nextStyle = new OrderLineEntity();
+        nextStyle.setItemId(101L);
+        nextStyle.setItemCode("ST-002");
+        nextStyle.setItemName("新款");
+        when(refs.items(Set.of(100L, 101L), true)).thenReturn(Map.of(100L, existingOrderLine(771L, 77L), 101L, nextStyle));
+        // 以原行主键换至另一主款。
+        var replacement = new OrderLineUpdateDTO();
+        replacement.setId(771L);
+        replacement.setItemId(101L);
+        RequestUtil.recordSubmittedProperties(replacement, Set.of("id", "itemId"));
+        // 新行没有历史身份，不能借原单中的旧款跳过检查。
+        var added = new OrderLineUpdateDTO();
+        added.setItemId(100L);
+        added.setQuantity(BigDecimal.ONE);
+        RequestUtil.recordSubmittedProperties(added, Set.of("itemId", "quantity"));
+        // 按真实更新入口合并字段并校验两种新引用。
+        var input = new TradeOrderUpdateDTO();
+        input.setId(77L);
+        input.setVersion(5);
+        input.setLines(List.of(replacement, added));
+        RequestUtil.recordSubmittedProperties(input, Set.of("id", "version", "lines"));
+        // 许可失败应直接抛出，原单和明细均未更新。
+        var denied = new BusinessException("款号未允许下单");
+        doThrow(denied).when(itemPolicy).requireOrderable(BizOrderTypeEnum.PRODUCTION_ORDER, Set.of(100L, 101L));
+        assertSame(denied, assertThrows(BusinessException.class, () -> service.update(input)));
+        verify(refs).items(Set.of(100L, 101L), true);
+        verify(orders, never()).update(any(TradeOrderEntity.class), any());
+        verify(lines, never()).insert(any(OrderLineEntity.class));
+    }
+
     /** 历史与绑定保护：绑定未变不因禁用周期阻断无关改备注、解绑同步清空方案名、禁止纯文本替代绑定、无变化不更新。 */
     @Test
     void preservesUnchangedBoundSnapshotClearsOnUnbindAndRejectsPlainTextBinding() {
@@ -644,6 +693,8 @@ class ProductionMilestonePreviewTest {
         remarkOnly.setRemark("仅修改备注");
         RequestUtil.recordSubmittedProperties(remarkOnly, Set.of("id", "version", "remark"));
         service.update(remarkOnly);
+        // 已保留的同款旧行不因许可被收回而阻断备注维护。
+        verifyNoInteractions(itemPolicy);
         verify(apsPeriodService, never()).queryForOrder(anyLong(), anyBoolean());
         ArgumentCaptor<TradeOrderEntity> savedCaptor = ArgumentCaptor.forClass(TradeOrderEntity.class);
         verify(orders).update(savedCaptor.capture(), any());

@@ -1249,6 +1249,52 @@ class PageDesignTest {
         }
     }
 
+    /**
+     * 步骤一 -> 解析工作簿共用的生产映射 -> 步骤二 -> 分别生成锁定查询和带版本的更新语句
+     * -> 步骤三 -> 核对两者都限制款号状态、外层款身份和本人范围，无范围时禁止推进版本。
+     * @throws Exception 生产映射读取失败时中止测试
+     */
+    @Test
+    void itemWorkspaceChecksApprovalAndSubmissionOnLockAndVersionUpdate() throws Exception {
+        // 直接展开实际使用的 SQL 片段，防止只改页面上的可编辑标记。
+        var configuration = new MybatisConfiguration();
+        // 使用和工作区相同的生产映射资源。
+        String path = "mapper/system/design/PageRecordDao.xml";
+        // 载入主档锁定查询及更新共同使用的语句。
+        try (var in = Resources.getResourceAsStream(path)) {
+            new MybatisXMLMapperBuilder(in, configuration, path, configuration.getSqlFragments()).parse();
+        }
+        // 使用仅本人的范围核实锁定和更新都保留创建人限制。
+        var self = new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 19L, List.of());
+        // 款号主档通过服务端固定资源定位，不使用关联或投影表。
+        var item = PageModule.productItem;
+        // 同一主键分别验证有范围和无范围两条路径。
+        for (boolean scoped : List.of(true, false)) {
+            // 锁定的是有编辑操作权的独立款号，范围缺失时仍不能写入。
+            var query = new PageRecords.Query(item.name(), item.source, item.table, item.kind, false, false, true,
+                    true, true, scoped ? self : null, List.of(), null, null, List.of(), 0, 1, 23L, true, false, null);
+            // 更新使用原行版本和本次执行人，范围和状态来自锁定查询。
+            var touch = configuration.getMappedStatement(PageRecordDao.class.getName() + ".touch")
+                    .getBoundSql(Map.of("q", query, "version", 2, "user", 19L)).getSql().replaceAll("\\s+", "");
+            // 无范围的更新必须为空集。有效范围的锁定和更新都校验款号业务约束。
+            if (!scoped) {
+                assertTrue(touch.contains("AND1=0"), touch);
+                continue;
+            }
+            // 核对页面列表及保存都不能通过通用入口改动已审核、送审或内建款。
+            var rows = configuration.getMappedStatement(PageRecordDao.class.getName() + ".rows")
+                    .getBoundSql(query).getSql().replaceAll("\\s+", "");
+            // 防止遗漏版本条件或只在读取时核对其中一项限制。
+            assertTrue(touch.contains("ANDversion=?"), touch);
+            for (String sql : List.of(rows, touch)) {
+                // 未审核、未许可且未送审的独立款号才允许普通编辑。
+                assertTrue(sql.contains("t.approved_flag=0") && sql.contains("t.order_allowed_flag=0")
+                        && sql.contains("t.quote_customer_idISNULL")
+                        && sql.contains("t.owner_set_idISNULL") && sql.contains("t.create_by=?"), sql);
+            }
+        }
+    }
+
     @Test void workspaceSqlSeparatesLinkedReadFromEditAndBindsStaffPredicates() throws Exception {
         var configuration=new com.baomidou.mybatisplus.core.MybatisConfiguration();
         String path="mapper/system/design/PageRecordDao.xml";

@@ -80,6 +80,26 @@ class OpenGatewayTest {
         }
     }
 
+    /**
+     * 检查款号下单许可必须由读写应用分别申请。
+     * 执行流程：模拟两个独立 PUT 路径 -> 分别核验未授权、只读、重号及限速拒绝 ->
+     * 未授权代办人拒绝，名单内代办及专用账号放行时核对执行身份。
+     *
+     * @param scenario 本轮模拟的应用权限或网关限制
+     * @param status HTTP 预期状态
+     * @param outcome 预期错误标识或执行身份
+     * @throws Exception 模拟请求经过网关时发生异常
+     */
+    @ParameterizedTest
+    @CsvSource({"denied,403,ENDPOINT_DENIED", "readOnly,403,ENDPOINT_DENIED", "duplicate,409,DUPLICATE_REQUEST",
+            "quota,429,RATE_LIMIT", "unlisted,403,DELEGATE_DENIED", "listed,200,delegated", "absent,200,application"})
+    void orderAllowanceRoutesRequireExplicitWriteAccess(String scenario, int status, String outcome) throws Exception {
+        // 复用真实网关的授权和防重流程，业务查询与动作权限交集另由 OpenCatalogTest 验证。
+        verifyRoute("https", "PUT", "/openapi/product/item/order-allowances", "product:item:allowOrder", scenario, status, outcome);
+        // 撤销另用独立授权键，不能沿用允许下单的接口授权。
+        verifyRoute("https", "PUT", "/openapi/product/item/order-cancellations", "product:item:cancelOrder", scenario, status, outcome);
+    }
+
     /** 只读应用即使获授两个同步接口，也只能查询回执。 */
     @Test
     void readOnlySyncApplicationCannotApplyChanges() throws Exception {

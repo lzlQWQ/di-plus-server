@@ -80,8 +80,13 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
         ResolvedDataScope scope = resolver.resolve(DataScopeTypeEnum.PRODUCT_ITEM);
         for (FieldAccess.Definition field : access.catalog()) {
             String key = field.fieldCode();
-            boolean review = Set.of("approvedFlag", "designFlag", "quoteSubmittedFlag", "partsApprovedFlag", "imagesApprovedFlag", "attachmentsApprovedFlag").contains(key);
+            boolean review = Set.of("approvedFlag", "designFlag", "quoteSubmittedFlag", "orderAllowedFlag",
+                    "orderAllowedTime", "partsApprovedFlag", "imagesApprovedFlag", "attachmentsApprovedFlag").contains(key);
             if (!ITEM.equals(field.resourceCode()) || (!field.editable() && !review) || !access.canView(ITEM, key)) {
+                continue;
+            }
+            // 无下单许可查看权时，不通过时间是否存在暴露当前状态。
+            if ("orderAllowedTime".equals(key) && !access.canView(ITEM, "orderAllowedFlag")) {
                 continue;
             }
             // 审计只比对送审与撤回，不记录客户身份。
@@ -213,6 +218,8 @@ public class ProductItemSnapshotProvider implements DataChangeLogSnapshotProvide
     /** 按当前读者的分组、来源和字段权限重新裁剪，拒绝曾有授权但现已撤销的技术明细摘要。 */
     private boolean canViewChange(String key) {
         if ("mappings".equals(key) && (!access.canView(ITEM,"parts") || !access.canView(ITEM,"skus"))) return false;
+        // 读历史变更时按当前权限再核对一次，防止撤权后仍能借时间推断许可。
+        if ("orderAllowedTime".equals(key) && !access.canView(ITEM, "orderAllowedFlag")) return false;
         var group = DetailColumn.technicalGroup(ITEM, key);
         if (group == null) return access.definition(ITEM, key) != null && access.canView(ITEM, key);
         return StpAdminUtil.hasPermission("product:item:techQuery") && ProductItemTechService.canViewGroup(access, group)

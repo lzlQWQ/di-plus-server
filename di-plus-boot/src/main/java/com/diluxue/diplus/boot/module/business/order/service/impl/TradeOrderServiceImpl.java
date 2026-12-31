@@ -11,6 +11,7 @@ import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao
 import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
 import com.diluxue.diplus.boot.module.business.cooperation.service.ProcessingService;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationService;
+import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemPolicyService;
 import java.math.BigDecimal;
 import com.diluxue.diplus.boot.module.business.basic.warehouse.service.WarehouseMaterialPolicies;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.*;
@@ -80,6 +81,8 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     private ObjectProvider<TransportService> transport;
     @Resource
     private AutomationService closureSettings;
+    @Resource
+    private ProductItemPolicyService itemPolicy;
     @Resource
     private com.diluxue.diplus.boot.module.business.mps.service.MpsService mpsService;
     @Resource
@@ -1117,6 +1120,16 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         }
     }
 
+    /**
+     * 执行流程：核验表头、行及来源占用 -> 锁定已授权档案，生产单仅复核新增或换款的下单许可，
+     * 其他单据沿用采购或申购规则 -> 重算并比对原单，无变化返回，否则在调用事务内保存主从记录。
+     * @param row 合并后的单头
+     * @param old 锁定的原单，新建为空
+     * @param list 本次保存的完整明细
+     * @param existing 合并前的原始明细
+     * @return 是否实际写入单据
+     * @throws BusinessException 来源、下单许可、业务约束或版本校验失败
+     */
     private boolean save(TradeOrderEntity row, TradeOrderEntity old, List<OrderLineEntity> list, List<OrderLineEntity> existing) {
         pageFields.validateRequired(current().resource, row, old);
         // 只有申购允许建议供应商留空，其他入口保留原始约束。
@@ -1187,10 +1200,35 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         refs.resolve(row,old);
         verifyFiles(row.getAttachmentIds(), old == null ? null : old.getAttachmentIds(), false);
         verifyFiles(row.getOrderPictures(), old == null ? null : old.getOrderPictures(), true);
+        // 以原始明细主键识别换款，后续增量写入复用同一份索引。行序和展示名均不能证明原款身份。
+        var originals = new HashMap<Long, OrderLineEntity>();
+        // 只收录已锁定订单的原行，增行即使同款也须检查。
+        for (var prior : existing) originals.put(prior.getId(), prior);
+        // 所有转产方式和反向制单最终按生产订单落库，采购和申购明细不属于款号。
+        var newStyles = new HashSet<Long>();
+        if (current() == PRODUCTION_ORDER) {
+            for (var line : list) {
+                // 同一原行的历史款号允许继续维护，换款或新增按实际提交的新主款校验。
+                var prior = originals.get(line.getId());
+                if (prior == null || !Objects.equals(prior.getItemId(), line.getItemId())) {
+                    // 多色多码的同一主款只需核验一次。
+                    newStyles.add(line.getItemId());
+                }
+            }
+        }
+        // 无展示快照的历史行仍按原逻辑补全，并确保所有新引用都先通过来源权限与共享锁。
         var needed = list.stream().filter(l -> l.getItemName() == null)
-                .map(OrderLineEntity::getItemId).collect(Collectors.toSet());
+                .map(OrderLineEntity::getItemId).collect(Collectors.toCollection(HashSet::new));
+        // 已携带名称的内部转产行也不能略过主款来源校验。
+        needed.addAll(newStyles);
+        // 空款号不能进入后续批量查询。
         check(!needed.contains(null), "请选择物料或款号");
+        // 先锁定合法来源再复核许可，失败由外层事务撤回整次转产。
         var cache = refs.items(needed,true);
+        if (!newStyles.isEmpty()) {
+            // 以目标类型判断例外，不沿用销售或样品来源的例外。
+            itemPolicy.requireOrderable(PRODUCTION_ORDER.number, newStyles);
+        }
         for (var l : list) {
             if (l.getItemName() == null) {
                 var item = cache.get(l.getItemId());
@@ -1228,8 +1266,6 @@ public class TradeOrderServiceImpl implements TradeOrderService {
                 check(lines.delete(condition) == removed.size(), "明细已变更，请刷新");
             }
         }
-        var originals = new HashMap<Long, OrderLineEntity>();
-        for (var prior : existing) originals.put(prior.getId(), prior);
         for (var l : list) {
             l.setOrderId(row.getId());
             if (l.getId() == null) check(lines.insert(l) == 1,"新增明细失败");

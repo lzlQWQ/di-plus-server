@@ -12,6 +12,7 @@ import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.business.product.item.constant.ProductProductionTypeEnum;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -460,4 +461,16 @@ public class ProductItemVO implements UserService.AuditRow, PageDesignService.Ro
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "报价送审", editable = false, order = 126)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Boolean quoteSubmittedFlag;
+
+    /** 款号是否允许下单，只读且不参与普通表单提交。 */
+    @Schema(description = "允许下单", accessMode = Schema.AccessMode.READ_ONLY)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "允许下单", editable = false, order = 127)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Boolean orderAllowedFlag;
+
+    /** 当前下单许可的授予时间，取消下单后为空。 */
+    @Schema(description = "允许下单时间", accessMode = Schema.AccessMode.READ_ONLY)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "允许下单时间", editable = false, order = 128)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private LocalDateTime orderAllowedTime;
 }

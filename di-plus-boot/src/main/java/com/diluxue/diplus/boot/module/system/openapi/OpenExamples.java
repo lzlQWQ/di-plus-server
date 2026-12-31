@@ -1548,6 +1548,15 @@ final class OpenExamples {
                     Map.of("data", Map.of("adjustPrice", "11.5", "amount", "115", "basePrice", "10",
                     "dispatchId", "123", "id", "124", "multiple", "0.15", "quantity", "10", "skuId", "10"), "query", Map.of("dispatchId",
                     "123"));
+            // 以同一独立款展示授权后的只读字段。款号未审核也可以已有下单许可。
+            case "GET /openapi/product/item/page", "GET /openapi/product/item/{id}" -> {
+                // 版本一对应允许下单成功后的档案，用于下一步取消下单。
+                var item = Map.of("id", "10001", "version", 1, "code", "DEMO-01", "name", "示例上装",
+                        "approvedFlag", false, "orderAllowedFlag", true, "orderAllowedTime", "2026-12-30 09:00:00");
+                // 分页保留分页结构，详情只返回本款，实际页容量由公司设置提供。
+                yield key.endsWith("/page") ? Map.of("data", Map.of("emptyFlag", false, "list", List.of(item),
+                        "pageNum", 1, "pageSize", 20, "pages", 1, "total", 1)) : Map.of("data", item);
+            }
             case "GET /openapi/product/price-ratio/page" ->
                     Map.of("data", Map.of("emptyFlag", false, "list", List.of(Map.ofEntries(Map.entry("categoryId",
                     "220"), Map.entry("dispatchType", "整理"), Map.entry("effectiveDate", "2026-12-29"), Map.entry("id",
@@ -1656,8 +1665,12 @@ final class OpenExamples {
             case "PUT /openapi/product/item/approvals",
                     "PUT /openapi/product/item/designs",
                     "PUT /openapi/product/item/formalizations",
+                    "PUT /openapi/product/item/order-allowances",
                     "PUT /openapi/product/item/revocations" ->
                     Map.of("body", Map.of("rows", List.of(Map.of("id", "10001", "version", 0))));
+            // 取消时须重新读取当前版本，不能沿用允许下单前的版本。
+            case "PUT /openapi/product/item/order-cancellations" ->
+                    Map.of("body", Map.of("rows", List.of(Map.of("id", "10001", "version", 1))));
             case "PUT /openapi/product/item/corrections" ->
                     Map.of("body", Map.of("id", "10001", "remark", "核对款式信息", "version", 0));
             case "PUT /openapi/product/item/generated-colors" ->

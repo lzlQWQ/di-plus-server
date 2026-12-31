@@ -607,6 +607,38 @@ public class ProductItemController {
         return ResponseDTO.ok();
     }
 
+    /**
+     * 允许下单。执行流程：校验查询和允许权限 -> 按版本逐款授予下单许可。
+     * @param input 选中款号及版本
+     * @return 空成功响应
+     */
+    @PutMapping("/order-allowances")
+    @Operation(summary = "允许下单")
+    @SaCheckPermission(value = {"product:item:query", "product:item:allowOrder"}, type = "admin", mode = SaMode.AND)
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<Void> batchAllowOrder(@Valid @RequestBody ProductBatchDTO input) {
+        // 由服务端确定允许时间，整批在同一事务中保存。
+        service.applyFlow(input, ProductItemFlowEnum.ALLOW_ORDER);
+        return ResponseDTO.ok();
+    }
+
+    /**
+     * 取消下单。执行流程：校验查询和取消权限 -> 按版本逐款清除下单许可及时间。
+     * @param input 选中款号及版本
+     * @return 空成功响应
+     */
+    @PutMapping("/order-cancellations")
+    @Operation(summary = "取消下单")
+    @SaCheckPermission(value = {"product:item:query", "product:item:cancelOrder"}, type = "admin", mode = SaMode.AND)
+    @RepeatSubmit
+    @OperateLog(recordResponseData = false)
+    public ResponseDTO<Void> batchCancelOrder(@Valid @RequestBody ProductBatchDTO input) {
+        // 取消单独验权，不改变已有单据或款号审核状态。
+        service.applyFlow(input, ProductItemFlowEnum.CANCEL_ORDER);
+        return ResponseDTO.ok();
+    }
+
     /** 执行流程：校验送审报价授权和输入 -> 事务执行 -> 返回空成功响应。 */
     @PutMapping("/quotations")
     @Operation(summary = "送审报价")
