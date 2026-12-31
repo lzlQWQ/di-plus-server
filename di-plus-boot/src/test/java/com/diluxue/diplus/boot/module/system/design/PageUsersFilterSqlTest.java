@@ -22,6 +22,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.io.IOException;
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -162,7 +163,7 @@ class PageUsersFilterSqlTest {
             // 提取 links.dynamic 对应的 pv EXISTS 子查询，确认其中没有追加 peer 或 staff.id IS NULL
             List<String> pvQueries = extractBlocks(sql, "EXISTS (SELECT 1 FROM support_page_value pv");
             // 查找链接动态列对应的 pv 子查询块
-            List<String> linkBlocks = pvQueries.stream().filter(block -> block.contains("pv.stored_value=CAST(? AS CHAR)")).toList();
+            List<String> linkBlocks = pvQueries.stream().filter(block -> block.contains("pv.stored_value=CAST(? AS CHAR) COLLATE utf8mb4_0900_as_cs")).toList();
             assertEquals(1, linkBlocks.size(), sql);
             assertFalse(linkBlocks.getFirst().contains("peer") || linkBlocks.getFirst().contains("staff.id IS NULL"));
             // 核对整个 SELECT 投影列表（含 editable 编辑资格列）未混入人员反连接子查询
@@ -523,7 +524,7 @@ class PageUsersFilterSqlTest {
             String onClause = block.substring(0, whereIndex);
             assertTrue(onClause.contains("staff.deleted=0") && onClause.contains("staff.disabled_flag=0")
                     && onClause.contains("TRIM(staff.real_name)!=''") && onClause.contains("staff.user_uid NOT LIKE 'open:%'")
-                    && onClause.contains("CAST(staff.id AS CHAR)=peer.stored_value"), block);
+                    && onClause.contains("CAST(staff.id AS CHAR) COLLATE utf8mb4_0900_as_cs=peer.stored_value"), block);
             // 核对本块内部问号数量与对应员工范围参数个数完全一致，且所有范围参数不泄露出 peer 子查询
             assertEquals(scopeParams(scopes.get(index)).size(), block.chars().filter(ch -> ch == '?').count(), block);
         }
@@ -713,5 +714,53 @@ class PageUsersFilterSqlTest {
     private static String normalize(String sql) {
         // 统一换行与缩进，避免 XML 缩进差异影响子串断言
         return sql.replaceAll("\\s+", " ").trim();
+    }
+
+    /**
+     * 核对 Java 与 XML 的人员筛选、本人动态关联及客户链接 CAST 字符串比较均显式指定表列排序规则。
+     *
+     * 执行流程：步骤一 -> 生成 Java Filter 的同行条件 SQL 核对显式 COLLATE 片段与参数数 -> 步骤二 -> 读取三份生产 Mapper XML 原文
+     * 确认新写法齐备且旧的无排序规则写法不存在，防止 JDBC 会话默认排序规则与列不同触发 1267 冲突。
+     *
+     * @throws IOException 类路径 XML 读取失败时抛出
+     */
+    @Test
+    void peopleAndLinkCastsPinUtf8mb4AsCsCollation() throws Exception {
+        // Java Filter.visiblePeopleCell 通过 correlatedConditions 暴露，SELF 范围仅绑定一个本人标识参数
+        Filter javaPeople = new Filter("ext_901", List.of("17"), false, List.of(), null,
+                new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 17L, List.of()));
+        List<Object> javaArgs = new ArrayList<>();
+        String javaSql = javaPeople.correlatedConditions(javaArgs);
+        assertTrue(javaSql.contains("CAST(staff.id AS CHAR) COLLATE utf8mb4_0900_as_cs=peer.stored_value"), javaSql);
+        assertFalse(javaSql.contains("CAST(staff.id AS CHAR)="), javaSql);
+        assertEquals(1, javaArgs.size());
+
+        // XML 原文契约检查：直接核对打包资源内容，不连接数据库
+        String recordXml = resourceText("mapper/system/design/PageRecordDao.xml");
+        assertTrue(recordXml.contains("pv.stored_value=CAST(#{scope.userId} AS CHAR) COLLATE utf8mb4_0900_as_cs"));
+        assertTrue(recordXml.contains("CAST(staff.id AS CHAR) COLLATE utf8mb4_0900_as_cs=peer.stored_value"));
+        assertFalse(recordXml.contains("CAST(staff.id AS CHAR)="));
+
+        String itemXml = resourceText("mapper/business/product/item/ProductItemDao.xml");
+        assertTrue(itemXml.contains("pv.stored_value=CAST(#{scope.userId} AS CHAR) COLLATE utf8mb4_0900_as_cs"));
+
+        String customerXml = resourceText("mapper/business/customer/CustomerArchiveDao.xml");
+        assertTrue(customerXml.contains("local_key = CAST(#{id} AS CHAR) COLLATE utf8mb4_0900_as_cs"));
+    }
+
+    /**
+     * 读取测试类路径中的 UTF-8 资源全文，供 XML 静态契约断言使用。
+     *
+     * 执行流程：步骤一 -> 按类路径打开输入流 -> 步骤二 -> 按 UTF-8 解码全部字节并在 try-with-resources 中关闭流。
+     *
+     * @param name 类路径资源名
+     * @return 解码后的 UTF-8 文本
+     * @throws IOException 资源缺失或读取失败时抛出
+     */
+    private static String resourceText(String name) throws IOException {
+        // 打开打包或测试输出目录中的资源流，try-with-resources 确保读取结束自动关闭
+        try (var input = Resources.getResourceAsStream(name)) {
+            return new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        }
     }
 }

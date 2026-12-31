@@ -17,7 +17,7 @@
                 <if test="scope.links.fields.contains('draftsmanId')">OR p.draftsman_id=#{scope.userId}</if>
                 <if test="!scope.links.dynamic.isEmpty()">
                     OR EXISTS (SELECT 1 FROM support_page_value pv WHERE pv.resource_code='productItem'
-                        AND pv.record_id=p.id AND pv.stored_value=CAST(#{scope.userId} AS CHAR) AND pv.field_code IN
+                        AND pv.record_id=p.id AND pv.stored_value=CAST(#{scope.userId} AS CHAR) COLLATE utf8mb4_0900_as_cs AND pv.field_code IN
                         <foreach collection="scope.links.dynamic" item="code" open="(" separator="," close=")">#{code}</foreach>)
                 </if>)
             </when>

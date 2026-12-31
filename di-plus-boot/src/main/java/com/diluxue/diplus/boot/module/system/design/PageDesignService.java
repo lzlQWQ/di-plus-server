@@ -158,6 +158,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
         /**
          * 多人查询仍按任一选中人命中，但要求所命中的那一格内每个成员均在当前员工姓名范围内。与员工目录 readableStaff 保持同一口径。
          * 别名只用于固定的主条件和同一明细行条件，人员范围标识和部门标识全部通过占位符参数绑定，不拼接业务值。
+         * CAST 显式声明 COLLATE utf8mb4_0900_as_cs，避免连接默认排序规则与表列排序规则不同导致比较报错。
          *
          * 执行流程：步骤一 -> 员工范围为空（非多人字段）时返回空串 -> 步骤二 -> 拼接按四元组定位同一格成员的员工反连接子查询
          * -> 步骤三 -> 按员工范围类型分支处理：ALL 不追加条件；SELF 绑定本人标识；DEPARTMENTS 绑定部门集合；
@@ -176,7 +177,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             // 累积同格成员反连接 SQL：员工须未删除、未停用、姓名非空白且非开放服务身份，deleted=0 等员工条件放在 LEFT JOIN 的 ON 中
             StringBuilder sql = new StringBuilder(" AND NOT EXISTS (SELECT 1 FROM support_page_value peer")
                     .append(" LEFT JOIN `user` staff ON staff.id=CAST(peer.stored_value AS UNSIGNED)")
-                    .append(" AND CAST(staff.id AS CHAR)=peer.stored_value AND staff.deleted=0 AND staff.disabled_flag=0")
+                    .append(" AND CAST(staff.id AS CHAR) COLLATE utf8mb4_0900_as_cs=peer.stored_value AND staff.deleted=0 AND staff.disabled_flag=0")
                     .append(" AND TRIM(staff.real_name)!='' AND (staff.user_uid IS NULL OR staff.user_uid NOT LIKE 'open:%')");
             // 按员工姓名范围分支生成绑定条件，部门集合由 ResolvedDataScope 构造契约保证非空且去重
             switch (peopleScope.kind()) {

@@ -282,7 +282,7 @@
                     </foreach>
                     <if test="!scope.links.dynamic.isEmpty()">
                         OR EXISTS (SELECT 1 FROM support_page_value pv WHERE pv.record_id=t.id AND pv.resource_code=#{source}
-                            AND pv.stored_value=CAST(#{scope.userId} AS CHAR) AND pv.field_code IN
+                            AND pv.stored_value=CAST(#{scope.userId} AS CHAR) COLLATE utf8mb4_0900_as_cs AND pv.field_code IN
                             <foreach collection="scope.links.dynamic" item="k" open="(" close=")" separator=",">#{k}</foreach>)
                     </if>
                 </if>)
@@ -466,7 +466,7 @@
         <if test="${criterion}.peopleScope != null">
             AND NOT EXISTS (SELECT 1 FROM support_page_value peer
                 LEFT JOIN `user` staff ON staff.id=CAST(peer.stored_value AS UNSIGNED)
-                AND CAST(staff.id AS CHAR)=peer.stored_value AND staff.deleted=0 AND staff.disabled_flag=0
+                AND CAST(staff.id AS CHAR) COLLATE utf8mb4_0900_as_cs=peer.stored_value AND staff.deleted=0 AND staff.disabled_flag=0
                 AND TRIM(staff.real_name)!='' AND (staff.user_uid IS NULL OR staff.user_uid NOT LIKE 'open:%')
                 <choose>
                     <when test="${criterion}.peopleScope.kind.name()=='ALL'"/>

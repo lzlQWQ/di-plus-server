@@ -904,7 +904,7 @@
               SELECT 1 FROM archive_sync_link
               WHERE source_system = 'YIZHI' AND source_scope = '171' AND local_scope = 'di_plus'
                 AND kind = 'customer_archive' AND source_key = #{sourceKey}
-                AND local_key = CAST(#{id} AS CHAR)
+                AND local_key = CAST(#{id} AS CHAR) COLLATE utf8mb4_0900_as_cs
           )
     </update>
 
