@@ -47,4 +47,37 @@
         </if>
         r.document_version DESC, r.line_id, r.id
     </select>
+    <!-- 仅作锁内占用判断，不能按操作人可见范围漏掉其他部门的数量。旧行只占节点总额。 -->
+    <select id="assigned" resultType="com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleLine"
+            useCache="false" flushCache="true">
+        SELECT l.node_id, l.order_line_id, SUM(l.quantity) AS quantity
+        FROM sample_document h JOIN sample_line l ON l.document_id=h.id AND l.deleted=0
+        WHERE h.source_id=#{source} AND h.kind='schedule' AND h.deleted=0 AND h.status IN ('DRAFT','APPROVED')
+        <if test="exclude != null">AND h.id &lt;&gt; #{exclude}</if>
+        <choose>
+            <when test="review != null">AND h.repair_review_id=#{review}</when>
+            <otherwise>AND h.repair_review_id IS NULL</otherwise>
+        </choose>
+        GROUP BY l.node_id, l.order_line_id
+    </select>
+
+    <!-- 进度与产能并非两次独立生产，按原入口各计一次，同一入口不同人员不能越任务。 -->
+    <select id="reported" resultType="com.diluxue.diplus.boot.module.business.sample.domain.entity.SampleLine"
+            useCache="false" flushCache="true">
+        SELECT l.schedule_line_id, SUM(l.quantity) AS quantity
+        FROM sample_document h JOIN sample_line l ON l.document_id=h.id AND l.deleted=0
+        WHERE h.source_id=#{source} AND h.kind=#{kind} AND h.kind IN ('progress','capacity')
+          AND h.deleted=0 AND h.status IN ('DRAFT','APPROVED') AND l.schedule_line_id IS NOT NULL
+        <if test="exclude != null">AND h.id &lt;&gt; #{exclude}</if>
+        GROUP BY l.schedule_line_id
+    </select>
+
+    <select id="hasReports" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS (
+            SELECT 1 FROM sample_document h JOIN sample_line l ON l.document_id=h.id AND l.deleted=0
+            JOIN sample_line t ON t.id=l.schedule_line_id AND t.document_id=#{schedule}
+            WHERE h.source_id=#{source} AND h.kind IN ('progress','capacity')
+              AND h.deleted=0 AND h.status IN ('DRAFT','APPROVED')
+        )
+    </select>
 </mapper>

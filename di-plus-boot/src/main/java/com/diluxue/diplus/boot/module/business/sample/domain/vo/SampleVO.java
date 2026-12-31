@@ -21,8 +21,10 @@ public record SampleVO(@JsonValue Map<String,Object> fields) {
      * @param lastReportDate 最近上报的业务日期，没有进度时为空
      * @param attainment 按件数计算的达成率百分数，不覆盖手填进度
      * @param overdue 已过计划结束日且完成件数小于计划件数
+     * @param orderLineName 当前可见的样单配码，历史无键保留空值
+     * @param scheduleLineName 当前可见的排期任务，不按工作号推断
      */
     public record ProgressRow(String id, String nodeName, String employeeName, LocalDate startDate,
                               LocalDate endDate, String plannedQuantity, String reportedQuantity,
-                              LocalDate lastReportDate, String attainment, boolean overdue) {}
+                              LocalDate lastReportDate, String attainment, boolean overdue, String orderLineName, String scheduleLineName) {}
 }

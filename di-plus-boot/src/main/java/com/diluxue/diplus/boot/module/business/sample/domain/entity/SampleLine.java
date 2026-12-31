@@ -61,6 +61,12 @@ public class SampleLine extends BaseEntity implements DetailColumn {
     /** 排期工序对应的评审问题。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long repairLineId;
+    /** 样单配码明细，历史无键不推断。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public Long orderLineId;
+    /** 进度和产能引用的排期任务，工作号不作为关联键。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public Long scheduleLineId;
     /** 开始日期。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public LocalDate startDate;

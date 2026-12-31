@@ -190,6 +190,8 @@ public class SampleService {
             case "styleId" -> granted("product:item:query") && fields.canView("productItem","code") && fields.canView("productItem","name");
             case "materialId" -> Arrays.stream(MaterialArchive.values()).anyMatch(this::materialAllowed);
             case "nodeId" -> granted("support:dict:query");
+            case "orderLineId" -> orderLineAccess(k);
+            case "scheduleLineId" -> scheduleLineAccess(k);
             case "repairReviewId" -> granted(review.permission+"query") && authorized(schedule,"sourceId")
                     && List.of("number","status","result","sourceId").stream().allMatch(field -> authorized(review,field));
             case "repairLineId" -> authorized(schedule,"repairReviewId") && authorized(review,"part") && authorized(review,"issue");
@@ -310,6 +312,8 @@ public class SampleService {
         }
         if (parent!=null && Set.of("styleId","customerId").contains(field)) return lookup(field,Set.of(parent),keyword,true);
         check(!field.equals("workLineId"),"请从已审进度或产能中选择计件行");
+        if (field.equals("orderLineId") && k == schedule) return orderLineChoices(parent, keyword);
+        check(!SampleAssignments.LINKS.contains(field), "报工配码和任务请从已审样板排期带入");
         if (k==schedule && (field.equals("repairReviewId") || field.equals("repairLineId"))) {
             require(canAssign(field,true) || canAssign(field,false));
             return repairChoices(field,parent,keyword);
@@ -513,9 +517,27 @@ public class SampleService {
         var sample=read(order,src.sourceId,false);
         check(APPROVED.equals(sample.status),"请选择已审核样品订单");
         check(documents.repairOwner(id)==null,"该评审已有有效返修排期");
+        var issues = children(id);
+        var pieces = new LinkedHashMap<String, SampleLine>();
+        if (issues.stream().anyMatch(row -> row.pieceCode != null) && authorized(review, "pieceCode")
+                && authorized(schedule, "orderLineId") && fields.canEdit(schedule.resource + "Create", "orderLineId")) {
+            var ordered = orderLines(schedule, src.sourceId, true);
+            pieces.putAll(pieceRows(sample.number, List.copyOf(ordered.values())));
+        }
         return Map.of("id",id.toString(),"number",src.number,"status",src.status,"result",src.result,"version",src.version,
                 "sourceId",src.sourceId.toString(),"sourceName",sample.number,
-                "lines",children(id).stream().map(v -> Map.of("id",v.id.toString(),"part",v.part,"issue",v.issue)).toList());
+                "lines",issues.stream().map(v -> {
+                    var issue = new LinkedHashMap<String, String>();
+                    issue.put("id", v.id.toString());
+                    issue.put("part", v.part);
+                    issue.put("issue", v.issue);
+                    var matched = v.pieceCode == null ? null : findPiece(pieces, v.pieceCode);
+                    if (matched != null) {
+                        issue.put("orderLineId", matched.id.toString());
+                        issue.put("orderLineName", SampleAssignments.label(matched));
+                    }
+                    return issue;
+                }).toList());
     }
 
     /** 评审必须已批准且属于同一张样品订单。 */
@@ -702,11 +724,186 @@ public class SampleService {
         return source;
     }
 
+    /** 只有能查原样单、款号、色码和件数的人员能读取配码关联。 */
+    private boolean orderLineAccess(SampleKind kind) {
+        return (kind == schedule || kind == progress || kind == capacity) && authorized(kind, "sourceId")
+                && List.of("lines", "styleId", "color", "size", "quantity").stream().allMatch(key -> authorized(order, key));
+    }
+
+    /** 报工只能引用它有权查看的任务。产能没有单独的节点输入，不借此输出隐藏节点。 */
+    private boolean scheduleLineAccess(SampleKind kind) {
+        return (kind == progress || kind == capacity) && authorized(kind, "orderLineId")
+                && granted(schedule.permission + "query") && authorized(kind, "employeeId")
+                && List.of("number", "status", "sourceId", "lines", "employeeId", "quantity", "orderLineId").stream()
+                .allMatch(key -> authorized(schedule, key))
+                && (kind != progress || authorized(schedule, "nodeId") && authorized(progress, "nodeId"));
+    }
+
+    /** 原样单详情与排期详情作为开放应用的独立授权对象。 */
+    private static void assignmentRoutes(SampleKind kind) {
+        RequestUtil.requireOpenRoute("GET /openapi/sample/order/{id}");
+        if (kind == progress || kind == capacity) RequestUtil.requireOpenRoute("GET /openapi/sample/schedule/{id}");
+    }
+
+    /** 已审样单的原行键由原单读取。严格模式用于新增、核量和转报工，历史投影允许来源已撤审。 */
+    private Map<Long, SampleLine> orderLines(SampleKind kind, Long orderId, boolean active) {
+        assignmentRoutes(kind);
+        require(authorized(kind, "orderLineId"));
+        var sample = read(order, orderId, false);
+        require(sourceStyleVisible(sample));
+        check(!active || APPROVED.equals(sample.status), "请先选择已审核的样品订单");
+        return SampleAssignments.ordered(sample.id, children(sample.id));
+    }
+
+    /** 来源样单最多五百条，与样单明细同上限，避免只返回前一百条后误选。 */
+    private List<Option> orderLineChoices(Long parent, String keyword) {
+        if (parent == null) return List.of();
+        require(granted(schedule.permission + "add") && fields.canEdit(schedule.resource + "Create", "orderLineId")
+                && fields.canEdit(schedule.resource + "Create", "lines")
+                || granted(schedule.permission + "update") && fields.canEdit(schedule.resource, "orderLineId")
+                && fields.canEdit(schedule.resource, "lines"));
+        var word = keyword == null ? "" : keyword.strip().toLowerCase(Locale.ROOT);
+        return orderLines(schedule, parent, true).values().stream()
+                .map(row -> new Option(row.id.toString(), SampleAssignments.label(row)))
+                .filter(option -> word.isEmpty() || option.label().toLowerCase(Locale.ROOT).contains(word)).toList();
+    }
+
+    /** 返回该次请求显式选择的已绑定任务，工作号、颜色文字和员工名称都不能替代任务主键。 */
+    private static Set<Long> taskKeys(List<SampleLine> rows) {
+        return rows.stream().map(row -> row.scheduleLineId).filter(Objects::nonNull).collect(Collectors.toSet());
+    }
+
+    /** 按主键顺序锁排期，先于锁原样单，与排期修改、撤审和作废保持同一方向。 */
+    private void lockTasks(SampleKind kind, SampleDocument doc, List<SampleLine> rows) {
+        var ids = taskKeys(rows);
+        if (ids.isEmpty()) return;
+        assignmentRoutes(kind);
+        require(authorized(kind, "scheduleLineId"));
+        var parents = lines.selectList(Wrappers.lambdaQuery(SampleLine.class)
+                .select(SampleLine::getId, SampleLine::getDocumentId).in(SampleLine::getId, ids));
+        require(parents.size() == ids.size());
+        for (var parent : parents.stream().map(SampleLine::getDocumentId).distinct().sorted().toList()) {
+            var plan = read(schedule, parent, true);
+            require(APPROVED.equals(plan.status) && Objects.equals(plan.sourceId, doc.sourceId));
+        }
+    }
+
+    /** 计划任务与已授权显示名称。 */
+    private record Tasks(Map<Long, SampleLine> rows, Map<String, String> names) {}
+
+    /** 在已审排期和员工可见范围内按真实行主键取任务，写入时已在外层按序锁定单头。 */
+    private Tasks tasks(SampleKind kind, Long orderId, Set<Long> ids) {
+        require(!ids.isEmpty() && authorized(kind, "scheduleLineId"));
+        var rows = lines.selectList(Wrappers.lambdaQuery(SampleLine.class)
+                .select(SampleLine::getId, SampleLine::getDocumentId, SampleLine::getSeq, SampleLine::getOrderLineId,
+                        SampleLine::getQuantity, SampleLine::getNodeId, SampleLine::getEmployeeId)
+                .in(SampleLine::getId, ids));
+        var heads = rows.stream().map(SampleLine::getDocumentId).collect(Collectors.toSet());
+        if (heads.isEmpty()) return new Tasks(Map.of(), Map.of());
+        var q = Wrappers.lambdaQuery(SampleDocument.class).select(SampleDocument::getId, SampleDocument::getNumber)
+                .eq(SampleDocument::getKind, schedule.name()).eq(SampleDocument::getStatus, APPROVED)
+                .eq(SampleDocument::getSourceId, orderId).in(SampleDocument::getId, heads);
+        var authorized = documents.selectList(scopes.query(q, schedule.scope,
+                SampleDocument::getDepartmentId, SampleDocument::getCreateBy)).stream()
+                .collect(Collectors.toMap(SampleDocument::getId, row -> row));
+        var employees = labels(schedule, rows, List.of("employeeId"), false).getOrDefault("employeeId", Map.of());
+        var matched = new HashMap<Long, SampleLine>();
+        var names = new HashMap<String, String>();
+        for (var row : rows) {
+            var head = authorized.get(row.documentId);
+            if (head == null || row.orderLineId == null || row.employeeId == null
+                    || !employees.containsKey(row.employeeId.toString())) continue;
+            matched.put(row.id, row);
+            names.put(row.id.toString(), SampleAssignments.taskLabel(head, row));
+        }
+        return new Tasks(matched, names);
+    }
+
+    /** 详情仅回显有权读取且实际属于原样单的配码和任务。严格引用不允许把失权绑定降为无键。 */
+    private void assignmentNames(SampleKind kind, SampleDocument doc, List<SampleLine> rows,
+                                 Map<String, Map<String, String>> names, boolean strict) {
+        if (rows.stream().noneMatch(row -> row.orderLineId != null || row.scheduleLineId != null)) return;
+        if (!authorized(kind, "orderLineId")) {
+            if (strict) require(false);
+            return;
+        }
+        try {
+            var ordered = orderLines(kind, doc.sourceId, false);
+            var orderNames = new HashMap<String, String>();
+            for (var row : rows) {
+                if (row.orderLineId == null) continue;
+                var source = ordered.get(row.orderLineId);
+                if (source == null) {
+                    if (strict) require(false);
+                    continue;
+                }
+                orderNames.put(source.id.toString(), SampleAssignments.label(source));
+            }
+            names.put("orderLineId", orderNames);
+            var ids = taskKeys(rows);
+            if (ids.isEmpty()) return;
+            var matched = tasks(kind, doc.sourceId, ids);
+            var taskNames = new HashMap<String, String>();
+            for (var row : rows) {
+                if (row.scheduleLineId == null) continue;
+                var task = matched.rows().get(row.scheduleLineId);
+                if (task == null || !Objects.equals(task.orderLineId, row.orderLineId)
+                        || !Objects.equals(task.employeeId, row.employeeId) || !ordered.containsKey(task.orderLineId)
+                        || kind == progress && !Objects.equals(task.nodeId, row.nodeId)) {
+                    if (strict) require(false);
+                    continue;
+                }
+                taskNames.put(task.id.toString(), matched.names().get(task.id.toString()));
+            }
+            names.put("scheduleLineId", taskNames);
+        } catch (BusinessException ex) {
+            if (strict || ex.getErrorCode() != UserErrorCode.NO_PERMISSION) throw ex;
+            RequestUtil.verifyCurrentSession();
+            names.remove("orderLineId");
+            names.remove("scheduleLineId");
+        }
+    }
+
+    /** 逐件码只能匹配该样单的真实行与件序，未扫码的问题不尝试从描述猜测颜色尺码。 */
+    private void verifyRepairPieces(SampleDocument doc, List<SampleLine> rows, Map<Long, SampleLine> ordered) {
+        if (doc.repairReviewId == null || rows.stream().noneMatch(row -> row.repairLineId != null && row.orderLineId != null)) return;
+        var issues = children(doc.repairReviewId).stream().collect(Collectors.toMap(SampleLine::getId, row -> row));
+        var pieces = pieceRows(read(order, doc.sourceId, false).number, List.copyOf(ordered.values()));
+        for (var row : rows) {
+            if (row.repairLineId == null || row.orderLineId == null) continue;
+            var issue = issues.get(row.repairLineId);
+            check(issue != null, "请选择当前评审的问题");
+            if (issue.pieceCode == null) continue;
+            RequestUtil.requireOpenRoute("GET /openapi/sample/review/{id}");
+            require(authorized(review, "pieceCode"));
+            var source = findPiece(pieces, issue.pieceCode);
+            check(source != null && source.id.equals(row.orderLineId), "返修问题的逐件码与所选配码行不符");
+        }
+    }
+
+    /** 双端真实授权与原始样单、任务、有效单据累计同时校验，单纯撤审不要求重新发放任务。 */
+    private void verifyAssignments(SampleKind kind, SampleDocument doc, List<SampleLine> rows) {
+        if (APPROVED.equals(doc.status) || rows.stream().noneMatch(row -> row.orderLineId != null || row.scheduleLineId != null)) return;
+        var ordered = orderLines(kind, doc.sourceId, true);
+        require(authorized(kind, "quantity"));
+        if (kind == schedule) {
+            require(authorized(schedule, "nodeId") && authorized(schedule, "employeeId"));
+            verifyRepairPieces(doc, rows, ordered);
+            SampleAssignments.assigned(ordered, lines.assigned(doc.sourceId, doc.id, doc.repairReviewId), rows);
+        } else {
+            var ids = taskKeys(rows);
+            var linked = tasks(kind, doc.sourceId, ids);
+            require(linked.rows().size() == ids.size()
+                    && linked.rows().values().stream().allMatch(task -> ordered.containsKey(task.orderLineId)));
+            SampleAssignments.reported(kind, linked.rows(), lines.reported(doc.sourceId, doc.id, kind.name()), rows);
+        }
+    }
+
     /** 按记录批量取关联标签，避免列表逐行跨模块查询。 */
     private Map<String,Map<String,String>> labels(SampleKind k, List<?> records, List<String> keys, boolean active) {
         Map<String,Map<String,String>> out=new HashMap<>();
         for (var key:keys) {
-            if (!key.endsWith("Id")) continue;
+            if (!key.endsWith("Id") || SampleAssignments.LINKS.contains(key)) continue;
             var ids=records.stream().map(v -> (Long)new BeanWrapperImpl(v).getPropertyValue(key))
                     .filter(Objects::nonNull).collect(Collectors.toSet());
             if (ids.isEmpty() || !authorized(k,key)) continue;
@@ -1052,7 +1249,7 @@ public class SampleService {
         for (var kind : List.of(schedule, progress)) {
             // 仅已审单有效，已关闭的进度仍计入，撤审和作废后自动退出。
             var query = Wrappers.lambdaQuery(SampleDocument.class)
-                    .select(SampleDocument::getId, SampleDocument::getKind, SampleDocument::getDate)
+                    .select(SampleDocument::getId, SampleDocument::getKind, SampleDocument::getDate, SampleDocument::getNumber)
                     .eq(SampleDocument::getSourceId, orderId).eq(SampleDocument::getKind, kind.name())
                     .eq(SampleDocument::getStatus, APPROVED).orderByDesc(SampleDocument::getCreateTime, SampleDocument::getId);
             // 明细仅按已获授权的单据读取，严禁来源键为空时放开全表。
@@ -1071,10 +1268,16 @@ public class SampleService {
         // 只读计划日期与整数件数，排除工资、金额、进度百分比及其他无关列。
         var rows = lines.selectList(Wrappers.lambdaQuery(SampleLine.class)
                 .select(SampleLine::getId, SampleLine::getDocumentId, SampleLine::getEmployeeId, SampleLine::getNodeId,
-                        SampleLine::getStartDate, SampleLine::getEndDate, SampleLine::getQuantity)
+                        SampleLine::getStartDate, SampleLine::getEndDate, SampleLine::getQuantity,
+                        SampleLine::getSeq, SampleLine::getOrderLineId, SampleLine::getScheduleLineId)
                 .in(SampleLine::getDocumentId, sources.keySet()).orderByAsc(SampleLine::getSeq, SampleLine::getId));
         // 两端共享同一节点字典及员工范围，复用批量来源裁剪，不按同名合并。
-        return progressRows(rows, sources, labels(progress, rows, List.of("nodeId", "employeeId"), false), DateUtil.today());
+        var names = labels(progress, rows, List.of("nodeId", "employeeId"), false);
+        if (rows.stream().anyMatch(row -> row.orderLineId != null)
+                && authorized(progress, "scheduleLineId") && sourceStyleVisible(sample)) {
+            SampleAssignments.track(names, rows, sources, SampleAssignments.ordered(sample.id, children(sample.id)));
+        }
+        return progressRows(rows, sources, names, DateUtil.today());
     }
 
     /**
@@ -1088,12 +1291,14 @@ public class SampleService {
     static List<SampleVO.ProgressRow> progressRows(List<SampleLine> rows, Map<Long, SampleDocument> sources,
                                                    Map<String, Map<String, String>> names, LocalDate today) {
         // 保留查询时的行序，避免把同名员工或不同节点混算。
-        var groups = rows.stream().collect(Collectors.groupingBy(row -> List.of(row.nodeId, row.employeeId),
-                LinkedHashMap::new, Collectors.toList()));
+        var groups = rows.stream().collect(Collectors.groupingBy(
+                row -> SampleAssignments.group(row, sources.get(row.documentId), names), LinkedHashMap::new, Collectors.toList()));
         // 汇总表只保留双方字段都可见的组，不把人员主键作为展示值。
         var result = new ArrayList<SampleVO.ProgressRow>();
         // 每个组可能只有计划、只有上报或同时存在两方记录。
-        for (var group : groups.values()) {
+        for (var entry : groups.entrySet()) {
+            var group = entry.getValue();
+            var key = entry.getKey();
             // 从本组任意一行取得共同的节点和员工主键。
             var first = group.getFirst();
             // 字典项停用或人员不在查看范围时不计入对应工作量。
@@ -1133,7 +1338,9 @@ public class SampleService {
             boolean overdue = end != null && today.isAfter(end) && reported.compareTo(planned) < 0;
             // 以十进制字符串跨端传递，避免大件数丢失精度。
             result.add(new SampleVO.ProgressRow(id.toString(), node, employee, start, end, planned.stripTrailingZeros().toPlainString(),
-                    reported.stripTrailingZeros().toPlainString(), last, rate, overdue));
+                    reported.stripTrailingZeros().toPlainString(), last, rate, overdue,
+                    key.orderLineId() == null ? null : names.get("orderLineId").get(key.orderLineId().toString()),
+                    key.taskId() == null ? null : names.get("scheduleLineId").get(key.taskId().toString())));
         }
         return result;
     }
@@ -1415,14 +1622,29 @@ public class SampleService {
             check(APPROVED.equals(read(order,doc.sourceId,false).status),"请重新选择已审核的样品订单");
             permitted.addAll(List.of("sourceId","sourceName","lines"));
             var rows=children(doc.id);
-            var keys=possible.contains(progress) ? List.of("employeeId","quantity","nodeId") : List.of("employeeId","quantity");
+            var keys = new ArrayList<>(possible.contains(progress)
+                    ? List.of("employeeId", "quantity", "nodeId") : List.of("employeeId", "quantity"));
+            boolean bound = rows.stream().anyMatch(row -> row.orderLineId != null);
+            if (bound) keys.add("orderLineId");
             var names=labels(k,rows,keys,true);
+            if (bound) {
+                assignmentNames(schedule, doc, rows, names, true);
+                require(possible.stream().anyMatch(target -> authorized(target, "scheduleLineId")
+                        && fields.canEdit(target.resource + "Create", "scheduleLineId")
+                        && fields.canEdit(target.resource + "Create", "orderLineId")));
+            }
             // 只有能查看任务条码并能在生产记录中登记工作号时才提供预填值。
             boolean carryCode=authorized(schedule,"taskCode") && possible.stream().anyMatch(target ->
                     authorized(target,"workCode") && fields.canEdit(target.resource+"Create","workCode"));
             head.put("lines",rows.stream().map(row -> {
                 var output=visible(k,row,keys,names,false);
                 output.remove("id");
+                if (row.orderLineId != null) {
+                    // 已绑定任务不可因字段或来源失权退化为无来源的手工报工。
+                    require(output.containsKey("orderLineId") && output.containsKey("employeeId") && output.containsKey("quantity"));
+                    output.put("scheduleLineId", row.id.toString());
+                    output.put("scheduleLineName", SampleAssignments.taskLabel(doc, row));
+                }
                 if (carryCode) output.put("taskCode",doc.number+"-"+row.id);
                 return output;
             }).toList());
@@ -1485,6 +1707,7 @@ public class SampleService {
             var slots=k==review && !strict ? REVIEW_PICTURES.stream().filter(key -> authorized(review,key)).toList() : List.<String>of();
             var images=slots.isEmpty() ? Map.<Long,FileVO>of() : reviewImages(pictureIds(rows,slots),false);
             var names=labels(k,rows,keys.stream().filter(key -> !REVIEW_PICTURES.contains(key)).toList(),transfer);
+            if (!transfer) assignmentNames(k, doc, rows, names, strict);
             var fileNames=images.values().stream().collect(Collectors.toMap(v -> v.getId().toString(),FileVO::getFileName));
             for (var slot:slots) names.put(slot,fileNames);
             design.fillRows(k.resource,id,"lines",rows,SampleLine::getId);
@@ -1631,7 +1854,10 @@ public class SampleService {
             var previousRepair=row.repairLineId;
             // 未扫码的历史借样行继续按件数填写，变更已绑定标签另验扫码操作权。
             var previousCode=row.pieceCode;
+            var assignment = new SampleLine();
+            if (k == schedule || k == progress || k == capacity) BeanUtils.copyProperties(row, assignment);
             patch(k,row,item.getValues(),add);
+            SampleAssignments.changed(k, assignment, row);
             // 手工工资移到其他样品时会改变占用范围，不能通过只改样品绕过工作号授权。
             if (k==wage && row.workCode!=null && !Objects.equals(previousCodeOwner,row.sourceId))
                 require(authorized(k,"workCode") && fields.canEdit(k.resource+(add?"Create":""),"workCode"));
@@ -1669,6 +1895,8 @@ public class SampleService {
             require(k.columns.stream().filter(key -> linked || !key.equals("workLineId"))
                     .filter(key -> !key.equals("workCode") || existing.values().stream().anyMatch(row -> row.workCode!=null))
                     .filter(key -> coded || !key.equals("pieceCode"))
+                    .filter(key -> !key.equals("orderLineId") || existing.values().stream().anyMatch(row -> row.orderLineId != null))
+                    .filter(key -> !key.equals("scheduleLineId") || existing.values().stream().anyMatch(row -> row.scheduleLineId != null))
                     .filter(key -> !key.equals("lossRate") || existing.values().stream().anyMatch(row -> row.lossRate!=null))
                     .filter(key -> !key.equals("teamName") || existing.values().stream().anyMatch(row -> row.teamName!=null))
                     .filter(key -> !key.equals("repairLineId") || existing.values().stream().anyMatch(row -> row.repairLineId!=null))
@@ -1695,7 +1923,8 @@ public class SampleService {
             for (var key:k.columns) {
                 var value=bean.getPropertyValue(key);
                 check(value!=null || !k.required.contains(key),"请补齐第 "+row.seq+" 行必填项");
-                if (key.endsWith("Id") && value!=null) require(items.getOrDefault(key,Map.of()).containsKey(value.toString()));
+                if (key.endsWith("Id") && value!=null && !SampleAssignments.LINKS.contains(key))
+                    require(items.getOrDefault(key,Map.of()).containsKey(value.toString()));
             }
         }
         if (k==quote) {
@@ -1748,6 +1977,7 @@ public class SampleService {
             checkDispatch(doc.id,doc.sourceId,doc.repairReviewId,
                     rows.stream().map(SampleLine::getRepairLineId).filter(Objects::nonNull).collect(Collectors.toSet()),alreadyLinked);
         }
+        if (k == schedule || k == progress || k == capacity) verifyAssignments(k, doc, rows);
         calculate(k,doc,rows);
     }
 
@@ -1968,6 +2198,9 @@ public class SampleService {
 
     /** 执行流程：锁定业务来源 -> 复核当前款号范围和阶段 -> 按原稳定顺序锁定员工与物料。 */
     private void lockSources(SampleDocument doc,List<SampleLine> rows) {
+        if (!APPROVED.equals(doc.status) && (progress.name().equals(doc.kind) || capacity.name().equals(doc.kind))) {
+            lockTasks(SampleKind.valueOf(doc.kind), doc, rows);
+        }
         if (doc.repairReviewId!=null) read(review,doc.repairReviewId,true);
         // 先锁进度/产能，再锁样品订单，与来源审核时的加锁顺序一致。
         var workIds=rows.stream().map(SampleLine::getWorkLineId).filter(Objects::nonNull).collect(Collectors.toSet());
@@ -2502,6 +2735,7 @@ public class SampleService {
             require(authorized(loan,"pieceCode") && sourceStyleVisible(read(order,previous.sourceId,false)));
         }
         var rows=merge(k,input,stored,add);
+        if (k == schedule) SampleAssignments.switched(previous, doc, rows);
         lockSources(doc,rows);
         validate(k,doc,rows,previous);
         // 来源合法且已锁定，在占用库存、发号和保存前检查本次新增的样品订单款号。
@@ -2899,6 +3133,8 @@ public class SampleService {
         if ("revoke".equals(action) || "void".equals(action)) {
             check(doc.financeTime==null,"请先撤销财审");
             check(doc.closedTime==null,"请先重开进度");
+            if (k == schedule) check(!lines.hasReports(doc.sourceId, doc.id),
+                    "排期任务仍有进度或产能单占用，请先解除关联报工");
         }
         switch (action) {
             case "sign","unsign" -> quoteApproval(doc,action);

@@ -13,6 +13,17 @@ import org.apache.ibatis.annotations.*;
 /** 明细随单头授权；借用额度合计仅在已锁定的订单上使用。 */
 @Mapper
 public interface SampleLineDao extends BaseMapper<SampleLine> {
+    /** 原样单加锁后，按节点和原配码合计全部有效派工，返修按评审单独核量。 */
+    List<SampleLine> assigned(@Param("source") Long source, @Param("exclude") Long exclude,
+                              @Param("review") Long review);
+
+    /** 同一排期任务在进度或产能入口各自占用，不向操作者返回其他部门的单据和数量。 */
+    List<SampleLine> reported(@Param("source") Long source, @Param("exclude") Long exclude,
+                              @Param("kind") String kind);
+
+    /** 已锁排期撤审或作废前，先检查所有部门的有效关联，包括草稿。 */
+    boolean hasReports(@Param("source") Long source, @Param("schedule") Long schedule);
+
     /** 来源订单持锁期间检查跨单占用，调用端仅反馈冲突，不查询其他部门单号。 */
     boolean hasBorrowedPiece(@Param("source") Long source, @Param("exclude") long exclude,
                              @Param("codes") java.util.Set<String> codes);

@@ -342,6 +342,9 @@ public final class SampleFields {
     /** 样板排期可授权列。 */
     @FieldResource(value = "sampleSchedule", name = "样板排期", purpose = FieldResource.Purpose.OUTPUT)
     public static class Schedule {
+        /** 配码行以样单原行主键为准，名称、颜色和尺码只展示。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样单配码", editable = true, order = 32)
+        private Boolean orderLineId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "派工组", editable = true, order = 30)
         private Boolean teamName;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "任务条码", editable = false, order = 31)
@@ -385,6 +388,9 @@ public final class SampleFields {
     /** 样板排期·新增可授权列。 */
     @FieldResource(value = "sampleScheduleCreate", name = "样板排期·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class ScheduleCreate {
+        /** 配码行以样单原行主键为准，名称、颜色和尺码只展示。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样单配码", editable = true, order = 32)
+        private Boolean orderLineId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "派工组", editable = true, order = 30)
         private Boolean teamName;
         /** 返修来源评审的新增填写授权。 */
@@ -640,6 +646,12 @@ public final class SampleFields {
     /** 样板生产进度可授权列。 */
     @FieldResource(value = "sampleProgress", name = "样板生产进度", purpose = FieldResource.Purpose.OUTPUT)
     public static class Progress {
+        /** 配码行以样单原行主键为准，名称、颜色和尺码只展示。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样单配码", editable = true, order = 32)
+        private Boolean orderLineId;
+        /** 只有从排期任务带入的报工行才有此项。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "排期任务", editable = true, order = 33)
+        private Boolean scheduleLineId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "计件工作号", editable = true, order = 15)
         private Boolean workCode;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "关闭时间", editable = false, order = 30)
@@ -675,6 +687,12 @@ public final class SampleFields {
     /** 样板生产进度·新增可授权列。 */
     @FieldResource(value = "sampleProgressCreate", name = "样板生产进度·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class ProgressCreate {
+        /** 配码行以样单原行主键为准，名称、颜色和尺码只展示。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样单配码", editable = true, order = 32)
+        private Boolean orderLineId;
+        /** 只有从排期任务带入的报工行才有此项。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "排期任务", editable = true, order = 33)
+        private Boolean scheduleLineId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "计件工作号", editable = true, order = 10)
         private Boolean workCode;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 1)
@@ -700,6 +718,12 @@ public final class SampleFields {
     /** 样衣产能登记可授权列。 */
     @FieldResource(value = "sampleCapacity", name = "样衣产能登记", purpose = FieldResource.Purpose.OUTPUT)
     public static class Capacity {
+        /** 配码行以样单原行主键为准，名称、颜色和尺码只展示。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样单配码", editable = true, order = 32)
+        private Boolean orderLineId;
+        /** 只有从排期任务带入的报工行才有此项。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "排期任务", editable = true, order = 33)
+        private Boolean scheduleLineId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "计件工作号", editable = true, order = 13)
         private Boolean workCode;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 1)
@@ -731,6 +755,12 @@ public final class SampleFields {
     /** 样衣产能登记·新增可授权列。 */
     @FieldResource(value = "sampleCapacityCreate", name = "样衣产能登记·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class CapacityCreate {
+        /** 配码行以样单原行主键为准，名称、颜色和尺码只展示。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "样单配码", editable = true, order = 32)
+        private Boolean orderLineId;
+        /** 只有从排期任务带入的报工行才有此项。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "排期任务", editable = true, order = 33)
+        private Boolean scheduleLineId;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "计件工作号", editable = true, order = 9)
         private Boolean workCode;
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 1)

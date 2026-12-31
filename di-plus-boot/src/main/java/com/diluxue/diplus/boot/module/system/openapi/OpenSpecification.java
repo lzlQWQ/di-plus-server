@@ -555,12 +555,24 @@ public class OpenSpecification {
             if (sampleKind == SampleKind.quote && path.endsWith("/price-transfers")) {
                 op.put("description", op.get("description") + "。提交 1 至 100 个不同规格。覆盖已有价格须明确 replace=true，另验价格新增或修改权。");
             }
+            if (sampleKind == SampleKind.schedule && !path.endsWith("/plans")) {
+                op.put("description", op.get("description") + "。新增派工行须传 orderLineId，选项用 options/orderLineId?parent=样品订单主键。"
+                        + "按同一已审样单、配码行及节点合计有效排期，含草稿，返修按原评审另计。"
+                        + "已绑定任务转进度或产能时同时带入 orderLineId、scheduleLineId，不按工作号猜测关联。"
+                        + "配码需要样品订单详情授权，有逐件码的返修另核评审详情授权。");
+            }
+            if (sampleKind == SampleKind.progress || sampleKind == SampleKind.capacity) {
+                op.put("description", op.get("description") + "。手工记录可不带任务关联。引用已绑定排期须同时传 orderLineId、scheduleLineId，"
+                        + "另授样品订单、排期详情。按原员工和节点核对，进度、产能在各自入口累计有效件数，不能超过任务计划。"
+                        + "已有绑定不可直接换挂，工作号只用作计件归属。");
+            }
             if (sampleKind == SampleKind.schedule && path.endsWith("/plans")) {
                 op.put("description", op.get("description") + "。按工序、人员和天数试算，不保存。返修传 repairReviewId 和对应任务的 repairLineId。"
                         + "可选 useWorkday=true 按工作日历计算，另需日历查询、日期和类型查看权。");
             }
             if (sampleKind == SampleKind.review && path.endsWith("/{id}")) {
-                op.put("description", op.get("description") + "。返修派工传 forTransfer=true，另验评审派工、排期查询及新增。");
+                op.put("description", op.get("description") + "。返修派工传 forTransfer=true，另验评审派工、排期查询及新增。"
+                        + "可见的原样单逐件码能精确定位时，问题行同时带出 orderLineId、orderLineName。");
             }
             if (sampleKind == SampleKind.loan && path.endsWith("/pieces")) {
                 op.put("description", op.get("description") + "。sourceId 传样品订单主键，code 按完整逐件码匹配。"
@@ -2753,7 +2765,8 @@ public class OpenSpecification {
                 case "POST /openapi/sample/wage/batches" -> "同一样品订单、员工和工作号不得重复计薪。"
                         + "进度来源可按公司配置传已审同款 patternId 和 patternVersion 取价，此时不再传 price。";
                 case "GET /openapi/sample/schedule/orders/{id}/progress" -> "id 为已审样品订单主键。另授样品订单、样板排期和进度详情。"
-                        + "从生产订单转入时另授生产订单详情。按可见节点和人员汇总已审来源，达成率可超过 100%。";
+                        + "从生产订单转入时另授生产订单详情。按可见节点和人员汇总已审来源，"
+                        + "双方有权的配码任务另按原行分组并显示 orderLineName、scheduleLineName。无键历史保留原汇总。";
                 case "PUT /openapi/sample/quote/labor-cost" -> "仅限已保存的报价草稿。工序用量必须为正、工价非负，"
                         + "各行相乘四舍五入至八位小数再汇总，覆盖工费并重算利润及币种。";
                 case "POST /openapi/order/production-order", "PUT /openapi/order/production-order" ->
@@ -3745,7 +3758,15 @@ public class OpenSpecification {
                                 "measurements", stringRows("itemId", "position", "sizeCode", "value", "tolerance", "remark"))));
                     }
                 }
-                if (output && sampleKind == SampleKind.schedule) line.put("taskCode", Map.of("type", "string", "readOnly", true));
+                if (output && sampleKind == SampleKind.schedule) {
+                    line.put("taskCode", Map.of("type", "string", "readOnly", true));
+                    line.put("scheduleLineId", Map.of("type", "string", "readOnly", true, "description", "仅已绑定任务转报工时返回"));
+                    line.put("scheduleLineName", Map.of("type", "string", "readOnly", true));
+                }
+                if (output && sampleKind == SampleKind.review && path.endsWith("/{id}")) {
+                    line.put("orderLineId", Map.of("type", "string", "readOnly", true, "description", "返修派工按逐件码精确匹配的样单配码行"));
+                    line.put("orderLineName", Map.of("type", "string", "readOnly", true));
+                }
                 // 每种附加明细只接受该类单据自身的字段，报价金额由服务器重算。
                 sampleKind.sections().forEach((section, keys) -> {
                     var fields = new LinkedHashMap<String, Object>();
@@ -3932,6 +3953,7 @@ public class OpenSpecification {
             if (add) {
                 // 盘点的事件标识不是业务字段，独立登记为请求条件。
                 var lineRequired = new ArrayList<>(columns.stream().filter(mandatory::contains).toList());
+                if (sampleKind == SampleKind.schedule) lineRequired.add("orderLineId");
                 if (stock != null && stock.stocktake()) lineRequired.add("eventMark");
                 if (stock == StockKind.selfin || cooperation != null && cooperation.columns.contains("skuId")) lineRequired.add("skuId");
                 if (finance != null && finance.linked()) lineRequired.add("sourceVersion");
@@ -4591,6 +4613,7 @@ public class OpenSpecification {
                         ? Map.of("operationName", "车缝", "quantity", "2.5", "price", "4", "lineAmount", "10")
                         : Map.of("operationName", "车缝", "quantity", "2.5", "price", "4")));
             }
+            if (sampleKind == SampleKind.schedule) row.put("orderLineId", "10007");
             if (sampleKind == SampleKind.progress || sampleKind == SampleKind.capacity) row.put("workCode", "WORK-01");
             if(!result || !path.endsWith("/page"))body.put("lines",List.of(row));
             return body;
