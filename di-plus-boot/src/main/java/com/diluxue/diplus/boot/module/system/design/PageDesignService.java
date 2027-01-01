@@ -312,19 +312,29 @@ public class PageDesignService implements DictService.ReferenceGuard {
             return new Appearance(order,hidden,formHidden,buttons,requiredFields,clientOnlyFields,aliases,bindings,valueRules,preset);
         }
         /**
-         * 步骤一 -> 无需裁剪时复用原布局，否则按可查字段核对默认值和固定栏 ->
-         * 步骤二 -> 员工目录不含本人时仅移除该默认值，保留其他可查员工 ->
-         * 步骤三 -> 隐去绑定目标和未授权校验规则，返回独立的运行时布局。
+         * 按当前请求投影公司布局，保留有权字段原顺序及公司隐藏要求。
          *
-         * @param visible 当前业务字段查看权
-         * @param dynamic 已授权的主表和明细动态列
-         * @param staff 内置人员筛选列
+         * <p>执行流程：步骤一 -> 按已过滤的动态列和固定字段查看权筛选布局，展示别名只用于列和表单显隐 ->
+         * 步骤二 -> 按查询权过滤内置条件和员工默认值，已失效的字典项不回填 ->
+         * 步骤三 -> 隐去流程绑定目标，裁剪公司追加的必填和规则，保留按钮原有语义。</p>
+         *
+         * @param visible 当前身份的固定业务字段查看权
+         * @param mapped 同一业务资源的已登记展示列查看权
+         * @param dynamic 已满足字段、启用状态、人员及明细组授权的动态列
+         * @param staff 已授权的内置人员筛选列
          * @param allowedBase 允许使用的单据条件
-         * @return 按本次读取身份裁剪的布局，不改公司原方案
+         * @return 本次请求专用的只读布局，不变更公司发布稿
          */
-        Appearance runtime(Predicate<String> visible, List<Visible> dynamic, List<Visible> staff, Set<String> allowedBase) {
-            // 未设置附加规则和筛选时没有需要按身份处理的内容。
-            if (flows.isEmpty() && valueRules.isEmpty() && preset == null) return this;
+        Appearance runtime(Predicate<String> visible, Predicate<String> mapped, List<Visible> dynamic,
+                           List<Visible> staff, Set<String> allowedBase) {
+            // 仅允许已进入本次输出的动态列，不能依据原字段授权补回停用、无姓名权或整组失权的列。
+            var columns = dynamic.stream().map(item -> item.field().code()).collect(Collectors.toSet());
+            // 单次布局内的可见性复用，换请求或再次读取同一份发布稿时都重新核对身份。
+            var permissions = new HashMap<String, Boolean>();
+            // 公司附加校验以固定业务字段为准，展示别名和动态字段的新增授权均不能替代查看权。
+            Predicate<String> fixed = key -> !key.startsWith("ext_") && permissions.computeIfAbsent(key, visible::test);
+            // 展示键只从注册表精确映射，不推断未知来源，也不生成任何显示值。
+            Predicate<String> shown = key -> key.startsWith("ext_") ? columns.contains(key) : fixed.test(key) || mapped.test(key);
             // 固定栏按字段授权保留。
             var keys = new HashSet<String>();
             // 原模板不可变，仅收集能用于本次查询的默认值。
@@ -353,9 +363,14 @@ public class PageDesignService implements DictService.ReferenceGuard {
             flows.forEach((name, flow) -> result.put(name, new Flow(flow.kind(), "", flow.trigger())));
             // 原业务校验规则同样按当前用户的字段查看权裁剪。
             var rules = new LinkedHashMap<String, FieldRule>();
-            valueRules.forEach((key, rule) -> { if (visible.test(key)) rules.put(key, rule); });
-            // 重建运行态外观，未参与本次裁剪的布局设置原样保留。
-            return new Appearance(order, hidden, formHidden, buttons, requiredFields, clientOnlyFields, aliases, result, rules, current);
+            valueRules.forEach((key, rule) -> { if (fixed.test(key)) rules.put(key, rule); });
+            // 同一固定项的必填和仅前端校验同步收窄，不能把已撤权的规则名称留在响应中。
+            var required = requiredFields.stream().filter(fixed).toList();
+            // 只保留本次仍为必填的例外，不改变任何系统强制校验。
+            var client = clientOnlyFields.stream().filter(required::contains).toList();
+            // 按钮开关与别名由按钮权限维护，不以字段名推断按钮权限。
+            return new Appearance(order.stream().filter(shown).toList(), hidden.stream().filter(shown).toList(),
+                    formHidden.stream().filter(shown).toList(), buttons, required, client, aliases, result, rules, current);
         }
         Appearance without(Set<String> removed) {
             return new Appearance(order.stream().filter(k -> !removed.contains(k)).toList(),
@@ -1436,7 +1451,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
         return new Schema(page.revision(),result,allowed(resource,"webhook") && allowed(resource,"query")
                 // 目标下线后不再展示无法执行的按钮，配置仍保留在设计端，旧页面调用时还会再次检查。
                 ? page.actions().stream().filter(a -> "manual".equals(a.trigger()) && notifications.targets().contains(a.target()))
-                    .map(Action::label).toList() : List.of(),page.appearance().runtime(key->access.canView(resource,key),result,staffFilters,baseFilters(resource)),staffFilters);
+                    .map(Action::label).toList() : List.of(),page.appearance().runtime(
+                        key -> access.canView(resource, key), key -> access.canViewMappedColumn(resource, key),
+                        result, staffFilters, baseFilters(resource)), staffFilters);
     }
 
     @jakarta.annotation.Resource

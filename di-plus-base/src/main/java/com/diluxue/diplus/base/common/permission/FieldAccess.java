@@ -524,6 +524,42 @@ public class FieldAccess {
     }
 
     /**
+     * 用同一业务资源登记的 JSON 属性核对显示列归属，例如以创建人权限控制创建人姓名列。
+     *
+     * <p>执行流程：步骤一 -> 拒绝空键、动态字段和与正式权限键重名的展示键 ->
+     * 步骤二 -> 优先查询本入口的精确映射，缺失时只从已声明的共用模型解析展示键 ->
+     * 步骤三 -> 按实际业务入口重新核验对应固定字段的查看权。</p>
+     *
+     * @param resourceCode 当前页面使用的业务资源标识
+     * @param jsonKey 页面列的 JSON 属性名
+     * @return 仅登记了不同的固定权限键且当前身份能查看该键时返回真
+     */
+    public boolean canViewMappedColumn(String resourceCode, String jsonKey) {
+        // 动态列只由业务页面的已授权字段集合决定。
+        if (resourceCode == null || jsonKey == null || jsonKey.startsWith("ext_")) {
+            return false;
+        }
+        // 原模型在独立入口使用时也以当前入口为准，正式字段不能借同名映射获权。
+        String target = effectiveResource(resourceCode);
+        if (definitionMap.containsKey(new FieldKey(target, jsonKey))) {
+            return false;
+        }
+        // 入口自身声明的映射优先，禁止根据列名后缀猜测权限。
+        String source = resourceRecognizedJsonKeys.getOrDefault(target, Map.of()).get(jsonKey);
+        if (source == null) {
+            // 例如生产订单与面料采购单共用输出模型，只有模型登记过的别名可以复用。
+            for (Variant variant : variants) {
+                if (!target.equals(variant.target())) continue;
+                // 只取字段标识。排除项和专属字段由目标目录再次拦截，不能继承来源授权。
+                source = resourceRecognizedJsonKeys.getOrDefault(variant.source(), Map.of()).get(jsonKey);
+                if (source != null) break;
+            }
+        }
+        // 映射只用于显示列的顺序与显隐，不改变序列化、导出或修改授权。
+        return source != null && !source.equals(jsonKey) && !source.startsWith("ext_") && canView(resourceCode, source);
+    }
+
+    /**
      * 判断当前请求用户是否具备指定业务字段的修改权限。
      *
      * <p>执行流程：步骤一 -> 核实字段已登记且业务允许修改，只读或未知字段直接返回 false ->
