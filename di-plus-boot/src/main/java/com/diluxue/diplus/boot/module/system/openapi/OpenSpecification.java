@@ -527,6 +527,14 @@ public class OpenSpecification {
                         + (stock == StockKind.otherin || stock == StockKind.selfin ? "新入库成品行传 skuId，旧批次保留原维度。" : "")
                         + (stock == StockKind.allocate || stock == StockKind.sale ? "直接承接销售订单行用 salesLineId，销售出库承接配货用 sourceLineId，勿重复占用。" : ""));
             }
+            if (stock == StockKind.sale && (path.equals("/openapi/stock/sale") || path.endsWith("/{id}")
+                    || path.endsWith("/transitions/approve") || path.endsWith("/transitions/forceapprove"))) {
+                // 整组替换仅供业务写入口，不增加扩展字段写入或文件上传授权。
+                op.put("description", op.get("description") + "。receiptImage 为兼容首图，receiptImages 为完整有序文件主键数组，提交时只能二选一。"
+                        + "整组替换和多图审核须授权 GET /openapi/stock/sale/{id} 以及原凭图字段。"
+                        + "新增绑定须有 support:file:upload，开放应用只可使用当前操作人已上传的有效通用图片。"
+                        + "附图审核或强审均须 stock:sale:proofApprove，并逐张复核实际文件。入库联动销售不能改图。");
+            }
             if (sales && path.endsWith("/adjust")) {
                 op.put("description", op.get("description") + "。已审核订单按单行调整。传 id、version、lineId 和 quantity 或 price，二者只可填一项。"
                         + "调量另需 sales:order:adjust，不能低于已占用量。调价另需 sales:order:reprice。"
@@ -3970,6 +3978,14 @@ public class OpenSpecification {
                     if (finance.statement()) props.put("settled", Map.of("type", "string", "readOnly", true));
                 }
             }
+            if (stock == StockKind.sale && props.containsKey("receiptImage")
+                    && (!output && path.equals("/openapi/stock/sale") || output && path.endsWith("/{id}"))) {
+                // 完整主键数组与原首图别名共享同一字段权限，临时链接不作为入参。
+                props.put("receiptImages", Map.of("type", "array", "maxItems", 10, "uniqueItems", true,
+                        "items", Map.of("type", "string", "pattern", "^[1-9][0-9]{0,18}$"),
+                        "description", output ? "依原单顺序，含原首图。不返回附图存储位置。"
+                                : "提交完整主键数组，省略保留，空数组清空。不能与 receiptImage 同传。"));
+            }
             if (!output && stock == StockKind.frame) {
                 props.put("generateCodes", Map.of("type", "boolean", "description", "为缺少唯一码的行生成编码，另验发码权。"));
             }
@@ -4674,6 +4690,7 @@ public class OpenSpecification {
             // 只示范公共文件主键，不生成可访问地址或向工作簿传图片主键。
             if (stock == StockKind.sale && headers.contains("receiptImage") && !path.endsWith("/page")) {
                 head.put("receiptImage", "10018");
+                if (output && path.endsWith("/{id}")) head.put("receiptImages", List.of("10018", "10019"));
             }
             if (stock == StockKind.salereturn && output) {
                 // 退货按销售行的原价计算，写入时不得提交原批次和单价。

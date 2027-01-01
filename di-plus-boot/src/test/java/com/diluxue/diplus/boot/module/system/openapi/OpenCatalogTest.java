@@ -866,6 +866,17 @@ class OpenCatalogTest {
                         .replace("/partnerId/options", "/{field}/options"), route.key());
             }
         }
+        // 销售出库的整组凭图沿用原路径，不公开附图预览、存储列或改变入库单约定。
+        for (var verb : List.of("POST", "PUT")) {
+            var body = operation(docs, verb + " /openapi/stock/sale").get("requestBody").toString();
+            assertTrue(body.contains("receiptImages"));
+            assertFalse(body.contains("receiptImageExtras") || body.contains("receiptPreviews"));
+            assertFalse(operation(docs, verb + " /openapi/stock/selfin").get("requestBody").toString().contains("receiptImages"));
+        }
+        var proof = operation(docs, "GET /openapi/stock/sale/{id}").get("x-response-example").toString();
+        assertTrue(proof.contains("receiptImages") && proof.contains("10019"));
+        assertFalse(proof.contains("receiptPreviews") || proof.contains("receiptImageExtras"));
+        assertFalse(operation(docs, "GET /openapi/stock/sale/page").get("x-response-example").toString().contains("receiptImages"));
         // 仅按已展开的接口授权，不能出现正则变量或跨模块共享的动作。
         var categories = routes.groups("", "").stream().filter(g -> "仓储与库存".equals(g.category()))
                 .map(OpenRoutes.Group::name).toList();

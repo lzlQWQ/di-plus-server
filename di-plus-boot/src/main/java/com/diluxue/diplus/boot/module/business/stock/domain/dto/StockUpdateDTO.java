@@ -4,6 +4,8 @@ import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.fasterxml.jackson.annotation.JsonAnySetter;
+import com.fasterxml.jackson.annotation.JsonSetter;
+import com.fasterxml.jackson.annotation.Nulls;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -59,6 +61,11 @@ public class StockUpdateDTO {
     /** 单头动态值走设计模块存储。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Map<String, List<String>> extensions;
+    /** 销售出库的完整有序凭图主键。独立于原单图入参，空数组清空，缺键保留，禁止空值。 */
+    @JsonSetter(value = "receiptImages", nulls = Nulls.FAIL, contentNulls = Nulls.FAIL)
+    @Size(max = 10)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private List<@NotBlank @Size(max = 19) String> receiptImages;
     /** 价格、备注等受控值永不作为原始请求记入日志。 */
     @JsonIgnore
     @AuditField(policy = AuditFieldPolicy.IGNORE)

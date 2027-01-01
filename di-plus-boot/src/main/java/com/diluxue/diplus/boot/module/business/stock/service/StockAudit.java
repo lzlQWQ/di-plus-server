@@ -120,6 +120,12 @@ public class StockAudit {
      * @throws IllegalStateException 未开启事务同步时禁止登记
      */
     void record(StockDocument doc, String action, String previous, Long oldImage) {
+        // 未编辑附图的流转与原单图调用均保留既有附图，不误报更换。
+        record(doc, action, previous, oldImage, doc.receiptImageExtras);
+    }
+
+    /** 比较原首图和有序附图 -> 只记录同一个授权字段的操作结果，不记录数量、标识或链接。 */
+    void record(StockDocument doc, String action, String previous, Long oldImage, String oldExtras) {
         // void 是 Java 保留字，作废操作使用专用的枚举项。
         var op = "void".equals(action) ? Operation.cancel : Operation.valueOf(action);
         // 单据名称固定取自系统目录，单号、人员、业务内容及扩展字段均不进入事件。
@@ -129,7 +135,7 @@ public class StockAudit {
         String after = op == Operation.delete ? null : doc.status;
         // 只记录系统状态、凭图变更摘要、财审标记和版本，不构造完整单据快照。
         var changes = new ArrayList<AuditFieldChange>();
-        if (!Objects.equals(oldImage, doc.receiptImage)) {
+        if (!Objects.equals(oldImage, doc.receiptImage) || !Objects.equals(oldExtras, doc.receiptImageExtras)) {
             // 普通单据历史只显示操作，独立审计也不保存凭图内容。
             changes.add(AuditFieldChange.builder().field("receiptImage").label("凭图")
                     .before(oldImage == null ? "未附图" : "已附图")

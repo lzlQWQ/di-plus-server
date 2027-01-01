@@ -32,6 +32,10 @@ public class StockDocument extends BaseEntity implements PageDesignService.Row {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long receiptImage;
+    /** 仅销售出库。首图以外的有序主键随原单版本保存，不单独登记为可编辑字段。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    public String receiptImageExtras;
     /** 联动销售单归属入库，后续普通接口不准改写。 */
     @TableField(updateStrategy = FieldStrategy.NEVER)
     public Long receiptOriginId;

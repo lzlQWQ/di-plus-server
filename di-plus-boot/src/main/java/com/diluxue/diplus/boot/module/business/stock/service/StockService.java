@@ -94,6 +94,8 @@ public class StockService {
     @Autowired
     private DeliverySignatureGuard deliverySignatures;
     @Autowired
+    private SaleProofs saleProofs;
+    @Autowired
     private ReceiptService receipts;
     @Autowired
     private ObjectProvider<DispatchService> dispatchJobs;
@@ -1101,7 +1103,7 @@ public class StockService {
             // 按当前身份裁剪单头和关联标签。
             var out = visible(k, doc, headers, strict, dispatchLabels);
             // 只为有凭图查看权的详情提供预览，列表、导出和推送不附临时地址。
-            if ((k == selfin || k == sale) && detail && !strict && doc.receiptImage != null) receipts.preview(out, doc.receiptImage);
+            if (k == selfin && detail && !strict && doc.receiptImage != null) receipts.preview(out, doc.receiptImage);
             if (k == sale && doc.receiptOriginId != null && out.containsKey("status")) out.put("receiptLinked", true);
             out.put("version", doc.version);
             if (submitFirst && out.containsKey("status")) out.put("submitRequired", true);
@@ -1531,7 +1533,12 @@ public class StockService {
     @Transactional(readOnly = true)
     public Map<String, Object> detail(StockKind k, Long id) {
         // 普通列表无行，导出、推送和打印直接走原投影，不附加详情专用键。
-        var out = project(k, List.of(read(k, id, true)), true, false).getFirst().fields();
+        var doc = read(k, id, true);
+        var out = project(k, List.of(doc), true, false).getFirst().fields();
+        // 列表、导出、打印及通知不构造销售附图键或预览地址。详情须保有原出库凭图权限。
+        if (k == sale && doc.receiptImage != null && out.containsKey("receiptImage")) {
+            saleProofs.detail(doc, out, StockReferences.adminReferences());
+        }
         if (StockReferences.adminReferences() && out.get("lines") instanceof List<?> rows) {
             // 此处只接受上方 project 自行组装的明细，未授权的行键或名称已被剔除。
             @SuppressWarnings("unchecked")
@@ -2829,9 +2836,19 @@ public class StockService {
             warehouses(previous);
             BeanUtils.copyProperties(previous, doc);
         }
+        // 新接口沿用同一字段，不能通过完整图片键绕过旧单图权限或改写入库自动联动的销售单。
+        if (input.getReceiptImages() != null) {
+            check(k == sale && !input.getValues().containsKey("receiptImage"), "仅销售出库可提交整组凭图，请勿同时提交单图");
+            // 开放应用替换整组前必须获授权读取该来源。收窄字段后再处理单头及明细。
+            RequestUtil.requireOpenRoute("GET /openapi/stock/sale/{id}");
+            require(authorized(k, "receiptImage") && fields.canEdit(k.resource + (add ? "Create" : ""), "receiptImage"));
+        }
         patch(k, doc, input.getValues(), add);
-        // 新增或更换凭图要复核上传权限、文件类型和归属，不从配货或入库自动复制。
-        if ((k == selfin || k == sale) && doc.receiptImage != null) receipts.bind(add ? null : previous.receiptImage, doc.receiptImage);
+        // 省略凭图时保留旧首图及附图，不能因已有失效文件而阻塞无关字段的授权维护。
+        if (k == sale && (input.getReceiptImages() != null || input.getValues().containsKey("receiptImage"))) {
+            saleProofs.replace(previous, doc, input.getReceiptImages());
+        }
+        if (k == selfin && doc.receiptImage != null) receipts.bind(add ? null : previous.receiptImage, doc.receiptImage);
         // 以锁定的单头为边界获取原始行，防止跨单写入。
         var stored = add ? List.<StockLine>of() : children(doc.id);
         if (!add && k == sale && previous.receiptOriginId != null) {
@@ -2888,7 +2905,8 @@ public class StockService {
         design.save(k.resource, doc.id, input.getExtensions(), add);
         // 提交后再发布摘要，不向通用日志交付表单原文。
         // 仅按原图和现图是否变化登记脱敏差异，禁止把文件地址写入审计。
-        audit.record(doc, add ? "add" : "update", add ? null : DRAFT, add ? null : previous.receiptImage);
+        audit.record(doc, add ? "add" : "update", add ? null : DRAFT, add ? null : previous.receiptImage,
+                add ? null : previous.receiptImageExtras);
         log.info("{} - 保存草稿, id: {}", k.title, doc.id);
         return doc.id.toString();
     }
@@ -3008,9 +3026,11 @@ public class StockService {
         if (k == transfer && "delete".equals(action)) deliverySignatures.beforeTransferDelete(doc.id);
         if (k == sale && doc.receiptOriginId != null) check(!"delete".equals(action), "联动出库必须保留历史，请作废");
         // 销售凭图自愿上传，已附图时强审和普通审核均须有凭图审核权，入库必传开关不干预销售。
-        if (k == sale && doc.receiptImage != null && Set.of("approve", "forceapprove").contains(action)) {
-            // 使用锁定草稿上的文件标识复核文件，审核请求不能替换或移除图片。
-            receipts.proof(doc.receiptImage, authorized(k, "receiptImage"), k.permission);
+        if (k == sale && (doc.receiptImage != null || doc.receiptImageExtras != null)
+                && Set.of("approve", "forceapprove").contains(action)) {
+            // 审核请求不能替换或移除图片。多图须有同单详情的读取权限。
+            if (doc.receiptImageExtras != null) RequestUtil.requireOpenRoute("GET /openapi/stock/sale/{id}");
+            saleProofs.approve(doc, authorized(k, "receiptImage"));
         }
         if (k == selfin) {
             // 财审保护优先于下游冲销。配置关闭后仍依据真实关联释放，禁止遗漏旧单。

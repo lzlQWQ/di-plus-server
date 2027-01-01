@@ -105,6 +105,28 @@ class StockAuditTest {
         assertFalse(event.toString().contains("987654321"));
     }
 
+    /** 只重排附图也必须留下一个变更摘要，不记录主键、数量和存储位置。 */
+    @Test
+    void reorderingAdditionalImagesLeavesOneRedactedChange() {
+        var doc = new StockDocument();
+        doc.id = 12L;
+        doc.version = 8;
+        doc.kind = "sale";
+        doc.status = "DRAFT";
+        doc.receiptImage = 987654321L;
+        doc.receiptImageExtras = "323456789,223456789";
+        TransactionSynchronizationManager.initSynchronization();
+        audit.record(doc, "update", "DRAFT", doc.receiptImage, "223456789,323456789");
+        TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+        // 与单图替换完全相同的字段和文案。
+        var captor = ArgumentCaptor.forClass(DataChangeAuditEventCommand.class);
+        verify(publisher).publish(captor.capture());
+        var event = captor.getValue();
+        assertEquals("已附图", event.fields().getFirst().getBefore());
+        assertEquals("已更换", event.fields().getFirst().getAfter());
+        for (var key : List.of("987654321", "323456789", "223456789")) assertFalse(event.toString().contains(key));
+    }
+
     /** 在同一事务登记多个动作 -> 模拟批量回滚 -> 确认未入队。 */
     @Test
     void rollbackDropsAllEvents() {
