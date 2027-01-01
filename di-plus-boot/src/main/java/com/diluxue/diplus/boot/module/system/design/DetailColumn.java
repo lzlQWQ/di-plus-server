@@ -38,6 +38,7 @@ public interface DetailColumn {
             case "qualityPhysical" -> Map.of("tests","检测明细");
             case "workpaySheet" -> Map.of("items","工资工票");
             case "materialDevelopment" -> Map.of("lines","开发面料明细");
+            case "materialProcess" -> Map.of("steps", "加工工序", "materials", "加工用料", "crafts", "工艺明细");
             case "materialPricing" -> Map.of("parts","报价分项");
             case "salesOrder" -> Map.of("lines","销售明细","costs","销售物料与费用");
             case "supplyFabricQuality" -> Map.of("rolls","逐卷检验","flaws","疵点明细","tests","理化明细");

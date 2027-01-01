@@ -36,6 +36,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import com.diluxue.diplus.boot.module.business.material.technique.constant.MaterialTechniqueKind;
 import java.util.*;
+import java.util.stream.Collectors;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -464,6 +465,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             case materialTechnique -> keys.addAll(List.of("nameEn", "commonName", "remark"));
             // 公司可追加备注或图片必填，分类编码在新增时可走系统编号。
             case materialGallery, materialGalleryCategory -> keys.addAll(List.of("picture", "remark"));
+            case materialProcess -> keys.add("remark");
             case noticeFabric,noticeAccessory -> keys.addAll(List.of("dueDate","remark"));
             case sampleQuote -> keys.addAll(List.of("customerId","color","size","laborCost","otherCost","profitRate","remark"));
             case sampleOrder,sampleSchedule,sampleReview,sampleLoan,sampleProgress,sampleCapacity,sampleWage -> keys.add("remark");
@@ -556,6 +558,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             case materialTechnique -> Set.of("kind", "code", "name");
             case materialGallery -> Set.of("categoryId", "name");
             case materialGalleryCategory -> Set.of("name");
+            case materialProcess -> Set.of("ownerKind", "ownerId");
             case qualityPlan -> Set.of("name","kind","effectiveDate");
             case mpsOrder -> Set.of("number","date","productionId","dueDate","lines");
             case mpsSample -> Set.of("number","kind","date","purpose","employeeId","warehouseId","lotId","quantity");
@@ -928,6 +931,10 @@ public class PageDesignService implements DictService.ReferenceGuard {
                     if ("keyword".equals(key)) check(value.length() <= 100, "工艺目录关键词过长");
                 } else if ("materialGallery".equals(resource) || "materialGalleryCategory".equals(resource)) {
                     if ("keyword".equals(key)) check(value.length() <= 100, "材质关键词过长");
+                } else if ("materialProcess".equals(resource)) {
+                    // 原档及其主键属于用户选中的实际业务数据，不登记到公司的公共默认值。
+                    if ("status".equals(key)) check(Set.of("DRAFT", "APPROVED").contains(value), "工序状态无效");
+                    if ("keyword".equals(key)) check(value.length() <= 100, "工序关键词过长");
                 } else if ("mpsSample".equals(resource)) {
                     if ("kind".equals(key)) check(Set.of("LOAN","RETURN").contains(value),"借还类型无效");
                     if ("keyword".equals(key)) check(value.length()<=100,"样衣单号过长");
@@ -1133,6 +1140,12 @@ public class PageDesignService implements DictService.ReferenceGuard {
             // 分类主键与受控原件不作为跨账号共享的默认筛选条件。
             var keys = module == PageModule.materialGallery ? List.of("name", "remark") : List.of("code", "name", "remark");
             if (allowed(resource, "query") && keys.stream().anyMatch(key -> access.canView(resource, key))) allowed.add("keyword");
+            return allowed;
+        }
+        if (module == PageModule.materialProcess) {
+            if (!allowed(resource, "query")) return allowed;
+            if (access.canView(resource, "status")) allowed.add("status");
+            if (access.canView(resource, "number") || access.canView(resource, "remark")) allowed.add("keyword");
             return allowed;
         }
         if (module==PageModule.orderTask || module==PageModule.qualityPlan || module==PageModule.materialPricing) {
@@ -1711,6 +1724,27 @@ public class PageDesignService implements DictService.ReferenceGuard {
         var values = detailValues(resource,parent,codes);
         protectPeople(resource,values,codes);
         for (var row : rows) row.setRowExtensions(values.getOrDefault(key.apply(row), Map.of()));
+    }
+
+    /**
+     * 同步工序是复制新行，不能借来源的隐藏列或已停用列在目标建立新值。
+     * @param source 工序领域服务已持锁并核验范围的开发工序主键
+     */
+    public void checkProcessTransfer(Long source) {
+        // 按当前持久化设计逐列校验，不能根据已被裁剪的返回对象反推原值是否存在。
+        String resource = PageModule.materialProcess.name();
+        var definitions = decode(dao.current(resource)).fields().stream().filter(Field::detail)
+                .collect(Collectors.toMap(Field::code, Function.identity()));
+        if (definitions.isEmpty()) return;
+        var stored = detailValues(resource, source, List.copyOf(definitions.keySet()));
+        for (var row : stored.values()) {
+            for (var entry : row.entrySet()) {
+                var column = definitions.get(entry.getKey());
+                require(column != null && column.active() && visible(resource, column)
+                        && access.canEdit(resource, column.code() + "_new"));
+                if (column.person()) require(staffIds().containsAll(entry.getValue()));
+            }
+        }
     }
 
     private Map<Long,Map<String,List<String>>> detailValues(String resource, Long parent, List<String> codes) {

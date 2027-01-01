@@ -127,6 +127,7 @@ class SupportBoundaryTest {
                 Map.entry(DataScopeTypeEnum.MATERIAL_TECHNIQUE, 1089),
                 Map.entry(DataScopeTypeEnum.MATERIAL_GALLERY, 1090),
                 Map.entry(DataScopeTypeEnum.MATERIAL_GALLERY_CATEGORY, 1091),
+                Map.entry(DataScopeTypeEnum.MATERIAL_PROCESS, 1094),
                 Map.entry(DataScopeTypeEnum.BASIC_PALLET, 1097),
                 Map.entry(DataScopeTypeEnum.PRODUCT_LABEL, 1101),
                 Map.entry(DataScopeTypeEnum.PRODUCT_CRAFT_BANK, 1137),

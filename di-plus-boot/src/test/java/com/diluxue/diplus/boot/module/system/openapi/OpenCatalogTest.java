@@ -185,6 +185,7 @@ class OpenCatalogTest {
                     () -> verifyMaterialDevelopment(routes, docs),
                     () -> verifyMaterialTechnique(routes),
                     () -> verifyGallery(routes),
+                    () -> verifyMaterialProcess(routes),
                     () -> verifyDelivery(routes, docs),
                     () -> verifySales(routes, docs),
                     () -> verifySampleFlows(routes, docs),
@@ -3214,5 +3215,26 @@ class OpenCatalogTest {
                 verifyGrants(routes, "POST " + path + "/unapprove", Set.of(query, prefix + "unapprove"));
             }
         }
+    }
+
+    /** 工序档案的业务、工作簿和来源均使用受控业务入口。 */
+    private void verifyMaterialProcess(OpenRoutes routes) {
+        String path = "/openapi/material/process";
+        String query = "material:process:query";
+        for (String suffix : List.of("/page", "/{id}", "/owners/{id}", "/options/{field}")) {
+            verifyGrants(routes, "GET " + path + suffix, Set.of(query));
+        }
+        verifyGrants(routes, "GET " + path + "/exports", Set.of(query, "material:process:export"));
+        verifyGrants(routes, "POST " + path, Set.of(query, "material:process:add"));
+        verifyGrants(routes, "PUT " + path, Set.of(query, "material:process:update"));
+        verifyGrants(routes, "DELETE " + path, Set.of(query, "material:process:delete"));
+        verifyGrants(routes, "PUT " + path + "/approve", Set.of(query, "material:process:approve"));
+        verifyGrants(routes, "PUT " + path + "/unapprove", Set.of(query, "material:process:unapprove"));
+        verifyGrants(routes, "PUT " + path + "/transfer", Set.of(query, "material:process:transfer",
+                "material:item:query", "material:item:update"));
+        verifyGrants(routes, "GET " + path + "/{id}/row-fields/export", Set.of(query, "material:process:export"));
+        verifyGrants(routes, "POST " + path + "/{id}/row-fields/import", Set.of(query, "material:process:import", "material:process:update"));
+        verifyGrants(routes, "GET /openapi/pageFields/materialProcess/extensions", Set.of(query));
+        assertFalse(routes.catalog().stream().anyMatch(route -> route.key().equals("PUT /openapi/pageFields/materialProcess/values")));
     }
 }

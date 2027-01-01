@@ -1022,6 +1022,7 @@ final class OpenExamples {
             return Map.of("body", category ? Map.of("code", "GA01", "name", "平纹")
                     : Map.of("categoryId", "12011", "categoryVersion", 3, "name", "原白平纹", "picture", "12013"), "data", id);
         }
+        if (key.contains(" /openapi/material/process")) return materialProcess(key);
         return switch (key) {
             case "DELETE /openapi/material/accessory/changes/approval",
                     "DELETE /openapi/material/item/changes/approval",
@@ -2808,6 +2809,43 @@ final class OpenExamples {
                     Map.of("body", Map.of("id", "10001", "version", 1, "lineId", "61", "reason", "原件不可读"), "data",
                         Map.of("id", "10001", "version", 2, "batchNo", "DEMO-20261229", "sourceSystem", "WEAVER",
                         "objectType", "CATEGORY", "state", "CHECKED", "totalCount", 1, "failCount", 0, "skipCount", 1));
+            default -> Map.of();
+        };
+    }
+
+    /** 工序、开发单和明细各自保留真实键及正确的版本语义。 */
+    private static Map<String, Object> materialProcess(String key) {
+        // 示例只表示已通过来源授权的虚构档案，不包含环境中的业务资料。
+        var original = Map.of("ownerKind", "DEVELOPMENT", "ownerId", "61001", "ownerVersion", 2);
+        var option = Map.of("value", "61001", "label", "MD0001 · 演示面料", "active", true, "version", 2);
+        var action = Map.of("id", "62001", "version", 2, "ownerVersion", 2);
+        var document = Map.of("id", "62001", "version", 2, "number", "MX0001", "ownerKind", "DEVELOPMENT",
+                "ownerId", "61001", "ownerVersion", 2, "ownerLabel", "MD0001 · 演示面料", "status", "DRAFT");
+        return switch (key) {
+            case "GET /openapi/material/process/page" -> Map.of(
+                    "query", Map.of("ownerKind", "DEVELOPMENT", "pageNum", 1, "pageSize", 20),
+                    "data", Map.of("pageNum", 1, "pageSize", 20, "pages", 1, "total", 1,
+                            "emptyFlag", false, "list", List.of(document)));
+            case "GET /openapi/material/process/{id}" -> Map.of("path", Map.of("id", "62001"), "data", document);
+            case "GET /openapi/material/process/options/{field}" -> Map.of("path", Map.of("field", "ownerId"),
+                    "query", Map.of("source", "DEVELOPMENT", "keyword", "MD0001"), "data", List.of(option));
+            case "GET /openapi/material/process/owners/{id}" -> Map.of("path", Map.of("id", "61001"),
+                    "query", Map.of("ownerKind", "DEVELOPMENT"), "data", option);
+            case "GET /openapi/material/process/exports" -> Map.of("query", Map.of("ownerKind", "DEVELOPMENT"));
+            case "POST /openapi/material/process" -> Map.of("body", original, "data", "62001");
+            case "PUT /openapi/material/process" -> Map.of("body", Map.of(
+                    "id", "62001", "version", 1, "ownerVersion", 2,
+                    "newMaterials", List.of(Map.of("stepId", "63001", "materialKind", "FABRIC",
+                            "materialId", "64001", "ratio", 100)),
+                    "newCrafts", List.of(Map.of("stepId", "63001", "craft", "净洗"))));
+            case "PUT /openapi/material/process/approve", "DELETE /openapi/material/process" -> Map.of("body", action);
+            case "PUT /openapi/material/process/unapprove" -> Map.of("body", Map.of("id", "62001", "version", 3, "ownerVersion", 2));
+            case "PUT /openapi/material/process/transfer" -> Map.of("body", Map.of(
+                    "id", "62001", "version", 3, "ownerVersion", 2, "fabricId", "65001", "fabricVersion", 1,
+                    "replace", true, "targetId", "66001", "targetVersion", 4), "data", "66001");
+            case "GET /openapi/material/process/{id}/row-fields/export",
+                    "POST /openapi/material/process/{id}/row-fields/import" -> Map.of("path", Map.of("id", "62001"),
+                    "query", Map.of("section", "steps"));
             default -> Map.of();
         };
     }

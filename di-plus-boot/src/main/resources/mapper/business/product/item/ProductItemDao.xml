@@ -799,5 +799,6 @@
     <select id="usedByOrder" resultType="boolean" flushCache="true" useCache="false">
         SELECT <include refid="itemBusinessReferences"/>
             OR EXISTS(SELECT 1 FROM product_item_tech_line WHERE deleted=0 AND item_id=#{id} FOR SHARE)
+            OR EXISTS(SELECT 1 FROM material_process_line WHERE deleted=0 AND style_id=#{id} FOR SHARE)
     </select>
 </mapper>

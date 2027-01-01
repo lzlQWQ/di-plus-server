@@ -640,6 +640,39 @@ public class DevelopmentService implements PageRecords.ReferenceSource {
                 prepared.stream().map(DevelopmentLineEntity::getId).toList(), true);
     }
 
+    /**
+     * 工序来源按开发单真实表头和临时明细范围读取，写入时按工作单及来源锁定。
+     * @param ids 指定来源集合，空集时没有结果，未指定时按下拉关键词筛选
+     * @param keyword 仅用于可见编号和名称
+     * @param lock 是否在工序写事务内锁定单个原档
+     * @return 只有来源键、当前版本、编号、名称和状态的内部投影
+     */
+    public List<DevelopmentEntity> processSources(Set<Long> ids, String keyword, boolean lock) {
+        require(allowed(PREFIX + "query") && fields.canView(RESOURCE, "number")
+                && fields.canView(RESOURCE, "name") && fields.canView(RESOURCE, "status"));
+        if (ids != null && ids.isEmpty()) return List.of();
+        // 写入先取得原单锁，再复查已有明细与正式面料的范围。已结案开发单只允许查阅。
+        if (lock) {
+            require(ids != null && ids.size() == 1);
+            Long id = ids.iterator().next();
+            var row = dao.lock(id, resolver.resolve(SCOPE));
+            require(row != null);
+            loadLines(id, true);
+            lockSource(row.getMaterialId(), false, null);
+            check(!DevelopmentStatus.CLOSED.name().equals(row.getStatus()), "原开发单已结案");
+        }
+        var q = visible().select(DevelopmentEntity::getId, DevelopmentEntity::getNumber, DevelopmentEntity::getName,
+                DevelopmentEntity::getVersion, DevelopmentEntity::getStatus);
+        if (ids != null) q.in(DevelopmentEntity::getId, ids);
+        if (StringUtils.isNotBlank(keyword)) {
+            q.and(w -> w.like(DevelopmentEntity::getName, keyword).or().like(DevelopmentEntity::getNumber, keyword));
+        }
+        scopes.query(q, SCOPE, DevelopmentEntity::getDepartmentId);
+        q.orderByDesc(DevelopmentEntity::getId);
+        if (lock) q.last("FOR UPDATE");
+        return ids == null ? dao.selectList(new Page<>(1, 100, false), q) : dao.selectList(q);
+    }
+
     /** 普通筛选 -> 表头白名单 -> 动态字段交集 -> 排序及单据范围。 */
     private LambdaQueryWrapper<DevelopmentEntity> filter(DevelopmentQueryDTO input) {
         // 所有显式条件均须有查看权。

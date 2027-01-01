@@ -141,6 +141,8 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     MATERIAL_GALLERY(DataChangeLogBusinessTypeEnum.MATERIAL_GALLERY_VALUE, "材质图册", true),
     /** 材质分类按独立档案主键记日志。 */
     MATERIAL_GALLERY_CATEGORY(DataChangeLogBusinessTypeEnum.MATERIAL_GALLERY_CATEGORY_VALUE, "材质分类", true),
+    /** 面料加工工序的独立审核、明细及同步审计。 */
+    MATERIAL_PROCESS(DataChangeLogBusinessTypeEnum.MATERIAL_PROCESS_VALUE, "面料加工工序", true),
     /** 临时面料独立建档，业务权限和归属沿用面料开发范围。 */
     MATERIAL_TEMPORARY(DataChangeLogBusinessTypeEnum.MATERIAL_TEMPORARY_VALUE, "临时面料", true),
     DESIGN_TASK(DataChangeLogBusinessTypeEnum.DESIGN_TASK_VALUE, "设计师任务", true),
@@ -381,6 +383,8 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     public static final int MATERIAL_GALLERY_VALUE = 1090;
     /** 材质分类审计类型。 */
     public static final int MATERIAL_GALLERY_CATEGORY_VALUE = 1091;
+    /** 工序主档及明细的独立版本审计编号。 */
+    public static final int MATERIAL_PROCESS_VALUE = 1094;
     /** 临时面料独立审计编码，不能按同号正式档案查询。 */
     public static final int MATERIAL_TEMPORARY_VALUE = 1950;
     /** 设计师任务审计编码。 */

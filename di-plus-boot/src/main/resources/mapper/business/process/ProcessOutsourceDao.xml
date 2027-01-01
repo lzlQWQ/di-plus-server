@@ -494,6 +494,7 @@
     </select>
     <select id="referencedBySupply" resultType="boolean" flushCache="true" useCache="false">
         SELECT EXISTS(SELECT 1 FROM supply_record WHERE deleted=0 AND process_id=#{id} FOR SHARE)
+            OR EXISTS(SELECT 1 FROM material_process_step WHERE deleted=0 AND operation_id=#{id} FOR SHARE)
             OR <include refid="com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao.referencesProcess"/>
     </select>
 </mapper>

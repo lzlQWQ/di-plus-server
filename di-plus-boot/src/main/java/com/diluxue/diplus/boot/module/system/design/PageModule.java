@@ -203,6 +203,8 @@ public enum PageModule {
     materialGallery("材质图册", "material:gallery:", "materialGallery", "material_gallery", "", "", "name", DataScopeTypeEnum.MATERIAL_GALLERY, true),
     /** 材质分类的字段、操作及扩展均绑定自身主键。 */
     materialGalleryCategory("材质分类", "material:galleryCategory:", "materialGalleryCategory", "material_gallery_category", "", "code", "name", DataScopeTypeEnum.MATERIAL_GALLERY_CATEGORY, true),
+    /** 开发和正式面料共用分组设计，按独立工序主档授权。 */
+    materialProcess("面料加工工序", "material:process:", "materialProcess", "material_process", "", "number", "remark", DataScopeTypeEnum.MATERIAL_PROCESS, true),
     mpsCostNote("制单成本核算备注", "mps:cost:", "mpsCostNote", "report_note", "mpsCostNote", "", "", null, true),
     orderCustom("定制单与生产通知", "order:custom:", "orderCustom", "order_custom", "", "number", "", DataScopeTypeEnum.ORDER_CUSTOM, true),
     orderTrackNote("生产订单进度分码备注", "order:track:", "orderTrackNote", "report_note", "orderTrackNote", "", "", null, true),

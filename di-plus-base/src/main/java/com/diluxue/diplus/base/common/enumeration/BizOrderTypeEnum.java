@@ -150,6 +150,8 @@ public enum BizOrderTypeEnum {
     PRODUCT_APPLICATION("KQ", "款号申请"),
     MATERIAL_BARCODE("MB", "物料规格条码"),
     MATERIAL_DEVELOPMENT("MD", "面料开发单"),
+    /** 开发及正式面料各自独立的加工工序档案。 */
+    MATERIAL_PROCESS("MX", "面料加工工序"),
     /** 独立临时面料编号，正式建档另用面辅料编码。 */
     MATERIAL_TEMPORARY("LM", "临时面料"),
     PERFORMANCE_ACCOUNT("PB", "绩效核算单"),

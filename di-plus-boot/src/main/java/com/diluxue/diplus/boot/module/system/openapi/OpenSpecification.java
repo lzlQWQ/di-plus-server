@@ -228,6 +228,18 @@ public class OpenSpecification {
                         + "上传 JPG 或 PNG 需 support:file:upload、图片查看和对应新增或编辑权。picture 输入本人同一应用、同用途的暂存键，"
                         + "查询仅返回是否有图，读取原件另核原档详情与版本。替换图需先按原档和版本上传。未绑定图片可按上传目标丢弃。");
             }
+            if (path.equals("/openapi/material/process") || path.startsWith("/openapi/material/process/")
+                    || path.startsWith("/openapi/pageFields/materialProcess/")) {
+                op.put("description", op.get("description")
+                        + " 面料加工工序按 ownerKind 区分 DEVELOPMENT 开发单与 FABRIC 正式面料。"
+                        + "每种原档最多一个有效工序档案，原档与工序分别核实版本、查询权限及范围。"
+                        + "来源工序、面辅料、款号、供应商和加工厂分别需要来源详情路径和实际业务权限。"
+                        + "先保存头表，再以 newSteps 新增工序，回读工序行主键后在 newMaterials 或 newCrafts 给出 stepId。"
+                        + "原行只按 id 提交修改项，删除项分别使用 deletedSteps、deletedMaterials、deletedCrafts。"
+                        + "各组扩展通过 rowExtensions 提交。按比例录入的每道工序有原料时合计须为 100%。"
+                        + "同步仅接受已审核开发工序，目标新建需新增权，替换需修改权、replace=true、目标草稿主键和版本。"
+                        + "需另有 GET /openapi/material/process/{id}，不会改写受限列或已审核档案。");
+            }
             if (development) {
                 op.put("description", op.get("description") + developmentNotes());
                 if (path.equals("/openapi/material/development") && verb.equals("POST")) {
@@ -1046,6 +1058,7 @@ public class OpenSpecification {
                 case materialDevelopment -> "已关联正式面料或暂存明细时另核验对应资料的可见范围。";
                 case materialTechnique -> "二级须另有 GET /openapi/material/technique/{id}、上级目录、名称、类别查看权及上级可见范围。";
                 case materialGallery, materialGalleryCategory -> "需有原档详情路径及本人的记录范围。关联分类另核来源详情、编码及名称查看权。";
+                case materialProcess -> "开发单、正式面料与工序档案分别核来源范围和操作权限，原记录均需详情路径。";
                 case materialPricing -> "取值须能查看 materialPricing.materialId。面料和辅料分别核验档案查询、编码、名称及数据范围。"
                         + "已指定供应商或币种的规则另需相应关联字段、档案查询和名称查看权。";
                 case orderTask -> "取值须有 order:productionorder:query 并能查看 orderTask.productionId、productionOrder 的 orderNo、status、adjustmentStatus。"
@@ -3067,7 +3080,8 @@ public class OpenSpecification {
                 type = Json.mapper().valueToTree(Map.of("type", "string", "description", "仅套装规格对照 mappings 必填，传当前套装规格主键"));
             }
             if (name.equals("section") && path.contains("/row-fields/")) {
-                example = path.contains("/production-order/") ? "poRows"
+                example = path.startsWith("/openapi/material/process/") ? "steps"
+                        : path.contains("/production-order/") ? "poRows"
                         : development ? "lines" : pricing ? "parts" : path.contains("/workpay/") ? "items"
                         : kind != null && kind.inspection() ? "tests"
                         : path.startsWith("/openapi/partner/supplier/") ? "attachments"
@@ -3078,6 +3092,7 @@ public class OpenSpecification {
                 // 动态列工作簿复用各模块已登记的可写分组。归还历史只能在归还时提交。
                 String resource = mps ? "mpsOrder" : sales ? "salesOrder" : pricing ? "materialPricing" : kind != null ? kind.resource
                         : development ? "materialDevelopment"
+                        : path.startsWith("/openapi/material/process/") ? "materialProcess"
                         : cooperation != null ? cooperation.resource : path.startsWith("/openapi/product/item/") ? "productItem"
                         : path.startsWith("/openapi/partner/factory/") ? "partnerFactory"
                         : path.startsWith("/openapi/partner/supplier/") ? "partnerSupplier" : "";

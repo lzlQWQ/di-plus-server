@@ -248,6 +248,10 @@
             <!-- 开发单按原料主键实时关联，草稿、已审及结案都不得因删除或合并失联。 -->
             OR EXISTS(SELECT 1 FROM material_development WHERE material_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM material_development_line WHERE material_id=#{id} FOR SHARE)
+            <!-- 正式工序归属、加工面料和用料同时保护档案删除及合并。 -->
+            OR EXISTS(SELECT 1 FROM material_process WHERE deleted=0 AND owner_kind='FABRIC' AND owner_id=#{id} FOR SHARE)
+            OR EXISTS(SELECT 1 FROM material_process_step WHERE deleted=0 AND processing_material_id=#{id} FOR SHARE)
+            OR EXISTS(SELECT 1 FROM material_process_line WHERE deleted=0 AND material_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM trade_order_line d JOIN trade_order h ON h.id = d.order_id
                   WHERE d.item_id = #{id} AND d.deleted = 0 AND h.deleted = 0 AND h.kind != 'PRODUCTION_ORDER' FOR SHARE)
             OR EXISTS(SELECT 1 FROM trade_order_bom d JOIN trade_order h ON h.id = d.order_id
