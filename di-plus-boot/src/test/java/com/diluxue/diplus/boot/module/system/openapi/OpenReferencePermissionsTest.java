@@ -387,7 +387,7 @@ class OpenReferencePermissionsTest {
             return ids.contains(202L) ? List.of(first, second) : List.of(first);
         });
         var cutting = new CuttingService(plans, tickets, mps, null, null, schedules, FIELDS,
-                scopes, resolver, null, null, null, null, null, null, null, null);
+                scopes, resolver, null, null, null, null, null, null, null, null, null);
         // 固定一个业务员工和一道工序，不读取姓名或单价。
         var employees = mock(PersonnelService.class);
         when(employees.visibleEmployeeIds()).thenReturn(List.of(601L));

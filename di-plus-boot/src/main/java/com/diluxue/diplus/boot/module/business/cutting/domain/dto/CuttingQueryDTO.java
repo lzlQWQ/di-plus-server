@@ -17,6 +17,8 @@ import lombok.Setter;
 @Setter
 @PageParam.Headers(resource = "cuttingPlan", value = {"number", "status", "quantity", "marker", "cutDate", "layers", "ratio", "bundleSize"})
 public class CuttingQueryDTO extends ExtensionQuery {
+    /** 开放应用显式请求责任人资料时须核验员工选项路径。 */
+    private Boolean crewDetails;
     /** 裁剪计划号。 */
     @Size(max = 80)
     private String keyword;

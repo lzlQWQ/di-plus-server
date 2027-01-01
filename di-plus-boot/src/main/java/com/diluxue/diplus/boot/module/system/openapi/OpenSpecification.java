@@ -566,6 +566,16 @@ public class OpenSpecification {
                 String constraints = warehouseActionNotes();
                 if (!constraints.isEmpty()) op.put("description", op.get("description") + "。" + constraints);
             }
+            if (List.of("/openapi/cutting/plan/page", "/openapi/cutting/plan/{id}", "/openapi/cutting/plan",
+                    "/openapi/cutting/plan/batches", "/openapi/cutting/plan/approve").contains(path)) {
+                // 裁剪责任人按岗位独立授权，不能通过工票标签或自动转单路径绕过人员权限。
+                op.put("description", op.get("description")
+                        + "。松布、拉布、裁剪、绑菲责任人分别为 loosenEmployeeIds、spreadEmployeeIds、cutEmployeeIds、bindEmployeeIds。"
+                        + "可选的有序业务员工主键数组，同岗不重复。新建和草稿修改按岗提交，省略保留，空数组清空。"
+                        + "登记、变更裁剪日或审核已登记的岗位，另授 GET /openapi/business/personnel/employees/options，"
+                        + "按裁剪日在职及员工范围核对。列表及详情需传 crewDetails=true 并授权上述来源才附带人员主键和姓名。"
+                        + "不从责任人推定工序工资。");
+            }
             // 许可只限制选单和新建，不连带改变已生成计划或工票。
             if (path.equals("/openapi/cutting/plan/sources") || path.equals("/openapi/cutting/plan/batches")
                     || path.equals("/openapi/cutting/plan") && verb.equals("POST")) {
@@ -1622,6 +1632,20 @@ public class OpenSpecification {
                     if (name.equals("PieceAddDTO") && path.startsWith("/openapi/pieces/stock/")) {
                         if (path.endsWith("/batches")) ((ObjectNode) model).withArray("required").add("boxCode");
                         else if (!path.endsWith("/cutIn") && !path.endsWith("/semiIn")) properties.remove("boxCode");
+                    }
+                    // 工票标签复用裁剪视图，但不读取或公布主单责任人。
+                    if (name.equals("CuttingVO") && path.equals("/openapi/cutting/plan/{id}/ticket-labels")) {
+                        for (String role : List.of("loosen", "spread", "cut", "bind")) {
+                            properties.remove(List.of(role + "EmployeeIds", role + "EmployeeNames"));
+                        }
+                    }
+                    if (name.equals("CuttingDTO")) {
+                        for (String role : List.of("loosen", "spread", "cut", "bind")) {
+                            var ids = properties.putObject(role + "EmployeeIds");
+                            ids.put("type", "array").put("uniqueItems", true)
+                                    .put("description", "按选择顺序提交员工主键，更新省略保留，空数组清空");
+                            ids.putObject("items").put("type", "string").put("pattern", "^[1-9][0-9]{0,18}$");
+                        }
                     }
                     // 批量计划只接受新建项，不能带已有计划主键或版本。
                     if (name.equals("CuttingDTO") && path.equals("/openapi/cutting/plan/batches")) {

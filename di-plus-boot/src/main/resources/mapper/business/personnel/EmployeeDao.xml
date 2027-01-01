@@ -1,11 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="com.diluxue.diplus.boot.module.business.personnel.dao.EmployeeDao">
-    <select id="lock" resultType="com.diluxue.diplus.boot.module.business.personnel.domain.entity.EmployeeEntity">
-        SELECT id, department_id, code, name, team_id, position_name, hire_date, leave_date, grade, skills, quality_score, speed_score, skill_score, total_score, remark, version, deleted, create_by, create_time, update_by, update_time
+    <!-- 两类锁共用相同的正式范围和稳定的主键顺序。 -->
+    <sql id="employeeScope">
         FROM personnel_employee
-        WHERE deleted = 0 AND id IN
-        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        WHERE deleted = 0
+        <choose>
+            <when test="ids != null and !ids.isEmpty()">
+                AND id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
         <choose>
             <when test="dataScope != null and dataScope.kind.name() == 'ALL'"/>
             <when test="dataScope != null and dataScope.kind.name() == 'SELF'">
@@ -18,6 +23,15 @@
             </when>
             <otherwise>AND 1 = 0</otherwise>
         </choose>
-        ORDER BY id FOR UPDATE
+        ORDER BY id
+    </sql>
+    <select id="shareForCutting" resultType="com.diluxue.diplus.boot.module.business.personnel.domain.entity.EmployeeEntity"
+            flushCache="true" useCache="false">
+        SELECT id, hire_date, leave_date
+        <include refid="employeeScope"/> FOR SHARE
+    </select>
+    <select id="lock" resultType="com.diluxue.diplus.boot.module.business.personnel.domain.entity.EmployeeEntity">
+        SELECT id, department_id, code, name, team_id, position_name, hire_date, leave_date, grade, skills, quality_score, speed_score, skill_score, total_score, remark, version, deleted, create_by, create_time, update_by, update_time
+        <include refid="employeeScope"/> FOR UPDATE
     </select>
 </mapper>

@@ -700,7 +700,8 @@ final class OpenExamples {
         return switch (key) {
             case "POST /openapi/cutting/plan/batches" ->
                     Map.of("body", Map.of("plans", List.of(
-                            Map.of("mpsLineId", "1001", "sourceVersion", 3, "remaining", 20, "quantity", 10, "cutDate", "2026-12-29"),
+                            Map.of("mpsLineId", "1001", "sourceVersion", 3, "remaining", 20, "quantity", 10, "cutDate", "2026-12-29",
+                                    "loosenEmployeeIds", List.of("801")),
                             Map.of("mpsLineId", "1002", "sourceVersion", 3, "remaining", 12, "quantity", 12, "cutDate", "2026-12-29"))),
                             "data", List.of("10001", "10002"));
             case "GET /openapi/cutting/plan/excesses" ->
@@ -720,16 +721,20 @@ final class OpenExamples {
                     Map.of("data", List.of(Map.of("id", "103", "mpsId", "100", "mpsLineId", "101",
                     "version", 0, "ticketNo", "GP001", "ticketQty", "10")), "query", Map.of("keyword", "GP001"));
             case "GET /openapi/cutting/plan/{id}" ->
-                    Map.of("data", Map.ofEntries(Map.entry("bundleSize", 10), Map.entry("cutDate",
+                    Map.of("path", Map.of("id", "10001"), "query", Map.of("crewDetails", true),
+                            "data", Map.ofEntries(Map.entry("cutEmployeeIds", List.of("801", "802")),
+                            Map.entry("cutEmployeeNames", List.of("示例甲", "示例乙")), Map.entry("bundleSize", 10), Map.entry("cutDate",
                     "2026-12-30"), Map.entry("id", "10001"), Map.entry("layers", 6), Map.entry("marker", "A"), Map.entry("markerLength",
                     "2.400"), Map.entry("mpsLineId", "101"), Map.entry("quantity", 24), Map.entry("ratio", 4), Map.entry("scheduleId",
                     "102"), Map.entry("version", 0)));
             case "POST /openapi/cutting/plan" ->
                     Map.of("body", Map.of("cutDate", "2026-12-30", "mpsLineId", "101", "quantity",
-                    24, "scheduleId", "102", "sourceVersion", 0), "data", "10001");
+                    24, "scheduleId", "102", "sourceVersion", 0, "remaining", 24,
+                    "cutEmployeeIds", List.of("801", "802"), "bindEmployeeIds", List.of("803")), "data", "10001");
             case "PUT /openapi/cutting/plan" ->
                     Map.of("body", Map.of("bundleSize", 10, "id", "10001", "layers", 6, "marker", "A",
-                    "markerLength", "2.400", "ratio", 4, "version", 0), "data", "10001");
+                    "markerLength", "2.400", "ratio", 4, "version", 0, "spreadEmployeeIds", List.of("801"),
+                    "bindEmployeeIds", List.of()), "data", "10001");
             case "PUT /openapi/cutting/plan/approve",
                     "PUT /openapi/cutting/plan/unapprove",
                     "PUT /openapi/cutting/plan/void" ->

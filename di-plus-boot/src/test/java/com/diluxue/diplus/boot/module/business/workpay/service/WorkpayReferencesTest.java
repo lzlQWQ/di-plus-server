@@ -92,7 +92,7 @@ class WorkpayReferencesTest {
     private final PerformanceAccountDao accounts = mock(PerformanceAccountDao.class);
     /** 裁剪、派工、质检及绩效使用正式服务，核实跨域真实调用次序。 */
     private final CuttingService cutting = new CuttingService(plans, cards, mps, null, null, schedules, fields,
-            scopes, resolver, null, null, null, null, null, null, null, null);
+            scopes, resolver, null, null, null, null, null, null, null, null, null);
     private final DispatchService dispatch = new DispatchService(fields, scopes, resolver, null, null, cutting, operations,
             staff, null, null, null, null, null, mps, null, null, null);
     private final WorkshopService workshop = new WorkshopService(quality, dispatch, null, null, null, mps, fields,

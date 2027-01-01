@@ -18,4 +18,12 @@ public interface EmployeeDao extends BaseMapper<EmployeeEntity> {
      * @return 范围内的最新记录，调用方检查是否完整
      */
     List<EmployeeEntity> lock(@Param("ids") Collection<Long> ids, @Param("dataScope") ResolvedDataScope dataScope);
+
+    /**
+     * 裁剪计划按授权员工主键顺序共享锁定，仅读取在职判断所需的日期。
+     * @param ids 已校验且非空的员工主键
+     * @param dataScope 业务员工原始操作范围
+     * @return 原始范围内的在职判断依据，批量共用员工不会互相排斥
+     */
+    List<EmployeeEntity> shareForCutting(@Param("ids") Collection<Long> ids, @Param("dataScope") ResolvedDataScope dataScope);
 }

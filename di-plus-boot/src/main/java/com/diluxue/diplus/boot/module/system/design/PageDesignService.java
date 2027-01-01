@@ -463,7 +463,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
             case workstationPlan -> keys.add("remark");
             case workHours -> keys.add("remark");
             case workstationEquipment -> keys.addAll(List.of("specification", "stationNo", "remark"));
-            case cuttingPlan -> keys.addAll(List.of("marker","markerLength","layers","ratio","bundleSize","actualQty","remark"));
+            case cuttingPlan -> keys.addAll(List.of("marker","markerLength","layers","ratio","bundleSize","actualQty","remark",
+                    "loosenEmployeeIds","spreadEmployeeIds","cutEmployeeIds","bindEmployeeIds"));
             // 两类来源通用的检验阶段和缺陷数可由公司设为必填。
             case finishedInspection -> keys.addAll(List.of("inspectionStage","minorQty","majorQty","remark"));
             // 价格、损耗与供应商，以及客户方案与抽检档位均有互斥的条件项。

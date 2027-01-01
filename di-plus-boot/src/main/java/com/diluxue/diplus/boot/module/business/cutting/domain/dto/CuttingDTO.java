@@ -32,6 +32,14 @@ public record CuttingDTO(
         @Positive @JsonDeserialize(using = Whole.class) Integer ratio,
         @Positive @JsonDeserialize(using = Whole.class) Integer bundleSize,
         @Size(max = 500) @AuditField(policy = AuditFieldPolicy.IGNORE) String remark,
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        List<@NotBlank @Pattern(regexp = "[1-9][0-9]{0,18}") String> loosenEmployeeIds,
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        List<@NotBlank @Pattern(regexp = "[1-9][0-9]{0,18}") String> spreadEmployeeIds,
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        List<@NotBlank @Pattern(regexp = "[1-9][0-9]{0,18}") String> cutEmployeeIds,
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        List<@NotBlank @Pattern(regexp = "[1-9][0-9]{0,18}") String> bindEmployeeIds,
         @AuditField(policy = AuditFieldPolicy.IGNORE) Map<String, List<String>> extensions) {
     /** 框架默认可能把 1.9 截断为 1 件，件数和版本只接收整数。 */
     public static final class Whole extends JsonDeserializer<Integer> {

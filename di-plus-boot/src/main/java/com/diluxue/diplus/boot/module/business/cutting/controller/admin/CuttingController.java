@@ -53,9 +53,10 @@ public class CuttingController {
     @GetMapping("/{id}")
     @SaCheckPermission(value = "cutting:plan:query", type = "admin")
     @Operation(summary = "查询裁剪计划与工票详情")
-    public ResponseDTO<CuttingVO> queryDetail(@PathVariable Long id) {
+    public ResponseDTO<CuttingVO> queryDetail(@PathVariable Long id,
+            @RequestParam(required = false) Boolean crewDetails) {
         // 返回按当前用户裁剪的记录。
-        return ResponseDTO.ok(service.detail(id));
+        return ResponseDTO.ok(service.detail(id, Boolean.TRUE.equals(crewDetails)));
     }
 
     /**

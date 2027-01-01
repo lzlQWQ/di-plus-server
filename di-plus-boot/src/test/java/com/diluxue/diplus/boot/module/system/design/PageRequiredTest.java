@@ -139,6 +139,32 @@ class PageRequiredTest {
         service.validateRequired(resource, current, prior);
     }
 
+    /** 责任人新增和编辑独立，已发布必填不追填历史空岗或其他未编辑岗位。 */
+    @Test void cuttingCrewRequiredDoesNotBackfillHistoricalPlan() {
+        var resource = PageModule.cuttingPlan.name();
+        var key = "cutEmployeeIds";
+        when(dao.current(resource)).thenReturn(new PageDesignDao.Page(resource, 1, """
+                {"fields":[],"actions":[],"appearance":{"order":[],"hidden":[],"formHidden":[],"buttons":[],
+                "requiredFields":["cutEmployeeIds"]}}
+                """));
+        when(access.definition(resource, key)).thenReturn(new FieldAccess.Definition(resource, "裁剪计划", key, "裁剪责任人", true));
+        when(access.canView(resource, key)).thenReturn(true);
+        when(access.canEdit(resource, key)).thenReturn(true);
+        var current = new com.diluxue.diplus.boot.module.business.cutting.domain.entity.CuttingEntity();
+        var previous = new com.diluxue.diplus.boot.module.business.cutting.domain.entity.CuttingEntity();
+        service.validateRequired(resource, current, null);
+        service.validateRequired(resource, current, previous);
+        when(access.canEdit(resource + "Create", key)).thenReturn(true);
+        when(access.definition(resource + "Create", key)).thenReturn(new FieldAccess.Definition(resource + "Create", "裁剪新增", key, "裁剪责任人", true));
+        assertThrows(BusinessException.class, () -> service.validateRequired(resource, current, null));
+        previous.setCutEmployeeIds(List.of("3"));
+        current.setCutEmployeeIds(List.of());
+        assertThrows(BusinessException.class, () -> service.validateRequired(resource, current, previous));
+        current.setCutEmployeeIds(List.of("8", "7"));
+        service.validateRequired(resource, current, previous);
+        service.validateRequired(resource, current, null);
+    }
+
     @Test void requiredCannotBeHiddenAndClientOnlyMustBelongToAdditionalRules() {
         List<String> none = List.of();
         List<String> remark = List.of("remark");

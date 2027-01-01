@@ -125,6 +125,38 @@ public class CuttingVO implements PageDesignService.Row {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "修改时间", editable = false, order = 21)
     private LocalDateTime updateTime;
+    /** 松布责任人，按岗位确认顺序返回业务员工主键。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "松布责任人", editable = true, order = 25)
+    private List<String> loosenEmployeeIds;
+    /** 与松布责任人逐项对应的授权姓名。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty("loosenEmployeeIds")
+    private List<String> loosenEmployeeNames;
+    /** 拉布责任人，按岗位确认顺序返回业务员工主键。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "拉布责任人", editable = true, order = 26)
+    private List<String> spreadEmployeeIds;
+    /** 与拉布责任人逐项对应的授权姓名。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty("spreadEmployeeIds")
+    private List<String> spreadEmployeeNames;
+    /** 裁剪责任人，按岗位确认顺序返回业务员工主键。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "裁剪责任人", editable = true, order = 27)
+    private List<String> cutEmployeeIds;
+    /** 与裁剪责任人逐项对应的授权姓名。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty("cutEmployeeIds")
+    private List<String> cutEmployeeNames;
+    /** 绑菲责任人，按岗位确认顺序返回业务员工主键。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "绑菲责任人", editable = true, order = 28)
+    private List<String> bindEmployeeIds;
+    /** 与绑菲责任人逐项对应的授权姓名。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty("bindEmployeeIds")
+    private List<String> bindEmployeeNames;
     /** 根据页设计裁剪后的主表动态值。 */
     @FieldProperty(kind = FieldProperty.Kind.PLAIN)
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -136,6 +168,18 @@ public class CuttingVO implements PageDesignService.Row {
     /** 新建和编辑分开授权，来源在新建后冻结。 */
     @FieldResource(value = "cuttingPlanCreate", name = "裁剪计划·新增", purpose = FieldResource.Purpose.OUTPUT)
     public static class Create {
+        /** 松布责任人的新增录入权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "松布责任人", editable = true, order = 12)
+        private Boolean loosenEmployeeIds;
+        /** 拉布责任人的新增录入权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "拉布责任人", editable = true, order = 13)
+        private Boolean spreadEmployeeIds;
+        /** 裁剪责任人的新增录入权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "裁剪责任人", editable = true, order = 14)
+        private Boolean cutEmployeeIds;
+        /** 绑菲责任人的新增录入权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "绑菲责任人", editable = true, order = 15)
+        private Boolean bindEmployeeIds;
         /** 制单配码行。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "制单配码行", editable = true, order = 1)
         private Boolean mpsLineId;

@@ -117,7 +117,7 @@ class CuttingServiceTest {
                 ? invocation.getArgument(0) : RETURNS_DEFAULTS.answer(invocation));
         // 只读流程无需其他写入领域的协作对象。
         var service = new CuttingService(plans, cards, mps, null, null, null, fields, scopes, null, null, null, null,
-                null, null, null, null, null);
+                null, null, null, null, null, mock(CuttingCrewService.class));
         // 计划号隐藏、款号不授权，仍可按原工票号核验件数。
         var plan = new CuttingEntity();
         plan.setId(81L);
@@ -261,7 +261,7 @@ class CuttingServiceTest {
         var automation = mock(AutomationService.class);
         when(automation.get(key)).thenReturn(false, true);
         var service = new CuttingService(null, null, mps, null, orders, null, fields, null, null, null, automation, null,
-                null, null, null, null, null);
+                null, null, null, null, null, mock(CuttingCrewService.class));
         var rights = mock(UserPermission.class);
         var operator = mock(RequestUser.class);
         when(rights.getPermissionList()).thenReturn(List.of("cutting:plan:query", "mps:order:query"));
@@ -298,7 +298,7 @@ class CuttingServiceTest {
         @SuppressWarnings("unchecked")
         ObjectProvider<CuttingService> self = mock(ObjectProvider.class);
         var service = new CuttingService(plans, null, mps, lines, null, supplies, fields, scopes, resolver, null, automation,
-                null, self, null, null, null, null);
+                null, self, null, null, null, null, mock(CuttingCrewService.class));
         when(self.getObject()).thenReturn(service);
         when(fields.canView(anyString(), anyString())).thenReturn(true);
         when(fields.canEdit(anyString(), anyString())).thenReturn(true);
@@ -328,8 +328,10 @@ class CuttingServiceTest {
         when(supplies.selectOne(any())).thenReturn(schedule);
         when(mps.executionLine(8L, 11L, true)).thenReturn(item);
         when(mps.get(5L, true)).thenReturn(doc);
-        var input = new CuttingDTO(null, null, 8L, null, 3, 9, null, schedule.bizDate, 1, null, null, null, null, null, null, null);
-        var other = new CuttingDTO(null, null, 9L, null, 3, 1, null, schedule.bizDate, 1, null, null, null, null, null, null, null);
+        var input = new CuttingDTO(null, null, 8L, null, 3, 9, null, schedule.bizDate, 1, null, null, null, null, null, null, null,
+                null, null, null, null);
+        var other = new CuttingDTO(null, null, 9L, null, 3, 1, null, schedule.bizDate, 1, null, null, null, null, null, null, null,
+                null, null, null, null);
         var rights = mock(UserPermission.class);
         var operator = mock(RequestUser.class);
         when(operator.getDepartmentId()).thenReturn(7L);

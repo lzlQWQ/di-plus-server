@@ -96,6 +96,7 @@ public class CuttingService implements PageRecords.ReferenceSource {
     private final ObjectProvider<WorkpayService> pay;
     private final ObjectProvider<PieceService> pieces;
     private final ObjectProvider<PurchaseAutomation> purchases;
+    private final CuttingCrewService crew;
 
     /** 申购只允许取本批已确认的超裁件数及其原配码归属。 */
     @FieldResource(value = RESOURCE, purpose = FieldResource.Purpose.OUTPUT, plain = {"id", "version"})
@@ -215,7 +216,7 @@ public class CuttingService implements PageRecords.ReferenceSource {
     }
 
     /** 读取会话 -> 合并角色与个人动作权。 */
-    private static boolean allowed(String permission) {
+    static boolean allowed(String permission) {
         // 受控调用沿用当前代办身份。
         var user = RequestUtil.getRequestUser();
         var access = RequestUtil.getUserPermission();
@@ -287,8 +288,10 @@ public class CuttingService implements PageRecords.ReferenceSource {
     }
 
     /** 核验筛选字段 -> 应用表头和动态条件 -> 批量投影主单。 */
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public PageResult<CuttingVO> page(CuttingQueryDTO input) {
+        // 先复核开放来源，避免读取计划后再改变上游授权。
+        boolean people = CuttingCrewService.projection(Boolean.TRUE.equals(input.getCrewDetails()));
         authorize("query");
         // 筛选条件在计数和分页前应用。
         var q = visible(true);
@@ -310,6 +313,8 @@ public class CuttingService implements PageRecords.ReferenceSource {
         Page<CuttingEntity> page = plans.selectPage(PageUtil.convert2PageQuery(input),
                 design.restrict(q, RESOURCE, input.getExtensionFilter()));
         var values = page.getRecords().stream().map(this::project).toList();
+        // 同一快照下，按已核准的当页计划一次装配各岗责任人。
+        if (people) crew.attach(values);
         design.fill(RESOURCE, values);
         return PageUtil.convert2PageResult(page, values);
     }
@@ -318,7 +323,8 @@ public class CuttingService implements PageRecords.ReferenceSource {
     private CuttingVO project(CuttingEntity row) {
         // 不复制实体状态到任何可写对象。
         var result = new CuttingVO();
-        BeanUtils.copyProperties(row, result, "mpsId");
+        BeanUtils.copyProperties(row, result, "mpsId", "loosenEmployeeIds", "spreadEmployeeIds",
+                "cutEmployeeIds", "bindEmployeeIds");
         // 原计划在查询阶段已核验制单、配码权限和来源范围，只在管理端提供制单主键。
         if (localReference() && see(RESOURCE, "mpsLineId") && mps.authorized("number")) result.setMpsId(row.getMpsId());
         // 制单自身的查看权与生产单行、款号档案权限共同决定投影。
@@ -362,11 +368,21 @@ public class CuttingService implements PageRecords.ReferenceSource {
     }
 
     /** 读取计划 -> 批量读取动态列 -> 仅有明细查看权时展示扎包。 */
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public CuttingVO detail(Long id) {
+        // 原调用不为开放应用隐式增加人员字段。
+        return detail(id, false);
+    }
+
+    /** 显式请求且核准员工来源后，按计划及人员原范围读取各岗资料。 */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public CuttingVO detail(Long id, boolean requested) {
+        // 管理端按正常原档字段权回显，开放端需单独声明。
+        boolean people = CuttingCrewService.projection(requested);
         authorize("query");
         // 主单权限先于明细查询。
         var result = project(plan(id, false));
+        if (people) crew.attach(List.of(result));
         design.fill(RESOURCE, List.of(result));
         if (see(RESOURCE, "tickets")) {
             // 已作废号码保留历史追溯，但不能再次扫码。
@@ -495,12 +511,15 @@ public class CuttingService implements PageRecords.ReferenceSource {
                 && row.quantity.compareTo(BigDecimal.valueOf(100000000)) <= 0, "自动转裁剪要求排产为有效整数件");
         // 通过代理进入普通新建和审计切面，未自动审核。
         self.getObject().create(new CuttingDTO(null, null, row.mpsLineId, row.id, row.version, row.quantity.intValueExact(), null,
-                row.bizDate, row.quantity.intValueExact(), null, null, null, null, null, null, null));
+                row.bizDate, row.quantity.intValueExact(), null, null, null, null, null, null,
+                null, null, null, null, null));
     }
 
     /** 复核批转及单张新增权 -> 依次锁排产和配码 -> 逐行调用原转入流程 -> 返回原输入顺序的主键。 */
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public List<String> createBatch(CuttingDTO.Batch input) {
+        // 先按各单已指定的岗位复核来源，不能借批量转入绕过实际员工权限。
+        input.plans().forEach(CuttingCrewService::checkSource);
         // 显式验证应用授权。批量能力不能代替原单新增能力。
         authorize("batch");
         authorize("add");
@@ -541,6 +560,8 @@ public class CuttingService implements PageRecords.ReferenceSource {
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.CUTTING_PLAN_VALUE,
             action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "转裁剪计划")
     public Long create(CuttingDTO input) {
+        // 排产转单不会推定任何员工。
+        CuttingCrewService.checkSource(input);
         authorize("add");
         RequestUtil.requireOpenRoute("GET /openapi/mps/order/executions");
         // 先核实建单部门，再进入来源锁。自动生成同样不能越过目标数据范围。
@@ -579,10 +600,13 @@ public class CuttingService implements PageRecords.ReferenceSource {
         row.setDepartmentId(departmentId);
         // 与普通修改共用录入规则，未授权字段不得借自动转单带入。
         patch(row, input, true);
+        // 主单来源全部核准后再锁本单员工，批量创建逐单保留实际选择。
+        var assignments = crew.prepare(row, null, input);
         design.validateRequired(RESOURCE, row, null);
         RequestUtil.verifyCurrentSession();
         row.setNumber(numbers.generateOrderNo(BizOrderTypeEnum.CUTTING_PLAN));
         check(plans.insert(row) == 1, "生成裁剪计划失败");
+        crew.save(row.getId(), assignments);
         design.save(RESOURCE, row.getId(), input.extensions(), true);
         log.info("裁剪计划 - 新建, id: {}", row.getId());
         return row.getId();
@@ -670,6 +694,8 @@ public class CuttingService implements PageRecords.ReferenceSource {
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.CUTTING_PLAN_VALUE,
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#input.id", operation = "修改裁剪计划")
     public Long update(CuttingDTO input) {
+        // 岗位变更先核准员工来源，改期时另核全部原有登记。
+        CuttingCrewService.checkSource(input);
         authorize("update");
         require(see(RESOURCE, "status"));
         check(input.id() != null && input.version() != null && input.mpsLineId() == null && input.scheduleId() == null
@@ -689,11 +715,15 @@ public class CuttingService implements PageRecords.ReferenceSource {
             var used = plans.selectList(claims(List.of(item.id)).ne(CuttingEntity::getId, row.getId()).last(LOCK));
             check(row.getQuantity() <= available(item.quantity, schedule, used), "件数超过可裁余量");
         }
+        // 保留未提交岗位。人员变化单独触发原计划版本更新。
+        var assignments = crew.prepare(row, old, input);
+        authorize("update");
         design.validateRequired(RESOURCE, row, old);
         RequestUtil.verifyCurrentSession();
         boolean dynamic = design.save(RESOURCE, row.getId(), input.extensions(), false);
-        check(changed || dynamic, "没有实际变更");
+        check(changed || dynamic || !assignments.isEmpty(), "没有实际变更");
         persist(row, DRAFT.name());
+        crew.save(row.getId(), assignments);
         return row.getId();
     }
 
@@ -811,6 +841,9 @@ public class CuttingService implements PageRecords.ReferenceSource {
             if ("approve".equals(action)) {
                 require(see(RESOURCE, "marker", "markerLength", "layers", "ratio", "quantity", "actualQty", "bundleSize"));
                 check(DRAFT.name().equals(previous), "仅草稿可审核");
+                // 发号前查核已登记人员，按原裁剪日判断。撤审和作废不依赖今日在职。
+                crew.prepare(row, row, null);
+                authorize("approve");
                 // 每个工票由通用发号器生成独立扫码值。
                 generate(row);
                 confirmActual(row, source);
@@ -974,7 +1007,7 @@ public class CuttingService implements PageRecords.ReferenceSource {
      * 限定本机管理入口 -> 排除开放应用和非请求内部调用。
      * @return 当前响应能否附带只读关联主键
      */
-    private static boolean localReference() {
+    static boolean localReference() {
         // 开放代办可能具备完整业务授权，但原开放响应仍保持原有形状。
         return RequestUtil.getInterfaceEntry() == ApiEntryEnum.ADMIN && RequestUtil.getOpenAccount() == null;
     }
@@ -1262,7 +1295,7 @@ public class CuttingService implements PageRecords.ReferenceSource {
     }
 
     /** 无权限 -> 统一错误提示，不泄露订单数值或其他部门身份。 */
-    private static void require(boolean ok) {
+    static void require(boolean ok) {
         if (!ok) {
             log.error("裁剪计划 - 权限不足, userId: {}", RequestUtil.getRequestUserId());
             throw new BusinessException(UserErrorCode.NO_PERMISSION, "请检查裁剪、工票及来源权限");
@@ -1270,7 +1303,7 @@ public class CuttingService implements PageRecords.ReferenceSource {
     }
 
     /** 业务不满足 -> 快速失败并回滚当前事务。 */
-    private static void check(boolean ok, String message) {
+    static void check(boolean ok, String message) {
         if (!ok) {
             log.error("裁剪计划 - 校验失败, reason: {}", message);
             throw new BusinessException(UserErrorCode.PARAM_ERROR, message);

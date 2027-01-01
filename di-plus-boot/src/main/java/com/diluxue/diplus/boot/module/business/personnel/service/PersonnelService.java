@@ -263,7 +263,7 @@ public class PersonnelService {
     }
 
     /** 检查入职日 -> 排除离职当日及之后。 */
-    static boolean active(EmployeeEntity row, LocalDate day) {
+    public static boolean active(EmployeeEntity row, LocalDate day) {
         // 在职条件与选择器保持一致。
         return !day.isBefore(row.getHireDate()) && (row.getLeaveDate() == null || day.isBefore(row.getLeaveDate()));
     }

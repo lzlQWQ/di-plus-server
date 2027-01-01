@@ -3,10 +3,13 @@ package com.diluxue.diplus.boot.module.business.cutting.domain.entity;
 import com.baomidou.mybatisplus.annotation.*;
 import com.diluxue.diplus.base.common.domain.BaseEntity;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeLogFieldLabel;
 import com.diluxue.diplus.boot.module.business.cutting.constant.CuttingState;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.List;
 import lombok.Getter;
 import lombok.Setter;
 
@@ -106,6 +109,22 @@ public class CuttingEntity extends BaseEntity {
     /** 计划状态，见 {@link CuttingState}。 */
     @DataChangeLogFieldLabel("计划状态")
     private String status;
+    /** 松布责任人的临时校验值，真实明细存放在 cutting_crew。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private transient List<String> loosenEmployeeIds;
+    /** 拉布责任人的临时校验值，真实明细存放在 cutting_crew。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private transient List<String> spreadEmployeeIds;
+    /** 裁剪责任人的临时校验值，真实明细存放在 cutting_crew。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private transient List<String> cutEmployeeIds;
+    /** 绑菲责任人的临时校验值，真实明细存放在 cutting_crew。 */
+    @TableField(exist = false)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private transient List<String> bindEmployeeIds;
     /** 并发版本。 */
     @DataChangeLogFieldLabel("工票及计划版本")
     @Version

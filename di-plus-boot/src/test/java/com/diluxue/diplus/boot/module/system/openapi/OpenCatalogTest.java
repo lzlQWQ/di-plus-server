@@ -235,6 +235,20 @@ class OpenCatalogTest {
         for (var pair : Map.of("barcode", "ProductBarcodeVO", "price", "ProductPriceVO", "customer-price", "ProductCustomerPriceVO").entrySet()) {
             verifyProperties(docs, "GET /openapi/product/" + pair.getKey() + "/page", pair.getValue(), "itemId", "brandId", "sizeId", "colorId");
         }
+        // 责任人按岗独立提交，工票打印不返回人员资料。
+        for (String role : List.of("loosen", "spread", "cut", "bind")) {
+            verifyProperties(docs, "GET /openapi/cutting/plan/{id}", "CuttingVO", role + "EmployeeIds", "mpsId");
+            verifyProperties(docs, "GET /openapi/cutting/plan/page", "CuttingVO", role + "EmployeeNames", "mpsId");
+            verifyProperties(docs, "GET /openapi/cutting/plan/{id}/ticket-labels", "CuttingVO", "id",
+                    role + "EmployeeIds", role + "EmployeeNames");
+            verifyProperties(docs, "POST /openapi/cutting/plan", "CuttingDTO", role + "EmployeeIds", role + "EmployeeNames");
+            verifyProperties(docs, "PUT /openapi/cutting/plan", "CuttingDTO", role + "EmployeeIds", role + "EmployeeNames");
+        }
+        for (String route : List.of("GET /openapi/cutting/plan/page", "GET /openapi/cutting/plan/{id}",
+                "PUT /openapi/cutting/plan", "POST /openapi/cutting/plan/batches", "PUT /openapi/cutting/plan/approve")) {
+            var note = operation(docs, route).get("description").toString();
+            assertTrue(note.contains("crewDetails=true") && note.contains("GET /openapi/business/personnel/employees/options"));
+        }
         verifyProperties(docs, "GET /openapi/cutting/plan/page", "CuttingVO", "id", "mpsId");
         // 记录组件的 @SerializeAsString 自带字符串模型，@Schema(hidden = true) 放在它后面才能覆盖该模型。
         verifyProperties(docs, "GET /openapi/cutting/plan/sources", "Source", "mpsLineId", "mpsId");
