@@ -240,6 +240,19 @@ public class OpenSpecification {
                         + "同步仅接受已审核开发工序，目标新建需新增权，替换需修改权、replace=true、目标草稿主键和版本。"
                         + "需另有 GET /openapi/material/process/{id}，不会改写受限列或已审核档案。");
             }
+            if (path.startsWith("/openapi/workstation/") || path.startsWith("/openapi/pageFields/workstation")) {
+                // 同一接口的人员和机台来源不同，按实际单据分别校验授权。
+                op.put("description", op.get("description")
+                        + "。设备组及机台的 status 取 ENABLED 或 DISABLED，改状态另验启停权。机台须传 parentId 和 parentVersion。"
+                        + "设备组详情须授权 GET /openapi/workstation/equipment/{id}。"
+                        + "方案按 PERSON 人员或 MACHINE 机台建档，绑定 teamId 或 groupId。"
+                        + "新增或修改传制单版本 mpsVersion，stepId 始终是制单工序行主键。保留行仅传 id 和可改内容，撤行另传 removedIds。"
+                        + "需对应制单、工序、班组、员工或设备的接口、字段和范围，借调另验借调权。"
+                        + "复制须先核对已审来源和另一制单，按唯一工序匹配。派工须同工票制单、同工序行、同人员并另授 POST /openapi/dispatch/jobs。"
+                        + "选项 source 取 ORDER、GROUP、TEAM、MACHINE 或 EMPLOYEE，后两者需传 ownerId。"
+                        + "预览 append=true 需修改权，同归属目标草稿仅追加新分配，PUT copies 要保留目标全部原行。"
+                        + "新建复制需新增权。skipBorrowed=true 排除原借调行。追溯需另授 GET /openapi/dispatch/jobs/{id}。");
+            }
             if (development) {
                 op.put("description", op.get("description") + developmentNotes());
                 if (path.equals("/openapi/material/development") && verb.equals("POST")) {
@@ -1041,6 +1054,10 @@ public class OpenSpecification {
                         + "GET /openapi/stock/otherout/options/{field}，取值还需通过成品批次、仓库、款号及制单范围校验。";
                 case costShare -> "应用还须获授权 GET /openapi/cost/share/{id}。";
                 case cuttingPlan -> "须能查看 cuttingPlan.mpsLineId、制单编号、状态、生产订单及明细、数量、关联订单的单号与审核和调整状态、明细款号与数量、款号编码。关联排程另核验 supply:schedule:query 及排程字段。";
+                case workstationEquipment -> "机台须另有 GET /openapi/workstation/equipment/{id}、设备组、状态、名称查看权和两级可见范围。";
+                case workstationPlan -> "须另有 GET /openapi/mps/order/{id}。"
+                        + "人员方案另验 GET /openapi/business/personnel/teams/options，含人员明细时还需 GET /openapi/business/personnel/employees/options。"
+                        + "机台方案另验 GET /openapi/workstation/equipment/{id} 及设备组和机台范围。";
                 case dispatchJob -> "须能查看 cuttingPlan.ticketNo、personnelEmployee.name、processOperation.name。应用还须获授权 GET /openapi/cutting/plan/tickets、GET /openapi/process/operation/options 和 GET /openapi/business/personnel/employees/options。";
                 case pieceStock -> "须能查看 basicWarehouse 的 code、name、type，应用还须获授权 GET /openapi/basic/warehouse/tree 和 GET /openapi/cutting/plan/tickets。可见候选含加工厂且 factoryId 可见时还须 GET /openapi/partner/factory/page。";
                 case stockIncoming -> "须能查看 basicWarehouse.name、customer.name，有查询范围内的仓库。关联外协工序时另核验 process:outsource:query 与 processOutsource.name。";

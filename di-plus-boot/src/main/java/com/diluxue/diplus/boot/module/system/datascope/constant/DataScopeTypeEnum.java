@@ -163,6 +163,8 @@ public enum DataScopeTypeEnum implements BaseEnum {
     QUALITY_PHYSICAL(1046, 1046, "理化待转与物测单", "按建档部门和创建人控制"),
     QUALITY_WORKSHOP(1047, 1047, "车间质检任务", "按建档部门和创建人控制"),
     CUTTING_PLAN(1054, 1054, "裁剪计划与工票", "按建档部门和创建人控制"),
+    WORKSTATION_PLAN(1093, 1093, "工位方案", "按建档部门和创建人控制，另校验制单、班组与人员或设备组范围"),
+    WORKSTATION_EQUIPMENT(1096, 1096, "设备组与机台", "按建档部门和创建人控制，机台同时核验设备组范围"),
     DISPATCH_JOB(1055, 1055, "工序派工", "按建档部门和创建人控制"),
     STOCK_FRAME(1056, 1056, "辅料唯一码与装框", "按建档部门和创建人控制"),
     STOCK_TOOLIN(1059, 1059, "工具入库单", "按建档部门和创建人控制"),

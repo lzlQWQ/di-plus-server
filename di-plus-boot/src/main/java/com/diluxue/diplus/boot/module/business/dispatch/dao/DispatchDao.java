@@ -13,6 +13,9 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface DispatchDao extends BaseMapper<DispatchEntity> {
+    /** 在原派工锁内核对工位来源，禁止已关联派工改挂员工。 */
+    Long workstationLink(@Param("id") Long id);
+
     /**
      * 事务内锁定范围内的派工单。
      * @param id 派工主键

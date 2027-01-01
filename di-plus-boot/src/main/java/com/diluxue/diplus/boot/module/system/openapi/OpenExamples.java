@@ -1023,6 +1023,59 @@ final class OpenExamples {
                     : Map.of("categoryId", "12011", "categoryVersion", 3, "name", "原白平纹", "picture", "12013"), "data", id);
         }
         if (key.contains(" /openapi/material/process")) return materialProcess(key);
+        if (key.contains(" /openapi/workstation/")) {
+            // 设备组、机台、人员方案和实际派工的来源键始终分开。
+            var equipment = Map.of("id", "32001", "version", 2, "code", "EQ01", "status", "ENABLED", "name", "平缝机组");
+            var line = Map.of("stepId", "431", "employeeId", "11");
+            var person = Map.of("mode", "PERSON", "mpsId", "430", "mpsVersion", 3, "teamId", "23", "lines", List.of(line));
+            var plan = Map.of("id", "32101", "version", 2, "number", "WS001", "mode", "PERSON", "status", "APPROVED",
+                    "mpsId", "430", "mpsVersion", 3, "teamId", "23", "lines", List.of(Map.of(
+                            "id", "32201", "stepId", "431", "employeeId", "11", "borrowed", false)));
+            var action = Map.of("id", "32101", "version", 2);
+            return switch (key) {
+                case "GET /openapi/workstation/equipment/page", "GET /openapi/workstation/plan/page" -> Map.of(
+                        "query", Map.of("pageNum", 1, "pageSize", 50),
+                        "data", Map.of("pageNum", 1, "pageSize", 50, "pages", 1, "total", 1,
+                                "emptyFlag", false, "list", List.of(key.contains("/equipment/") ? equipment : plan)));
+                case "GET /openapi/workstation/equipment/{id}" -> Map.of("path", Map.of("id", "32001"), "data", equipment);
+                case "GET /openapi/workstation/equipment/exports" -> Map.of("query", Map.of("parentId", "32001"));
+                case "POST /openapi/workstation/equipment" -> Map.of("body", Map.of("status", "ENABLED", "parentId", "32001",
+                        "parentVersion", 2, "name", "一号平缝机", "stationNo", "A01"), "data", "32002");
+                case "PUT /openapi/workstation/equipment" -> Map.of("body", Map.of(
+                        "id", "32002", "version", 0, "specification", "标准针距"));
+                case "DELETE /openapi/workstation/equipment" -> Map.of("body", Map.of("id", "32002", "version", 1));
+                case "GET /openapi/workstation/plan/{id}" -> Map.of("path", Map.of("id", "32101"), "data", plan);
+                case "GET /openapi/workstation/plan/{id}/lines/exports" -> Map.of("path", Map.of("id", "32101"));
+                case "GET /openapi/workstation/plan/exports" -> Map.of("query", Map.of("mode", "PERSON", "status", "DRAFT"));
+                case "GET /openapi/workstation/plan/options" -> Map.of("query", Map.of("source", "TEAM", "keyword", "一组"));
+                case "GET /openapi/workstation/plan/operations" -> Map.of("query", Map.of("mpsId", "430"),
+                        "data", Map.of("version", 3, "steps", List.of(Map.of("id", "431", "operationId", "104", "label", "01 平缝"))));
+                case "GET /openapi/workstation/plan/copies/preview" -> Map.of("query", Map.of("sourceId", "32101",
+                        "sourceVersion", 2, "mpsId", "440", "skipBorrowed", true), "data",
+                        Map.of("assignments", List.of(Map.of("stepId", "441", "employeeId", "11", "borrowed", false))));
+                case "GET /openapi/workstation/plan/dispatch-lines" -> Map.of("query", Map.of("ticketId", "103",
+                        "operationId", "104", "employeeId", "11"), "data", List.of(Map.of(
+                        "id", "32101", "version", 2, "lineId", "32201", "stepId", "431", "label", "WS001 平缝")));
+                case "POST /openapi/workstation/plan" -> Map.of("body", person, "data", "32101");
+                case "PUT /openapi/workstation/plan" -> Map.of("body", Map.of(
+                        "id", "32101", "version", 0, "mpsVersion", 3, "lines", List.of(Map.of("id", "32201", "stationNo", "01"))));
+                case "POST /openapi/workstation/plan/copies" -> Map.of("body", Map.of("sourceId", "32101", "sourceVersion", 2,
+                        "target", Map.of("mode", "PERSON", "mpsId", "440", "mpsVersion", 1, "teamId", "23",
+                                "lines", List.of(Map.of("stepId", "441", "employeeId", "11")))), "data", "32102");
+                case "PUT /openapi/workstation/plan/copies" -> Map.of("body", Map.of(
+                        "sourceId", "32101", "sourceVersion", 2, "skipBorrowed", true, "target", Map.of(
+                        "id", "32102", "version", 0, "mpsVersion", 1, "lines", List.of(
+                                Map.of("id", "32203"), Map.of("stepId", "441", "employeeId", "11")))), "data", "32102");
+                case "GET /openapi/workstation/plan/dispatches/{id}" -> Map.of("path", Map.of("id", "10001"),
+                        "data", List.of(Map.of("id", "32101", "number", "WS001", "mode", "PERSON", "label", "01 平缝")));
+                case "POST /openapi/workstation/plan/dispatches" -> Map.of("body", Map.of(
+                        "plan", action, "lineId", "32201", "job", Map.of("employeeId", "11", "planDate", "2026-12-31",
+                                "planQuantity", "10", "processId", "104", "ticketId", "103")), "data", "10001");
+                case "PUT /openapi/workstation/plan/approval", "PUT /openapi/workstation/plan/cancellation",
+                        "PUT /openapi/workstation/plan/revocation" -> Map.of("body", action);
+                default -> Map.of();
+            };
+        }
         return switch (key) {
             case "DELETE /openapi/material/accessory/changes/approval",
                     "DELETE /openapi/material/item/changes/approval",

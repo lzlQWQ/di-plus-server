@@ -303,6 +303,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
                     case personnelCapacity -> required.add("personnel:team:query");
                     case stockIncoming -> required.add("customer:archive:query");
                     case pieceStock -> required.add("cutting:plan:query");
+                    case workstationPlan -> required.add("mps:order:query");
                     case dispatchJob -> required.addAll(List.of("cutting:plan:query", "personnel:employee:query", "process:operation:query"));
                     case cuttingPlan -> required.addAll(List.of("mps:order:query", "order:productionorder:query", "product:item:query"));
                     default -> { /* 其余来源的行级权限在原业务服务中复核。 */ }
@@ -1121,7 +1122,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
             case "quality" -> "品质管理";
             case "project" -> "项目管理";
             case "attendance", "personnel", "business", "performance", "workpay" -> "人事与工资";
-            case "cutting", "dispatch" -> "生产执行";
+            case "cutting", "dispatch", "workstation" -> "生产执行";
             case "finance", "cost", "accounting" -> "财务结算";
             case "stock", "pieces", "piece" -> "仓储与库存";
             case "basic", "workday", "archive-sync" -> "基础档案";

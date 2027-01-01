@@ -137,6 +137,10 @@ public enum BizOrderTypeEnum {
     CUTTING_PLAN("CT", "裁剪计划"),
     STOCK_CONSUMETRANSFER("CX", "易耗品调拨单"),
     DISPATCH_JOB("DP", "工序派工"),
+    /** 工位方案。 */
+    WORKSTATION_PLAN("WS", "工位方案"),
+    /** 设备组与机台。 */
+    WORKSTATION_EQUIPMENT("EQ", "设备组与机台"),
     DESIGN_TASK("DT", "设计师任务"),
     SUPPLY_DELIVERY_BARCODE("DX", "供应商送货条码"),
     PERSONNEL_EMPLOYEE("EM", "业务员工"),

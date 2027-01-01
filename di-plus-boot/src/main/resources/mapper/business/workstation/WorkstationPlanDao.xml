@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.workstation.plan.dao.WorkstationPlanDao">
+    <select id="equipmentConflict" resultType="java.lang.Long">
+        SELECT p.id
+        FROM workstation_plan p
+        WHERE p.mode = 'MACHINE'
+        <if test="!history">AND p.status != 'VOID'</if>
+          AND (p.group_id = #{id} OR EXISTS (
+              SELECT 1 FROM workstation_line l
+              WHERE l.plan_id = p.id AND l.equipment_id = #{id}
+              <if test="!history">AND l.deleted = 0</if>
+              <if test="history">AND l.deleted IN (0,1)</if>
+          ))
+        <!-- 调用者在 READ_COMMITTED 内已锁设备组及机台。使用最新已提交值，避免反序锁定方案。 -->
+        ORDER BY p.id LIMIT 1
+    </select>
+    <select id="activeDispatch" resultType="java.lang.Long">
+        SELECT d.id
+        FROM workstation_dispatch link
+        JOIN dispatch_job d ON d.id = link.dispatch_id
+        WHERE (link.plan_id = #{id} OR link.machine_plan_id = #{id}) AND d.status != 'CANCELLED'
+        ORDER BY d.id LIMIT 1 FOR UPDATE
+    </select>
+</mapper>

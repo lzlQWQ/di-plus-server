@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.workstation.plan.dao.WorkstationLineDao">
+    <!-- 取消派工并撤行后仍可追溯，状态只允许有效和历史两种，不能按外部传入的行号单独查。 -->
+    <select id="history" resultType="com.diluxue.diplus.boot.module.business.workstation.plan.domain.entity.WorkstationLineEntity">
+        SELECT l.id,l.plan_id,l.step_id,l.employee_id,l.equipment_id,l.home_team_id,l.borrowed
+        FROM workstation_line l
+        INNER JOIN workstation_dispatch d ON d.dispatch_id=#{dispatchId}
+            AND ((d.plan_id=l.plan_id AND d.line_id=l.id)
+                 OR (d.machine_plan_id=l.plan_id AND d.machine_line_id=l.id))
+        WHERE l.plan_id=#{planId} AND l.id=#{lineId} AND l.deleted IN (0,1)
+    </select>
+</mapper>

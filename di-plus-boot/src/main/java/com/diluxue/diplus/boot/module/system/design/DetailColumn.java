@@ -29,6 +29,7 @@ public interface DetailColumn {
             case "financeReceivableexpense" -> Map.of("lines","单据明细");
             case "costShare" -> Map.of("projects","制造项目");
             case "orderCustom" -> Map.of("lines","定制与通知明细");
+            case "workstationPlan" -> Map.of("lines", "工位分配");
             case "designTask" -> Map.of("lines","设计师任务明细");
             case "bidProject" -> Map.of("lines","招投标项目明细");
             case "srmBid" -> Map.of("lines", "询价需求明细", "quotes", "供应商报价明细");

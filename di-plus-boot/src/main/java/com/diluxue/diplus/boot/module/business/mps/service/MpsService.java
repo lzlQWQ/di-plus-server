@@ -2013,6 +2013,8 @@ public class MpsService {
     void requireUnused(Long id, boolean deleting) {
         // 已锁制单。跨部门草稿同样占量，历史裁剪计划仍需保留原制单。
         cutting.requireMpsFree(id, deleting);
+        // 方案引用制单工序主键。未作废方案阻止反审或重建工序，历史方案仍阻止删除来源。
+        check(orders.workstationUsage(id, deleting) == null, "此制单已有工位方案引用，请先核实后续业务");
         // 引用检查不能按操作人范围过滤，否则会遗漏其他部门已保存的草稿和已审核单。
         check(!notices.inUseByMps(id, deleting) && !supplies.inUseByMps(id, deleting)
                         && !cooperation.inUseByMps(id, deleting) && !stock.inUseByMps(id, deleting)

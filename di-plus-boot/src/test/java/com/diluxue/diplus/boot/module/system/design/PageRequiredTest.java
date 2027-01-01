@@ -165,6 +165,8 @@ class PageRequiredTest {
                 case supplyFabricQuality,supplyAccessoryQuality,supplyFabricDelivery,supplyAccessoryDelivery,supplySchedule,
                         supplyHold,supplyTransit -> new SupplyRecord();
                 case costShare -> new com.diluxue.diplus.boot.module.business.cost.share.domain.entity.CostShareEntity();
+                case workstationPlan -> new com.diluxue.diplus.boot.module.business.workstation.plan.domain.entity.WorkstationPlanEntity();
+                case workstationEquipment -> new com.diluxue.diplus.boot.module.business.workstation.equipment.domain.entity.WorkstationEquipmentEntity();
                 case cuttingPlan -> new com.diluxue.diplus.boot.module.business.cutting.domain.entity.CuttingEntity();
                 case salesOrder -> new com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder();
                 case orderTask -> new com.diluxue.diplus.boot.module.business.task.domain.entity.OrderTaskEntity();

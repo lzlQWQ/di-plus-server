@@ -119,6 +119,8 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     QUALITY_CRITERION(DataChangeLogBusinessTypeEnum.QUALITY_CRITERION_VALUE, "检验项目与工艺不良", true),
     MATERIAL_CATEGORY(DataChangeLogBusinessTypeEnum.MATERIAL_CATEGORY_VALUE, "物料分类", true),
     CUTTING_PLAN(DataChangeLogBusinessTypeEnum.CUTTING_PLAN_VALUE, "裁剪计划与工票", true),
+    WORKSTATION_PLAN(DataChangeLogBusinessTypeEnum.WORKSTATION_PLAN_VALUE, "工位方案", true),
+    WORKSTATION_EQUIPMENT(DataChangeLogBusinessTypeEnum.WORKSTATION_EQUIPMENT_VALUE, "设备组与机台", true),
     DISPATCH_JOB(DataChangeLogBusinessTypeEnum.DISPATCH_JOB_VALUE, "工序派工", true),
     STOCK_REBATCH(DataChangeLogBusinessTypeEnum.STOCK_REBATCH_VALUE, "成品库存改批", true),
     PIECE_STOCK(DataChangeLogBusinessTypeEnum.PIECE_STOCK_VALUE, "裁片与半成品专账", true),
@@ -345,6 +347,10 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     public static final int MATERIAL_CATEGORY_VALUE = 1049;
     /** 裁剪计划与工票审计编码。 */
     public static final int CUTTING_PLAN_VALUE = 1054;
+    /** 工位方案审计编码。 */
+    public static final int WORKSTATION_PLAN_VALUE = 1093;
+    /** 设备组与机台审计编码。 */
+    public static final int WORKSTATION_EQUIPMENT_VALUE = 1096;
     /** 工序派工审计编码。 */
     public static final int DISPATCH_JOB_VALUE = 1055;
     /** 成品库存改批审计编码。 */

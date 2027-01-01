@@ -456,6 +456,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
             // 制单、日历的备注可配置。制单关联是通知上的条件项，不能强制填写。
             case mpsOrder,mpsSample,workday,orderTask,costShare -> keys.add("remark");
             case financeImportBill -> keys.addAll(List.of("etd","eta","customsNumber","declarationDate","remark"));
+            case workstationPlan -> keys.add("remark");
+            case workstationEquipment -> keys.addAll(List.of("specification", "stationNo", "remark"));
             case cuttingPlan -> keys.addAll(List.of("marker","markerLength","layers","ratio","bundleSize","actualQty","remark"));
             // 两类来源通用的检验阶段和缺陷数可由公司设为必填。
             case finishedInspection -> keys.addAll(List.of("inspectionStage","minorQty","majorQty","remark"));
@@ -550,6 +552,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
             case materialItem, materialAccessory -> Set.of("code", "name", "categoryId", "purchaseUnitId", "processUnitId");
             case salesOrder -> Set.of("number","date","customerId","dueDate","lines");
             case costShare -> Set.of("number","date","subject","expense","projects");
+            case workstationPlan -> Set.of("mode", "mpsId", "lines");
+            case workstationEquipment -> Set.of("status", "name");
             case cuttingPlan -> Set.of("number","mpsLineId","cutDate","quantity");
             case orderTask -> Set.of("number","productionId","title","assigneeId","dueDate");
             // 制单和样单二选一，来源主键及配码由检验服务按实际来源成对校验。
@@ -949,6 +953,12 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 }
                 if ("inspectionType".equals(key))
                     check(Arrays.stream(InspectionType.values()).anyMatch(type -> type.equalsValue(value)), "检验方式无效");
+                if ("workstationPlan".equals(resource) && "mode".equals(key)) {
+                    check(Set.of("PERSON", "MACHINE").contains(value), "工位方案类型无效");
+                }
+                if (Set.of("workstationPlan", "workstationEquipment").contains(resource) && "keyword".equals(key)) {
+                    check(value.length() <= 100, "关键词过长");
+                }
                 if("status".equals(key)) {
                     var module=PageModule.valueOf(resource);
                     var stock=module.stock();
@@ -957,6 +967,10 @@ public class PageDesignService implements DictService.ReferenceGuard {
                     if (module.finance()!=null) {
                         // 以业务状态枚举为准，阻止保存当前页面无法识别的默认值。
                         check(Arrays.stream(FinanceKind.Status.values()).anyMatch(status -> status.name().equals(value)), "状态无效");
+                    } else if (module == PageModule.workstationEquipment) {
+                        check(Set.of("ENABLED", "DISABLED").contains(value), "设备状态无效");
+                    } else if (module == PageModule.workstationPlan) {
+                        check(Set.of("DRAFT", "APPROVED", "VOID").contains(value), "方案状态无效");
                     } else if (module==PageModule.salesOrder) {
                         check(Set.of("DRAFT","SUBMITTED","APPROVED","CLOSED","VOID").contains(value),"状态无效");
                     } else if (module==PageModule.orderTask) {
@@ -1146,6 +1160,16 @@ public class PageDesignService implements DictService.ReferenceGuard {
             if (!allowed(resource, "query")) return allowed;
             if (access.canView(resource, "status")) allowed.add("status");
             if (access.canView(resource, "number") || access.canView(resource, "remark")) allowed.add("keyword");
+            return allowed;
+        }
+        if (module == PageModule.workstationPlan || module == PageModule.workstationEquipment) {
+            // 制单、班组和设备组仅可按当前使用者的可见范围选择，不能保存至公司默认条件。
+            if (!allowed(resource, "query")) return allowed;
+            if (access.canView(resource, "status")) allowed.add("status");
+            if (module == PageModule.workstationPlan && access.canView(resource, "mode")) allowed.add("mode");
+            List<String> searchable = module == PageModule.workstationPlan ? List.of("number", "remark")
+                    : List.of("code", "name", "specification", "stationNo", "remark");
+            if (searchable.stream().anyMatch(key -> access.canView(resource, key))) allowed.add("keyword");
             return allowed;
         }
         if (module==PageModule.orderTask || module==PageModule.qualityPlan || module==PageModule.materialPricing) {

@@ -107,6 +107,8 @@ class SupportBoundaryTest {
                 Map.entry(DataScopeTypeEnum.QUALITY_PHYSICAL, 1046),
                 Map.entry(DataScopeTypeEnum.QUALITY_WORKSHOP, 1047),
                 Map.entry(DataScopeTypeEnum.CUTTING_PLAN, 1054),
+                Map.entry(DataScopeTypeEnum.WORKSTATION_PLAN, 1093),
+                Map.entry(DataScopeTypeEnum.WORKSTATION_EQUIPMENT, 1096),
                 Map.entry(DataScopeTypeEnum.DISPATCH_JOB, 1055),
                 Map.entry(DataScopeTypeEnum.STOCK_FRAME, 1056),
                 Map.entry(DataScopeTypeEnum.STOCK_TOOLIN, 1059),
@@ -175,7 +177,12 @@ class SupportBoundaryTest {
             // 名称、独立排序及建档归属须与产品约定一致。
             assertEquals(name, scope.getDataScopeTypeName());
             assertEquals(type.getValue(), scope.getDataScopeTypeSort());
-            assertEquals("按建档部门和创建人控制", scope.getDataScopeTypeDesc());
+            String expectedDesc = switch (type) {
+                case WORKSTATION_PLAN -> "按建档部门和创建人控制，另校验制单、班组与人员或设备组范围";
+                case WORKSTATION_EQUIPMENT -> "按建档部门和创建人控制，机台同时核验设备组范围";
+                default -> "按建档部门和创建人控制";
+            };
+            assertEquals(expectedDesc, scope.getDataScopeTypeDesc());
             // 按界面展示顺序核对本人、本部门、下级、指定部门和全部五种范围。
             assertEquals(List.of(0, 1, 2, 3, 10),
                     scope.getViewTypeList().stream().map(DataScopeViewTypeVO::getViewType).toList(), name);

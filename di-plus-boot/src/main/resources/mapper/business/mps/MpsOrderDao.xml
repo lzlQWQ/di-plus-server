@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.mps.dao.MpsOrderDao">
+    <select id="workstationUsage" resultType="java.lang.Long">
+        SELECT p.id FROM workstation_plan p WHERE p.mps_id = #{id}
+        <if test="!history">AND p.status != 'VOID'</if>
+        ORDER BY p.id LIMIT 1 FOR UPDATE
+    </select>
+</mapper>

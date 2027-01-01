@@ -193,6 +193,8 @@ class MpsPermissionTest {
         linked.version = 2;
         var cutting = mock(CuttingService.class);
         ReflectionTestUtils.setField(service, "cutting", cutting);
+        // 查询返回首条引用主键，无行时为 null。默认模拟的 0L 也是非空引用。
+        when(orders.workstationUsage(doc.id, false)).thenReturn(null);
         try (var request = mockStatic(RequestUtil.class)) {
             request.when(RequestUtil::getUserPermission).thenReturn(reader);
             Runnable sync = () -> service.synchronizeSaleQuantity(owner, 4, linked, first, qty);
@@ -710,6 +712,7 @@ class MpsPermissionTest {
         org.springframework.test.util.ReflectionTestUtils.setField(service, "cutting",
                 mock(com.diluxue.diplus.boot.module.business.cutting.service.CuttingService.class));
         // 每类占用单独命中，多个域不能只校验其中之一。
+        when(orders.workstationUsage(anyLong(), anyBoolean())).thenReturn(null);
         when(notices.inUseByMps(1L, false)).thenReturn(true);
         when(supplies.inUseByMps(2L, false)).thenReturn(true);
         when(cooperation.inUseByMps(3L, false)).thenReturn(true);
@@ -728,6 +731,12 @@ class MpsPermissionTest {
         assertDoesNotThrow(() -> service.requireUnused(8L, false));
         when(inspections.inUseByMps(8L, true)).thenReturn(true);
         assertThrows(BusinessException.class, () -> service.requireUnused(8L, true));
+        // 有效工位方案阻断撤审。只剩历史方案时可撤审，仍禁止删除原单。
+        when(orders.workstationUsage(9L, false)).thenReturn(61L, (Long) null);
+        when(orders.workstationUsage(9L, true)).thenReturn(61L);
+        assertThrows(BusinessException.class, () -> service.requireUnused(9L, false));
+        assertDoesNotThrow(() -> service.requireUnused(9L, false));
+        assertThrows(BusinessException.class, () -> service.requireUnused(9L, true));
     }
 
     @Test void reverseHintDistinguishesHiddenFromDisabledAndNeverCachesWriteAccess() {

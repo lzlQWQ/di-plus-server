@@ -187,6 +187,8 @@ public enum PageModule {
     costShare("成本分摊", "cost:share:", "costShare", "mps_cost_share", "", "number", "", DataScopeTypeEnum.COST_SHARE, true),
     cuttingPlan("裁剪计划与工票", "cutting:plan:", "cuttingPlan", "cutting_plan", "", "number", "", DataScopeTypeEnum.CUTTING_PLAN, true),
     designTask("设计师任务", "project:design:", "designTask", "order_project", "design", "number", "name", DataScopeTypeEnum.DESIGN_TASK, true),
+    workstationPlan("工位方案", "workstation:plan:", "workstationPlan", "workstation_plan", "", "number", "", DataScopeTypeEnum.WORKSTATION_PLAN, true),
+    workstationEquipment("设备组与机台", "workstation:equipment:", "workstationEquipment", "workstation_equipment", "", "code", "name", DataScopeTypeEnum.WORKSTATION_EQUIPMENT, true),
     dispatchJob("工序派工", "dispatch:job:", "dispatchJob", "dispatch_job", "", "number", "", DataScopeTypeEnum.DISPATCH_JOB, true),
     financeBook("财务账套", "finance:book:", "financeBook", "finance_voucher", "book", "number", "name", null, true),
     financeLedgerNote("往来台账与季度对账备注", "finance:ledger:", "financeLedgerNote", "report_note", "financeLedgerNote", "", "", null, true),

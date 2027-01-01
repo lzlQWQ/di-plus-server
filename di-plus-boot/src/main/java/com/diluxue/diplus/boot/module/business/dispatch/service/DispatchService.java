@@ -585,7 +585,11 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> im
         BeanUtils.copyProperties(row, original);
         var merged = fields.merge(original, input);
         var previous = copy(row);
-        if (!Objects.equals(merged.getEmployeeId(), row.getEmployeeId())) row.setEmployeeName(null);
+        if (!Objects.equals(merged.getEmployeeId(), row.getEmployeeId())) {
+            // 工位派工已绑定实际分配行，换人时先按原流程取消并重新派工。
+            check(super.baseMapper.workstationLink(row.getId()) == null, "工位派工不能直接换人，请先取消后重新派工");
+            row.setEmployeeName(null);
+        }
         BeanUtils.copyProperties(merged, row, "id", "version");
         validatePlan(row);
         design.validateRequired(RESOURCE, row, previous);

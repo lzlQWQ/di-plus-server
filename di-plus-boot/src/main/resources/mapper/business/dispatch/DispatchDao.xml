@@ -24,4 +24,8 @@
         </choose>
         FOR UPDATE
     </select>
+    <select id="workstationLink" resultType="java.lang.Long">
+        SELECT link.id FROM workstation_dispatch link
+        WHERE link.dispatch_id = #{id} FOR UPDATE
+    </select>
 </mapper>

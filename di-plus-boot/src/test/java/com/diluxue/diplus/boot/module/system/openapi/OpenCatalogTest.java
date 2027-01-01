@@ -186,6 +186,7 @@ class OpenCatalogTest {
                     () -> verifyMaterialTechnique(routes),
                     () -> verifyGallery(routes),
                     () -> verifyMaterialProcess(routes),
+                    () -> verifyWorkstations(routes),
                     () -> verifyDelivery(routes, docs),
                     () -> verifySales(routes, docs),
                     () -> verifySampleFlows(routes, docs),
@@ -685,6 +686,7 @@ class OpenCatalogTest {
                 required.add("basic:warehouse:query");
             if (module == PageModule.stockIncoming) required.add("customer:archive:query");
             if (module == PageModule.pieceStock) required.add("cutting:plan:query");
+            if (module == PageModule.workstationPlan) required.add("mps:order:query");
             if (module == PageModule.dispatchJob) required.addAll(Set.of("cutting:plan:query", "process:operation:query"));
             if (module == PageModule.cuttingPlan)
                 required.addAll(Set.of("mps:order:query", "order:productionorder:query", "product:item:query"));
@@ -721,6 +723,8 @@ class OpenCatalogTest {
                 case partnerSupplierAddress -> List.of("partner:supplier:query", "partnerSupplier.name", "partnerSupplierAddress.supplierId");
                 case partnerFactory, partnerSupplier -> List.of("身份扩展", "冲突身份");
                 case pieceStock -> List.of("GET /openapi/basic/warehouse/tree", "GET /openapi/cutting/plan/tickets", "GET /openapi/partner/factory/page");
+                case workstationPlan -> List.of("GET /openapi/mps/order/{id}");
+                case workstationEquipment -> List.of("GET /openapi/workstation/equipment/{id}");
                 case dispatchJob -> List.of("GET /openapi/cutting/plan/tickets", "GET /openapi/process/operation/options", "GET /openapi/business/personnel/employees/options");
                 case costShare -> List.of("GET /openapi/cost/share/{id}");
                 case financeBook, financeTemplate, financeVoucher -> List.of("GET /openapi/accounting/" + module.kind + "/{id}");
@@ -3236,5 +3240,42 @@ class OpenCatalogTest {
         verifyGrants(routes, "POST " + path + "/{id}/row-fields/import", Set.of(query, "material:process:import", "material:process:update"));
         verifyGrants(routes, "GET /openapi/pageFields/materialProcess/extensions", Set.of(query));
         assertFalse(routes.catalog().stream().anyMatch(route -> route.key().equals("PUT /openapi/pageFields/materialProcess/values")));
+    }
+
+    /** 核对方案各动作与机台目录，禁止通过扩展字段通用写口绕开来源、审批或派工校验。 */
+    private void verifyWorkstations(OpenRoutes routes) {
+        String plan = "/openapi/workstation/plan";
+        String query = "workstation:plan:query";
+        String equipment = "/openapi/workstation/equipment";
+        String devices = "workstation:equipment:query";
+        for (String page : List.of("/page", "/{id}")) {
+            verifyGrants(routes, "GET " + plan + page, Set.of(query));
+            verifyGrants(routes, "GET " + equipment + page, Set.of(devices));
+        }
+        verifyGrants(routes, "GET " + plan + "/options", Set.of(query));
+        verifyGrants(routes, "GET " + plan + "/operations", Set.of(query));
+        verifyGrants(routes, "GET " + plan + "/exports", Set.of(query, "workstation:plan:export"));
+        verifyGrants(routes, "GET " + plan + "/{id}/lines/exports", Set.of(query, "workstation:plan:export"));
+        verifyGrants(routes, "POST " + plan, Set.of(query, "workstation:plan:add"));
+        verifyGrants(routes, "PUT " + plan, Set.of(query, "workstation:plan:update"));
+        verifyGrants(routes, "PUT " + plan + "/approval", Set.of(query, "workstation:plan:approve"));
+        verifyGrants(routes, "PUT " + plan + "/revocation", Set.of(query, "workstation:plan:unapprove"));
+        verifyGrants(routes, "PUT " + plan + "/cancellation", Set.of(query, "workstation:plan:void"));
+        var copy = Set.of(query, "workstation:plan:add", "workstation:plan:copy");
+        verifyGrants(routes, "GET " + plan + "/copies/preview", Set.of(query, "workstation:plan:copy"));
+        verifyGrants(routes, "PUT " + plan + "/copies", Set.of(query, "workstation:plan:update", "workstation:plan:copy"));
+        verifyGrants(routes, "POST " + plan + "/copies", copy);
+        var dispatch = Set.of(query, "workstation:plan:dispatch", "dispatch:job:query", "dispatch:job:add");
+        verifyGrants(routes, "GET " + plan + "/dispatch-lines", dispatch);
+        verifyGrants(routes, "POST " + plan + "/dispatches", dispatch);
+        verifyGrants(routes, "GET " + plan + "/dispatches/{id}", Set.of(query, "dispatch:job:query"));
+        verifyGrants(routes, "GET " + equipment + "/exports", Set.of(devices, "workstation:equipment:export"));
+        verifyGrants(routes, "POST " + equipment, Set.of(devices, "workstation:equipment:add"));
+        verifyGrants(routes, "PUT " + equipment, Set.of(devices, "workstation:equipment:update"));
+        verifyGrants(routes, "DELETE " + equipment, Set.of(devices, "workstation:equipment:delete"));
+        verifyGrants(routes, "GET /openapi/pageFields/workstationPlan/extensions", Set.of(query));
+        verifyGrants(routes, "GET /openapi/pageFields/workstationEquipment/extensions", Set.of(devices));
+        assertFalse(routes.catalog().stream().anyMatch(route -> route.key().startsWith("PUT /openapi/pageFields/workstation")
+                && route.key().endsWith("/values")));
     }
 }
