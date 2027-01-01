@@ -1798,8 +1798,14 @@ final class OpenExamples {
                             Map.entry("itemId", "10002"), Map.entry("itemVersion", 5), Map.entry("itemCode", "DEMO-01"),
                             Map.entry("patternCode", "A1"), Map.entry("revision", "1"), Map.entry("approved", false),
                             Map.entry("ieApproved", false), Map.entry("total", "1.2500"),
-                            Map.entry("rows", List.of(Map.of("itemSizeId", "10003", "itemSizeVersion", 2,
-                                    "sizeCode", "M", "sizeName", "中码", "disabled", false, "coefficient", "1.2500")))));
+                            Map.entry("rows", List.of(
+                                    // 系数行键供动态列工作簿匹配，授权动态值按示例列编码返回字符串数组。
+                                    Map.of("id", "10004", "itemSizeId", "10003", "itemSizeVersion", 2,
+                                            "sizeCode", "M", "sizeName", "中码", "disabled", false,
+                                            "coefficient", "1.2500", "rowExtensions", Map.of("ext_10005", List.of("标准版"))),
+                                    // 未登记的款码只有来源身份与可用状态，不填虚拟系数、原行键或动态值。
+                                    Map.of("itemSizeId", "10006", "itemSizeVersion", 1,
+                                            "sizeCode", "L", "sizeName", "大码", "disabled", false)))));
             case "PUT /openapi/product/pattern/{id}/size-ratios" ->
                     Map.of("body", Map.of("version", 3, "itemVersion", 5, "rows", List.of(
                             Map.of("itemSizeId", "10003", "itemSizeVersion", 2, "coefficient", "1.3750"))), "data", "10001");

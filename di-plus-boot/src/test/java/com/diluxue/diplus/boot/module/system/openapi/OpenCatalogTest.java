@@ -37,6 +37,42 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 独立 MVC 映射测试，不连接数据库，不执行控制器或调用外部业务。 */
 class OpenCatalogTest {
+    /** 已登记行可按系数主键导入明细动态列，待填款码不能伪造已保存值或原键。 */
+    @Test
+    void patternRatioExamplesSeparateStoredAndAvailableSizes() {
+        // 单版尺码比查询与更新使用相同路径、不同动词。
+        var path = "/openapi/product/pattern/{id}/size-ratios";
+        // 按本次详情返回的版单和款号版本检查更新样例。
+        var detail = (Map<?, ?>) OpenExamples.select("GET " + path).get("data");
+        // 兼有一笔已登记系数和一个未登记的可用尺码。
+        var rows = (List<?>) detail.get("rows");
+        assertEquals(2, rows.size());
+        // 已登记行的系数主键、款码主键和动态列不能混作一个键。
+        var saved = (Map<?, ?>) rows.getFirst();
+        assertEquals("10004", saved.get("id"));
+        assertEquals("10003", saved.get("itemSizeId"));
+        assertEquals("1.2500", saved.get("coefficient"));
+        assertEquals(saved.get("coefficient"), detail.get("total"));
+        assertEquals(Map.of("ext_10005", List.of("标准版")), saved.get("rowExtensions"));
+        // 待填行没有原系数主键，空白不能被误读为零。
+        var available = (Map<?, ?>) rows.getLast();
+        assertEquals("10006", available.get("itemSizeId"));
+        assertEquals(1, available.get("itemSizeVersion"));
+        assertEquals(false, available.get("disabled"));
+        assertFalse(available.containsKey("id"));
+        assertFalse(available.containsKey("coefficient"));
+        assertFalse(available.containsKey("rowExtensions"));
+        // 固定值增量使用真实款码版本，不发送已保存的动态值和系数主键。
+        var body = (Map<?, ?>) OpenExamples.select("PUT " + path).get("body");
+        assertEquals(detail.get("version"), body.get("version"));
+        assertEquals(detail.get("itemVersion"), body.get("itemVersion"));
+        // 仅更新选中的一行，待填候选未随详情原样回传。
+        var changed = (List<?>) body.get("rows");
+        assertEquals(1, changed.size());
+        assertEquals(Map.of("itemSizeId", saved.get("itemSizeId"), "itemSizeVersion", saved.get("itemSizeVersion"),
+                "coefficient", "1.3750"), changed.getFirst());
+    }
+
     @Test
     void everyOperationHasAnIsolatedContract() throws Exception {
         try (var context = new StaticWebApplicationContext()) {
