@@ -24,6 +24,9 @@ public class AnnualAllocationUpdateDTO {
     /** 已有单据的版本。 */
     @PositiveOrZero
     private Integer version;
+    /** 仅随导入后实际变动的已保存明细列传递，表示确认工作簿时的页面发布版本。 */
+    @PositiveOrZero @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Integer rowImportRevision;
     /** 年度企划。 */
     @Positive @SerializeAsString
     private Long planId;

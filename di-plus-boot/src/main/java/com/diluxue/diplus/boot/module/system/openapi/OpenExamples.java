@@ -40,6 +40,8 @@ final class OpenExamples {
         // 不读取用户数据或实例化其他业务的样例。
         return switch (key.split("/", 4)[2]) {
             case "accounting" -> accounting(key);
+            // 年度企划与分配有独立业务前缀，必须直接选用原单及明细工作簿的配套示例。
+            case "annual" -> annual(key);
             case "archive-sync" -> {
                 // 重试或查回执时，事件键不变，请求号每次重建。
                 String event = "demo-171-1";
@@ -1061,10 +1063,18 @@ final class OpenExamples {
         };
     }
 
-    /** 年度企划与分配的示例仅描述参数形状。主键、版本及真实分类关系由调用者重新查询。 */
+    /**
+     * 步骤一 -> 按企划或分配选择合成单据 -> 步骤二 -> 预览与更新复用行键及列值，其余操作按各自参数构造。
+     * @param key 单个年度业务的开放目录键
+     * @return 脱敏示例，实际主键、版本及分类由调用者重新查询
+     */
     private static Map<String, Object> annual(String key) {
         boolean plan = key.contains("/annual/plan");
         String id = plan ? "12001" : "14001";
+        // 已保存额度行和设计师分配行独立编号，上传返回的行键直接定位原单更新的行。
+        String lineId = plan ? "13001" : "15001";
+        // 预览响应只含字段补丁。更新参数中的页面版本另取自本次确认的工作簿。
+        var rowPatch = Map.of("ext_10004", List.of("A01"));
         var quota = Map.of("seriesId", "305", "middleId", "20", "categoryId", "21", "quantity", 3);
         var assigned = Map.of("quotaId", "13001", "designerId", "201", "itemName", "春季衬衫");
         var annual = Map.of("name", "年度春季企划", "productYear", 2027, "seasonId", "301", "lines", List.of(quota));
@@ -1081,15 +1091,17 @@ final class OpenExamples {
                     Map.of("query", Map.of("source", plan ? "seriesId" : "designerId"));
             case "GET /openapi/annual/plan/exports", "GET /openapi/annual/allocation/exports" ->
                     Map.of("query", Map.of("status", "DRAFT"));
-            case "GET /openapi/annual/plan/{id}/row-fields/export", "POST /openapi/annual/plan/{id}/row-fields/import",
-                    "GET /openapi/annual/allocation/{id}/row-fields/export", "POST /openapi/annual/allocation/{id}/row-fields/import" ->
+            case "GET /openapi/annual/plan/{id}/row-fields/export", "GET /openapi/annual/allocation/{id}/row-fields/export" ->
                     Map.of("path", Map.of("id", id), "query", Map.of("section", "lines"));
+            case "POST /openapi/annual/plan/{id}/row-fields/import", "POST /openapi/annual/allocation/{id}/row-fields/import" ->
+                    Map.of("path", Map.of("id", id), "query", Map.of("section", "lines"), "data", Map.of(lineId, rowPatch));
             case "GET /openapi/annual/plan/{id}/lines/exports", "GET /openapi/annual/allocation/{id}/lines/exports" ->
                     Map.of("path", Map.of("id", id));
             case "POST /openapi/annual/plan", "POST /openapi/annual/allocation" ->
                     Map.of("body", plan ? annual : batch, "data", id);
             case "PUT /openapi/annual/plan", "PUT /openapi/annual/allocation" ->
-                    Map.of("body", Map.of("id", id, "version", 1, "remark", "核对后提交"), "data", id);
+                    Map.of("body", Map.of("id", id, "version", 1, "rowImportRevision", 5,
+                            "lines", List.of(Map.of("id", lineId, "rowExtensions", rowPatch))), "data", id);
             case "POST /openapi/annual/allocation/items" ->
                     Map.of("body", Map.of("id", id, "version", 2, "lineIds", List.of("15001")));
             case "PUT /openapi/annual/plan/approval", "PUT /openapi/annual/allocation/approval",
@@ -1105,7 +1117,6 @@ final class OpenExamples {
      * @return 当前操作的示例，未指定时返回空映射
      */
     private static Map<String, Object> material(String key) {
-        if (key.contains(" /openapi/annual/")) return annual(key);
         // 开发单的临时主键、保存行键和正式面料主键分别举例，避免把三者混用。
         if (key.contains(" /openapi/material/development")) return development(key);
         if (key.contains(" /openapi/material/technique")) {

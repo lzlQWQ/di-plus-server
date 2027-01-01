@@ -213,7 +213,7 @@ class OpenCatalogTest {
                     // 共用处理器按具体动作校验批量授权，单张路径不能替代它。
                     () -> verifyStockBatches(routes, docs),
                     // 固定的在外台账和仓库推荐不能按通用单据的动态路径注册。
-                    () -> verifyAnnual(routes),
+                    () -> verifyAnnual(routes, docs),
                     () -> verifyWarehouseFlows(routes, docs),
                     // 核对共享控制器和独立控制器的反向覆盖，避免目录遗漏或越权。
                     () -> verifyFinance(routes, docs),
@@ -3307,8 +3307,12 @@ class OpenCatalogTest {
         }
     }
 
-    /** 检查年度企划、分配批次与生成设计款的独立动作及目录约束。 */
-    private void verifyAnnual(OpenRoutes routes) {
+    /**
+     * 步骤一 -> 按原单核对路径和操作权 -> 步骤二 -> 区分新建和导入更新 -> 步骤三 -> 核对生成设计款的授权。
+     * @param routes 真实 MVC 映射登记的业务路由
+     * @param docs 按操作构造的独立契约
+     */
+    private void verifyAnnual(OpenRoutes routes, OpenSpecification docs) {
         for (String part : List.of("plan", "allocation")) {
             String path = "/openapi/annual/" + part;
             String prefix = "annual:" + part + ":";
@@ -3325,6 +3329,21 @@ class OpenCatalogTest {
             verifyGrants(routes, "PUT " + path + "/approval", Set.of(query, prefix + "approve"));
             verifyGrants(routes, "PUT " + path + "/revocation", Set.of(query, prefix + "unapprove"));
             verifyGrants(routes, "PUT " + path + "/cancellation", Set.of(query, prefix + "void"));
+            // 同一 DTO 用于新增和更新，仅保存已存在的行才接受导入版本。
+            String model = part.equals("plan") ? "AnnualPlanUpdateDTO" : "AnnualAllocationUpdateDTO";
+            verifyProperties(docs, "POST " + path, model, "lines", "rowImportRevision");
+            verifyProperties(docs, "PUT " + path, model, "rowImportRevision");
+            // 从公开文档核对预览行键、列值和提交示例，禁止把业务版本当作页面版本。
+            var update = Json.mapper().valueToTree(operation(docs, "PUT " + path));
+            var preview = Json.mapper().valueToTree(operation(docs, "POST " + path + "/{id}/row-fields/import"));
+            var body = update.at("/x-request-example/body");
+            var line = body.at("/lines/0");
+            assertTrue(update.path("description").asText().contains("POST " + path + "/{id}/row-fields/import"));
+            assertTrue(preview.path("description").asText().contains("rowImportRevision"));
+            assertTrue(body.path("rowImportRevision").isIntegralNumber());
+            assertNotEquals(body.path("version"), body.path("rowImportRevision"));
+            assertFalse(line.path("rowExtensions").isEmpty());
+            assertEquals(preview.at("/x-response-example/data").path(line.path("id").asText()), line.path("rowExtensions"));
         }
         verifyGrants(routes, "POST /openapi/annual/allocation/items",
                 Set.of("annual:allocation:query", "annual:allocation:generate", "product:item:add", "product:item:query"));

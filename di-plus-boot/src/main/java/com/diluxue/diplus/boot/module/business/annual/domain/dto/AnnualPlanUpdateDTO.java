@@ -25,6 +25,9 @@ public class AnnualPlanUpdateDTO {
     /** 已有单据的版本。 */
     @PositiveOrZero
     private Integer version;
+    /** 仅随导入后实际变动的已保存明细列传递，表示确认工作簿时的页面发布版本。 */
+    @PositiveOrZero @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Integer rowImportRevision;
     /** 企划名称。 */
     @Size(max = 160) @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String name;

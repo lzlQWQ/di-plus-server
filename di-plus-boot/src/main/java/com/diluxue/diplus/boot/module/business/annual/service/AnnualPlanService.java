@@ -38,6 +38,8 @@ import static com.diluxue.diplus.boot.module.system.datascope.constant.DataScope
 @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
 public class AnnualPlanService {
     private static final String RESOURCE = "annualPlan";
+    /** 开放应用保存已确认的企划工作簿时须再次核准本单预览路径及其字段范围。 */
+    private static final String ROW_IMPORT_ROUTE = "POST /openapi/annual/plan/{id}/row-fields/import";
     private final AnnualAccess access;
     private final AnnualSources sources;
     private final AnnualPlanDao docs;
@@ -177,6 +179,19 @@ public class AnnualPlanService {
             doc.setStatus(AnnualStatus.DRAFT.name());
             doc.setVersion(0);
         } else current(doc, input.getVersion(), AnnualStatus.DRAFT);
+        // 工作簿只预览已保存的明细。新建、纯手工编辑和原单的业务版本校验沿用原规则。
+        if (input.getRowImportRevision() != null) {
+            // 至少有一个明确的旧行补丁才允许提交导入标记，清空也属于明细变化。
+            check(!create && input.getLines() != null && input.getLines().stream().anyMatch(line ->
+                    line != null && line.getId() != null && line.getRowExtensions() != null
+                            && !line.getRowExtensions().isEmpty()), "请核对工作簿导入的明细");
+            // 填稿后可能已撤销导入权限。再核本人的操作权，行归属与逐列权限仍由原单校验。
+            action(RESOURCE, "import");
+            // 应用在预览后可能被单独撤销此路径，不能仅凭账号操作权继续保存。
+            RequestUtil.requireOpenRoute(ROW_IMPORT_ROUTE);
+            // 与原单同事务持有已发布页面的共享锁，防止最后一次预览到保存之间换版。
+            design.verifyRevision(RESOURCE, input.getRowImportRevision());
+        }
         var old = create ? List.<AnnualQuotaEntity>of() : access.quotas(doc.getId(), true);
         sources.priorCategories(old);
         var original = create ? null : BeanUtil.copy(doc, AnnualPlanEntity.class);

@@ -211,6 +211,18 @@ public class OpenSpecification {
                         + "已有行以 id 保留，明确删除用 removedIds，清空可选数值用 clearKeys。"
                         + "审核和生成须重新核对来源。生成以整批 lineIds 为准，另验 POST /openapi/product/item、"
                         + "GET /openapi/product/item/{id}、设计款及实际写入字段权限。");
+                // 仅保存已有单据且提交工作簿变动时增加导入授权，普通修改沿用原权限。
+                if (verb.equals("PUT") && (path.equals("/openapi/annual/plan") || path.equals("/openapi/annual/allocation"))) {
+                    op.put("description", op.get("description") + "工作簿更新示例假定原单只有一行。提交完整保留行清单，"
+                            + "有导入变动的旧行携带 id 和 rowExtensions，单头传确认时工作簿的页面版本 rowImportRevision。"
+                            + "另验 POST " + path + "/{id}/row-fields/import 的应用和执行人权限。"
+                            + "纯手工修改省略该标记。记录或页面换版后重新读取并导入。");
+                }
+                // 预览返回的是行补丁，不从回执猜测页面版本。
+                if (verb.equals("POST") && path.endsWith("/row-fields/import")) {
+                    op.put("description", op.get("description") + "确认时用同一文件再次预览，行键、列值和清空指令一致后再合并。"
+                            + "保存实际导入变动时，rowImportRevision 取自确认工作簿的“页面版本”，version 取自“记录版本”。");
+                }
             }
             if (path.startsWith("/openapi/srm/") || path.startsWith("/openapi/pageFields/srm")
                     || path.startsWith("/openapi/partner/") && path.endsWith("/plaintext")) {
@@ -1466,6 +1478,14 @@ public class OpenSpecification {
                 // 订单共用 DTO，只在支持该来源或审批条件的业务入口公开相应字段。
                 JsonNode model = Json.mapper().valueToTree(s);
                 if (model.path("properties") instanceof ObjectNode properties) {
+                    // 两种原单各自共用新建和更新 DTO，新建尚无可导入的已保存行。
+                    if (name.equals("AnnualPlanUpdateDTO") || name.equals("AnnualAllocationUpdateDTO")) {
+                        if (verb.equals("POST")) {
+                            properties.remove("rowImportRevision");
+                        } else if (verb.equals("PUT") && properties.get("rowImportRevision") instanceof ObjectNode revision) {
+                            revision.put("minimum", 0).put("description", "已保存行实际提交导入列时填写确认工作簿的页面版本，含明确清空");
+                        }
+                    }
                     if (development) developmentSchema(name, (ObjectNode) model, properties);
                     // 允许下单时间按 JsonConfig 的上海本地时间输出，取消后可空，沿用 VO 声明的只读属性。
                     if (name.equals("ProductItemVO") && properties.get("orderAllowedTime") instanceof ObjectNode allowedTime) {
