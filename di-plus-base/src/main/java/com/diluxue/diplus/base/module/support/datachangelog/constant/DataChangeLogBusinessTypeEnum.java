@@ -128,6 +128,7 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     STOCK_DELIVERY_MONTH(DataChangeLogBusinessTypeEnum.STOCK_DELIVERY_MONTH_VALUE, "送货月结", true),
     FINANCE_VOUCHER(DataChangeLogBusinessTypeEnum.FINANCE_VOUCHER_VALUE, "记账凭证", true),
     FINANCE_TRADE_FEE(DataChangeLogBusinessTypeEnum.FINANCE_TRADE_FEE_VALUE, "进出口发票与费用申请", true),
+    FINANCE_IMPORT_BILL(DataChangeLogBusinessTypeEnum.FINANCE_IMPORT_BILL_VALUE, "进口单", true),
     COST_SHARE(DataChangeLogBusinessTypeEnum.COST_SHARE_VALUE, "成本分摊", true),
     FINANCE_MONTH_COST(DataChangeLogBusinessTypeEnum.FINANCE_MONTH_COST_VALUE, "成本盘点与金额月结", true),
     SCHEDULE_CAPACITY(DataChangeLogBusinessTypeEnum.SCHEDULE_CAPACITY_VALUE, "生产线日容量", true),
@@ -354,6 +355,8 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     public static final int FINANCE_VOUCHER_VALUE = 1069;
     /** 进出口发票与费用申请审计编码。 */
     public static final int FINANCE_TRADE_FEE_VALUE = 1073;
+    /** 进口单审计编码。 */
+    public static final int FINANCE_IMPORT_BILL_VALUE = 1092;
     /** 成本分摊审计编码。 */
     public static final int COST_SHARE_VALUE = 1074;
     /** 成本盘点与金额月结审计编码。 */

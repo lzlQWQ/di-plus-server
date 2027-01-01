@@ -136,6 +136,7 @@ class PageRequiredTest {
         for (var key:List.of("giftQuantity","minorQty","majorQty","markerLength","layers","ratio","bundleSize","actualQty")) {
             assertEquals(PageDesignService.Kind.NUMBER, FieldRule.mainKind(key), key);
         }
+        for (var key:List.of("etd","eta","declarationDate")) assertEquals(PageDesignService.Kind.DATE, FieldRule.mainKind(key), key);
         assertNull(FieldRule.mainKind("deliveryImages"));
         assertNull(FieldRule.mainKind("inspectionStage"));
         assertFalse(configurable("supplyFabricDelivery").contains("demand"));
@@ -167,6 +168,7 @@ class PageRequiredTest {
                 case materialPricing -> new com.diluxue.diplus.boot.module.business.material.pricing.domain.entity.MaterialPricingEntity();
                 case mpsOrder -> new MpsOrder();
                 case mpsSample -> new MpsSampleEntity();
+                case financeImportBill -> new com.diluxue.diplus.boot.module.business.finance.importbill.domain.entity.ImportBillEntity();
                 case noticeFabric,noticeAccessory -> new NoticeDocument();
                 case workday -> new WorkdayEntity();
                 case financeReceivablestatement,financePayablestatement,financeReceipt,financePayout,financePrepayment -> new FinanceDocument();

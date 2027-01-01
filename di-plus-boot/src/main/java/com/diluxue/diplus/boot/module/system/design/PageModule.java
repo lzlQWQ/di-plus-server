@@ -194,6 +194,7 @@ public enum PageModule {
     financeReceivableexpense(FinanceKind.receivableexpense),
     financeTemplate("制证模板", "finance:template:", "financeTemplate", "finance_voucher", "template", "number", "name", null, true),
     financeTradeFee("进出口发票与费用申请", "finance:tradefee:", "financeTradeFee", "finance_trade_fee", "", "number", "", DataScopeTypeEnum.FINANCE_TRADE_FEE, true),
+    financeImportBill("进口单", "finance:importbill:", "financeImportBill", "finance_import_bill", "", "number", "", DataScopeTypeEnum.FINANCE_IMPORT_BILL, true),
     financeVoucher("记账凭证", "finance:voucher:", "financeVoucher", "finance_voucher", "voucher", "number", "", DataScopeTypeEnum.FINANCE_VOUCHER, true),
     materialDevelopment("面料开发单", "material:development:", "materialDevelopment", "material_development", "", "number", "name", DataScopeTypeEnum.MATERIAL_DEVELOPMENT, true),
     mpsCostNote("制单成本核算备注", "mps:cost:", "mpsCostNote", "report_note", "mpsCostNote", "", "", null, true),

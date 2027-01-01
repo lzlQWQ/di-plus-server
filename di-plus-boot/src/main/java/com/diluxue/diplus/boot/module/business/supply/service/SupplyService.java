@@ -2268,14 +2268,25 @@ public class SupplyService {
      * @return 可作为只读物测来源的入库键，不授予库存操作或转单权限
      */
     public Set<Long> physicalLotIds(List<SupplyRecord> rows) {
+        return postedInboundIds(rows, false);
+    }
+
+    /**
+     * 分批核对采购入库来源，与 canUseLot 使用相同仓库、物料及档案授权。
+     * @param rows 调用者已按原入库单范围查出的真实记录
+     * @param writing 是否还需操作仓范围
+     * @return 仅返回本人可见的已过账采购入库键，不含内部批次和其他业务来源
+     */
+    public Set<Long> postedInboundIds(List<SupplyRecord> rows, boolean writing) {
         // 仅对有入库与库存查看权的请求查询后续物料。
         if (rows.isEmpty() || !allowed(Inbound.permission + "query") || !canReadLots()) return Set.of();
         // 批量入口使用与 canUseLot 相同的查询仓库判定，不放行空仓或内部衍生批次。
         var scope = resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY);
+        var operation = writing ? resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE) : null;
         // 单据必须是自身同一批次，避免其他收发记录借已有 lotId 冒用权限。
         var candidates = rows.stream().filter(row -> Inbound.name().equals(row.kind) && POSTED.equals(row.status)
                 && row.id.equals(row.lotId) && row.materialId != null && !blank(row.batch)
-                && includes(scope, row.warehouseId)).toList();
+                && includes(scope, row.warehouseId) && (!writing || includes(operation, row.warehouseId))).toList();
         // 一次按材料类别核验有效原档、字段权及归属部门，授权集合为空时不扫描档案。
         var readable = visibleMaterials(candidates.stream().map(row -> row.materialId).collect(Collectors.toSet()), null);
         // 仅将入库键传回原服务，不能把物料键或物料名称带入物测扩展值。
@@ -3998,7 +4009,7 @@ public class SupplyService {
         } else check(Objects.equals(command.version(),r.version),"版本已变化，请刷新");
         // 只核对逆向动作，读取和新建不触发跨域检查。
         if (k == Inbound && !add && Set.of("reverse","void","unapprove","delete").contains(action)) {
-            check(!tradeFeeDao.occupied("进口费用", r.id), "请先作废关联的进口费用");
+            check(!tradeFeeDao.occupied("进口费用", r.id), "请先作废关联的进口费用和进口单");
         }
         if (!add && k == Hold) {
             check((r.reservationId != null) == allotAction, "该抵扣由同仓调拨控制，请从调拨单办理");

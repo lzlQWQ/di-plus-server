@@ -163,6 +163,7 @@ public enum BizOrderTypeEnum {
     FINANCE_RECEIVABLEEXPENSE("RX", "应收异常费用单"),
     CUTTING_TICKET("TC", "裁剪工票"),
     FINANCE_TRADE_FEE("TF", "进出口发票与费用申请"),
+    FINANCE_IMPORT_BILL("IB", "进口单"),
     STOCK_TOOLIN("TI", "工具入库单"),
     PERSONNEL_TEAM("TM", "生产班组"),
     STOCK_TOOLOUT("TO", "工具出库单"),

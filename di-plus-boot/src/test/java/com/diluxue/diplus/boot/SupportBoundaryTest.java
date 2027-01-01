@@ -117,6 +117,7 @@ class SupportBoundaryTest {
                 Map.entry(DataScopeTypeEnum.FINANCE_VOUCHER, 1069),
                 Map.entry(DataScopeTypeEnum.FINANCE_RECEIVABLEEXPENSE, 1071),
                 Map.entry(DataScopeTypeEnum.FINANCE_TRADE_FEE, 1073),
+                Map.entry(DataScopeTypeEnum.FINANCE_IMPORT_BILL, 1092),
                 Map.entry(DataScopeTypeEnum.COST_SHARE, 1074),
                 Map.entry(DataScopeTypeEnum.FINANCE_MONTH_COST, 1075),
                 Map.entry(DataScopeTypeEnum.ORDER_CUSTOM, 1078),

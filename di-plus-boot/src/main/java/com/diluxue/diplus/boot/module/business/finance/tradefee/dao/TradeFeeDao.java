@@ -25,6 +25,9 @@ public interface TradeFeeDao extends BaseMapper<TradeFeeEntity> {
     /** 在库存原单已加锁时，检查该出库单任一行的占用，包括跨单合票的非首张单据。 */
     boolean hasInvoiceClaim(@Param("sourceId") Long sourceId);
 
+    /** 已锁定入库时检查未作废的进口单占用，跨部门只返回布尔值。 */
+    boolean hasImportClaim(@Param("sourceId") Long sourceId);
+
     /**
      * 本位币已持有行锁，核对所有未删除分行出口票，包括作废后仍要回查的票据。
      * @param currencyId 已锁定的币种主键，仅按实际档案归属判断
@@ -51,6 +54,7 @@ public interface TradeFeeDao extends BaseMapper<TradeFeeEntity> {
     default boolean occupied(String kind, Long sourceId) {
         // 冲销不能因操作人无权查看账目而跳过保护，历史首行关联继续兜底。
         if ("出口发票".equals(kind) && hasInvoiceClaim(sourceId)) return true;
+        if ("进口费用".equals(kind) && hasImportClaim(sourceId)) return true;
         return exists(Wrappers.lambdaQuery(TradeFeeEntity.class).eq(TradeFeeEntity::getKind, kind)
                 .eq(TradeFeeEntity::getSourceId, sourceId).isNotNull(TradeFeeEntity::getClaimKey));
     }

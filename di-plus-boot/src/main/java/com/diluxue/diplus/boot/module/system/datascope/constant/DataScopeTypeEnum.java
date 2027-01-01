@@ -173,6 +173,7 @@ public enum DataScopeTypeEnum implements BaseEnum {
     FINANCE_VOUCHER(1069, 1069, "记账凭证", "按建档部门和创建人控制"),
     FINANCE_RECEIVABLEEXPENSE(1071, 1071, "应收异常费用单", "按建档部门和创建人控制"),
     FINANCE_TRADE_FEE(1073, 1073, "进出口发票与费用申请", "按建档部门和创建人控制"),
+    FINANCE_IMPORT_BILL(1092, 1092, "进口单", "按建档部门和创建人控制"),
     COST_SHARE(1074, 1074, "成本分摊", "按建档部门和创建人控制"),
     FINANCE_MONTH_COST(1075, 1075, "成本盘点与金额月结", "按建档部门和创建人控制"),
     ORDER_CUSTOM(1078, 1078, "定制单与生产通知", "按建档部门和创建人控制"),

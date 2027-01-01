@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.finance.importbill.dao.ImportBillDao">
+    <select id="taken" resultType="long" useCache="false">
+        SELECT c.id FROM finance_import_bill_claim c WHERE c.id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        <if test="exceptId != null"> AND c.import_bill_id != #{exceptId}</if>
+    </select>
+    <select id="claims" resultType="long" flushCache="true" useCache="false">
+        SELECT id FROM finance_import_bill_claim WHERE import_bill_id = #{billId} ORDER BY id FOR UPDATE
+    </select>
+    <insert id="reserve">
+        INSERT INTO finance_import_bill_claim (id, import_bill_id, create_by, create_time, update_by, update_time)
+        SELECT s.id, b.id, b.update_by, COALESCE(b.update_time, b.create_time), b.update_by, b.update_time
+        FROM finance_import_bill b
+        JOIN JSON_TABLE(b.declarations, '$[*]' COLUMNS (
+            source_id BIGINT UNSIGNED PATH '$.sourceId' ERROR ON EMPTY ERROR ON ERROR,
+            source_version INT PATH '$.sourceVersion' ERROR ON EMPTY ERROR ON ERROR
+        )) AS item ON TRUE
+        JOIN supply_record s ON s.id = item.source_id AND s.version = item.source_version
+        WHERE b.id = #{billId} AND b.deleted = 0 AND b.status = '草稿'
+          AND s.deleted = 0 AND s.kind = 'Inbound' AND s.status = 'POSTED' AND s.id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY s.id
+    </insert>
+    <delete id="release">
+        DELETE FROM finance_import_bill_claim
+        WHERE import_bill_id = #{billId}
+          AND EXISTS (SELECT 1 FROM finance_import_bill b
+                      WHERE b.id = #{billId} AND b.deleted = 0 AND b.status IN ('草稿', '已作废'))
+    </delete>
+    <!-- 以逐笔关联为准。任一费用仍有效或无法核对时，都不能反审或再次转出。 -->
+    <select id="activeFee" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(
+            SELECT 1 FROM finance_import_bill_fee l
+            LEFT JOIN finance_trade_fee f ON f.id = l.id AND f.deleted = 0 AND f.kind = '进口费用'
+            WHERE l.import_bill_id = #{billId}
+              AND (f.id IS NULL OR f.status IS NULL OR f.status &lt;&gt; '已作废' OR f.claim_key IS NOT NULL)
+            FOR SHARE NOWAIT
+        )
+    </select>
+    <select id="feeIds" resultType="long" useCache="false">
+        SELECT id FROM finance_import_bill_fee WHERE import_bill_id = #{billId} ORDER BY id DESC
+    </select>
+    <select id="originId" resultType="long" useCache="false">
+        SELECT import_bill_id FROM finance_import_bill_fee WHERE id = #{feeId}
+    </select>
+    <insert id="bindFees">
+        INSERT INTO finance_import_bill_fee (id, import_bill_id, create_by, create_time, update_by, update_time)
+        SELECT f.id, b.id, f.create_by, f.create_time, f.update_by, f.update_time
+        FROM finance_trade_fee root
+        JOIN finance_trade_fee f ON (f.id = root.id OR
+            (root.allocation_number IS NOT NULL AND f.allocation_number = root.allocation_number))
+        JOIN finance_import_bill_claim c ON c.id = f.source_id
+        JOIN finance_import_bill b ON b.id = c.import_bill_id
+        WHERE root.id = #{firstId} AND root.kind = '进口费用' AND root.deleted = 0
+          AND b.id = #{billId} AND b.deleted = 0 AND b.status = '已审核'
+          AND f.kind = '进口费用' AND f.deleted = 0 AND f.status = '草稿' AND f.claim_key IS NOT NULL
+          AND f.fee_id = root.fee_id AND f.source_id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+        ORDER BY f.id
+    </insert>
+</mapper>

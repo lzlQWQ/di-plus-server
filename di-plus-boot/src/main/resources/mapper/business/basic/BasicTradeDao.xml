@@ -12,5 +12,8 @@
         SELECT EXISTS(SELECT 1 FROM finance_trade_fee f
             WHERE (f.fee_id=#{id} OR f.departure_port_id=#{id} OR f.arrival_port_id=#{id})
               AND f.deleted=0 AND f.status &lt;&gt; '已作废' FOR SHARE)
+            OR EXISTS(SELECT 1 FROM finance_import_bill b
+                WHERE (b.departure_port_id=#{id} OR b.arrival_port_id=#{id})
+                  AND b.deleted=0 AND b.status &lt;&gt; '已作废' FOR SHARE NOWAIT)
     </select>
 </mapper>

@@ -453,6 +453,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             case salesOrder -> keys.addAll(List.of("shop","remark"));
             // 制单、日历的备注可配置。制单关联是通知上的条件项，不能强制填写。
             case mpsOrder,mpsSample,workday,orderTask,costShare -> keys.add("remark");
+            case financeImportBill -> keys.addAll(List.of("etd","eta","customsNumber","declarationDate","remark"));
             case cuttingPlan -> keys.addAll(List.of("marker","markerLength","layers","ratio","bundleSize","actualQty","remark"));
             // 两类来源通用的检验阶段和缺陷数可由公司设为必填。
             case finishedInspection -> keys.addAll(List.of("inspectionStage","minorQty","majorQty","remark"));
@@ -550,6 +551,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             case qualityPlan -> Set.of("name","kind","effectiveDate");
             case mpsOrder -> Set.of("number","date","productionId","dueDate","lines");
             case mpsSample -> Set.of("number","kind","date","purpose","employeeId","warehouseId","lotId","quantity");
+            case financeImportBill -> Set.of("number","billDate","voyage","departurePortId","arrivalPortId","lines");
             case noticeFabric,noticeAccessory -> Set.of("number","date","sourceType","sourceId","warehouseId","lines");
             case workday -> Set.of("day","kind");
             case sampleQuote -> Set.of("number","date","styleId","lines");
@@ -1096,6 +1098,13 @@ public class PageDesignService implements DictService.ReferenceGuard {
     private Set<String> baseFilters(String resource) {
         var allowed=new HashSet<String>();
         var module=PageModule.valueOf(resource);
+        // 进口单的公司条件仅允许可见的单号、航次和状态。
+        if (module==PageModule.financeImportBill) {
+            if (allowed(resource,"query")) {
+                for (var key : List.of("number","voyage","status")) if (access.canView(resource,key)) allowed.add(key);
+            }
+            return allowed;
+        }
         // 不在公司筛选中保存责任人、客户、供应商等与当前账号来源范围绑定的主键。
         if (module==PageModule.orderTask || module==PageModule.qualityPlan || module==PageModule.materialPricing) {
             if (!allowed(resource,"query")) return allowed;

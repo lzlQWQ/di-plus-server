@@ -54,7 +54,7 @@ public record FieldRule(Kind kind, String min, String max, Integer scale, String
                  "minorQty","majorQty","markerLength","layers","ratio","bundleSize","actualQty",
                  "sortOrder","reachRate","fullCapacityRate","previousDayRate",
                  "flexibleDays","fabricWarningDays","accessoryWarningDays","expiryLeadDays" -> Kind.NUMBER;
-            case "cutDate","exFactoryDate","plannedOfflineDate","shipDate","extendedDate","payDate","dueDate","validTo" -> Kind.DATE;
+            case "cutDate","exFactoryDate","plannedOfflineDate","shipDate","extendedDate","payDate","dueDate","validTo","etd","eta","declarationDate" -> Kind.DATE;
             default -> Kind.TEXT;
         };
     }

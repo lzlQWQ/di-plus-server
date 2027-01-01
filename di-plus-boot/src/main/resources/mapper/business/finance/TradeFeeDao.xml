@@ -61,4 +61,8 @@
                       WHERE f.id = #{id} AND f.deleted = 0 AND f.kind = '出口发票'
                         AND f.status = '已作废' AND f.claim_key IS NULL)
     </delete>
+    <!-- 上游入库撤销与进口主单串行，所有未作废批次都受保护。 -->
+    <select id="hasImportClaim" resultType="boolean" flushCache="true" useCache="false">
+        SELECT EXISTS(SELECT 1 FROM finance_import_bill_claim WHERE id = #{sourceId} FOR SHARE)
+    </select>
 </mapper>
