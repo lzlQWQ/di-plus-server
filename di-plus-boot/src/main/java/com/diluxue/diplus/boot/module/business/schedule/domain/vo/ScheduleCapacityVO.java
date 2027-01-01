@@ -23,6 +23,10 @@ import java.util.Map;
  * @param occupied 该线有效排产总数，不包含作废和冲销
  * @param available 可再分配数量，未配置且无计划时为空
  * @param working 日历是否允许生产
+ * @param workers 排班人数
+ * @param shiftHours 人均合计工时
+ * @param minutesPerPiece 单件分钟数
+ * @param laborHours 管理端获准的当日人时，原档和手工工时没有分项快照
  */
 @FieldResource(value = "supplySchedule", purpose = FieldResource.Purpose.OUTPUT, plain = {"id", "version"})
 public record ScheduleCapacityVO(@SerializeAsString Long id, Integer version, @FieldProperty LocalDate bizDate,
@@ -32,12 +36,28 @@ public record ScheduleCapacityVO(@SerializeAsString Long id, Integer version, @F
         @FieldProperty(resource = "workday", value = "kind") boolean working,
         @FieldProperty Integer workers,
         @FieldProperty @Schema(type = "string") BigDecimal shiftHours,
-        @FieldProperty @Schema(type = "string") BigDecimal minutesPerPiece) {
+        @FieldProperty @Schema(type = "string") BigDecimal minutesPerPiece,
+        @FieldProperty("shiftHours") @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(hidden = true)
+        @AuditField(policy = AuditFieldPolicy.IGNORE) Hours laborHours) {
     /** 直接设置的日容量 -> 不派生工时计算依据。 */
     public ScheduleCapacityVO(Long id, Integer version, LocalDate bizDate, BigDecimal capacity,
                               BigDecimal occupied, BigDecimal available, boolean working) {
-        this(id, version, bizDate, capacity, occupied, available, working, null, null, null);
+        this(id, version, bizDate, capacity, occupied, available, working, null, null, null, null);
     }
+
+    /**
+     * 同一产线、同一期间的人时，不表示已完成件数或考勤实绩。
+     * @param total 原排班人数乘原人均工时
+     * @param regular 已授权的正班人时，缺快照或分项不可见时为空
+     * @param extra 已授权的加班人时，缺快照或分项不可见时为空
+     */
+    @FieldResource(value = "supplySchedule", purpose = FieldResource.Purpose.OUTPUT)
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Hours(@FieldProperty("shiftHours") @Schema(type = "string") BigDecimal total,
+                        @FieldProperty(resource = "personnelCapacity", value = "hours")
+                        @Schema(type = "string") BigDecimal regular,
+                        @FieldProperty(resource = "personnelCapacity", value = "extraHours")
+                        @Schema(type = "string") BigDecimal extra) {}
 
     /** 仅保留操作时间与名称，历史差异不进入前台。 */
     public record History(LocalDateTime time, String action) {}
@@ -55,6 +75,7 @@ public record ScheduleCapacityVO(@SerializeAsString Long id, Integer version, @F
      * @param draftQty 可见草稿数量
      * @param approvedQty 可见已下达数量
      * @param plans 经过排产、生产订单和款号来源复核的明细
+     * @param laborHours 管理端工作日人时，缺任一工作日工时不合计，缺分项不作部分汇总
      */
     @FieldResource(value = "supplySchedule", purpose = FieldResource.Purpose.OUTPUT)
     public record Macro(@FieldProperty("bizDate") LocalDate startDate, @FieldProperty("bizDate") LocalDate endDate,
@@ -66,7 +87,9 @@ public record ScheduleCapacityVO(@SerializeAsString Long id, Integer version, @F
                         @FieldProperty("occupied") @Schema(type = "string") BigDecimal loadRate,
                         @FieldProperty("quantity") @Schema(type = "string") BigDecimal draftQty,
                         @FieldProperty("quantity") @Schema(type = "string") BigDecimal approvedQty,
-                        @FieldProperty("number") List<Plan> plans) {}
+                        @FieldProperty("number") List<Plan> plans,
+                        @FieldProperty("shiftHours") @JsonInclude(JsonInclude.Include.NON_NULL) @Schema(hidden = true)
+                        @AuditField(policy = AuditFieldPolicy.IGNORE) Hours laborHours) {}
 
     /**
      * 可下钻的排产单，仅携带原单识别信息和已授权的生产行标签。

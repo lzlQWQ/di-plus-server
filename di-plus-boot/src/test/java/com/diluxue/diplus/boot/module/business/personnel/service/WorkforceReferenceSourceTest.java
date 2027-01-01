@@ -166,6 +166,33 @@ class WorkforceReferenceSourceTest {
         verify(resolver).resolve(DataScopeTypeEnum.PERSONNEL_TEAM);
     }
 
+    /** 产线人时只查询已绑定的档案键，班组和日人力任一关键列撤权都不能恢复分项。 */
+    @Test
+    void scheduleHoursRequireBothSourcesAndVisibleComponents() {
+        var people = new PersonnelService(employees, teams, capacity, scopes, resolver, fields, null, null, null, null, null);
+        var first = new CapacityEntity();
+        first.setId(11L);
+        first.setTeamId(3L);
+        var hidden = new CapacityEntity();
+        hidden.setId(12L);
+        hidden.setTeamId(4L);
+        var team = new TeamEntity();
+        team.setId(3L);
+        when(capacity.selectList(any())).thenReturn(List.of(first, hidden));
+        when(teams.selectList(any())).thenReturn(List.of(team));
+        var ids = List.of(11L, 12L);
+        assertEquals(List.of(11L), people.visibleScheduleCapacityIds(ids));
+        for (var field : List.of("workDate", "teamId", "people", "hours", "extraPeople", "extraHours", "personHours")) {
+            when(fields.canView("personnelCapacity", field)).thenReturn(false);
+            assertTrue(people.visibleScheduleCapacityIds(ids).isEmpty());
+            when(fields.canView("personnelCapacity", field)).thenReturn(true);
+        }
+        when(fields.canView("personnelTeam", "scheduled")).thenReturn(false);
+        assertTrue(people.visibleScheduleCapacityIds(ids).isEmpty());
+        verify(capacity).selectList(any());
+        verify(teams).selectList(any());
+    }
+
     @Test
     void capacityIntersectsTeamAndDayInTwoReads() {
         var first = new CapacityEntity();

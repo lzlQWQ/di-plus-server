@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.conditions.query.LambdaQueryChainWrapper;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
+import com.diluxue.diplus.base.common.enumeration.ApiEntryEnum;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
@@ -86,6 +87,8 @@ class ScheduleServiceTest {
             var prior = captured.getValue();
             assertEquals(new BigDecimal("437"), prior.getCapacity());
             assertEquals(2L, prior.getSourceCapacityId());
+            assertEquals(0, new BigDecimal("80").compareTo(prior.getRegularPersonHours()));
+            assertEquals(0, new BigDecimal("7.50").compareTo(prior.getExtraPersonHours()));
             assertEquals(0, prior.getVersion());
             assertEquals(START, prior.getBizDate());
             // 重复申请同一日须提供已保存的日容量版本。
@@ -103,17 +106,129 @@ class ScheduleServiceTest {
             verify(proxy, never()).updateDay(any());
             when(records.scheduleUsage(6L, START, START)).thenReturn(List.of());
             assertEquals(1, service.refreshTeam(update));
+            // 原始人数和总工时相同，只有快照分项改变时仍须写入，重复刷新和历史缺快照均不补写。
+            var same = new ScheduleTeamDTO.Refresh(3L, 4, 5L, 6L, BigDecimal.valueOf(12),
+                    List.of(new ScheduleTeamDTO.Target(source, 11L, 0)));
+            assertEquals(0, service.refreshTeam(same));
+            var shifted = new CapacityPlanVO(2L, 1, 4, START, 8, new BigDecimal("7.50"), false,
+                    2, new BigDecimal("1.25"), new BigDecimal("87.50"), null);
+            when(personnel.lockScheduleDays(apply)).thenReturn(List.of(shifted));
+            assertEquals(1, service.refreshTeam(same));
+            prior.setRegularPersonHours(null);
+            prior.setExtraPersonHours(null);
+            assertEquals(0, service.refreshTeam(same));
+            prior.setRegularPersonHours(new BigDecimal("80.00"));
+            prior.setExtraPersonHours(new BigDecimal("7.50"));
             // 通过旧有按工时入口独立调整后，仍走原字段校验并解除继承关系。
             var manual = new ScheduleDTO.Labor(11L, 0, START, 8, BigDecimal.valueOf(7), BigDecimal.TEN);
             assertEquals(1, service.updateWorkloads(new ScheduleDTO.Workloads(5L, 6L, List.of(manual))));
             var updates = ArgumentCaptor.forClass(ScheduleCapacityEntity.class);
-            verify(proxy, times(2)).updateDay(updates.capture());
+            verify(proxy, times(3)).updateDay(updates.capture());
             assertEquals(2L, updates.getAllValues().getFirst().getSourceCapacityId());
+            var split = updates.getAllValues().get(1);
+            assertEquals(0, new BigDecimal("75").compareTo(split.getRegularPersonHours()));
+            assertEquals(0, new BigDecimal("12.50").compareTo(split.getExtraPersonHours()));
+            assertEquals(0, prior.getCapacity().compareTo(split.getCapacity()));
             assertNull(updates.getAllValues().getLast().getSourceCapacityId());
+            assertNull(updates.getAllValues().getLast().getRegularPersonHours());
+            assertNull(updates.getAllValues().getLast().getExtraPersonHours());
             verify(fields, atLeastOnce()).requireEdit("supplySchedule", "capacity");
         } finally {
             RequestUtil.remove();
         }
+    }
+
+    /** 复用真实日历读口径，来源范围、字段与接口身份逐项收紧。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void laborHoursRespectSnapshotAndCurrentSourceVisibility() {
+        var fields = mock(FieldAccess.class);
+        var people = mock(PersonnelService.class);
+        var supply = mock(SupplyService.class);
+        var records = mock(SupplyDao.class);
+        var service = spy(new ScheduleService(supply, records, fields, mock(WorkdayService.class),
+                null, null, null, people));
+        LambdaQueryChainWrapper<ScheduleCapacityEntity> query = mock(LambdaQueryChainWrapper.class);
+        doReturn(query).when(query).eq(any(), any());
+        doReturn(query).when(query).between(any(), any(), any());
+        doReturn(query).when(service).lambdaQuery();
+        var setting = new ScheduleCapacityEntity();
+        setting.setBizDate(START);
+        setting.setWorkers(10);
+        setting.setShiftHours(new BigDecimal("8.75"));
+        setting.setMinutesPerPiece(BigDecimal.valueOf(12));
+        setting.setCapacity(BigDecimal.valueOf(437));
+        setting.setSourceCapacityId(88L);
+        when(query.list()).thenReturn(List.of(setting));
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        RequestUtil.setRequestUser(user);
+        var period = new ScheduleDTO.Calendar(5L, 6L, START, START);
+        try {
+            // 旧档只看合计，即使保存过来源键也不回读今日人力。
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+            var old = service.capacities(period).getFirst().laborHours();
+            assertEquals(new BigDecimal("87.50"), old.total());
+            assertNull(old.regular());
+            assertNull(old.extra());
+            verifyNoInteractions(people);
+            // 旧班组仍有记录但不在当前来源范围时，同样只给原产线合计。
+            setting.setRegularPersonHours(new BigDecimal("80.00"));
+            setting.setExtraPersonHours(new BigDecimal("7.50"));
+            var denied = service.capacities(period).getFirst().laborHours();
+            assertNull(denied.regular());
+            assertNull(denied.extra());
+            when(people.visibleScheduleCapacityIds(List.of(88L))).thenReturn(List.of(88L));
+            var actual = service.capacities(period).getFirst().laborHours();
+            assertEquals(new BigDecimal("80.00"), actual.regular());
+            assertEquals(new BigDecimal("7.50"), actual.extra());
+            // 任一工时字段被收回时不能借合计恢复人数或单项。
+            when(fields.canView("supplySchedule", "workers")).thenReturn(false);
+            assertNull(service.capacities(period).getFirst().laborHours());
+            when(fields.canView("supplySchedule", "workers")).thenReturn(true);
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.OPEN_API);
+            assertNull(service.capacities(period).getFirst().laborHours());
+            RequestUtil.setInterfaceEntry(ApiEntryEnum.ADMIN);
+            RequestUtil.setOpenAccount(12L);
+            assertNull(service.capacities(period).getFirst().laborHours());
+            verify(people, times(2)).visibleScheduleCapacityIds(anyList());
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 日、周、月均只累计工作日。保留零加班，缺分项只给总数，缺总工时则不作部分累计。 */
+    @Test
+    void macroHoursRequireCompleteWorkingDays() {
+        var normal = new ScheduleCapacityVO.Hours(BigDecimal.TEN, BigDecimal.TEN, BigDecimal.ZERO);
+        var extra = new ScheduleCapacityVO.Hours(new BigDecimal("8.50"), new BigDecimal("7.25"), new BigDecimal("1.25"));
+        var old = new ScheduleCapacityVO.Hours(new BigDecimal("8.50"), null, null);
+        var first = laborDay(0, true, normal);
+        var other = laborDay(1, true, extra);
+        var closed = laborDay(2, false, null);
+        var days = List.of(first, other, closed);
+        var daily = ScheduleService.summarize(days, List.of(), "DAY");
+        assertEquals(BigDecimal.ZERO, daily.getFirst().laborHours().extra());
+        assertNull(daily.getLast().laborHours());
+        for (var period : List.of("WEEK", "MONTH")) {
+            var complete = ScheduleService.summarize(days, List.of(), period).getFirst().laborHours();
+            assertEquals(new BigDecimal("18.50"), complete.total());
+            assertEquals(new BigDecimal("17.25"), complete.regular());
+            assertEquals(new BigDecimal("1.25"), complete.extra());
+            var mixed = ScheduleService.summarize(List.of(first, laborDay(1, true, old)), List.of(), period);
+            assertEquals(new BigDecimal("18.50"), mixed.getFirst().laborHours().total());
+            assertNull(mixed.getFirst().laborHours().regular());
+            assertNull(mixed.getFirst().laborHours().extra());
+            var missing = ScheduleService.summarize(List.of(first, laborDay(1, true, null)), List.of(), period);
+            assertNull(missing.getFirst().laborHours());
+        }
+    }
+
+    /** 取同周同月的连续日期，便于单独验证工时口径。 */
+    private static ScheduleCapacityVO laborDay(int offset, boolean working, ScheduleCapacityVO.Hours hours) {
+        return new ScheduleCapacityVO(null, null, LocalDate.of(2026, 12, 7).plusDays(offset), BigDecimal.TEN,
+                BigDecimal.ZERO, BigDecimal.TEN, working, null, null, null, hours);
     }
 
     /** 一条日人力只能用于空白或同一来源的产线，手工容量不允许覆盖。 */
@@ -368,7 +483,7 @@ class ScheduleServiceTest {
     private static ScheduleCapacityVO day(int offset, boolean open, Integer limit, String used) {
         // 只设置算法实际使用的字段。
         return new ScheduleCapacityVO(null, null, START.plusDays(offset),
-                limit == null ? null : BigDecimal.valueOf(limit), new BigDecimal(used), null, open, null, null, null);
+                limit == null ? null : BigDecimal.valueOf(limit), new BigDecimal(used), null, open);
     }
 
     /** 排除休息、停工及满量日 -> 精确补齐剩余量。 */

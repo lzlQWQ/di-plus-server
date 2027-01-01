@@ -39,6 +39,14 @@ public class ScheduleCapacityEntity extends BaseEntity {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     private Long sourceCapacityId;
+    /** 绑定班组刷新时保存的正班人时。旧记录和手工修改后均为空。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal regularPersonHours;
+    /** 与正班人时同次保存的加班人时。零为实际零加班，空为未记录。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @TableField(updateStrategy = FieldStrategy.ALWAYS)
+    private BigDecimal extraPersonHours;
     /** 并发修改以客户端读到的版本作为前提。 */
     @Version
     private Integer version;

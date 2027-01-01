@@ -75,6 +75,9 @@ import com.diluxue.diplus.boot.module.business.personnel.dao.CapacityDao;
 public class PersonnelService {
     /** 单次日人力建档覆盖最多一个长月，控制事务内锁定时间。 */
     private static final int MAX_CAPACITY_DAYS = 31;
+    /** 班组日人力刷新和产线已保存工时的来源读权一致。 */
+    private static final List<String> CAPACITY_PLAN_FIELDS = List.of(
+            "teamId", "workDate", "people", "hours", "extraPeople", "extraHours", "personHours");
 
     private final EmployeeDao employeeDao;
     private final TeamDao teamDao;
@@ -170,6 +173,23 @@ public class PersonnelService {
         var teams = new HashSet<>(referenceTeamIds(rows.stream().map(CapacityEntity::getTeamId)
                 .filter(Objects::nonNull).distinct().toList()));
         return rows.stream().filter(row -> teams.contains(row.getTeamId())).map(CapacityEntity::getId).toList();
+    }
+
+    /**
+     * 执行流程：检查日人力和班组字段 -> 按两种来源的真实范围取交集 -> 只返回可展示快照的日人力键。
+     * @param ids 已授权产线的候选日人力键
+     * @return 获准读取正班和加班分项的原记录键，不返回当前工时
+     */
+    public List<Long> visibleScheduleCapacityIds(List<Long> ids) {
+        // 历史配置只核当前可见范围。班组更名、停用或工时变动不得重算当年快照。
+        if (ids.isEmpty() || !canReference("personnel:team:query", "personnelTeam")
+                || !granted("personnel:capacity:query") || !fields.canView("personnelTeam", "disabled")
+                || !fields.canView("personnelTeam", "scheduled")) return List.of();
+        // 任一分项无权时均不展示，否则可从合计反推另一项。
+        for (var key : CAPACITY_PLAN_FIELDS) {
+            if (!fields.canView("personnelCapacity", key)) return List.of();
+        }
+        return referenceCapacityIds(ids);
     }
 
     /** 核验员工来源 -> 按本人及部门范围仅查主键，包含已离职历史。 */
@@ -885,7 +905,7 @@ public class PersonnelService {
         RequestUtil.requireOpenRoute("GET /openapi/business/personnel/capacities/page");
         require(canReference("personnel:team:query", "personnelTeam") && granted("personnel:capacity:query"));
         require(fields.canView("personnelTeam", "disabled"));
-        for (var key : List.of("teamId", "workDate", "people", "hours", "extraPeople", "extraHours", "personHours")) {
+        for (var key : CAPACITY_PLAN_FIELDS) {
             require(fields.canView("personnelCapacity", key));
         }
         if (schedule) {

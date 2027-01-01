@@ -810,6 +810,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 SupplyFields.ScheduleCreate.class,
                 // 产能及排期导出复用排产字段授权，工作日属性沿用日历查看权。
                 ScheduleCapacityVO.class, ScheduleCapacityVO.Macro.class, ScheduleCapacityVO.Plan.class,
+                ScheduleCapacityVO.Hours.class,
                 com.diluxue.diplus.boot.module.business.schedule.domain.vo.ScheduleTeamVO.class,
                 ScheduleExcelVO.class,
                 SupplyFields.Progress.class,
