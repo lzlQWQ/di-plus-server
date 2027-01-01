@@ -169,9 +169,11 @@ public class UserRoleServiceImpl extends ServiceImpl<UserRoleDao, UserRoleEntity
         }
         // 在全部锁已取得且校验通过后、首次变更前复核当前请求会话与代次
         RequestUtil.verifyCurrentSession();
+        // 同一次成员调整共用当前已校验的操作人，不能从成员列表取值。
+        Long operatorId = relationOperatorId();
         // 逐个撤销需移除的有效成员关系并核对影响行数
         for (Long roleId : toRemove) {
-            int removed = super.baseMapper.deleteByUserIdRoleId(userId, roleId);
+            int removed = super.baseMapper.deleteByUserIdRoleId(userId, roleId, operatorId);
             if (removed != 1) {
                 BusinessException exception = new BusinessException(
                         UserErrorCode.AUTHORIZATION_CONFLICT, "员工角色关系已发生变化，请刷新后重试");
@@ -188,7 +190,7 @@ public class UserRoleServiceImpl extends ServiceImpl<UserRoleDao, UserRoleEntity
                 entity.setId(snowflakeIdGenerator.nextLongId());
                 toInsert.add(entity);
             }
-            super.baseMapper.insertOrRestoreBatch(toInsert);
+            super.baseMapper.insertOrRestoreBatch(toInsert, operatorId);
             // 写后再次锁读员工有效角色集合，确认目标关系已实际生效且无遗漏
             Set<Long> verifiedRoles = toSortedSet(super.baseMapper.lockRoleIds(userId));
             if (!verifiedRoles.equals(requestedSet)) {
@@ -429,12 +431,14 @@ public class UserRoleServiceImpl extends ServiceImpl<UserRoleDao, UserRoleEntity
         }
         // 全部校验和锁就绪后、首次变更前复核当前请求会话与代次
         RequestUtil.verifyCurrentSession();
+        // 同一次成员调整共用当前已校验的操作人，不能从成员列表取值。
+        Long operatorId = relationOperatorId();
         // 执行带有效前置条件的删除并精确核对影响行数
         int removedCount;
         if (singleMode) {
-            removedCount = super.baseMapper.deleteByUserIdRoleId(toRemoveUserIds.get(0), roleId);
+            removedCount = super.baseMapper.deleteByUserIdRoleId(toRemoveUserIds.get(0), roleId, operatorId);
         } else {
-            removedCount = super.baseMapper.batchDeleteUserRole(roleId, new LinkedHashSet<>(toRemoveUserIds));
+            removedCount = super.baseMapper.batchDeleteUserRole(roleId, new LinkedHashSet<>(toRemoveUserIds), operatorId);
         }
         if (removedCount != toRemoveUserIds.size()) {
             BusinessException exception = new BusinessException(
@@ -496,8 +500,10 @@ public class UserRoleServiceImpl extends ServiceImpl<UserRoleDao, UserRoleEntity
                 }
             }
         }
-        // 复用 uk_user_role 执行批量新增或恢复历史已撤销关系
-        super.baseMapper.insertOrRestoreBatch(normalizedList);
+        // 批量分配和新增员工随附的角色都由当前操作者授权，目标员工不能作为授权人。
+        Long operatorId = relationOperatorId();
+        // 复用 uk_user_role 执行批量新增或恢复历史已撤销关系。
+        super.baseMapper.insertOrRestoreBatch(normalizedList, operatorId);
         // 写后逐角色锁定并核对全部目标成员关系均已处于有效状态
         for (Map.Entry<Long, Set<Long>> entry : roleToUserIds.entrySet()) {
             Long roleId = entry.getKey();
@@ -606,5 +612,24 @@ public class UserRoleServiceImpl extends ServiceImpl<UserRoleDao, UserRoleEntity
                 auditState.recordGrantChange(source, targetId, item, before, after);
             }
         }
+    }
+
+    /**
+     * 提取当前已校验的会话操作人，供角色关系审计使用。
+     *
+     * <p>执行流程：步骤一 -> 从请求上下文读取当前员工主键 -> 步骤二 -> 缺失或非正数则拒绝写入。</p>
+     *
+     * @return 经服务端确认的当前操作人主键
+     * @throws BusinessException 会话中缺少有效操作人
+     */
+    private Long relationOperatorId() {
+        // 不信任调用者传入的关联实体上的审计字段。
+        Long operatorId = RequestUtil.getRequestUserId();
+        // 系统默认值零不能代表已登录的授权员工。
+        if (operatorId == null || operatorId <= 0) {
+            throw new BusinessException(UserErrorCode.LOGIN_STATE_INVALID);
+        }
+        // 绑定到本次新增、恢复或撤销关联的操作人参数。
+        return operatorId;
     }
 }

@@ -21,12 +21,15 @@
           AND deleted = 0
     </select>
 
+    <!-- 自定义 SQL 显式绑定操作人。同码恢复保留原创建人和创建时间，已有有效行不改写。 -->
     <insert id="insertOrRestore">
-        INSERT INTO role (id, role_name, role_code, remark, deleted)
-        VALUES (#{id}, #{roleName}, #{roleCode}, #{remark}, 0)
+        INSERT INTO role (id, role_name, role_code, remark, deleted, create_by, update_by, update_time)
+        VALUES (#{id}, #{roleName}, #{roleCode}, #{remark}, 0, #{createBy}, #{updateBy}, CURRENT_TIMESTAMP)
         ON DUPLICATE KEY UPDATE
-            role_name = VALUES(role_name),
-            remark = VALUES(remark),
+            role_name = IF(deleted = 1, #{roleName}, role_name),
+            remark = IF(deleted = 1, #{remark}, remark),
+            update_by = IF(deleted = 1, #{updateBy}, update_by),
+            update_time = IF(deleted = 1, CURRENT_TIMESTAMP, update_time),
             deleted = 0
     </insert>
 

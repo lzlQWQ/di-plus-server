@@ -589,6 +589,10 @@ class RoleFieldPermissionTest {
                 RoleEntity.builder().id(ROLE_ID).roleCode("SALES").deleted(0).build());
         String recreatedId = roleService.addRole(recreate);
         assertEquals(String.valueOf(ROLE_ID), recreatedId);
+        // 删除关系带上原管理员，新建与同码恢复的入参均不能退回默认零。
+        verify(userRoleDao).deleteByRoleId(ROLE_ID, OPERATOR_ID);
+        verify(roleDao).insertOrRestore(argThat(row -> OPERATOR_ID.equals(row.getCreateBy())
+                && OPERATOR_ID.equals(row.getUpdateBy())));
         RoleFieldPermissionVO afterRecreate = roleFieldPermissionService.query(ROLE_ID);
         assertFalse(findField(afterRecreate, "systemUser", "phone").getCanView());
 

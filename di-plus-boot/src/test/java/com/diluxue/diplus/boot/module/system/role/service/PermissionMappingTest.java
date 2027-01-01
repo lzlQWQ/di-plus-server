@@ -11,6 +11,7 @@ import com.diluxue.diplus.base.common.domain.ResolvedDataScope.Kind;
 import com.diluxue.diplus.base.common.json.typehandler.LongJsonListTypeHandler;
 import com.diluxue.diplus.boot.module.system.permission.constant.FieldActionEnum;
 import com.diluxue.diplus.boot.module.system.role.dao.RoleDao;
+import com.diluxue.diplus.boot.module.system.role.dao.UserRoleDao;
 import com.diluxue.diplus.boot.module.system.role.dao.RoleFieldPermissionDao;
 import com.diluxue.diplus.boot.module.system.role.domain.entity.RoleFieldPermissionEntity;
 import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
@@ -94,9 +95,55 @@ class PermissionMappingTest {
         parseMapper("mapper/system/user/UserDirectPermissionDao.xml");
         parseMapper("mapper/system/role/RoleFieldPermissionDao.xml");
         parseMapper("mapper/system/role/RoleDao.xml");
+        // 成员写入使用独立的自定义映射，不能依赖实体自动填充。
+        parseMapper("mapper/system/role/UserRoleDao.xml");
         // UserDao 的删除检查包含共享外协反向引用，独立测试也需注册该片段。
         ExtensionSqlFixture.registerCooperation(configuration);
         parseMapper("mapper/system/user/UserDao.xml");
+    }
+
+    /**
+     * 通过实际映射渲染验证角色与成员的新建、恢复及撤回审计。
+     *
+     * <p>执行流程：步骤一 -> 核对新增角色及多成员绑定参数 -> 步骤二 -> 验证恢复保留创建人 ->
+     * 步骤三 -> 校验四种撤销只操作有效关系，空集合不得扩大范围。</p>
+     */
+    @Test
+    void roleAndMembershipStatementsBindTheCurrentOperator() {
+        // 新增绑定两列，恢复只绑定更新人，原创建人与创建时间保留。
+        BoundSql role = boundSql(RoleDao.class.getName() + ".insertOrRestore",
+                Map.of("id", 1L, "roleName", "测试", "roleCode", "DEMO", "remark", "", "createBy", 8L, "updateBy", 8L));
+        assertEquals(List.of("id", "roleName", "roleCode", "remark", "createBy", "updateBy", "roleName", "remark", "updateBy"),
+                role.getParameterMappings().stream().map(ParameterMapping::getProperty).toList());
+        // 以两名目标成员为例，插入每人各两列，恢复语句共用一个操作人。
+        String namespace = UserRoleDao.class.getName() + ".";
+        BoundSql members = boundSql(namespace + "insertOrRestoreBatch", Map.of("operatorId", 8L, "entityList", List.of(
+                Map.of("id", 2L, "roleId", 1L, "userId", 3L), Map.of("id", 4L, "roleId", 1L, "userId", 5L))));
+        assertEquals(5L, members.getParameterMappings().stream()
+                .filter(mapping -> "operatorId".equals(mapping.getProperty())).count());
+        // 必须先检查逻辑删除状态，再恢复，重复授予不能刷新生效关系的审计人。
+        for (BoundSql statement : List.of(role, members)) {
+            String sql = normalize(statement.getSql());
+            assertTrue(sql.contains("deleted, create_by, update_by, update_time)"), sql);
+            String restore = sql.substring(sql.indexOf("ON DUPLICATE KEY UPDATE"));
+            assertFalse(restore.contains("create_by"), sql);
+            assertFalse(restore.contains("create_time"), sql);
+            assertTrue(restore.endsWith("update_by = IF(deleted = 1, ?, update_by), "
+                    + "update_time = IF(deleted = 1, CURRENT_TIMESTAMP, update_time), deleted = 0"), sql);
+        }
+        // 批量、单条、按人员及按角色撤销均要明确操作人并保留创建人。
+        for (String key : List.of("deleteByUserId", "deleteByRoleId", "deleteByUserIdRoleId", "batchDeleteUserRole")) {
+            BoundSql stmt = boundSql(namespace + key,
+                    Map.of("operatorId", 8L, "userIds", List.of(3L), "userId", 3L, "roleId", 1L));
+            String sql = normalize(stmt.getSql());
+            assertEquals("operatorId", stmt.getParameterMappings().get(0).getProperty());
+            assertTrue(sql.contains("SET deleted = 1, update_by = ?, update_time = CURRENT_TIMESTAMP"), sql);
+            assertTrue(sql.contains("AND deleted = 0"), sql);
+            assertFalse(sql.contains("create_by"), sql);
+        }
+        // 空的批量撤销仍然不能更新任意人员。
+        assertTrue(normalize(boundSql(namespace + "batchDeleteUserRole",
+                Map.of("operatorId", 8L, "roleId", 1L, "userIds", List.of())).getSql()).contains("AND 1 = 0"));
     }
 
     /**

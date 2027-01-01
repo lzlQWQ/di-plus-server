@@ -217,7 +217,7 @@ class UserRolePermissionTest {
         order.verify(roleDao).lockById(ROLE_ID);
         order.verify(userRoleDao).lockMemberIds(ROLE_ID, new LinkedHashSet<>(List.of(200L, 300L)));
         order.verify(sessionVerifier).run();
-        order.verify(userRoleDao).insertOrRestoreBatch(anyList());
+        order.verify(userRoleDao).insertOrRestoreBatch(anyList(), eq(OPERATOR_ID));
         order.verify(userRoleDao).lockMemberIds(ROLE_ID, Set.of(300L));
         order.verify(sessionRevocationService).refreshPermissionsAfterCommit(List.of(user300));
 
@@ -251,8 +251,8 @@ class UserRolePermissionTest {
         when(userRoleDao.lockMemberIds(ROLE_ID, new LinkedHashSet<>(List.of(200L)))).thenReturn(Set.of());
         service.removeUserRole(200L, ROLE_ID);
 
-        verify(userRoleDao, never()).insertOrRestoreBatch(anyList());
-        verify(userRoleDao, never()).deleteByUserIdRoleId(any(), any());
+        verify(userRoleDao, never()).insertOrRestoreBatch(anyList(), any());
+        verify(userRoleDao, never()).deleteByUserIdRoleId(any(), any(), any());
         verify(sessionVerifier, never()).run();
         verifyNoInteractions(sessionRevocationService);
         assertTrue(auditState.getGrantChanges().isEmpty());
@@ -285,7 +285,7 @@ class UserRolePermissionTest {
         when(roleDao.lockById(ROLE_ID)).thenReturn(RoleEntity.builder().id(ROLE_ID).build());
         when(userRoleDao.lockMemberIds(ROLE_ID, new LinkedHashSet<>(List.of(200L, 300L))))
                 .thenReturn(Set.of(200L, 300L));
-        when(userRoleDao.batchDeleteUserRole(ROLE_ID, new LinkedHashSet<>(List.of(200L, 300L))))
+        when(userRoleDao.batchDeleteUserRole(ROLE_ID, new LinkedHashSet<>(List.of(200L, 300L)), OPERATOR_ID))
                 .thenReturn(1);
 
         BusinessException conflict = assertThrows(BusinessException.class,
@@ -310,22 +310,22 @@ class UserRolePermissionTest {
         // 场景一：仅顺序不同、集合一致 -> 返回 false 不写不审
         when(userRoleDao.lockRoleIds(200L)).thenReturn(Set.of(1L, 2L));
         assertFalse(service.changeRoles(200L, Set.of(1L, 2L), Set.of(2L, 1L)));
-        verify(userRoleDao, never()).deleteByUserIdRoleId(any(), any());
-        verify(userRoleDao, never()).insertOrRestoreBatch(anyList());
+        verify(userRoleDao, never()).deleteByUserIdRoleId(any(), any(), any());
+        verify(userRoleDao, never()).insertOrRestoreBatch(anyList(), any());
 
         // 场景二：明确传空集合 [] -> 清空全部角色
-        when(userRoleDao.deleteByUserIdRoleId(200L, 1L)).thenReturn(1);
-        when(userRoleDao.deleteByUserIdRoleId(200L, 2L)).thenReturn(1);
+        when(userRoleDao.deleteByUserIdRoleId(200L, 1L, OPERATOR_ID)).thenReturn(1);
+        when(userRoleDao.deleteByUserIdRoleId(200L, 2L, OPERATOR_ID)).thenReturn(1);
         assertTrue(service.changeRoles(200L, Set.of(1L, 2L), Set.of()));
-        verify(userRoleDao).deleteByUserIdRoleId(200L, 1L);
-        verify(userRoleDao).deleteByUserIdRoleId(200L, 2L);
+        verify(userRoleDao).deleteByUserIdRoleId(200L, 1L, OPERATOR_ID);
+        verify(userRoleDao).deleteByUserIdRoleId(200L, 2L, OPERATOR_ID);
         assertEquals(1, auditState.getGrantChanges().size());
         assertEquals(List.of(), auditState.getGrantChanges().get(0).after());
 
         // 场景三：原 {1, 2} -> 目标 {2, 3}，验证按 ID 升序锁角色、写后复核并记差异
         when(userRoleDao.lockRoleIds(200L)).thenReturn(Set.of(1L, 2L), Set.of(2L, 3L));
         assertTrue(service.changeRoles(200L, Set.of(1L, 2L), Set.of(3L, 2L)));
-        verify(userRoleDao).insertOrRestoreBatch(anyList());
+        verify(userRoleDao).insertOrRestoreBatch(anyList(), eq(OPERATOR_ID));
         assertEquals(2, auditState.getGrantChanges().size());
         assertEquals(List.of(1L, 2L), auditState.getGrantChanges().get(1).before());
         assertEquals(List.of(2L, 3L), auditState.getGrantChanges().get(1).after());
@@ -377,5 +377,27 @@ class UserRolePermissionTest {
         JsonNode json = mapper.readTree(mapper.writeValueAsString(selections.get(0)));
         assertEquals("运营", json.get("roleName").asText());
         assertFalse(json.has("selected"), "无角色字段查看权时不得输出 selected 键");
+    }
+
+    /**
+     * 无有效操作人的关系写入必须在访问更新语句之前被拒绝。
+     *
+     * <p>执行流程：步骤一 -> 准备待移除的一条有效关系 -> 步骤二 -> 分别缺失和置零操作人 ->
+     * 步骤三 -> 校验未调用任何关系变更方法。</p>
+     */
+    @Test
+    void rejectsRoleChangesWithoutAnAuditableOperator() {
+        // 当前的成员关系确实发生变化，不能以无需调整提前返回。
+        when(roleDao.lockById(1L)).thenReturn(RoleEntity.builder().id(1L).build());
+        when(userRoleDao.lockRoleIds(200L)).thenReturn(Set.of(1L));
+        // 上下文缺少操作人和默认零两种情况均应中止。
+        AdminRequestUser operator = new AdminRequestUser();
+        RequestUtil.setRequestUser(operator);
+        assertThrows(BusinessException.class, () -> service.changeRoles(200L, Set.of(1L), Set.of()));
+        operator.setId(0L);
+        assertThrows(BusinessException.class, () -> service.changeRoles(200L, Set.of(1L), Set.of()));
+        // 不允许以系统默认值或目标员工主键代替。
+        verify(userRoleDao, never()).deleteByUserIdRoleId(any(), any(), any());
+        verify(userRoleDao, never()).insertOrRestoreBatch(anyList(), any());
     }
 }

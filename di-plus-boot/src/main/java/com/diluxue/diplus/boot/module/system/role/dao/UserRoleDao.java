@@ -10,6 +10,7 @@ import com.diluxue.diplus.boot.module.system.role.domain.vo.UserRoleVO;
 import com.diluxue.diplus.boot.module.system.user.domain.vo.UserVO;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
+import org.springframework.dao.DataAccessException;
 
 import java.util.List;
 import java.util.Set;
@@ -115,40 +116,55 @@ public interface UserRoleDao extends BaseMapper<UserRoleEntity> {
      * 按员工主键逻辑删除其全部角色关联记录。
      *
      * @param userId 目标员工主键标识
+     * @param operatorId 经服务端核实的本次操作人，写入关系审计列，历史创建人不变
+     * @throws DataAccessException SQL 执行失败时由调用方事务回滚
      */
-    void deleteByUserId(@Param("userId") Long userId);
+    void deleteByUserId(@Param("userId") Long userId,
+                        @Param("operatorId") Long operatorId);
 
     /**
      * 按角色主键逻辑删除该角色下的全部员工关联记录。
      *
      * @param roleId 目标角色主键标识
+     * @param operatorId 经服务端核实的本次操作人，写入关系审计列，历史创建人不变
+     * @throws DataAccessException SQL 执行失败时由调用方事务回滚
      */
-    void deleteByRoleId(@Param("roleId") Long roleId);
+    void deleteByRoleId(@Param("roleId") Long roleId,
+                        @Param("operatorId") Long operatorId);
 
     /**
      * 逻辑删除单个员工与指定角色的有效关联记录并返回实际受影响行数。
      *
      * @param userId 目标员工主键标识
      * @param roleId 目标角色主键标识
+     * @param operatorId 经服务端核实的本次操作人，写入关系审计列，历史创建人不变
      * @return 实际由有效转为已删除的记录行数
+     * @throws DataAccessException SQL 执行失败时由调用方事务回滚
      */
-    int deleteByUserIdRoleId(@Param("userId") Long userId, @Param("roleId") Long roleId);
+    int deleteByUserIdRoleId(@Param("userId") Long userId, @Param("roleId") Long roleId,
+                             @Param("operatorId") Long operatorId);
 
     /**
      * 批量逻辑删除指定角色下目标员工集合的有效关联记录并返回实际受影响行数。
      *
      * @param roleId  目标角色主键标识
      * @param userIds 待移除的员工主键集合
+     * @param operatorId 经服务端核实的本次操作人，写入关系审计列，历史创建人不变
      * @return 实际由有效转为已删除的记录行数
+     * @throws DataAccessException SQL 执行失败时由调用方事务回滚
      */
-    int batchDeleteUserRole(@Param("roleId") Long roleId, @Param("userIds") Set<Long> userIds);
+    int batchDeleteUserRole(@Param("roleId") Long roleId, @Param("userIds") Set<Long> userIds,
+                            @Param("operatorId") Long operatorId);
 
     /**
      * 批量写入用户角色关系；已逻辑删除的相同用户角色关系恢复为有效状态。
      *
      * @param entityList 待新增或恢复的用户角色关系集合
+     * @param operatorId 经服务端核实的本次操作人，写入关系审计列，历史创建人不变
+     * @throws DataAccessException SQL 执行失败时由调用方事务回滚
      */
-    void insertOrRestoreBatch(@Param("entityList") List<UserRoleEntity> entityList);
+    void insertOrRestoreBatch(@Param("entityList") List<UserRoleEntity> entityList,
+                              @Param("operatorId") Long operatorId);
 
     /**
      * 判断指定角色下是否存在未逻辑删除的管理端员工关联。

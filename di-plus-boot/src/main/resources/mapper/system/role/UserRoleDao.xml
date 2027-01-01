@@ -200,23 +200,24 @@
         </foreach>
     </select>
 
+    <!-- 所有解除路径仅更新有效关系，审计人由服务端传入，保留最初的分配人。 -->
     <update id="deleteByUserId">
         UPDATE user_role
-        SET deleted = 1
+        SET deleted = 1, update_by = #{operatorId}, update_time = CURRENT_TIMESTAMP
         WHERE user_id = #{userId}
           AND deleted = 0
     </update>
 
     <update id="deleteByRoleId">
         UPDATE user_role
-        SET deleted = 1
+        SET deleted = 1, update_by = #{operatorId}, update_time = CURRENT_TIMESTAMP
         WHERE role_id = #{roleId}
           AND deleted = 0
     </update>
 
     <update id="deleteByUserIdRoleId">
         UPDATE user_role
-        SET deleted = 1
+        SET deleted = 1, update_by = #{operatorId}, update_time = CURRENT_TIMESTAMP
         WHERE role_id = #{roleId}
           AND user_id = #{userId}
           AND deleted = 0
@@ -224,7 +225,7 @@
 
     <update id="batchDeleteUserRole">
         UPDATE user_role
-        SET deleted = 1
+        SET deleted = 1, update_by = #{operatorId}, update_time = CURRENT_TIMESTAMP
         WHERE role_id = #{roleId}
           AND deleted = 0
         <choose>
@@ -240,13 +241,16 @@
         </choose>
     </update>
 
+    <!-- 同一批均由当前会话分配。恢复先读取原删除状态再修改，已生效的绑定保持原审计时间。 -->
     <insert id="insertOrRestoreBatch">
-        INSERT INTO user_role (id, role_id, user_id, deleted)
+        INSERT INTO user_role (id, role_id, user_id, deleted, create_by, update_by, update_time)
         VALUES
         <foreach collection="entityList" item="item" separator=",">
-            (#{item.id}, #{item.roleId}, #{item.userId}, 0)
+            (#{item.id}, #{item.roleId}, #{item.userId}, 0, #{operatorId}, #{operatorId}, CURRENT_TIMESTAMP)
         </foreach>
         ON DUPLICATE KEY UPDATE
+            update_by = IF(deleted = 1, #{operatorId}, update_by),
+            update_time = IF(deleted = 1, CURRENT_TIMESTAMP, update_time),
             deleted = 0
     </insert>
 
