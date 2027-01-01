@@ -78,7 +78,7 @@ public class WorkHoursController {
     @GetMapping("/payable")
     @SaCheckPermission(value = {"workpay:hours:query", "workpay:hours:pay", "workpay:sheet:query"}, type = "admin")
     @Operation(summary = "计时工单·查询可转工资工单")
-    public ResponseDTO<PageResult<WorkHoursVO>> payable(@Valid @ModelAttribute WorkHoursQueryDTO query) {
+    public ResponseDTO<PageResult<WorkHoursVO>> queryPayable(@Valid @ModelAttribute WorkHoursQueryDTO query) {
         // 仅供查询本次工资可用的未占用财核工单。
         return ResponseDTO.ok(service.payable(query));
     }
@@ -88,7 +88,7 @@ public class WorkHoursController {
     @RepeatSubmit
     @SaCheckPermission(value = {"workpay:hours:query", "workpay:hours:approve"}, type = "admin")
     @Operation(summary = "计时工单·审核")
-    public ResponseDTO<Void> approve(@Valid @RequestBody WorkHoursUpdateDTO.Action input) {
+    public ResponseDTO<Void> executeApprove(@Valid @RequestBody WorkHoursUpdateDTO.Action input) {
         // 操作类型由受控入口指定。
         service.transition(input, "approve");
         return ResponseDTO.ok();
@@ -99,7 +99,7 @@ public class WorkHoursController {
     @RepeatSubmit
     @SaCheckPermission(value = {"workpay:hours:query", "workpay:hours:revoke"}, type = "admin")
     @Operation(summary = "计时工单·撤审")
-    public ResponseDTO<Void> revoke(@Valid @RequestBody WorkHoursUpdateDTO.Action input) {
+    public ResponseDTO<Void> executeRevoke(@Valid @RequestBody WorkHoursUpdateDTO.Action input) {
         // 操作类型由受控入口指定。
         service.transition(input, "revoke");
         return ResponseDTO.ok();
@@ -110,7 +110,7 @@ public class WorkHoursController {
     @RepeatSubmit
     @SaCheckPermission(value = {"workpay:hours:query", "workpay:hours:finance"}, type = "admin")
     @Operation(summary = "计时工单·财核")
-    public ResponseDTO<Void> finance(@Valid @RequestBody WorkHoursUpdateDTO.Action input) {
+    public ResponseDTO<Void> executeFinance(@Valid @RequestBody WorkHoursUpdateDTO.Action input) {
         // 操作类型由受控入口指定。
         service.transition(input, "finance");
         return ResponseDTO.ok();
@@ -121,7 +121,7 @@ public class WorkHoursController {
     @RepeatSubmit
     @SaCheckPermission(value = {"workpay:hours:query", "workpay:hours:unfinance"}, type = "admin")
     @Operation(summary = "计时工单·撤销财核")
-    public ResponseDTO<Void> unfinance(@Valid @RequestBody WorkHoursUpdateDTO.Action input) {
+    public ResponseDTO<Void> executeUnfinance(@Valid @RequestBody WorkHoursUpdateDTO.Action input) {
         // 操作类型由受控入口指定。
         service.transition(input, "unfinance");
         return ResponseDTO.ok();
@@ -132,7 +132,7 @@ public class WorkHoursController {
     @RepeatSubmit
     @SaCheckPermission(value = {"workpay:hours:query", "workpay:hours:void"}, type = "admin")
     @Operation(summary = "计时工单·作废")
-    public ResponseDTO<Void> voidHours(@Valid @RequestBody WorkHoursUpdateDTO.Action input) {
+    public ResponseDTO<Void> executeVoid(@Valid @RequestBody WorkHoursUpdateDTO.Action input) {
         // 操作类型由受控入口指定。
         service.transition(input, "void");
         return ResponseDTO.ok();
