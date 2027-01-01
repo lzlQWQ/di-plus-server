@@ -5658,30 +5658,43 @@ public class SupplyService {
 
     /** 撤销、改挂先核对原需求和原仓。已关闭的来源只复核可见范围，不重新申请可购额度。 */
     private void requireReservationHistory(SupplyKind kind, SupplyRecord row) {
+        requireReservationHistory(kind, row, true);
+    }
+
+    /** 查询预览按相同范围复核来源，正式操作仍按原次序逐个加锁。 */
+    private void requireReservationHistory(SupplyKind kind, SupplyRecord row, boolean lock) {
         require(view(kind, "demand") && view(kind, "quantity") && allowed("order:productionorder:query")
                 && allowed("order:materialplan:query") && row.orderId != null);
         var source = Wrappers.lambdaQuery(TradeOrderEntity.class)
                 .eq(TradeOrderEntity::getKind, OrderKind.PRODUCTION_ORDER.name()).eq(TradeOrderEntity::getId, row.orderId);
         require(orders.exists(scopes.query(source, OrderKind.PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId))
-                && dao.lockOrder(row.orderId) != null);
+                && (!lock || dao.lockOrder(row.orderId) != null));
         if (kind == Hold) {
-            require(view(kind, "sourceId") && row.sourceId != null && dao.lock(row.sourceId) != null);
+            require(view(kind, "sourceId") && row.sourceId != null && (!lock || dao.lock(row.sourceId) != null));
             var lot = dao.selectById(row.sourceId);
             if (lot != null && SupplyRecord.internalLot(lot.kind)) require(canUseLot(lot, null, true));
             else origin(row.sourceId, kind.sources, false);
             return;
         }
-        require(view(kind, "purchaseId") && row.purchaseOrderId != null && dao.lockOrder(row.purchaseOrderId) != null);
+        require(view(kind, "purchaseId") && row.purchaseOrderId != null && (!lock || dao.lockOrder(row.purchaseOrderId) != null));
         var purchase = orders.selectById(row.purchaseOrderId);
         require(purchase != null && (OrderKind.FABRIC_PURCHASE.name().equals(purchase.getKind())
                 || OrderKind.ACCESSORY_PURCHASE.name().equals(purchase.getKind())));
         var type = OrderKind.valueOf(purchase.getKind());
+        if (!lock) {
+            RequestUtil.requireOpenRoute(type == OrderKind.FABRIC_PURCHASE
+                    ? "GET /openapi/order/fabric-purchase/{id}" : "GET /openapi/order/accessory-purchase/{id}");
+        }
         var header = Wrappers.lambdaQuery(TradeOrderEntity.class).eq(TradeOrderEntity::getId, row.purchaseOrderId);
         require(canReadPurchase(type, fields)
                 && orders.exists(scopes.query(header, type.scope, TradeOrderEntity::getDepartmentId)));
         if (!blank(purchase.getWarehouse())) {
-            require(fields.canView(type.resource, "warehouse"));
-            transitWarehouses.requirePurchaseWarehouse(purchase.getWarehouse(), false);
+            if (lock) {
+                require(fields.canView(type.resource, "warehouse"));
+                transitWarehouses.requirePurchaseWarehouse(purchase.getWarehouse(), false);
+            } else {
+                require(transportWarehouse(purchase, false, false));
+            }
         }
     }
 
@@ -6141,6 +6154,31 @@ public class SupplyService {
                     "reservationId", txt(source.id), "demand", demandKey(source), "quantity", plain(entry.getValue()));
             execute(Hold, "add", new Command(null, null, values, null), null, true);
         }
+    }
+
+    /**
+     * 读取预留调拨本次抵扣和原抵扣 -> 按反拨权限复核两条来源。只读预览不锁定或改变额度。
+     *
+     * @param id 本次抵扣
+     * @param warehouse 同仓调拨的实际仓库
+     * @param lot 原批次
+     * @param quantity 本次抵扣数量
+     */
+    public void requireReservationPreview(Long id, Long warehouse, Long lot, BigDecimal quantity) {
+        RequestUtil.requireOpenRoute("GET /openapi/supply/Hold/{id}");
+        RequestUtil.requireOpenRoute("GET /openapi/order/production-order/{id}");
+        RequestUtil.requireOpenRoute("GET /openapi/order/material-plan/page");
+        require(allowed(Hold.permission + "query") && allowed(Hold.permission + "reverse")
+                && see(Hold.resource, "reservationId", "quantity", "demand", "sourceId", "status"));
+        var target = read(Hold, id, false);
+        require(target.reservationId != null && warehouse.equals(target.warehouseId) && lot.equals(target.sourceId)
+                && quantity.compareTo(target.quantity) == 0 && APPROVED.equals(target.status));
+        var source = origin(target.reservationId, List.of("Hold", "Transit"), false);
+        var sourceKind = valueOf(source.kind);
+        RequestUtil.requireOpenRoute("GET /openapi/supply/" + sourceKind.name() + "/{id}");
+        require(allowed(sourceKind.permission + "query") && allowed(sourceKind.permission + "reverseAllot"));
+        requireReservationHistory(sourceKind, source, false);
+        requireReservationHistory(Hold, target, false);
     }
 
     /**

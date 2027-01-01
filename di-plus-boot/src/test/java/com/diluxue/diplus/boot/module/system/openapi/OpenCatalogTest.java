@@ -1140,6 +1140,18 @@ class OpenCatalogTest {
         rejected.setAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE, Map.of("transition", "forceapprove"));
         assertNull(routes.resolve(rejected, routes.binding("POST " + prefix + "approve").handler()));
         assertThrows(BusinessException.class, () -> routes.binding("POST " + prefix + "forceapprove"));
+        // 保护冲销确认与原流转的授权边界，版本必传，禁止混入来源单号或库存。
+        var impactKey = "GET /openapi/stock/transfer/{id}/reverse-impact";
+        verifyGrants(routes, impactKey, Set.of("stock:transfer:query", "stock:transfer:reverse", "basic:warehouse:query"));
+        var impact = operation(docs, impactKey);
+        assertTrue(impact.get("description").toString().contains("GET /openapi/stock/transfer/{id}"));
+        assertTrue(((List<?>) impact.get("parameters")).stream().anyMatch(p -> p instanceof Map<?, ?> param
+                && "version".equals(param.get("name")) && "query".equals(param.get("in")) && Boolean.TRUE.equals(param.get("required"))));
+        var impactExample = OpenExamples.select(impactKey);
+        assertEquals(Map.of("version", 3), impactExample.get("query"));
+        assertEquals(Map.of("id", "10001", "version", 3, "statusAfter", "APPROVED", "lineCount", 2,
+                "followUp", "VOID_TO_RELEASE"), impactExample.get("data"));
+        assertThrows(BusinessException.class, () -> routes.binding("POST /openapi/stock/transfer/{id}/reverse-impact"));
         // 扫码和整框、销售分箱和直接收货各自授权。
         verifyGrants(routes, "POST /openapi/stock/count/scan-previews", Set.of("stock:count:query", "stock:count:scan"));
         verifyGrants(routes, "POST /openapi/stock/count/frame-previews", Set.of("stock:count:query", "stock:count:scanFrame", "stock:frame:query"));

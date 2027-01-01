@@ -3298,6 +3298,11 @@ public class OpenSpecification {
         }
 
         private void parameter(String name,JsonNode type,boolean pathValue,boolean required, PageParam.Headers headers) {
+            // 影响预览必须使用本次选单的实际版本。允许初始版本 0。
+            if (!pathValue && path.equals("/openapi/stock/transfer/{id}/reverse-impact") && name.equals("version")) {
+                type = Json.mapper().valueToTree(Map.of("type", "integer", "minimum", 0));
+                required = true;
+            }
             // 明细属于显式授权的附加信息，省略开关时保持原汇总响应。
             if (!pathValue && path.equals("/openapi/sample/schedule/orders/{id}/progress") && name.equals("details")) {
                 type = Json.mapper().valueToTree(Map.of("type", "boolean", "default", false));
@@ -4675,6 +4680,13 @@ public class OpenSpecification {
                         "按仓库传 1 至 500 个条码，每码最多 160 字符。按原码顺序返回各码对应的批次列表。无权、重复或结果超过 500 行时整批拒绝。仅预览。";
                 case "/openapi/stock/count/frame-previews", "/openapi/stock/transfer/frame-previews", "/openapi/stock/otherout/frame-previews" ->
                         "按仓库传 1 至 50 个原框码，每码最多 100 字符，不加框#前缀。按原码顺序返回各框批次。无权、重复或结果超过 500 行时整批拒绝。仅预览。";
+                case "/openapi/stock/transfer/{id}/reverse-impact" ->
+                        "必传当前 version，0 也须传。另授 GET /openapi/stock/transfer/{id} 和 GET /openapi/basic/warehouse/tree。"
+                        + "按原调拨的操作范围、双仓、各行与来源复核，配货、领料通知或抵扣需要分别授予实际来源详情。"
+                        + "返回本单 id、version、授权行数 lineCount、成功冲销后的 statusAfter 和后续提示 followUp。"
+                        + "DEMAND_RESTORED 恢复原需求并作废。其他结果保留已审核占用，VOID_BEFORE_REOPEN 须先作废再恢复原配货，"
+                        + "VOID_BEFORE_REALLOT 须先作废再重新调拨，VOID_TO_RELEASE 可作废释放。"
+                        + "只读，不保证可冲销。提交时仍按原权限和版本锁定复核。";
                 case "/openapi/stock/allocate/{id}/ratios" -> "仅在整单配货及来源可见时返回配货单版本、逐行版本、件数和已保存方案。"
                         + "须有 stockAllocate.ratios 查看权，另授 GET /openapi/stock/allocate/{id}。";
                 case "/openapi/stock/allocate/ratios" -> "仅当前配货草稿可编辑，另授 GET /openapi/stock/allocate/{id}/ratios、"

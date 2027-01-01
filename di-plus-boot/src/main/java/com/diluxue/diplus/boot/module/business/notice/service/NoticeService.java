@@ -1221,6 +1221,29 @@ public class NoticeService {
                 "仅有生产订单需求的未审核领料通知可智能调拨");
     }
 
+    /**
+     * 已按调拨单核到双仓操作范围 -> 限定原通知的操作范围、单头来源和历史仓库。
+     * 只做调拨冲销前的读取，正式命令仍须在 guardAllot 内加锁重验。
+     *
+     * @param id 调拨单保存的通知主键
+     * @param from 调出仓
+     * @param to 调入仓
+     */
+    public void requireAllotPreview(Long id, Long from, Long to) {
+        var origin = documents.selectById(id);
+        require(origin != null && from != null && to != null);
+        var k = NoticeKind.valueOf(origin.kind);
+        RequestUtil.requireOpenRoute("GET /openapi/notice/" + k.name() + "/{id}");
+        var doc = read(k, id, false, false);
+        require(to.equals(doc.warehouseId) && "plan".equals(doc.sourceType));
+        RequestUtil.requireOpenRoute("GET /openapi/order/production-order/{id}");
+        if (doc.mpsId != null) RequestUtil.requireOpenRoute("GET /openapi/mps/order/{id}");
+        require(authorized(k, "sourceId") && authorized(k, "warehouseId"));
+        sources.header(k, doc);
+        warehouse(k, from, false, true);
+        warehouse(k, to, false, true);
+    }
+
     /** 所有调拨动作均核对有权来源与双仓。仅审核过账时要求通知可执行并检查实时订单与仓库策略。 */
     public void guardAllot(Long id, Long from, Long to, boolean releasing) {
         // 只用内部关联识别入口，不将此查询结果交付页面。

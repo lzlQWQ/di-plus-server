@@ -1120,6 +1120,10 @@ public class StockService {
             if (k == transfer && (doc.noticeAllotId != null || doc.reservationHoldId != null || doc.allocationOriginId != null)
                     && out.containsKey("status")) {
                 out.put("manualEditLocked", true);
+                // 仅告知当前账户不能删除，不返回关联种类、来源主键或名称。
+                if (granted(transfer.permission + "delete") && (doc.reservationHoldId != null || doc.allocationOriginId != null)) {
+                    out.put("manualDeleteLocked", true);
+                }
             }
             out.put("extensions", doc.extensions == null ? Map.of() : doc.extensions);
             if (authorized(k, "createByName") && doc.getCreateBy() != null) out.put("createByName", names.get(doc.getCreateBy()));
@@ -1999,14 +2003,99 @@ public class StockService {
                 || rows.stream().anyMatch(row -> row.salesLineId != null);
     }
 
+    /** 预览与实际处理共用配货原单的操作范围、客户及原行身份校验。 */
+    private void requireAllocationOrigin(StockDocument doc) {
+        // 仅校验原配货的操作范围，不把原授权传递给调入仓。
+        require(allocate, "query");
+        require(authorized(allocate, "status") && authorized(allocate, "warehouseId")
+                && authorized(allocate, "quantity") && authorized(allocate, "lotId"));
+        var origin = read(allocate, doc.allocationOriginId, false);
+        require(CLOSED.equals(origin.status) && Objects.equals(origin.warehouseId, doc.warehouseId)
+                && doc.id.equals(origin.allocationTransferId));
+        // 仅有调拨权限不能代替原客户记录的查看权。
+        require(references.label(allocate, "customerId", origin.customerId) != null);
+        // 多次调拨均按真实来源键逐行复核，原批次相同也不能将两个配货行互换。
+        var originRows = children(origin.id);
+        verifyStored(allocate, origin, originRows);
+        var transferred = children(doc.id);
+        var used = lines.sourceUsed(originRows.stream().map(StockLine::getId).toList(), null).stream()
+                .collect(Collectors.toMap(StockLine::getSourceLineId, StockLine::getQuantity));
+        verifyAllocationLines(originRows, transferred, used);
+    }
+
+    /**
+     * 按真实操作范围读取已过账调拨 -> 核对双仓和每行来源 -> 给出成功冲销后的状态及后续步骤。
+     * 不查下游占用，不返回余额或可办理结论。冲销命令仍要锁定版本、来源、期间和全部批次。
+     *
+     * @param id 调拨单主键
+     * @param version 当前选中版本
+     * @return 本次调拨的只读操作摘要
+     */
+    @Transactional(readOnly = true)
+    public StockVO.ReverseImpact queryTransferImpact(Long id, Integer version) {
+        try {
+            RequestUtil.requireOpenRoute("GET /openapi/stock/transfer/{id}");
+            RequestUtil.requireOpenRoute("GET /openapi/basic/warehouse/tree");
+            require(transfer, "reverse");
+            require(id != null && id > 0 && version != null && version >= 0);
+            for (var key : List.of("status", "warehouseId", "targetWarehouseId", "lines", "lotId", "quantity")) {
+                require(authorized(transfer, key));
+            }
+            var doc = read(transfer, id, false);
+            require(POSTED.equals(doc.status) && version.equals(doc.version) && doc.mpsSampleId == null);
+            require(doc.warehouseId != null && doc.targetWarehouseId != null);
+            warehouses(doc);
+            var rows = children(doc.id);
+            require(!rows.isEmpty() && rows.stream().allMatch(row -> row.lotId != null && row.quantity != null && row.quantity.signum() > 0));
+            verifyStored(transfer, doc, rows);
+            if (doc.reservationHoldId != null) {
+                require(doc.noticeAllotId == null && doc.allocationOriginId == null && rows.size() == 1
+                        && doc.warehouseId.equals(doc.targetWarehouseId));
+                var line = rows.getFirst();
+                reservations.getObject().requireReservationPreview(doc.reservationHoldId, doc.warehouseId, line.lotId, line.quantity);
+            } else {
+                transferRights(doc, rows, "reverse", false);
+                if (doc.allocationOriginId != null) {
+                    require(doc.noticeAllotId == null);
+                    RequestUtil.requireOpenRoute("GET /openapi/stock/allocate/{id}");
+                    RequestUtil.requireOpenRoute("GET /openapi/customer/{id}");
+                    requireAllocationOrigin(doc);
+                }
+                if (doc.noticeAllotId != null) {
+                    require(!doc.warehouseId.equals(doc.targetWarehouseId));
+                    notices.getObject().requireAllotPreview(doc.noticeAllotId, doc.warehouseId, doc.targetWarehouseId);
+                }
+            }
+            RequestUtil.verifyCurrentSession();
+            return transferImpact(doc, rows.size());
+        } catch (BusinessException denied) {
+            // 版本失效、状态改变、关联缺失与失权统一处理，禁止转发源单的错误原文。
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "无法核对本次调拨，请刷新并检查操作和来源权限");
+        }
+    }
+
+    /** 结果仅由数据库中的实际关联决定，禁止按两仓名称或仓库主键猜测。 */
+    static StockVO.ReverseImpact transferImpact(StockDocument doc, int lines) {
+        var after = doc.reservationHoldId == null ? APPROVED : VOID;
+        var step = doc.reservationHoldId != null ? "DEMAND_RESTORED"
+                : doc.allocationOriginId != null ? "VOID_BEFORE_REOPEN"
+                : doc.noticeAllotId != null ? "VOID_BEFORE_REALLOT" : "VOID_TO_RELEASE";
+        return new StockVO.ReverseImpact(doc.id.toString(), doc.version, after, lines, step);
+    }
+
     /** 按行判定调拨意图 -> 校验单独动作 -> 同一来源码只查询一次并核对实际批次。 */
     private void transferRights(StockDocument doc, List<StockLine> rows, String action) {
+        transferRights(doc, rows, action, true);
+    }
+
+    /** 状态命令加锁，调拨冲销影响仅核当前可见的历史批次和操作授权。 */
+    private void transferRights(StockDocument doc, List<StockLine> rows, String action, boolean lock) {
         // 反向释放时仍须有原字段和来源范围，但已停用条码不得阻止冲销。
         boolean forward = Set.of("save", "approve", "post").contains(action);
         // 限当前事务使用，不沿用上次扫码时的选项。
         var codes = new HashMap<String, Set<String>>();
         // 按原单升序锁定后再复核实际有效码；反向操作也要求来源范围，允许已停用。
-        var scanned = visibleScanLots(rows, true);
+        var scanned = visibleScanLots(rows, lock);
         if (forward && rows.stream().anyMatch(row -> row.scanCode != null)) {
             // 先校验全部声明与已锁批次，再查原始条码，避免逐个条码重复读取仓库和商品范围。
             require(transfer, "scan");
@@ -3336,22 +3425,7 @@ public class StockService {
             doc.allocationTransferId = null;
         }
         if (k == transfer && doc.allocationOriginId != null) {
-            // 仅校验原配货的操作范围，不把原授权传递给调入仓。
-            require(allocate, "query");
-            require(authorized(allocate, "status") && authorized(allocate, "warehouseId")
-                    && authorized(allocate, "quantity") && authorized(allocate, "lotId"));
-            var origin = read(allocate, doc.allocationOriginId, false);
-            require(CLOSED.equals(origin.status) && Objects.equals(origin.warehouseId, doc.warehouseId)
-                    && doc.id.equals(origin.allocationTransferId));
-            // 仅有调拨权限不能代替原客户记录的查看权。
-            require(references.label(allocate, "customerId", origin.customerId) != null);
-            // 多次调拨均按真实来源键逐行复核，原批次相同也不能将两个配货行互换。
-            var originRows = children(origin.id);
-            verifyStored(allocate, origin, originRows);
-            var transferred = children(doc.id);
-            var used = lines.sourceUsed(originRows.stream().map(StockLine::getId).toList(), null).stream()
-                    .collect(Collectors.toMap(StockLine::getSourceLineId, StockLine::getQuantity));
-            verifyAllocationLines(originRows, transferred, used);
+            requireAllocationOrigin(doc);
             check(!Set.of("delete", "unapprove", "forceapprove").contains(action),
                     "配货调拨请按正常流程审核或作废，保留来源历史");
         }

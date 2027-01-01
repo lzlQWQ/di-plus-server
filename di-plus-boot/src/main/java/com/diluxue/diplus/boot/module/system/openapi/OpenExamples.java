@@ -2527,6 +2527,10 @@ final class OpenExamples {
                     "POST /openapi/stock/transfer/batch-transitions/reverse", "POST /openapi/stock/transfer/batch-transitions/void" ->
                     Map.of("body", Map.of("documents", List.of(Map.of("id", "10001", "version", 1),
                             Map.of("id", "10002", "version", 3))), "data", List.of("10001", "10002"));
+            case "GET /openapi/stock/transfer/{id}/reverse-impact" ->
+                    Map.of("path", Map.of("id", "10001"), "query", Map.of("version", 3),
+                            "data", Map.of("id", "10001", "version", 3, "statusAfter", "APPROVED",
+                                    "lineCount", 2, "followUp", "VOID_TO_RELEASE"));
             case "GET /openapi/stock/allocate/{id}/ratios" ->
                     Map.of("data", Map.of("id", "10001", "version", 1, "number", "PH-001", "status", "DRAFT",
                             "warehouseId", "10002", "warehouseName", "示例仓库", "customerId", "10003", "customerName", "示例客户",
