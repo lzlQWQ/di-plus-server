@@ -2854,6 +2854,15 @@ class OpenCatalogTest {
         var groups = routes.groups("", "").stream().filter(group -> "外协管理".equals(group.category())).toList();
         assertEquals(16, CooperationKind.values().length);
         assertEquals(19, groups.size());
+        String tracePattern = "/openapi/cooperation/{kind}/{id}/buy-receipt-trace";
+        assertThrows(BusinessException.class, () -> routes.binding("GET " + tracePattern));
+        var receiptHandler = routes.binding("GET /openapi/cooperation/buy/{id}/buy-receipt-trace").handler();
+        var receiptRequest = new MockHttpServletRequest("GET", "/openapi/cooperation/buy/101/buy-receipt-trace");
+        receiptRequest.setAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE, tracePattern);
+        receiptRequest.setAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE, Map.of("kind", "buy", "id", "101"));
+        assertEquals("GET /openapi/cooperation/buy/{id}/buy-receipt-trace", routes.resolve(receiptRequest, receiptHandler).key());
+        receiptRequest.setAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE, Map.of("kind", "process", "id", "101"));
+        assertNull(routes.resolve(receiptRequest, receiptHandler));
         // 复用同一 MVC 方法，分别验证合法动作、跨类别复用和未登记动作。
         var handler = routes.binding("POST /openapi/cooperation/buyin/transitions/post").handler();
         // 路径变量由 MVC 匹配结果提供，认证时需再次重建精确的授权键。
@@ -2875,6 +2884,21 @@ class OpenCatalogTest {
                 expected.add("POST " + path + "/allocations");
                 verifyGrants(routes, "POST " + path + "/allocations",
                         Set.of(document.permission + "query", document.permission + "add", document.permission + "transfer"));
+            }
+            // 入口使用三张单据的授权交集，其他外协类型及未展开的路径均不可访问。
+            String trace = "GET " + path + "/{id}/buy-receipt-trace";
+            if (Set.of(CooperationKind.buy, CooperationKind.buyin, CooperationKind.buyreturn).contains(document)) {
+                expected.add(trace);
+                verifyGrants(routes, trace, Set.of("cooperation:buy:query", "cooperation:buyin:query", "cooperation:buyreturn:query"));
+                var spec = operation(docs, trace);
+                var parameters = (List<?>) spec.get("parameters");
+                assertTrue(parameters.stream().map(p -> (Map<?, ?>) p).anyMatch(p -> "version".equals(p.get("name"))
+                        && "query".equals(p.get("in")) && Boolean.TRUE.equals(p.get("required"))));
+                var example = (Map<?, ?>) spec.get("x-response-example");
+                var received = (List<?>) ((Map<?, ?>) ((List<?>) ((Map<?, ?>) example.get("data")).get("lines")).getFirst()).get("receipts");
+                assertEquals(2, ((List<?>) ((Map<?, ?>) received.getFirst()).get("returns")).size(), trace);
+            } else {
+                assertThrows(BusinessException.class, () -> routes.binding(trace), trace);
             }
             if (Set.of(CooperationKind.material, CooperationKind.fabricin, CooperationKind.accessoryin).contains(document)) {
                 String plan = "GET " + path + "/{id}/approval-plan";

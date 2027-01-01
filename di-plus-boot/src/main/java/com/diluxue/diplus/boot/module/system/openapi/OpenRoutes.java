@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.system.openapi;
 
+import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.BuyReceiptTraceController;
 import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.CooperationAdjustmentController;
 import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.CooperationController;
 import com.diluxue.diplus.boot.module.business.cooperation.controller.admin.CooperationExcelController;
@@ -878,7 +879,8 @@ public class OpenRoutes implements SmartInitializingSingleton {
      */
     static boolean cooperationController(Class<?> type) {
         return type == CooperationController.class || type == CooperationExcelController.class
-                || type == CooperationRowController.class || type == CooperationAdjustmentController.class;
+                || type == CooperationRowController.class || type == CooperationAdjustmentController.class
+                || type == BuyReceiptTraceController.class;
     }
 
     /**
@@ -1015,6 +1017,14 @@ public class OpenRoutes implements SmartInitializingSingleton {
             if (cooperation != CooperationKind.process) return null;
             return new Route(key.replace("{kind}", cooperation.name()), cooperation.title, "按厂和工序批量新建外协单",
                     List.of(prefix + "query", prefix + "add", prefix + "transfer"), false);
+        }
+        // 收退核对必须看清外购、入库和退货，三个入口均逐项校验三张单据的查询权。
+        if (key.equals("GET /openapi/cooperation/{kind}/{id}/buy-receipt-trace")) {
+            if (cooperation != CooperationKind.buy && cooperation != CooperationKind.buyin
+                    && cooperation != CooperationKind.buyreturn) return null;
+            return new Route(key.replace("{kind}", cooperation.name()), cooperation.title, "查询成品外购收退及财审数量",
+                    List.of(CooperationKind.buy.permission + "query", CooperationKind.buyin.permission + "query",
+                            CooperationKind.buyreturn.permission + "query"), false);
         }
         // 只有物料加工和两种加工入库会带出审核时的出入库方案。
         if (key.equals("GET /openapi/cooperation/{kind}/{id}/approval-plan")) {

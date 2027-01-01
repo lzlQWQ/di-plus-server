@@ -374,7 +374,10 @@ public class OpenSpecification {
             if (sampleKind == SampleKind.quote && path.endsWith("/quote") && verb.equals("POST")) {
                 op.put("description", op.get("description") + "。引用生产订单时同时传 productionOrderId 和 productionOrderVersion，来源订单和款号均需有效且可见。");
             }
-            if (cooperation != null && !path.contains("/row-fields/") && !path.endsWith("/approval-plan")) {
+            if (cooperation != null && path.endsWith("/buy-receipt-trace")) {
+                op.put("description", op.get("description") + "。传入口单据主键及当前 version，按已审核外购单的原始行序核对入库、退货和预占。"
+                        + "须同时具备三类单据查询权及完整的字段、来源和数据范围。已财审可核数量扣除有效退货及预占，不代表应付对账结果。");
+            } else if (cooperation != null && !path.contains("/row-fields/") && !path.endsWith("/approval-plan")) {
                 // 文档明确条件转单授权，避免手工开单被错误要求来源权限。
                 op.put("description", op.get("description") + "。" + cooperationNotes()
                         + (cooperation == CooperationKind.fabricissue || cooperation == CooperationKind.accessoryissue
@@ -4936,6 +4939,16 @@ public class OpenSpecification {
                         data = Map.of("id", "10001", "version", 1, "status", "APPROVED", "lines", List.of(
                                 Map.of("id", "10002", "lineType", "BOM", "materialId", "10005", "quantity", "28",
                                         "accessoryFlag", false, "issuedQty", "6", "reservedQty", "1", "returnedQty", "1", "purchasedQty", "2", "availablePurchaseQty", "20")));
+                    } else if (cooperation != null && path.endsWith("/buy-receipt-trace")) {
+                        var totals = Map.of("postedReturn", "1", "pendingReturn", "2", "netInbound", "9",
+                                "reviewed", "7", "awaiting", "0");
+                        var receipt = Map.of("number", "DEMO-IN-01", "seq", 1, "status", "POSTED", "quantity", "10",
+                                "financeApproved", true, "totals", totals, "returns", List.of(
+                                        Map.of("number", "DEMO-RT-01", "seq", 1, "status", "POSTED", "quantity", "1"),
+                                        Map.of("number", "DEMO-RT-02", "seq", 1, "status", "DRAFT", "quantity", "2")));
+                        data = Map.of("number", "DEMO-BUY-01", "lines", List.of(Map.of("seq", 1, "style", "示例款号",
+                                "quantity", "12", "pendingInbound", "0", "postedInbound", "10",
+                                "totals", totals, "receipts", List.of(receipt))));
                     } else if (cooperation != null && path.endsWith("/approval-plan")) {
                         boolean fabric = cooperation != CooperationKind.accessoryin;
                         var plan = new LinkedHashMap<String, Object>(Map.of("approveIn", false, "postIn", false, "rawFromIn", false,
