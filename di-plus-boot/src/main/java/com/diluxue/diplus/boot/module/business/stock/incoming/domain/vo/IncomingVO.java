@@ -4,6 +4,7 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.base.common.permission.*;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
 import com.diluxue.diplus.boot.module.business.stock.incoming.constant.*;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -70,7 +71,7 @@ public class IncomingVO implements PageDesignService.Row {
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "本厂工序名称", editable = false, order = 140)
     private String processName;
     /** 本单有序工序主键。原档缺权时整组隐藏，避免泄露选用数量。 */
-    @com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString
+    @SerializeElementsAsString
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来料加工工序", editable = true, order = 141)
     private List<Long> incomingProcessIds;
     /** 来料档案授权投影，只按已核验的本单工序键返回原标签。 */
@@ -175,6 +176,7 @@ public class IncomingVO implements PageDesignService.Row {
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "本厂外发工序", editable = true, order = 30)
         private Long processId;
         /** 做板与直接收货的来料专用工序新增填写权。 */
+        @SerializeElementsAsString
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来料加工工序", editable = true, order = 31)
         private List<Long> incomingProcessIds;
         /** 客户款号。 */

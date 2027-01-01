@@ -2,6 +2,7 @@ package com.diluxue.diplus.boot.module.business.stock.incoming.domain.dto;
 
 import com.diluxue.diplus.base.common.permission.*;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
+import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
 import com.diluxue.diplus.boot.module.business.stock.incoming.constant.*;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -54,7 +55,7 @@ public class IncomingUpdateDTO {
     @Positive(groups = FieldAccess.Update.class)
     private Long processId;
     /** 专用来料加工工序，按主键和选择顺序传入，不可用本厂工序或客户说明替代。 */
-    @com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString
+    @SerializeElementsAsString
     @FieldProperty
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @Size(max = 50, groups = FieldAccess.Update.class)
