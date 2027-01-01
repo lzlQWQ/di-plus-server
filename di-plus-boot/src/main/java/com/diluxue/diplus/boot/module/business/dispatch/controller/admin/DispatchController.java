@@ -45,9 +45,10 @@ public class DispatchController {
     @GetMapping("/{id}")
     @Operation(summary = "查询工序派工详情")
     @SaCheckPermission(value = "dispatch:job:query", type = "admin")
-    public ResponseDTO<DispatchVO> queryDetail(@PathVariable Long id) {
+    public ResponseDTO<DispatchVO> queryDetail(@PathVariable Long id,
+            @RequestParam(required = false) Boolean handoverDetails) {
         // 回显已授权记录。
-        return ResponseDTO.ok(service.queryDetail(id));
+        return ResponseDTO.ok(service.queryDetail(id, Boolean.TRUE.equals(handoverDetails)));
     }
 
     /**

@@ -107,6 +107,50 @@ public class DispatchVO implements PageDesignService.Row {
     @FieldProperty("receiverId")
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private String receiverName;
+    /** 送出班组，仅在具有原档和本域查看权限时显示。 */
+    @SerializeAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "送出班组", order = 25, editable = true)
+    private Long sendTeamId;
+    /** 送出班组当前授权名称。 */
+    @FieldProperty("sendTeamId")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String sendTeamName;
+    /** 接收班组，仅在具有原档和本域查看权限时显示。 */
+    @SerializeAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "接收班组", order = 26, editable = true)
+    private Long receiveTeamId;
+    /** 接收班组当前授权名称。 */
+    @FieldProperty("receiveTeamId")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String receiveTeamName;
+    /** 交接仓库，仅在具有原档和本域查看权限时显示。 */
+    @SerializeAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "交接仓库", order = 27, editable = true)
+    private Long warehouseId;
+    /** 交接仓库当前授权名称。 */
+    @FieldProperty("warehouseId")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String warehouseName;
+    /** 交接库位，仅在具有原档和本域查看权限时显示。 */
+    @SerializeAsString
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "交接库位", order = 28, editable = true)
+    private Long locationId;
+    /** 交接库位当前授权名称。 */
+    @FieldProperty("locationId")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private String locationName;
     /** 交接发出时间。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "交接发出时间", order = 17)
     private LocalDateTime sentAt;

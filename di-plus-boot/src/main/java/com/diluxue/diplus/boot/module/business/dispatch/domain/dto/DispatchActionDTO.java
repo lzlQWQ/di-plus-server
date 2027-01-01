@@ -50,6 +50,30 @@ public class DispatchActionDTO {
     @Positive
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Long receiverId;
+    /** 送出班组主键，仅限对应的交接动作提交。 */
+    @FieldProperty
+    @SerializeAsString
+    @Positive
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Long sendTeamId;
+    /** 接收班组主键，仅限对应的交接动作提交。 */
+    @FieldProperty
+    @SerializeAsString
+    @Positive
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Long receiveTeamId;
+    /** 交接仓库主键，仅限对应的交接动作提交。 */
+    @FieldProperty
+    @SerializeAsString
+    @Positive
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Long warehouseId;
+    /** 交接库位主键，仅限对应的交接动作提交。 */
+    @FieldProperty
+    @SerializeAsString
+    @Positive
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Long locationId;
     /** 本次返工件数。 */
     @FieldProperty
     @Positive

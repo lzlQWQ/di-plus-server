@@ -770,9 +770,14 @@ final class OpenExamples {
                     "日计划", "ticketId", "103", "version", 0)), "pageNum", 1, "pageSize", 20, "pages", 1, "total", 1), "query",
                     Map.of("pageNum", 1, "pageSize", 20));
             case "GET /openapi/dispatch/jobs/{id}" ->
-                    Map.of("data", Map.of("employeeId", "11", "id", "10001", "planDate", "2026-12-29",
-                    "planQuantity", "10", "processId", "104", "remark", "日计划", "ticketId", "103", "version", 4,
-                    "receivedQuantity", "4", "repairedQuantity", "0"));
+                    Map.of("query", Map.of("handoverDetails", true), "path", Map.of("id", "10001"),
+                            "data", Map.ofEntries(Map.entry("id", "10001"), Map.entry("version", 4),
+                                    Map.entry("status", "PENDING"), Map.entry("ticketId", "103"), Map.entry("processId", "104"),
+                                    Map.entry("employeeId", "11"), Map.entry("receiverId", "12"), Map.entry("quantity", "10"),
+                                    Map.entry("receivedQuantity", "4"), Map.entry("sendTeamId", "201"),
+                                    Map.entry("receiveTeamId", "202"), Map.entry("sendTeamName", "生产一组"),
+                                    Map.entry("receiveTeamName", "生产二组"), Map.entry("warehouseId", "301"),
+                                    Map.entry("warehouseName", "交接仓"), Map.entry("locationId", "302"), Map.entry("locationName", "一号位")));
             case "POST /openapi/dispatch/jobs" ->
                     Map.of("body", Map.of("employeeId", "11", "planDate", "2026-12-29", "planQuantity",
                     "10", "processId", "104", "remark", "日计划", "ticketId", "103"), "data", "10001");
@@ -795,7 +800,8 @@ final class OpenExamples {
                     Map.of("body", Map.of("id", "10001", "quantity", "10", "scanCode", "GP001", "version",
                     0));
             case "PUT /openapi/dispatch/jobs/handover" ->
-                    Map.of("body", Map.of("id", "10001", "receiverId", "12", "version", 0));
+                    Map.of("body", Map.of("id", "10001", "receiverId", "12", "version", 2,
+                            "sendTeamId", "201", "receiveTeamId", "202", "warehouseId", "301", "locationId", "302"));
             case "PUT /openapi/dispatch/jobs/reversal" ->
                     Map.of("body", Map.of("id", "10001", "reason", "核对实际件数", "version", 0));
             case "PUT /openapi/dispatch/jobs/rework" ->

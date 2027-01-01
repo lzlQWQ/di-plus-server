@@ -71,7 +71,7 @@ class DispatchServiceTest {
         var steps = mock(MpsStepDao.class);
         var operations = mock(ProcessOperationDao.class);
         var service = new DispatchService(fields, null, null, null, null, cutting, operations, null,
-                null, null, null, null, null, mps, lines, steps);
+                null, null, null, null, null, mps, lines, steps, null);
         RequestUtil.setRequestUser(operator);
         RequestUtil.setOpenAccount(1L);
         try {
@@ -149,7 +149,7 @@ class DispatchServiceTest {
         providers.addBean("stock", stock);
         var service = new DispatchService(null, null, null, null, null, null, null, null,
                 providers.getBeanProvider(WorkshopService.class), providers.getBeanProvider(WorkpayService.class),
-                providers.getBeanProvider(StockService.class), null, null, null, null, null);
+                providers.getBeanProvider(StockService.class), null, null, null, null, null, null);
         // 质检工资未作废时不能触发后续冲销。
         doThrow(new BusinessException("质检工资占用")).doNothing().when(workshop).requirePayFree(71L);
         assertThrows(BusinessException.class, () -> service.verifyReversal(row));

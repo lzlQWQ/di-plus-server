@@ -27,6 +27,11 @@
             OR EXISTS(SELECT 1 FROM material_item_location WHERE location_id = #{id} AND deleted = 0 FOR SHARE)
     </select>
 
+    <!-- 派工交接使用时禁止换仓或删除，不影响正常停用。 -->
+    <select id="usedByHandover" resultType="boolean" flushCache="true" useCache="false">
+        SELECT <include refid="com.diluxue.diplus.boot.module.business.dispatch.dao.DispatchHandoverDao.referencesLocations"/>
+    </select>
+
     <!-- 在库位行锁内检查全部未删除供货单据，保留已冲销批次的原仓归属。 -->
     <select id="usedBySupply" resultType="boolean" flushCache="true" useCache="false">
         SELECT EXISTS(SELECT 1 FROM supply_record WHERE deleted = 0

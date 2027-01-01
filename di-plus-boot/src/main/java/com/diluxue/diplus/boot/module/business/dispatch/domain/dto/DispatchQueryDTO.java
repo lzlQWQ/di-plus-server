@@ -36,6 +36,8 @@ public class DispatchQueryDTO extends ExtensionQuery {
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     private Long productionId;
+    /** 开放应用显式请求关联资料时须额外复核员工、班组、仓库与库位路径。 */
+    private Boolean handoverDetails;
     /** 扫描工票或派工号。 */
     @Size(max = 100)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

@@ -94,7 +94,7 @@ class WorkpayReferencesTest {
     private final CuttingService cutting = new CuttingService(plans, cards, mps, null, null, schedules, fields,
             scopes, resolver, null, null, null, null, null, null, null, null);
     private final DispatchService dispatch = new DispatchService(fields, scopes, resolver, null, null, cutting, operations,
-            staff, null, null, null, null, null, mps, null, null);
+            staff, null, null, null, null, null, mps, null, null, null);
     private final WorkshopService workshop = new WorkshopService(quality, dispatch, null, null, null, mps, fields,
             null, scopes, resolver, null, null, null, null, null);
     private final PerformanceService performance = new PerformanceService(null, accounts, null, null, null, staff,

@@ -176,7 +176,7 @@ class OpenReferencePermissionsTest {
         // 空键不得触发 DAO 查询，未提供持久层依赖。
         return switch (module) {
             case dispatchJob -> new DispatchService(FIELDS, null, null, null, null, null, null, null,
-                    null, null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null, null);
             case pieceStock -> new PieceService(null, null, null, null, null, null, null, partners, null,
                     null, FIELDS, null, null, null, null);
             case productPriceRatio -> new ProductPriceRatioService(null, null, null, FIELDS, null,
@@ -413,7 +413,7 @@ class OpenReferencePermissionsTest {
             return ids.contains(302L) ? List.of(direct, linked) : List.of(direct);
         });
         var dispatch = new DispatchService(FIELDS, scopes, resolver, null, null, cutting, processes,
-                employees, null, null, null, null, null, mps, null, null);
+                employees, null, null, null, null, null, mps, null, null, null);
         ReflectionTestUtils.setField(dispatch, "baseMapper", jobs);
         return dispatch;
     }

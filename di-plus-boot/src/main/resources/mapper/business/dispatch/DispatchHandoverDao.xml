@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.dispatch.dao.DispatchHandoverDao">
+    <!-- 档案维护持有独占锁后核验所有部门有效交接，不读取单号、员工等业务值。 -->
+    <sql id="referencesWarehouse">
+        EXISTS(SELECT 1 FROM dispatch_handover WHERE warehouse_id = #{id} FOR SHARE)
+    </sql>
+    <!-- 移仓和批量删除须在锁内一次检查完整集合。 -->
+    <sql id="referencesLocations">
+        EXISTS(SELECT 1 FROM dispatch_handover
+            <choose>
+                <when test="ids != null and !ids.isEmpty()">
+                    WHERE location_id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+                </when>
+                <otherwise>WHERE 1 = 0</otherwise>
+            </choose>
+            FOR SHARE)
+    </sql>
+</mapper>

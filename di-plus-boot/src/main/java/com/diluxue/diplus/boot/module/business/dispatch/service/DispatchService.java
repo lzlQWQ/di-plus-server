@@ -96,9 +96,10 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> im
     private final MpsService mps;
     private final MpsLineDao mpsLines;
     private final MpsStepDao mpsSteps;
+    private final DispatchHandoverService handovers;
 
     /** 校验业务条件 -> 拒绝时仅记录不含输入原文的原因。 */
-    private static void check(boolean accepted, String reason) {
+    static void check(boolean accepted, String reason) {
         if (!accepted) {
             // 不在日志中输出单号、人员或实际数量。
             log.error("工序派工 - 业务校验失败, 原因: {}", reason);
@@ -107,16 +108,16 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> im
     }
 
     /** 检查授权边界 -> 范围外、不可见或不存在使用相同提示。 */
-    private static void permit(boolean allowed) {
+    static void permit(boolean allowed) {
         if (!allowed) {
             // 不暴露来源存在性。
             log.error("工序派工 - 拒绝访问, 操作人: {}", RequestUtil.getRequestUserId());
-            throw new BusinessException(UserErrorCode.NO_PERMISSION, "请核对派工、工票、工序、员工的操作与字段权限及记录范围");
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "请核对派工、工票、工序、员工和交接来源的操作、字段权限及范围");
         }
     }
 
     /** 加载当前有效身份及合并权限 -> 复核内部调用和开放平台代办权限。 */
-    private static boolean allowed(String permission) {
+    static boolean allowed(String permission) {
         // 不在不同调用人之间复用授权。
         var user = RequestUtil.getRequestUser();
         var grant = RequestUtil.getUserPermission();
@@ -192,7 +193,10 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> im
     }
 
     /** 应用来源、状态、日期和动态条件 -> 校验表头 -> 按授权范围分页并批量加载扩展。 */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public PageResult<DispatchVO> queryPage(DispatchQueryDTO input) {
+        // 开放应用主动要求附加资料时，先取得全部来源的最终字段交集。
+        boolean includeHandover = handovers.projection(Boolean.TRUE.equals(input.getHandoverDetails()));
         // 单据范围及权限在总数计算之前生效。
         var query = visible();
         keyword(query, input.getKeyword());
@@ -221,6 +225,8 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> im
         var rows = page.getRecords().stream().map(this::project).toList();
         // 当前页工票统一取数，避免逐张派工单查询对应裁剪计划。
         attachTicketOwners(rows);
+        // 只按本页已授权主键读取本轮交接信息。
+        if (includeHandover) handovers.attach(rows);
         design.fill(RESOURCE, rows);
         return PageUtil.convert2PageResult(page, rows);
     }
@@ -234,11 +240,23 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> im
     }
 
     /** 按主键限定派工和来源范围 -> 读取公司字段。 */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public DispatchVO queryDetail(Long id) {
+        // 保留内部调用契约，不增加外部应用的隐式路径。
+        return queryDetail(id, false);
+    }
+
+    /** 用户端展示本轮交接。开放应用显式请求附加信息后先收窄来源路径。 */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public DispatchVO queryDetail(Long id, boolean requested) {
+        // 附加路径在原查询之前生效，使所有读取字段共用最终授权。
+        boolean includeHandover = handovers.projection(requested);
         // 历史记录仍按原工票及人员授权判断。
         var row = project(read(id, false));
         // 已复核派工和工票后，按可见工票键反查计划及制单键。
         attachTicketOwners(List.of(row));
+        // 对缺权的一侧独立隐藏，休止状态不改写历史归属。
+        if (includeHandover) handovers.attach(List.of(row));
         design.fill(RESOURCE, List.of(row));
         return row;
     }
@@ -570,7 +588,7 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> im
         row.setNumber(numbers.generateOrderNo(BizOrderTypeEnum.DISPATCH_JOB));
         check(super.save(row), "派工未保存");
         design.save(RESOURCE, row.getId(), input.getExtensions(), true);
-        audit(row, null, "新建派工日计划");
+        audit(row, null, "新建派工日计划", List.of());
         return row.getId();
     }
 
@@ -614,6 +632,11 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> im
         view("status");
         var row = read(input.getId(), true);
         check(row.getVersion().equals(input.getVersion()), CONFLICT);
+        // 派工已锁定，所有附加来源须在最终字段检查前核验。仓位和班组不影响无关联的普通交接。
+        var link = handovers.prepare(row, input, action);
+        // 开放应用的下游路径可能进一步收窄派工和员工字段。
+        permit(mayReadSources() && allowed(PREFIX + action.getValue()));
+        view("status");
         // 分批参数必须对应专用动作，不能让误用接口的调用方以为已办理。
         check((input.getReceiptQuantity() == null || action == DispatchAction.RECEIVE)
                 && (input.getRepairQuantity() == null || action == DispatchAction.REPAIR), "请在对应的签收或返工操作中填写本批件数");
@@ -683,8 +706,10 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> im
         // 分批签收和返修过程只登记进度，不在日志中提前标记本单完成。
         String operation = action == DispatchAction.REPAIR && REWORK.name().equals(row.getStatus()) ? "分批修复"
                 : action == DispatchAction.RECEIVE && PENDING.name().equals(row.getStatus()) ? "分批签收" : action.getDesc();
-        // 在同一次版本更新中保存动作和进度。
-        persist(row, previous, operation);
+        // 派工锁内核对登记时的员工与仓位并保存。任何来源失败或派工版本冲突都会整体回滚。
+        var linkedChanges = handovers.save(previous, row, input, action, link);
+        // 在同一次版本更新中保存动作、进度和脱敏关联审计。
+        persist(row, previous, operation, linkedChanges);
     }
 
     /** 根据冲销层级 -> 复核工资、成品入库和质检的所有部门占用。 */
@@ -919,6 +944,13 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> im
 
     /** 复核会话 -> 按原状态、范围和版本更新派工 -> 登记提交后审计。 */
     private void persist(DispatchEntity row, DispatchEntity old, String operation) {
+        // 非交接状态没有本轮关联变化。
+        persist(row, old, operation, List.of());
+    }
+
+    /** 在原派工版本和状态约束下连同交接关联一起提交。 */
+    private void persist(DispatchEntity row, DispatchEntity old, String operation, List<AuditFieldChange> linkedChanges) {
+        // 等待来源锁后再次确认操作者身份。
         RequestUtil.verifyCurrentSession();
         // 乐观锁插件从实体取旧版本，不能手工自增。
         var query = Wrappers.lambdaUpdate(DispatchEntity.class).eq(DispatchEntity::getId, old.getId())
@@ -926,13 +958,13 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> im
         row.setId(null);
         check(super.update(row, scopes.update(query, DISPATCH_JOB, DispatchEntity::getDepartmentId)), CONFLICT);
         row.setId(old.getId());
-        audit(row, old, operation);
+        audit(row, old, operation, linkedChanges);
     }
 
     /** 生成非敏感字段差异 -> 区分应用与人员 -> 事务提交后发布，失败不留成功记录。 */
-    private void audit(DispatchEntity row, DispatchEntity old, String operation) {
+    private void audit(DispatchEntity row, DispatchEntity old, String operation, List<AuditFieldChange> linkedChanges) {
         // 保留状态、版本与发生变化的字段名，姓名、数量及原因原文不进入审计。
-        var changes = new ArrayList<AuditFieldChange>();
+        var changes = new ArrayList<>(linkedChanges);
         changes.add(AuditFieldChange.builder().field("version").label("版本")
                 .before(old == null ? null : old.getVersion().toString()).after(row.getVersion().toString()).build());
         if (old == null || !row.getStatus().equals(old.getStatus())) {

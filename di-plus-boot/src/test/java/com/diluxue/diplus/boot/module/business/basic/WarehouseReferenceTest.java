@@ -181,7 +181,8 @@ class WarehouseReferenceTest {
         assertTrue(warehouse.contains("EXISTS(SELECT 1 FROM sample_stock_event WHERE warehouse_id = ? FOR SHARE)"));
         assertTrue(sql(BasicWarehouseDao.class, "usageLocked", Map.of("id", 1L))
                 .contains("EXISTS(SELECT 1 FROM sample_stock_event WHERE warehouse_id = ? FOR SHARE)"));
-        assertEquals(12, warehouse.split("FOR SHARE", -1).length - 1);
+        // 交接记录独立保留仓库身份，和原有十二种引用一起受共享锁保护。
+        assertEquals(13, warehouse.split("FOR SHARE", -1).length - 1);
         assertTrue(warehouse.contains("customer_archive") && warehouse.contains("warehouse_in_id") && warehouse.contains("basic_location"));
         assertTrue(warehouse.contains("basic_warehouse WHERE parent_id = ? AND deleted = 0 FOR SHARE"));
         // 冲销与作废只影响数量，保留历史仓库及库位引用。
@@ -235,6 +236,19 @@ class WarehouseReferenceTest {
         var statement = sql(MaterialItemDao.class, "usedByOrder", Map.of("id", 4L));
         assertTrue(statement.contains("EXISTS(SELECT 1 FROM material_development WHERE material_id=? FOR SHARE)"));
         assertTrue(statement.contains("EXISTS(SELECT 1 FROM material_development_line WHERE material_id=? FOR SHARE)"));
+    }
+
+    /** 执行流程：绑定交接仓与仓位 -> 核对档案锁、批量条件及空集合保护。 */
+    @Test
+    void handoverReferencesLockBothWarehouseAndLocations() {
+        // 仓库检查只绑定所属仓，不按操作者过滤其他交接班组。
+        var warehouse = sql(BasicWarehouseDao.class, "referenced", Map.of("id", 6L));
+        assertTrue(warehouse.contains("FROM dispatch_handover WHERE warehouse_id = ? FOR SHARE"));
+        // 仓位可以整批变更，空集合不得扩大到所有仓位。
+        var batch = sql(BasicLocationDao.class, "usedByHandover", Map.of("ids", List.of(7L, 9L)));
+        assertTrue(batch.replace(" ", "").contains("FROMdispatch_handoverWHERElocation_idIN(?,?)FORSHARE"));
+        var empty = sql(BasicLocationDao.class, "usedByHandover", Map.of("ids", List.of()));
+        assertTrue(empty.contains("WHERE 1 = 0 FOR SHARE"));
     }
 
     /** 执行流程：绑定移仓和删除的同批库位 -> 验证调出及调入两端的未删除明细。 */

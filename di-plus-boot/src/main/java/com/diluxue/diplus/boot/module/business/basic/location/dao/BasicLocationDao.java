@@ -43,6 +43,9 @@ public interface BasicLocationDao extends BaseMapper<BasicLocationEntity> {
      */
     List<BasicLocationEntity> shareByIds(@Param("ids") List<Long> ids);
 
+    /** 在库位锁内核验本轮派工交接占用，包含其他部门的有效记录。 */
+    boolean usedByHandover(@Param("ids") List<Long> ids);
+
     /** 移仓和删除前按已锁定的库位集合核对所有未删除供货单据，不按操作者范围裁剪。 */
     boolean usedBySupply(@Param("ids") List<Long> ids);
 

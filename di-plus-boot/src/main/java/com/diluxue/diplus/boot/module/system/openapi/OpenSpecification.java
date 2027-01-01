@@ -252,6 +252,18 @@ public class OpenSpecification {
                         + "同步仅接受已审核开发工序，目标新建需新增权，替换需修改权、replace=true、目标草稿主键和版本。"
                         + "需另有 GET /openapi/material/process/{id}，不会改写受限列或已审核档案。");
             }
+            if (List.of("/openapi/dispatch/jobs/page", "/openapi/dispatch/jobs/{id}", "/openapi/dispatch/jobs/handover",
+                    "/openapi/dispatch/jobs/receipt", "/openapi/dispatch/jobs/reversal").contains(path)) {
+                // 未登记来源的旧单按原权限读取。调用附加资料时按真实来源路径约束字段。
+                op.put("description", op.get("description")
+                        + " 交接送出可登记 sendTeamId、receiveTeamId，须分别匹配送出和接收员工的在用生产班组。"
+                        + "warehouseId 可在送出或首次签收且未登记仓位时填写，locationId 必须属于该仓库。"
+                        + "只记录交接地点，不增减库存。后续签收不可更换，冲销送出才释放。"
+                        + "班组需 GET /openapi/business/personnel/employees/{id} 和 GET /openapi/business/personnel/teams/{id}。"
+                        + "仓库需 GET /openapi/basic/warehouse/tree，库位另需 GET /openapi/basic/location/page。"
+                        + "读取列表和详情可传 handoverDetails=true 并授予以上四个查询路径。省略时不附带交接关联。"
+                        + "签收与冲销复核已登记来源的实际授权及范围，普通无班组无仓位交接沿用原路径。");
+            }
             if (path.startsWith("/openapi/workpay/hours") || path.startsWith("/openapi/pageFields/workHours")) {
                 op.put("description", op.get("description")
                         + " 计时工单的 employeeId 必须是实际业务员工。必需 GET /openapi/business/personnel/employees/options。"
@@ -1637,6 +1649,9 @@ public class OpenSpecification {
                     }
                     // 分次签收和返工不能互传数量，其他流程不开放这两个字段。
                     if (name.equals("DispatchActionDTO") && path.startsWith("/openapi/dispatch/jobs/")) {
+                        // 班组仅送出时确认。首次签收可补仓位，其他动作不能携带关联。
+                        if (!path.endsWith("/handover")) properties.remove(List.of("sendTeamId", "receiveTeamId"));
+                        if (!path.endsWith("/handover") && !path.endsWith("/receipt")) properties.remove(List.of("warehouseId", "locationId"));
                         properties.remove(List.of("receiptQuantity", "repairQuantity"));
                         if (path.endsWith("/receipt")) properties.putObject("receiptQuantity").put("type", "string").put("description", "本次签收的正整件数");
                         if (path.endsWith("/repair")) properties.putObject("repairQuantity").put("type", "string").put("description", "本次修复的正整件数");

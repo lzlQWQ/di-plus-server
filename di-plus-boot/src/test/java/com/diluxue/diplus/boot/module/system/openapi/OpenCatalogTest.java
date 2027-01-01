@@ -1793,6 +1793,20 @@ class OpenCatalogTest {
         var steps = (List<?>) ((Map<?, ?>) tickets.get("x-response-example")).get("data");
         assertEquals(Set.of("stepId", "processId", "processName", "processCode", "workHours", "price"),
                 ((Map<?, ?>) steps.getFirst()).keySet());
+        // 交接送出、签收与冲销沿用各自原操作权，不能从审批路径传入交接字段。
+        String dispatchPath = "/openapi/dispatch/jobs/";
+        verifyGrants(routes, "PUT " + dispatchPath + "handover", Set.of("dispatch:job:query", "dispatch:job:handover"));
+        verifyGrants(routes, "PUT " + dispatchPath + "receipt", Set.of("dispatch:job:query", "dispatch:job:receive"));
+        verifyGrants(routes, "PUT " + dispatchPath + "reversal", Set.of("dispatch:job:query", "dispatch:job:reverse"));
+        verifyProperties(docs, "PUT " + dispatchPath + "handover", "DispatchActionDTO", "sendTeamId", "receiptQuantity");
+        verifyProperties(docs, "PUT " + dispatchPath + "receipt", "DispatchActionDTO", "warehouseId", "sendTeamId", "receiveTeamId");
+        verifyProperties(docs, "PUT " + dispatchPath + "reversal", "DispatchActionDTO", "reason", "locationId", "warehouseId");
+        // 谨防隐藏源路由或把字段退化为无来源文字。
+        var details = operation(docs, "GET " + dispatchPath + "{id}");
+        for (var handoverSource : List.of("business/personnel/employees/{id}", "business/personnel/teams/{id}", "basic/warehouse/tree", "basic/location/page")) {
+            assertTrue(details.get("description").toString().contains("GET /openapi/" + handoverSource), handoverSource);
+        }
+        assertTrue(details.get("description").toString().contains("handoverDetails=true"));
         // 工价审批流只允许传单据定位字段，拒绝把工价动作拼在其他业务路径上。
         for (String action : List.of("submit", "unsubmit", "reject", "financeApprove", "financeReverse")) {
             // 完整方法与路径各自授权，不能用原审核权限替代。

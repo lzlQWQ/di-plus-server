@@ -18,6 +18,8 @@ public final class ExtensionSqlFixture {
         register(config, "mapper/business/quality/QualityPlanDao.xml");
         // 仓库删除保护依赖月结，月结取数又依赖成品批次来源。
         register(config, "mapper/business/stock/StockMonthDao.xml");
+        // 仓库和仓位各自复用派工交接的锁定引用片段。
+        register(config, "mapper/business/dispatch/DispatchHandoverDao.xml");
         // 业务筛选按正式映射加载。
         register(config, "mapper/system/design/PageRecordDao.xml");
     }
