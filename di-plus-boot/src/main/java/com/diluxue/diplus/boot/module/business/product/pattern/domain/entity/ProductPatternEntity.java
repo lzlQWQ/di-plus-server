@@ -9,6 +9,7 @@ import com.diluxue.diplus.base.common.domain.BaseEntity;
 import com.diluxue.diplus.base.module.support.datachangelog.annotation.DataChangeLogFieldLabel;
 import com.diluxue.diplus.boot.module.system.design.DetailColumn;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
@@ -105,6 +106,20 @@ public class ProductPatternEntity extends BaseEntity {
         /** 动态列不写主表 JSON。 */
         @AuditField(policy = AuditFieldPolicy.IGNORE)
         private Map<String, List<String>> rowExtensions;
+        /** 工时复制时的直接来源版单，仅留在主记录 JSON 内，禁止作为展示字段或新单输入。 */
+        @SerializeAsString
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @Schema(hidden = true)
+        private Long originPatternId;
+        /** 复制时核过的来源版单版本，后续调整原单不自动重算。 */
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @Schema(hidden = true)
+        private Integer originPatternVersion;
+        /** 来源动作键。再次从其他版单复制时记录直接来源，不透传来源链。 */
+        @SerializeAsString
+        @AuditField(policy = AuditFieldPolicy.IGNORE)
+        @Schema(hidden = true)
+        private Long originLineId;
         /** 工序序号。 */
         private String sequence;
         /** 工艺节点。 */

@@ -601,6 +601,17 @@ class OpenCatalogTest {
             verifyGrants(routes, "PUT /openapi/product/pattern/" + action, Set.of("product:pattern:query", "product:pattern:" + action));
             verifyGrants(routes, "PUT /openapi/product/craft-bank/" + action, Set.of("product:craftBank:query", "product:craftBank:" + action));
         }
+        // 复制到已有目标不能借用新增复制。仅传两端版本与原行键，不能隐式覆盖或夹带展示值。
+        var ieCopy = "POST /openapi/product/pattern/ie-copies";
+        verifyGrants(routes, ieCopy, Set.of("product:pattern:query", "product:pattern:copy", "product:pattern:update",
+                "product:pattern:copyIe", "product:item:query"));
+        var ieBody = (Map<?, ?>) OpenExamples.select(ieCopy).get("body");
+        assertEquals(Set.of("id", "version", "sourceId", "sourceVersion", "lineIds", "replace", "targetLineIds"), ieBody.keySet());
+        assertEquals(false, ieBody.get("replace"));
+        assertEquals(List.of("10005", "10006"), ieBody.get("lineIds"));
+        assertEquals(List.of("10003"), ieBody.get("targetLineIds"));
+        assertEquals(ieBody.get("id"), OpenExamples.select(ieCopy).get("data"));
+        assertTrue(operation(docs, ieCopy).get("description").toString().contains("targetLineIds"));
         // 转外协不能借用送厂登记、转生产单或普通加工单新增权限。
         for (String key : List.of("GET /openapi/sample/order/{id}/processing-source",
                 "POST /openapi/sample/order/processing-drafts")) {

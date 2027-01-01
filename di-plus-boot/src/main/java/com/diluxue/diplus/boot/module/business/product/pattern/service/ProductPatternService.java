@@ -334,11 +334,18 @@ public class ProductPatternService implements PageRecords.ReferenceSource {
 
     /** 校验款号当前启用及可见性 -> 验证引用的工艺库仍处于已审状态。 */
     private void validateSources(String resource, ProductPatternEntity row) {
+        validateSources(resource, row, false);
+    }
+
+    /** 工时复制没有所属套装上下文，只可使用能够独立选择的款号。 */
+    private void validateSources(String resource, ProductPatternEntity row, boolean independentOnly) {
         if (BANK.equals(resource)) return;
         require(granted("product:item:query") && fields.canView("productItem", "code") && fields.canView(PATTERN, "itemId"));
         var item = scopes.query(items.lambdaQuery().eq(ProductItemEntity::getId, row.getItemId()),
                 DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId).last("FOR SHARE").one();
         check(item != null && !Boolean.TRUE.equals(item.getDisabledFlag()), "请选择可用款号");
+        if (independentOnly) check(item.getOwnerSetId() == null && Boolean.FALSE.equals(item.getDisabledFlag()),
+                "请选择可独立使用的有效款号");
         if (row.getBankId() != null) {
             require(fields.canView(PATTERN, "bankId") && fields.canView(BANK, "name"));
             var bank = dao.selectOne(visible(BANK).eq(ProductPatternEntity::getId, row.getBankId())
@@ -771,6 +778,116 @@ public class ProductPatternService implements PageRecords.ReferenceSource {
         }).toList();
     }
 
+    /** 锁定后的工时快照。校验新行可录入的精度，保留已保存行的历史舍入值。 */
+    private static void checkIeLine(Line line) {
+        check(line != null && line.getId() != null && line.getId() > 0, "动作原行无效，请先核对版单");
+        for (var value : Arrays.asList(line.getSequence(), line.getNode(), line.getOperation(), line.getMotion(), line.getRateUnit())) {
+            check(StringUtils.isNotBlank(value) && value.equals(value.strip()) && value.length() <= 80, "原动作资料不完整，请先核对版单");
+        }
+        for (var value : Arrays.asList(line.getFrequency(), line.getSeconds(), line.getRate())) {
+            check(value != null && value.signum() >= 0 && value.scale() <= 5 && value.precision() - value.scale() <= 7,
+                    "原动作频次、秒数或费率超出可复制范围");
+        }
+        check(line.getFrequency().signum() > 0 && line.getSeconds().signum() > 0
+                && Arrays.stream(PatternRateUnit.values()).anyMatch(unit -> unit.name().equals(line.getRateUnit()))
+                && line.getStandardSeconds() != null && line.getStandardSeconds().signum() > 0
+                && line.getPrice() != null && line.getPrice().signum() >= 0, "原工时或工价不完整，请先核对版单");
+    }
+
+    /** 组内审批须一致，旧行没有标记时与普通版单一样按未审处理。 */
+    private static void checkIeRows(ProductPatternEntity row) {
+        check(row.getActions() != null && row.getActions().size() <= 200 && row.getApproved() != null && row.getIeApproved() != null,
+                "版单工时或审核状态异常");
+        var ids = new HashSet<Long>();
+        var nodes = new HashMap<String, Boolean>();
+        BigDecimal seconds = BigDecimal.ZERO, price = BigDecimal.ZERO;
+        for (var line : row.getActions()) {
+            checkIeLine(line);
+            check(ids.add(line.getId()), "版单动作原行重复");
+            boolean approved = Boolean.TRUE.equals(line.getNodeApproved());
+            var previous = nodes.putIfAbsent(line.getNode(), approved);
+            check(previous == null || previous == approved, "同一节点组审核状态不一致，请先核对版单");
+            seconds = seconds.add(line.getStandardSeconds());
+            price = price.add(line.getPrice());
+        }
+        check(row.getTotalSeconds() != null && row.getTotalPrice() != null
+                && seconds.compareTo(row.getTotalSeconds()) == 0 && price.compareTo(row.getTotalPrice()) == 0,
+                "版单工时或工价合计不一致，请先核对版单");
+    }
+
+    /** 节点允许重复工序，同一序号、节点、工序及动作才视作同一业务内容。 */
+    private static List<String> motionKey(Line line) {
+        return List.of(line.getSequence(), line.getNode(), line.getOperation(), line.getMotion());
+    }
+
+    /** 对照锁定原单和用户明确选中的行键 -> 按来源顺序复制固定输入 -> 只计算新行与合计。 */
+    static ProductPatternEntity copiedIeRows(ProductPatternEntity target, ProductPatternEntity source,
+                                              ProductPatternDTO.IeCopy input, int digits, boolean unique) {
+        // 两份记录必须都是当前可见版单。无法核对原行的旧单或整单工艺库引用不能被覆盖。
+        check(kind(PATTERN).equals(target.getKind()) && kind(PATTERN).equals(source.getKind())
+                && !target.getId().equals(source.getId()) && target.getId().equals(input.id()) && source.getId().equals(input.sourceId())
+                && target.getVersion().equals(input.version()) && source.getVersion().equals(input.sourceVersion()), "来源或目标版本已变化，请刷新");
+        checkIeRows(target);
+        checkIeRows(source);
+        check(!target.getApproved() && !target.getIeApproved() && target.getBankId() == null, "请选择未审且未引用工艺库的目标版单");
+        check(target.getActions().stream().map(Line::getId).toList().equals(input.targetLineIds()), "目标动作已变化，请重新确认全部原行");
+        check(input.replace() != null && input.lineIds() != null && !input.lineIds().isEmpty() && input.lineIds().size() <= 200,
+                "请明确选择复制方式和工时行");
+        boolean append = !input.replace();
+        if (!append) check(!target.getActions().isEmpty(), "目标工时为空，请选择追加");
+        var selected = new HashSet<>(input.lineIds());
+        check(selected.size() == input.lineIds().size() && !selected.contains(null), "来源动作缺失或重复");
+        check(selected.size() + (append ? target.getActions().size() : 0) <= 200, "复制后工时最多 200 行");
+
+        var combined = new ArrayList<Line>();
+        var sequences = new HashSet<String>();
+        var motions = new HashSet<List<String>>();
+        var origins = new HashSet<Long>();
+        if (append) {
+            // 对历史原行不重新舍入，不替换主键，也不把客户端的展示值写回。
+            for (var old : target.getActions()) {
+                combined.add(old);
+                sequences.add(old.getSequence());
+                motions.add(motionKey(old));
+                if (source.getId().equals(old.getOriginPatternId())) origins.add(old.getOriginLineId());
+            }
+        }
+        var added = new ArrayList<Line>();
+        for (var original : source.getActions()) {
+            if (!selected.remove(original.getId())) continue;
+            check(!origins.contains(original.getId()) && motions.add(motionKey(original)), "动作已存在，不能重复追加");
+            check(!unique || sequences.add(original.getSequence()), "工时序号重复");
+            var line = new Line();
+            line.setId(IdWorker.getId());
+            line.setOriginPatternId(source.getId());
+            line.setOriginPatternVersion(source.getVersion());
+            line.setOriginLineId(original.getId());
+            // 白名单只包括八项输入，不带走原主键、审核、展示扩展、人员、部位和历史报价。
+            line.setSequence(original.getSequence());
+            line.setNode(original.getNode());
+            line.setOperation(original.getOperation());
+            line.setMotion(original.getMotion());
+            line.setFrequency(original.getFrequency());
+            line.setSeconds(original.getSeconds());
+            line.setRate(original.getRate());
+            line.setRateUnit(original.getRateUnit());
+            added.add(line);
+        }
+        check(selected.isEmpty(), "请选择来源版单内的已保存动作");
+        combined.addAll(added);
+        verifyFrozenNodes(target.getActions(), combined);
+        var row = new ProductPatternEntity();
+        BeanUtils.copyProperties(target, row);
+        row.setActions(added);
+        calculate(row, digits, unique);
+        if (append) {
+            row.setTotalSeconds(target.getTotalSeconds().add(row.getTotalSeconds()));
+            row.setTotalPrice(target.getTotalPrice().add(row.getTotalPrice()));
+        }
+        row.setActions(combined);
+        return row;
+    }
+
     /** 校验原版本 -> 复用原资料和已授权扩展 -> 新单号、新审核状态和新行键。 */
     private Long copy(String resource, ProductPatternDTO.Copy request) {
         allow(resource, "copy");
@@ -872,6 +989,51 @@ public class ProductPatternService implements PageRecords.ReferenceSource {
             action = DataChangeLogActionEnum.INSERT, targetDataId = "#result", operation = "复制版单与版型")
     public Long copyPattern(ProductPatternDTO.Copy input) {
         return copy(PATTERN, input);
+    }
+
+    /**
+     * 核对工时复制权限 -> 按主键顺序锁定两份原版 -> 按目标现行规则计算新动作 -> 同事务更改目标及动态行。
+     *
+     * @param input 版本取自两份详情，来源只传选中动作键，目标传完整原行键
+     * @return 原目标主键
+     * @throws BusinessException 来源失效、越权、已锁定或任一明细校验失败
+     */
+    @Transactional(rollbackFor = Exception.class)
+    @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.PRODUCT_PATTERN_VALUE,
+            action = DataChangeLogActionEnum.UPDATE, targetDataId = "#args[0].id", operation = "复制版单工时")
+    public Long copyIePattern(ProductPatternDTO.IeCopy input) {
+        requireReadAccess(PATTERN);
+        allow(PATTERN, "copyIe");
+        allow(PATTERN, "copy");
+        allow(PATTERN, "update");
+        RequestUtil.requireOpenRoute("GET /openapi/product/pattern/{id}");
+        RequestUtil.requireOpenRoute("GET /openapi/product/item/{id}");
+        // 两边共用字段资源。固定输入既要能从来源读取，也要具备修改既有目标的授权。
+        writable(PATTERN, "actions", false);
+        MOTIONS.forEach(key -> writable(PATTERN, key, false));
+        require(List.of("patternCode", "revision", "approved", "ieApproved", "nodeApproved", "standardSeconds", "price")
+                .stream().allMatch(key -> fields.canView(PATTERN, key)));
+        check(input != null && input.id() != null && input.id() > 0 && input.sourceId() != null && input.sourceId() > 0
+                && !input.id().equals(input.sourceId()) && input.version() != null && input.version() >= 0
+                && input.sourceVersion() != null && input.sourceVersion() >= 0, "请选择两份不同的已保存版单并核对版本");
+        // 反向同时复制时也以先小后大的顺序加锁。每次 load 重新应用当前版单、款号和工艺库记录范围。
+        boolean targetFirst = input.id() < input.sourceId();
+        var first = targetFirst ? load(PATTERN, input.id(), input.version()) : load(PATTERN, input.sourceId(), input.sourceVersion());
+        var second = targetFirst ? load(PATTERN, input.sourceId(), input.sourceVersion()) : load(PATTERN, input.id(), input.version());
+        var target = targetFirst ? first : second;
+        var source = targetFirst ? second : first;
+        if (source.getBankId() != null || target.getBankId() != null) RequestUtil.requireOpenRoute("GET /openapi/product/craft-bank/{id}");
+        validateSources(PATTERN, target, true);
+        validateSources(PATTERN, source, true);
+        var policy = automation.getObject();
+        var row = copiedIeRows(target, source, input, policy.get(DIGITS).intValueExact(), policy.get(UNIQUE));
+        // 覆盖不能代替普通删行。所有原动作都须无动态值，停用列、无权字段和人员引用一并保护。
+        if (input.replace()) check(dao.occupiedAction(target.getId(), input.targetLineIds()) == null,
+                "原动作仍有动态列资料，请先核对原单或改用追加");
+        design.validateRequired(PATTERN, row, target);
+        saveLines(PATTERN, row, target, "actions");
+        write(PATTERN, row, target);
+        return row.getId();
     }
 
     /** 审核版单与版型 -> 复核权限、状态和来源 -> 同事务持久化并记录审计。 */

@@ -1517,6 +1517,19 @@ public class OpenSpecification {
                     }
                     accountingTypes(name, properties);
                     businessNumberTypes(name, properties);
+                    // 版单工时以稳定行键选择，主键和两组行键均按字符串传递，版本仍用整数。
+                    if (path.equals("/openapi/product/pattern/ie-copies") && name.equals("IeCopy")) {
+                        for (String key : List.of("id", "sourceId")) {
+                            properties.putObject(key).put("type", "string").put("pattern", "^[1-9][0-9]{0,18}$");
+                        }
+                        for (String key : List.of("lineIds", "targetLineIds")) {
+                            var ids = properties.putObject(key).put("type", "array").put("uniqueItems", true)
+                                    .put("minItems", "lineIds".equals(key) ? 1 : 0).put("maxItems", 200);
+                            ids.putObject("items").put("type", "string").put("pattern", "^[1-9][0-9]{0,18}$");
+                        }
+                        ((ObjectNode) model).set("required", Json.mapper().valueToTree(List.of("id", "version", "sourceId",
+                                "sourceVersion", "lineIds", "replace", "targetLineIds")));
+                    }
                     // 出口分行票只在新建时接收来源快照键，编辑时只能按原票行号改价、填写事由。
                     if (path.equals("/openapi/finance/tradefee") && name.equals("InvoiceItem")) {
                         boolean create = verb.equals("POST");
@@ -3023,6 +3036,12 @@ public class OpenSpecification {
                         + "所选字段必须有值且可查看和修改，目标逐个传最新版本。";
                 case "GET /openapi/product/item/{itemId}/tech/{group}", "PUT /openapi/product/item/{itemId}/tech/{group}" ->
                         "standard 行的 packPartId 引用已保存的套装组成行。主包装留空，子包装须有同分类、同款色主行。";
+                case "POST /openapi/product/pattern/ie-copies" -> "只改未审且未引用工艺库的目标版单。id、version 标识目标，"
+                        + "sourceId、sourceVersion 标识不同来源。lineIds 必填 1 至 200 个来源动作主键，按来源顺序复制，"
+                        + "targetLineIds 按原顺序传目标全部动作主键，空目标传空数组。replace=false 追加，true 覆盖非空目标，"
+                        + "已审组及有动态值的原行禁止覆盖。新动作按当前公司精度计价，不带入动态值及审批。"
+                        + "另授 GET /openapi/product/pattern/{id} 和 GET /openapi/product/item/{id}，"
+                        + "来源引用工艺库时再授 GET /openapi/product/craft-bank/{id}。成功返回目标主键，须重读目标版本。";
                 case "PUT /openapi/product/craft-bank/approveNode", "PUT /openapi/product/craft-bank/unapproveNode",
                         "PUT /openapi/product/pattern/approveNode", "PUT /openapi/product/pattern/unapproveNode" ->
                         "传档案主键、最新版本和已保存动作行 lineId，对该行所在节点整组生效。";

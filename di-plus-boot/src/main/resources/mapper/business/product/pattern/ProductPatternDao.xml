@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.product.pattern.dao.ProductPatternDao">
+    <!-- 目标单权限及原行归属由已持有业务行锁的服务判定。只取有值的行键，不读取扩展原文。 -->
+    <select id="occupiedAction" resultType="java.lang.Long">
+        SELECT row_id FROM support_page_value
+        WHERE resource_code='productPattern' AND record_id=#{id} AND row_id IN
+        <foreach collection="lineIds" item="line" open="(" separator="," close=")">#{line}</foreach>
+        LIMIT 1 FOR SHARE
+    </select>
+</mapper>

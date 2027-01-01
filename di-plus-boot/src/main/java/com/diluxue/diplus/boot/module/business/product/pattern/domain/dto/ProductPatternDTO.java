@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.product.pattern.domain.dto;
 
+import com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
@@ -287,6 +288,13 @@ public class ProductPatternDTO {
     /** 引用已审工艺时同时检查两个版本。 */
     public record Apply(@NotNull @Positive @SerializeAsString Long id, @NotNull @PositiveOrZero Integer version,
                         @NotNull @Positive @SerializeAsString Long bankId, @NotNull @PositiveOrZero Integer bankVersion) {}
+
+    /** 工时复制只接收原单版本与行键。覆盖须逐行确认目标当前顺序，空选择从不表示全选。 */
+    public record IeCopy(@NotNull @Positive @SerializeAsString Long id, @NotNull @PositiveOrZero Integer version,
+                         @NotNull @Positive @SerializeAsString Long sourceId, @NotNull @PositiveOrZero Integer sourceVersion,
+                         @NotEmpty @Size(max = 200) @SerializeElementsAsString List<@NotNull @Positive Long> lineIds,
+                         @NotNull Boolean replace,
+                         @NotNull @Size(max = 200) @SerializeElementsAsString List<@NotNull @Positive Long> targetLineIds) {}
 
     /** 换版仅提交新版本标识，其余资料由后端从锁定来源读取。 */
     public record Copy(@NotNull @Positive @SerializeAsString Long id, @NotNull @PositiveOrZero Integer version,

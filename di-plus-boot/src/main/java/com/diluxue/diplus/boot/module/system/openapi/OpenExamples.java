@@ -1893,6 +1893,9 @@ final class OpenExamples {
                     Map.of("body", Map.of("itemId", "1", "name", "样板", "patternCode", "A1", "revision",
                     "1", "sizes", List.of(Map.of("measurement", "100", "partName", "胸围", "ratio", "1", "sizeName", "M"))),
                     "data", "10001");
+            case "POST /openapi/product/pattern/ie-copies" ->
+                    Map.of("body", Map.of("id", "10001", "version", 3, "sourceId", "10002", "sourceVersion", 5,
+                            "lineIds", List.of("10005", "10006"), "replace", false, "targetLineIds", List.of("10003")), "data", "10001");
             case "POST /openapi/product/pattern/copies" ->
                     Map.of("body", Map.of("id", "10001", "name", "样板二版", "revision", "2", "version",
                     0), "data", "10002");

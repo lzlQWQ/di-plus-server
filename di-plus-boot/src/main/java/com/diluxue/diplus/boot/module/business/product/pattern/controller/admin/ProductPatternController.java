@@ -125,6 +125,17 @@ public class ProductPatternController {
         return ResponseDTO.ok(service.copyPattern(input).toString());
     }
 
+    /** 核验来源与目标原版 -> 在目标草稿按原行序追加或明确替换工时。 */
+    @PostMapping("/ie-copies")
+    @RepeatSubmit
+    @Operation(summary = "复制版单工时")
+    @SaCheckPermission(value = {"product:pattern:query", "product:pattern:copy", "product:pattern:update",
+            "product:pattern:copyIe", "product:item:query"}, type = "admin")
+    public ResponseDTO<String> createIeCopy(@Valid @RequestBody ProductPatternDTO.IeCopy input) {
+        // 仅返回既有目标主键，不回传来源或目标的工时、工价及人员。
+        return ResponseDTO.ok(service.copyIePattern(input).toString());
+    }
+
     /** 校验审核参数 -> 事务成功后返回原单主键。 */
     @PutMapping("/approve")
     @RepeatSubmit
