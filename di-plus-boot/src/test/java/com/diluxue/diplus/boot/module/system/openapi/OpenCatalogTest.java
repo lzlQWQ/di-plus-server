@@ -3388,6 +3388,13 @@ class OpenCatalogTest {
             verifyGrants(routes, "PUT " + path + "/" + action, Set.of(query, prefix + action));
         }
         verifyGrants(routes, "GET /openapi/pageFields/workHours/extensions", Set.of(query));
+        // 明确提供的正加班示例应与时段相符，发薪选单仍只投影工资必需资料。
+        var body = OpenExamples.select("POST " + path).get("body");
+        assertTrue(body instanceof java.util.Map<?, ?> input && "1".equals(input.get("regularHours"))
+                && "0.5".equals(input.get("overtimeHours")) && "10:00".equals(input.get("startTime"))
+                && "11:30".equals(input.get("endTime")));
+        var payable = OpenExamples.select("GET " + path + "/payable").get("data").toString();
+        assertFalse(payable.contains("regularHours") || payable.contains("overtimeHours"));
     }
 
     /** 核对方案各动作与机台目录，禁止通过扩展字段通用写口绕开来源、审批或派工校验。 */

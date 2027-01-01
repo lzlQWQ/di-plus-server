@@ -77,6 +77,16 @@ public class WorkHoursExcelVO {
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "manualHours")
     private String manualHours;
 
+    /** 正班小时。 */
+    @ExcelProperty("正班小时")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "regularHours")
+    private String regularHours;
+
+    /** 加班小时。 */
+    @ExcelProperty("加班小时")
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "overtimeHours")
+    private String overtimeHours;
+
     /** 核定工时。 */
     @ExcelProperty("核定工时")
     @FieldProperty(kind = FieldProperty.Kind.MAP, value = "hours")

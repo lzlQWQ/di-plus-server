@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.workpay.hours.service;
 
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.domain.RequestUser;
@@ -24,6 +25,8 @@ import com.diluxue.diplus.boot.module.business.workpay.hours.domain.dto.WorkHour
 import com.diluxue.diplus.boot.module.business.workpay.hours.domain.entity.WorkHoursEntity;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperations;
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
+import com.diluxue.diplus.boot.module.system.design.PageDesignService;
+import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
@@ -55,7 +58,8 @@ class WorkHoursServiceTest {
     private final DataScopeResolver resolver = mock(DataScopeResolver.class);
     private final UserPermission rights = new UserPermission();
     private final WorkHoursSources sources = new WorkHoursSources(hours, fields, cutting, dispatch, staff, mps, steps, operations);
-    private final WorkHoursService service = new WorkHoursService(hours, sources, wages, staff, null, null, null,
+    private final WorkHoursService service = new WorkHoursService(hours, sources, wages, staff, null,
+            mock(PageDesignService.class), mock(UserService.class),
             fields, new DataScopeOperations(resolver), resolver);
 
     /** 每个工作线程单独绑定普通会话。 */
@@ -97,6 +101,78 @@ class WorkHoursServiceTest {
         result.setHours(BigDecimal.ONE);
         result.setAmount(new BigDecimal("12.00"));
         return result;
+    }
+
+    /** 从真实详情投影检查撤销任一查看权后另一分项不残留，人工工时同样依赖核定工时。 */
+    @Test void noPartialSplitProjectionWhenAnyPermissionIsMissing() {
+        var old = row();
+        old.setRegularHours(BigDecimal.ONE);
+        old.setOvertimeHours(BigDecimal.ZERO);
+        old.setManualHours(BigDecimal.ONE);
+        when(hours.selectOne(any())).thenReturn(old);
+        when(staff.employeeNames(List.of(5L), false)).thenReturn(Map.of(5L, "示例"));
+        assertEquals(BigDecimal.ZERO, service.queryDetail(40L).getOvertimeHours());
+        for (String key : List.of("regularHours", "overtimeHours", "hours")) {
+            when(fields.canView("workHours", key)).thenReturn(false);
+            var result = service.queryDetail(40L);
+            assertNull(result.getRegularHours());
+            assertNull(result.getOvertimeHours());
+            if ("hours".equals(key)) {
+                assertNull(result.getManualHours());
+                assertNull(result.getAmount());
+            }
+            when(fields.canView("workHours", key)).thenReturn(true);
+        }
+        assertEquals(BigDecimal.ONE, old.getRegularHours());
+        assertEquals(BigDecimal.ZERO, old.getOvertimeHours());
+    }
+
+    /** 编辑须按实际提交集合辨认清空，单边修改、收回授权及隐藏后试改工时均拒绝。 */
+    @Test void splitPatchMustBeAnExplicitAuthorizedPair() {
+        rights.setPermissionList(List.of("workpay:hours:query", "workpay:hours:update", "personnel:employee:query"));
+        var old = row();
+        old.setTaskName("整理样片");
+        old.setManualHours(BigDecimal.ONE);
+        old.setStatus("DRAFT");
+        old.setRegularHours(BigDecimal.ZERO);
+        old.setOvertimeHours(BigDecimal.ONE);
+        when(hours.selectOne(any())).thenReturn(old);
+        var input = new WorkHoursUpdateDTO();
+        input.setId(40L);
+        input.setVersion(2);
+        when(fields.canEdit("workHours", "regularHours")).thenReturn(true);
+        when(fields.canEdit("workHours", "overtimeHours")).thenReturn(true);
+        when(fields.submitted(input, "regularHours")).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.update(input));
+        when(fields.submitted(input, "overtimeHours")).thenReturn(true);
+        when(fields.canEdit("workHours", "overtimeHours")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.update(input));
+        when(fields.submitted(input, "regularHours")).thenReturn(false);
+        when(fields.submitted(input, "overtimeHours")).thenReturn(false);
+        when(fields.submitted(input, "manualHours")).thenReturn(true);
+        when(fields.canView("workHours", "regularHours")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> service.update(input));
+        verify(hours, never()).update(any(WorkHoursEntity.class), any());
+        // 恢复两项权限并同时清空，验证两列进入同一乐观锁 SQL，工资数量和金额保持原值。
+        when(fields.submitted(input, "manualHours")).thenReturn(false);
+        when(fields.submitted(input, "regularHours")).thenReturn(true);
+        when(fields.submitted(input, "overtimeHours")).thenReturn(true);
+        when(fields.canView("workHours", "regularHours")).thenReturn(true);
+        when(fields.canEdit("workHours", "overtimeHours")).thenReturn(true);
+        when(fields.merge(any(WorkHoursUpdateDTO.class), same(input))).thenAnswer(call -> {
+            WorkHoursUpdateDTO merged = call.getArgument(0);
+            merged.setRegularHours(null);
+            merged.setOvertimeHours(null);
+            return merged;
+        });
+        when(hours.update(any(WorkHoursEntity.class), any())).thenAnswer(call -> {
+            String sql = ((LambdaUpdateWrapper<?>) call.getArgument(1)).getSqlSet();
+            assertTrue(sql.contains("regular_hours=") && sql.contains("overtime_hours=") && sql.contains("version="));
+            assertFalse(sql.contains("amount=") || sql.contains("manual_hours=") || sql.startsWith("hours=") || sql.contains(",hours="));
+            return 1;
+        });
+        service.update(input);
+        verify(hours).update(any(WorkHoursEntity.class), any());
     }
 
     /** 旧工资手填、有效月结和占用均能阻断各自的冲突动作，离职人员仍走原历史范围。 */

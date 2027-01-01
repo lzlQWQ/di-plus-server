@@ -21,6 +21,54 @@ class WorkHoursRulesTest {
         return row;
     }
 
+    /** 时段和手填总量统一校验正加班，工资保持原总工时乘单价且只舍入一次。 */
+    @Test void optionalPairUsesTotalPriceOnceAndNeverInventsHistory() {
+        var row = clock("09:00", "09:01");
+        WorkHoursRules.calculate(row);
+        assertNull(row.getRegularHours());
+        assertNull(row.getOvertimeHours());
+        var original = row.getAmount();
+        row.setRegularHours(new BigDecimal("0.01000000"));
+        row.setOvertimeHours(new BigDecimal("0.00666667"));
+        WorkHoursRules.calculate(row);
+        assertEquals(original, row.getAmount());
+        assertEquals(new BigDecimal("0.01666667"), row.getHours());
+        var manual = clock(null, null);
+        manual.setManualHours(BigDecimal.valueOf(24));
+        manual.setRegularHours(BigDecimal.ZERO);
+        manual.setOvertimeHours(new BigDecimal("24.00000000"));
+        WorkHoursRules.calculate(manual);
+        assertEquals(new BigDecimal("295.20"), manual.getAmount());
+        manual.setRegularHours(null);
+        manual.setOvertimeHours(null);
+        WorkHoursRules.calculate(manual);
+        assertEquals(new BigDecimal("295.20"), manual.getAmount());
+        assertNull(manual.getRegularHours());
+        assertNull(manual.getOvertimeHours());
+    }
+
+    /** 缺项、负值冲销、精度超限和小数尾差不能靠金额相同放行。 */
+    @Test void noImplicitZeroOrToleranceForSplit() {
+        var row = clock("10:00", "11:30");
+        row.setRegularHours(new BigDecimal("1.50"));
+        assertThrows(BusinessException.class, () -> WorkHoursRules.calculate(row));
+        row.setRegularHours(null);
+        row.setOvertimeHours(new BigDecimal("1.50"));
+        assertThrows(BusinessException.class, () -> WorkHoursRules.calculate(row));
+        row.setRegularHours(new BigDecimal("-0.1"));
+        row.setOvertimeHours(new BigDecimal("1.6"));
+        assertThrows(BusinessException.class, () -> WorkHoursRules.calculate(row));
+        row.setRegularHours(new BigDecimal("1.000000001"));
+        row.setOvertimeHours(new BigDecimal("0.499999999"));
+        assertThrows(BusinessException.class, () -> WorkHoursRules.calculate(row));
+        row.setRegularHours(BigDecimal.ONE);
+        row.setOvertimeHours(new BigDecimal("0.49999999"));
+        assertThrows(BusinessException.class, () -> WorkHoursRules.calculate(row));
+        row.setOvertimeHours(new BigDecimal("0.50"));
+        WorkHoursRules.calculate(row);
+        assertEquals(new BigDecimal("18.45"), row.getAmount());
+    }
+
     /** 工时到工资精度，金额按分舍入。无效时间、双口径和超长均拒绝。 */
     @Test void minutePrecisionAndExclusiveInput() {
         var row = clock("08:00", "08:01");

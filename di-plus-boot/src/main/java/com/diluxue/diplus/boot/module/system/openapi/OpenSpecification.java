@@ -256,6 +256,8 @@ public class OpenSpecification {
                 op.put("description", op.get("description")
                         + " 计时工单的 employeeId 必须是实际业务员工。必需 GET /openapi/business/personnel/employees/options。"
                         + "提交计时日期 workDate 和单价 price，任选同日的 startTime、endTime 两项或 manualHours。"
+                        + "正班 regularHours 与加班 overtimeHours 可同时省略。录入时两项均须非负且相加等于总小时，最多八位小数。"
+                        + "编辑分项时同时提交两项，以双空值清除。历史无分项不推算。计价仍为总小时乘单价。"
                         + "独立事项填写 taskName。生产计时另填 quantity，选择 planId 加 operationId 或已签收的 dispatchId。"
                         + "关联需 GET /openapi/cutting/plan/{id}、GET /openapi/mps/order/{id} 和 GET /openapi/process/operation/options，"
                         + "派工另需 GET /openapi/dispatch/jobs/{id} 和 GET /openapi/cutting/plan/tickets。"

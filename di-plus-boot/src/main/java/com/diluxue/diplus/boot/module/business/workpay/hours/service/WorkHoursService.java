@@ -146,6 +146,11 @@ public class WorkHoursService implements PageRecords.ReferenceSource {
                 value.setStartTime(null);
                 value.setEndTime(null);
             }
+            // 合计和任一分项能推得另一分项，因此三项齐备授权后才可投影分项。
+            if (!splitVisible()) {
+                value.setRegularHours(null);
+                value.setOvertimeHours(null);
+            }
             if (!sources.sees(RESOURCE, "hours", "price")) value.setAmount(null);
         }
         users.fillAuditNames(result, RESOURCE, detail);
@@ -170,6 +175,8 @@ public class WorkHoursService implements PageRecords.ReferenceSource {
             row.setWorkDate(Objects.toString(value.getWorkDate(), null));
             row.setQuantity(Objects.toString(value.getQuantity(), null));
             row.setManualHours(Objects.toString(value.getManualHours(), null));
+            row.setRegularHours(Objects.toString(value.getRegularHours(), null));
+            row.setOvertimeHours(Objects.toString(value.getOvertimeHours(), null));
             row.setHours(Objects.toString(value.getHours(), null));
             row.setPrice(Objects.toString(value.getPrice(), null));
             row.setAmount(Objects.toString(value.getAmount(), null));
@@ -196,6 +203,26 @@ public class WorkHoursService implements PageRecords.ReferenceSource {
         return id;
     }
 
+    /** 计时分项须成对读取，查看合计仍可单独授权。 */
+    private boolean splitVisible() {
+        return sources.sees(RESOURCE, "hours", "regularHours", "overtimeHours");
+    }
+
+    /** 按实际出现的字段核对权限。省略分项保持原值，仅显式双空才清除。 */
+    private void checkSplitEdit(WorkHoursUpdateDTO input, WorkHoursEntity old) {
+        boolean regular = fields.submitted(input, "regularHours");
+        boolean overtime = fields.submitted(input, "overtimeHours");
+        if (regular || overtime) {
+            require(splitVisible() && fields.canEdit(RESOURCE, "regularHours") && fields.canEdit(RESOURCE, "overtimeHours"));
+            check(regular && overtime, "请同时提交正班小时和加班小时");
+        }
+        // 不能通过更改受限分项对应的总时长试探原值。普通备注更新不需要分项权。
+        if (old.getRegularHours() != null && (fields.submitted(input, "manualHours")
+                || fields.submitted(input, "startTime") || fields.submitted(input, "endTime"))) {
+            require(splitVisible());
+        }
+    }
+
     /** 不允许隐藏核定工时后通过修改时段重算工资，也不允许撤销权限后继续按旧表单提交。 */
     private void evaluate(WorkHoursEntity row, boolean create) {
         sources.production(row, create);
@@ -220,6 +247,8 @@ public class WorkHoursService implements PageRecords.ReferenceSource {
         creating("startTime", input.getStartTime());
         creating("endTime", input.getEndTime());
         creating("manualHours", input.getManualHours());
+        creating("regularHours", input.getRegularHours());
+        creating("overtimeHours", input.getOvertimeHours());
         creating("price", input.getPrice());
         creating("remark", input.getRemark());
         // 先固定归属与员工，号段按实际提交时生成。
@@ -231,6 +260,10 @@ public class WorkHoursService implements PageRecords.ReferenceSource {
         sources.lockEmployee(row, false);
         evaluate(row, true);
         require(sources.sees(RESOURCE, "price", "amount"));
+        if (input.getRegularHours() != null || input.getOvertimeHours() != null) {
+            require(splitVisible() && fields.canEdit(RESOURCE + "Create", "regularHours")
+                    && fields.canEdit(RESOURCE + "Create", "overtimeHours"));
+        }
         row.setNumber(numbers.generateOrderNo(BizOrderTypeEnum.WORK_HOURS));
         design.validateRequired(RESOURCE, row, null);
         RequestUtil.verifyCurrentSession();
@@ -260,6 +293,7 @@ public class WorkHoursService implements PageRecords.ReferenceSource {
         var old = locked(input.getId(), input.getVersion(), false);
         require(fields.canView(RESOURCE, "status"));
         check(WorkHoursStatus.DRAFT.equalsValue(old.getStatus()), "仅可修改计时工单草稿");
+        checkSplitEdit(input, old);
         var merged = fields.merge(BeanUtil.copy(old, WorkHoursUpdateDTO.class), input);
         var row = BeanUtil.copy(old, WorkHoursEntity.class);
         // 防止手填改写派工、生产工序或用空件数取消关联。
@@ -271,9 +305,13 @@ public class WorkHoursService implements PageRecords.ReferenceSource {
         row.setStartTime(merged.getStartTime());
         row.setEndTime(merged.getEndTime());
         row.setManualHours(merged.getManualHours());
+        row.setRegularHours(merged.getRegularHours());
+        row.setOvertimeHours(merged.getOvertimeHours());
         row.setPrice(merged.getPrice());
         row.setRemark(merged.getRemark());
         evaluate(row, false);
+        // 生产来源核对可能收窄开放应用的可见范围，落库前再次复核。
+        checkSplitEdit(input, old);
         design.validateRequired(RESOURCE, row, old);
         var patch = Wrappers.lambdaUpdate(WorkHoursEntity.class)
                 .eq(WorkHoursEntity::getId, old.getId()).eq(WorkHoursEntity::getVersion, old.getVersion())
@@ -288,6 +326,10 @@ public class WorkHoursService implements PageRecords.ReferenceSource {
                 WorkHoursEntity::getEndTime, row.getEndTime());
         patch.set(!same(old.getManualHours(), row.getManualHours()),
                 WorkHoursEntity::getManualHours, row.getManualHours());
+        patch.set(!same(old.getRegularHours(), row.getRegularHours()),
+                WorkHoursEntity::getRegularHours, row.getRegularHours());
+        patch.set(!same(old.getOvertimeHours(), row.getOvertimeHours()),
+                WorkHoursEntity::getOvertimeHours, row.getOvertimeHours());
         patch.set(!same(old.getHours(), row.getHours()),
                 WorkHoursEntity::getHours, row.getHours());
         patch.set(!same(old.getPrice(), row.getPrice()),

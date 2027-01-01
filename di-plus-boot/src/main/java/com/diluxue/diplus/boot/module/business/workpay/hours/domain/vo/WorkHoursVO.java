@@ -119,6 +119,18 @@ public class WorkHoursVO implements PageDesignService.Row, UserService.AuditRow 
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "手填小时", editable = true, order = 12)
     private BigDecimal manualHours;
 
+    /** 正班小时，与另一分项一并登记。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "正班小时", editable = true, order = 17)
+    private BigDecimal regularHours;
+
+    /** 加班小时，与另一分项一并登记。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "加班小时", editable = true, order = 18)
+    private BigDecimal overtimeHours;
+
     /** 由起止分钟或手填小时确定的工资数量。 */
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
@@ -227,6 +239,14 @@ public class WorkHoursVO implements PageDesignService.Row, UserService.AuditRow 
         /** 无起止时间时填写，按小时计。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "手填小时", editable = true, order = 112)
         private Boolean manualHours;
+
+        /** 正班小时，与另一分项一并登记。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "正班小时", editable = true, order = 117)
+        private Boolean regularHours;
+
+        /** 加班小时，与另一分项一并登记。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "加班小时", editable = true, order = 118)
+        private Boolean overtimeHours;
 
         /** 按小时计价，不从员工档案推算。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "计时单价", editable = true, order = 114)

@@ -89,6 +89,24 @@ public class WorkHoursAddDTO {
     @DecimalMax(value = "24")
     private BigDecimal manualHours;
 
+    /** 正班小时，与另一分项一并登记。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @PositiveOrZero
+    @Digits(integer = 2, fraction = 8)
+    @DecimalMax(value = "24")
+    private BigDecimal regularHours;
+
+    /** 加班小时，与另一分项一并登记。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @PositiveOrZero
+    @Digits(integer = 2, fraction = 8)
+    @DecimalMax(value = "24")
+    private BigDecimal overtimeHours;
+
     /** 按小时计价，不从员工档案推算。 */
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)

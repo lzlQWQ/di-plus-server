@@ -74,6 +74,15 @@ final class WorkHoursRules {
             check(start == null && end == null, "请在时段和手填小时中选择一种计时方式");
         }
         check(hours.signum() > 0 && hours.compareTo(DAY) <= 0 && hours.scale() <= 8, "请核对手填工时，单日最多二十四小时");
+        // 正加班是总小时的可选分项，历史或未登记分项的工单继续沿用唯一总量。
+        var regular = row.getRegularHours();
+        var overtime = row.getOvertimeHours();
+        if (regular != null || overtime != null) {
+            check(regular != null && overtime != null && regular.signum() >= 0 && overtime.signum() >= 0
+                            && regular.scale() <= 8 && overtime.scale() <= 8,
+                    "请同时填写正班和加班小时，均须非负且最多八位小数");
+            check(regular.add(overtime).compareTo(hours) == 0, "正班与加班小时相加须等于核定工时");
+        }
         var price = row.getPrice();
         check(price != null && price.signum() > 0 && price.scale() <= 6 && price.precision() - price.scale() <= 10, "请核对计时单价");
         row.setHours(hours);

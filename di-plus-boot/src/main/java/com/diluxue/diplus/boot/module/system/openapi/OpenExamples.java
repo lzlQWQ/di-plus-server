@@ -2584,7 +2584,8 @@ final class OpenExamples {
                             "amount", "18.00", "status", "FINANCED"));
             case "GET /openapi/workpay/hours/exports" -> Map.of("query", Map.of("month", "2026-12"));
             case "POST /openapi/workpay/hours" -> Map.of("body", Map.of("employeeId", "11", "workDate", "2026-12-28",
-                    "taskName", "样片整理", "startTime", "10:00", "endTime", "11:30", "price", "12"), "data", "30201");
+                    "taskName", "样片整理", "startTime", "10:00", "endTime", "11:30",
+                    "regularHours", "1", "overtimeHours", "0.5", "price", "12"), "data", "30201");
             case "PUT /openapi/workpay/hours" -> Map.of("body", Map.of("id", "30201", "version", 0, "remark", "复核"));
             case "PUT /openapi/workpay/hours/approve", "PUT /openapi/workpay/hours/revoke",
                  "PUT /openapi/workpay/hours/finance", "PUT /openapi/workpay/hours/unfinance",

@@ -74,6 +74,14 @@ public class WorkHoursEntity extends BaseEntity {
     @DataChangeLogFieldLabel("手填小时")
     private BigDecimal manualHours;
 
+    /** 正班小时，与另一分项一并登记。 */
+    @DataChangeLogFieldLabel("正班小时")
+    private BigDecimal regularHours;
+
+    /** 加班小时，与另一分项一并登记。 */
+    @DataChangeLogFieldLabel("加班小时")
+    private BigDecimal overtimeHours;
+
     /** 由起止分钟或手填小时确定的工资数量。 */
     @DataChangeLogFieldLabel("核定工时")
     private BigDecimal hours;

@@ -67,6 +67,24 @@ public class WorkHoursUpdateDTO {
     @DecimalMax(value = "24", groups = FieldAccess.Update.class)
     private BigDecimal manualHours;
 
+    /** 正班小时，与另一分项一并登记。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @PositiveOrZero(groups = FieldAccess.Update.class)
+    @Digits(integer = 2, fraction = 8, groups = FieldAccess.Update.class)
+    @DecimalMax(value = "24", groups = FieldAccess.Update.class)
+    private BigDecimal regularHours;
+
+    /** 加班小时，与另一分项一并登记。 */
+    @SerializeAsString
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(kind = FieldProperty.Kind.MAP)
+    @PositiveOrZero(groups = FieldAccess.Update.class)
+    @Digits(integer = 2, fraction = 8, groups = FieldAccess.Update.class)
+    @DecimalMax(value = "24", groups = FieldAccess.Update.class)
+    private BigDecimal overtimeHours;
+
     /** 按小时计价，不从员工档案推算。 */
     @SerializeAsString
     @AuditField(policy = AuditFieldPolicy.IGNORE)
