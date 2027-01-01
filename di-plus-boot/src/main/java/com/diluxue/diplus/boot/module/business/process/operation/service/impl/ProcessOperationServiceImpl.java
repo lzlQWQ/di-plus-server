@@ -936,6 +936,11 @@ public class ProcessOperationServiceImpl extends ServiceImpl<ProcessOperationDao
             }
         }
 
+        // 已锁定本批工序，未移除的技能评定必须保留来源，但不向删除人披露员工资料。
+        if (Boolean.TRUE.equals(super.baseMapper.hasEmployeeSkills(sortedIds))) {
+            throw businessError(UserErrorCode.PARAM_ERROR, "工序仍有业务引用，请保留档案或停用",
+                    "删除工序档案", String.valueOf(sortedIds.size()));
+        }
         if (mpsSteps.referenced(sortedIds)) {
             throw businessError(UserErrorCode.PARAM_ERROR, "工序已被生产制单引用，请保留档案或停用",
                     "删除工序档案", String.valueOf(sortedIds.size()));

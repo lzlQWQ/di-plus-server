@@ -189,6 +189,7 @@ class OpenCatalogTest {
                     () -> verifyGallery(routes),
                     () -> verifyMaterialProcess(routes),
                     () -> verifyWorkstations(routes),
+                    () -> verifyEmployeeSkills(routes, docs),
                     () -> verifyDelivery(routes, docs),
                     () -> verifySales(routes, docs),
                     () -> verifySampleFlows(routes, docs),
@@ -3317,6 +3318,36 @@ class OpenCatalogTest {
         verifyGrants(routes, "POST " + path + "/{id}/row-fields/import", Set.of(query, "material:process:import", "material:process:update"));
         verifyGrants(routes, "GET /openapi/pageFields/materialProcess/extensions", Set.of(query));
         assertFalse(routes.catalog().stream().anyMatch(route -> route.key().equals("PUT /openapi/pageFields/materialProcess/values")));
+    }
+
+    /** 八项工序技能操作均需独立授权，目录示例保留 E 档和员工当前版本。 */
+    private void verifyEmployeeSkills(OpenRoutes routes, OpenSpecification docs) {
+        // 员工面板的实际资源前缀。
+        String path = "/openapi/business/personnel/employees";
+        // 读取同时需要员工和工序查询权限。
+        String query = "personnel:employee:query";
+        // 受权查看技能不代表能改员工。
+        String read = "personnel:employee:skillQuery";
+        // 工序来源授权不能由员工操作代替。
+        String source = "process:operation:query";
+        // 维护动作在同一员工修改权基础上分开授予。
+        String edit = "personnel:employee:update";
+        verifyGrants(routes, "GET " + path + "/{id}/operation-skills", Set.of(query, read, source));
+        verifyGrants(routes, "GET " + path + "/{id}/operation-skills/options", Set.of(query, read, source, edit, "personnel:employee:skillAdd"));
+        verifyGrants(routes, "POST " + path + "/operation-skills", Set.of(query, read, source, edit, "personnel:employee:skillAdd"));
+        verifyGrants(routes, "PUT " + path + "/operation-skills", Set.of(query, read, source, edit, "personnel:employee:skillUpdate"));
+        verifyGrants(routes, "DELETE " + path + "/operation-skills", Set.of(query, read, source, edit, "personnel:employee:skillDelete"));
+        verifyGrants(routes, "GET " + path + "/{id}/operation-skills/export", Set.of(query, read, source, "personnel:employee:export"));
+        verifyGrants(routes, "GET " + path + "/{id}/row-fields/export", Set.of(query, read, source, "personnel:employee:export"));
+        verifyGrants(routes, "POST " + path + "/{id}/row-fields/import", Set.of(query, read, source, edit,
+                "personnel:employee:skillUpdate", "personnel:employee:import"));
+        // 工作簿模板应指向实际员工分组，不能沿用其他资源的 lines。
+        var sheet = operation(docs, "POST " + path + "/{id}/row-fields/import");
+        assertTrue(sheet.get("parameters").toString().contains("operationSkills"));
+        assertTrue(sheet.get("description").toString().contains("GET /openapi/process/operation/options"));
+        // 零分是有值的评定。
+        var body = (Map<?, ?>) ((Map<?, ?>) operation(docs, "POST " + path + "/operation-skills").get("x-request-example")).get("body");
+        assertEquals("0", ((Map<?, ?>) ((List<?>) body.get("operationSkills")).getFirst()).get("operationLevel").toString());
     }
 
     /** 核对方案各动作与机台目录，禁止通过扩展字段通用写口绕开来源、审批或派工校验。 */

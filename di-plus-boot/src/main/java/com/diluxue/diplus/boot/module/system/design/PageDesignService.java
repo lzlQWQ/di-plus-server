@@ -13,6 +13,7 @@ import com.diluxue.diplus.base.module.support.dict.service.DictService;
 import com.diluxue.diplus.boot.module.business.automation.service.AutomationRegistry;
 import com.diluxue.diplus.boot.module.business.finance.service.FinanceKind;
 import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
+import com.diluxue.diplus.boot.module.business.personnel.service.EmployeeSkillAccess;
 import com.diluxue.diplus.boot.module.business.notice.service.NoticeKind;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemTechService;
 import com.diluxue.diplus.boot.module.business.srm.bid.service.SrmBidService;
@@ -1384,6 +1385,12 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 continue;
             }
             // 每次归还只追加新事件，历史动态值不允许修改。
+            // 员工技能只在已保存的员工下维护，新增行用独立动作，不借用员工建档权限。
+            if ("personnelEmployee".equals(resource) && "operationSkills".equals(f.section())) {
+                result.add(new Visible(f, EmployeeSkillAccess.rowWritable(access, true) && access.canEdit(resource, f.code() + "_new"),
+                        EmployeeSkillAccess.rowWritable(access, false) && access.canEdit(resource, f.code()), values));
+                continue;
+            }
             if ("sampleLoan".equals(resource) && f.detail() && "returns".equals(f.section())) {
                 result.add(new Visible(f,allowed(resource,"partialReturn") && access.canEdit("sampleLoanCreate","returnQuantity")
                         && access.canEdit(resource,f.code()+"_new"),false,values));
@@ -1531,6 +1538,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
     }
 
     private boolean visible(String resource, Field field) {
+        // 工序技能的明细筛选与读取均需通过员工、工序和具体操作的完整授权。
+        if ("personnelEmployee".equals(resource) && "operationSkills".equals(field.section())
+                && !EmployeeSkillAccess.visible(access)) return false;
         // 分项入口要求同时查看采购价和状态，筛选和导出也不可旁路。
         if ("materialPricing".equals(resource) && "parts".equals(field.section())
                 && (!access.canView(resource,"price") || !access.canView(resource,"status"))) return false;

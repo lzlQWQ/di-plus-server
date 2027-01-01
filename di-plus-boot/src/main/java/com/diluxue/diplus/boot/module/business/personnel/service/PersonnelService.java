@@ -484,6 +484,22 @@ public class PersonnelService {
         return row.getId().toString();
     }
 
+    /**
+     * 仅在技能分项或其动态值发生实际变动后推进员工版本。
+     * 与技能写入共用事务和范围，不重复计算员工评分，不触碰工资、派工或擅长技能。
+     * @param owner 已在本事务内按范围锁定的员工
+     */
+    void commitSkills(EmployeeEntity owner) {
+        // 同一版本只能被主档或技能保存其中之一推进。
+        var update = Wrappers.lambdaUpdate(EmployeeEntity.class).eq(EmployeeEntity::getId, owner.getId())
+                .eq(EmployeeEntity::getVersion, owner.getVersion())
+                .set(EmployeeEntity::getVersion, owner.getVersion() + 1);
+        RequestUtil.verifyCurrentSession();
+        check(employeeDao.update(new EmployeeEntity(), scopes.update(update, DataScopeTypeEnum.PERSONNEL_EMPLOYEE,
+                EmployeeEntity::getDepartmentId)) == 1, EmployeeSkillAccess.CONFLICT);
+        audit(DataChangeLogBusinessTypeEnum.PERSONNEL_EMPLOYEE_VALUE, owner.getId(), owner.getVersion(), "业务员工工序技能");
+    }
+
     /** 在范围内加锁 -> 合并授权属性 -> 主档与扩展同事务按版本更新。 */
     @Transactional(rollbackFor = Exception.class)
     public void updateEmployee(EmployeeUpdateDTO input) {

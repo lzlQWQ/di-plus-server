@@ -1,5 +1,8 @@
 package com.diluxue.diplus.boot.config;
 
+import com.diluxue.diplus.boot.module.business.personnel.domain.dto.EmployeeSkillDTO;
+import com.diluxue.diplus.boot.module.business.personnel.domain.vo.EmployeeSkillExcelVO;
+import com.diluxue.diplus.boot.module.business.personnel.domain.vo.EmployeeSkillVO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordActionDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordAddDTO;
 import com.diluxue.diplus.boot.module.business.externalrecord.domain.dto.ExternalRecordEditDTO;
@@ -642,6 +645,11 @@ public class MvcConfig implements WebMvcConfigurer {
                 com.diluxue.diplus.boot.module.business.personnel.domain.vo.CapacityVO.class,
                 com.diluxue.diplus.boot.module.business.personnel.domain.vo.CapacityPlanVO.class,
                 com.diluxue.diplus.boot.module.business.personnel.domain.vo.EmployeeVO.class,
+                EmployeeSkillVO.class,
+                EmployeeSkillVO.Line.class,
+                EmployeeSkillDTO.class,
+                EmployeeSkillDTO.Line.class,
+                EmployeeSkillExcelVO.class,
                 com.diluxue.diplus.boot.module.business.personnel.domain.vo.TeamVO.class,
                 com.diluxue.diplus.boot.module.business.pieces.domain.vo.PieceVO.class,
                 com.diluxue.diplus.boot.module.business.pieces.domain.vo.PieceVO.Create.class,

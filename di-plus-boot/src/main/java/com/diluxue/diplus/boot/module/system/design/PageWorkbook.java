@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.system.design;
 
+import com.diluxue.diplus.boot.module.business.personnel.domain.vo.EmployeeSkillVO;
 import com.diluxue.diplus.boot.module.business.product.item.service.ProductItemTechService;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductItemVO;
 import com.diluxue.diplus.boot.module.business.product.item.domain.vo.ProductSetPartVO;
@@ -63,6 +64,11 @@ public class PageWorkbook {
         for (var row : rows) {
             var name = new StringJoiner(" · ").add(String.valueOf(labels.size()+1));
             if (row instanceof PartnerRows.Entry partner) partner.appendLabel(name, access);
+            // 清单入参已核准员工、工序和分组，识别信息仍仅放授权的工序标签。
+            if (row instanceof EmployeeSkillVO.Line entry && access.canView("personnelEmployee", "skillOperationId")
+                    && access.canView("processOperation", "name") && entry.getOperationName() != null) {
+                name.add(entry.getOperationName());
+            }
             if (row instanceof com.diluxue.diplus.boot.module.business.order.domain.vo.OrderLineVO line) {
                 var resource = module.source+"Line";
                 if (access.canView(resource,"itemCode") && line.getItemCode()!=null) name.add(line.getItemCode());

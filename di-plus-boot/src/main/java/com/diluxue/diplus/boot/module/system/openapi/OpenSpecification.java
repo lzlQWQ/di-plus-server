@@ -925,6 +925,21 @@ public class OpenSpecification {
                         : "。仅草稿可改，需核对记录版本和页面版本。" + (path.startsWith("/openapi/pageFields/stock")
                                 ? "操作仓库必须在授权范围内。" : "关联生产来源时另需转单权限。")));
             }
+            if (path.startsWith("/openapi/business/personnel/employees/")
+                    && (path.contains("/operation-skills") || path.contains("/row-fields/"))) {
+                op.put("description", op.get("description")
+                        + "。仅处理当前公司的单名业务员工，按部门或本人范围核验。应用和执行身份另需"
+                        + " GET /openapi/business/personnel/employees/{id}、GET /openapi/process/operation/options 和"
+                        + " GET /openapi/business/personnel/employees/{id}/operation-skills。"
+                        + "须可看 personnelEmployee.name、operationSkills、skillOperationId、operationLevel 及 processOperation.name。"
+                        + "新增与修改限在职员工、已审启用工序，并核对工序状态和审核状态字段。"
+                        + "每人每道工序只保留一项评定。operationLevel 依次为 A+ 100、A 88、B 63、C 38、D 13、E 0，零分不是移除。"
+                        + "提交员工当前 version、页面 revision。新增不传明细主键和版本，修改逐行传原 id、version、skillOperationId，"
+                        + "未传的行保持原状。清除评定单独 DELETE，传 employeeId、version、revision、rowId 和 rowVersion。"
+                        + "修改不会重算综合分、工资或派工。保存后重新读取员工及技能明细版本。"
+                        + (path.contains("/row-fields/") ? "动态工作簿的 section 固定为 operationSkills，"
+                        + "上传字段名为 file，使用本员工 row-fields/export 取得的工作簿。" : ""));
+            }
             if (path.contains("/row-fields/")) {
                 op.put("description",op.get("description") + "。section 指定当前详情分组，使用已保存明细的行键和版本。"
                         + (development ? "开发面料明细只传 lines。" : pricing ? "报价分项传 parts。" : sales ? "销售物料和费用传 costs。" : "")
@@ -3166,7 +3181,8 @@ public class OpenSpecification {
                 type = Json.mapper().valueToTree(Map.of("type", "string", "description", "仅套装规格对照 mappings 必填，传当前套装规格主键"));
             }
             if (name.equals("section") && path.contains("/row-fields/")) {
-                example = path.startsWith("/openapi/material/process/") ? "steps"
+                example = path.startsWith("/openapi/business/personnel/employees/") ? "operationSkills"
+                        : path.startsWith("/openapi/material/process/") ? "steps"
                         : path.startsWith("/openapi/annual/") || path.startsWith("/openapi/workstation/plan/") ? "lines"
                         : path.contains("/production-order/") ? "poRows"
                         : development ? "lines" : pricing ? "parts" : path.contains("/workpay/") ? "items"
@@ -3183,6 +3199,7 @@ public class OpenSpecification {
                         : path.startsWith("/openapi/annual/plan/") ? "annualPlan"
                         : path.startsWith("/openapi/annual/allocation/") ? "annualAllocation"
                         : path.startsWith("/openapi/workstation/plan/") ? "workstationPlan"
+                        : path.startsWith("/openapi/business/personnel/employees/") ? "personnelEmployee"
                         : cooperation != null ? cooperation.resource : path.startsWith("/openapi/product/item/") ? "productItem"
                         : path.startsWith("/openapi/partner/factory/") ? "partnerFactory"
                         : path.startsWith("/openapi/partner/supplier/") ? "partnerSupplier" : "";

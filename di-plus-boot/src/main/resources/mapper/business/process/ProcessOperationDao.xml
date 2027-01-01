@@ -517,4 +517,11 @@
           AND version = #{expectedVersion}
     </update>
 
+    <!-- 工序删除前当前读，避免早先的一致性读遗漏并发新增的员工技能。 -->
+    <select id="hasEmployeeSkills" resultType="java.lang.Boolean">
+        SELECT 1 FROM personnel_employee_operation eo
+        WHERE eo.deleted = 0 AND eo.operation_id IN
+        <foreach collection="operationIds" item="operationId" open="(" separator="," close=")">#{operationId}</foreach>
+        LIMIT 1 FOR SHARE
+    </select>
 </mapper>

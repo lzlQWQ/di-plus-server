@@ -251,4 +251,11 @@ public interface ProcessOperationDao extends BaseMapper<ProcessOperationEntity> 
                                  @Param("expectedVersion") Integer expectedVersion,
                                  @Param("updateBy") Long updateBy,
                                  @Param("updateTime") LocalDateTime updateTime);
+
+    /**
+     * 工序已加排他锁后读取最新的未移除员工技能关系。
+     * @param operationIds 已核准、排序且非空的工序主键
+     * @return 是否存在有效关联，不暴露员工身份、数量或等级
+     */
+    Boolean hasEmployeeSkills(@Param("operationIds") List<Long> operationIds);
 }

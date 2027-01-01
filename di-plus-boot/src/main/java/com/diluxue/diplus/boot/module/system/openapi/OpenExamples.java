@@ -553,6 +553,26 @@ final class OpenExamples {
                             "pageNum", 1, "pageSize", 20, "pages", 1, "total", 1),
                             "query", Map.of("pageNum", 1, "pageSize", 20));
             case "GET /openapi/business/personnel/capacities/{id}" -> Map.of("data", capacityRecord());
+            case "GET /openapi/business/personnel/employees/{id}/operation-skills" ->
+                    Map.of("path", Map.of("id", "10001"), "data", Map.of("id", "10001", "employeeName", "示例员工",
+                            "version", 2, "revision", 1, "operationSkills", List.of(Map.of("id", "71001", "version", 1,
+                                    "skillOperationId", "72001", "operationName", "示例工序", "operationLevel", 0))));
+            case "GET /openapi/business/personnel/employees/{id}/operation-skills/options" ->
+                    Map.of("path", Map.of("id", "10001"), "query", Map.of("keyword", "示例"),
+                            "data", List.of(Map.of("value", "72001", "label", "示例工序")));
+            case "GET /openapi/business/personnel/employees/{id}/operation-skills/export" ->
+                    Map.of("path", Map.of("id", "10001"));
+            case "GET /openapi/business/personnel/employees/{id}/row-fields/export",
+                 "POST /openapi/business/personnel/employees/{id}/row-fields/import" ->
+                    Map.of("path", Map.of("id", "10001"), "query", Map.of("section", "operationSkills"));
+            case "POST /openapi/business/personnel/employees/operation-skills" ->
+                    Map.of("body", Map.of("employeeId", "10001", "version", 1, "revision", 1, "operationSkills",
+                            List.of(Map.of("skillOperationId", "72001", "operationLevel", 0))));
+            case "PUT /openapi/business/personnel/employees/operation-skills" ->
+                    Map.of("body", Map.of("employeeId", "10001", "version", 2, "revision", 1, "operationSkills",
+                            List.of(Map.of("id", "71001", "version", 1, "skillOperationId", "72001", "operationLevel", 88))));
+            case "DELETE /openapi/business/personnel/employees/operation-skills" ->
+                    Map.of("body", Map.of("employeeId", "10001", "version", 3, "revision", 1, "rowId", "71001", "rowVersion", 2));
             case "GET /openapi/business/personnel/employees/options" ->
                     Map.of("data", List.of(Map.of("label", "示例员工", "value", "10001")));
             case "GET /openapi/business/personnel/employees/page" ->
