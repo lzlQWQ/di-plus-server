@@ -93,7 +93,7 @@ public class BusinessWebhookAdvice {
             case "updateFinance" -> "finance";
             case "updateUnfinance" -> "unfinance";
             case "executeApproveStyle" -> "approveStyle";
-            case "executeProduce" -> "produce";
+            case "executeProduce", "executeStyleProductions" -> "produce";
             case "executeUnapproveStyle" -> "unapproveStyle";
             case "executeFinanceStyle" -> "financeStyle";
             case "executeUnfinanceStyle" -> "unfinanceStyle";

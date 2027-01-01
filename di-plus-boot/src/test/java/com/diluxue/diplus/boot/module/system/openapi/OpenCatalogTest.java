@@ -2108,6 +2108,22 @@ class OpenCatalogTest {
         String prefix = "sales:order:";
         verifyGrants(routes, "GET " + path + "/{id}/production", Set.of(prefix + "query", "order:productionorder:query"));
         verifyGrants(routes, "PUT " + path + "/adjust", Set.of(prefix + "query", prefix + "update"));
+        // 两个入口按完整路径分别授权，历史接口仍只接收单头主键和版本。
+        var whole = "POST " + path + "/produce";
+        var styles = "POST " + path + "/style-productions";
+        for (var route : List.of(whole, styles)) {
+            verifyGrants(routes, route, Set.of(prefix + "query", prefix + "produce"));
+        }
+        var fullExample = (Map<?, ?>) operation(docs, whole).get("x-request-example");
+        assertEquals(Set.of("id", "version"), ((Map<?, ?>) fullExample.get("body")).keySet());
+        var selected = operation(docs, styles);
+        var body = (Map<?, ?>) ((Map<?, ?>) selected.get("x-request-example")).get("body");
+        assertEquals(Set.of("id", "version", "lineIds"), body.keySet());
+        assertEquals(List.of("10002", "10003"), body.get("lineIds"));
+        var description = selected.get("description").toString();
+        assertTrue(description.contains("按款转产默认关闭"));
+        assertTrue(description.contains("GET /openapi/order/production-order/snapshots"));
+        assertTrue(description.contains("itemOrders"));
         var correction = (Map<?, ?>) operation(docs, "PUT " + path + "/adjust").get("x-request-example");
         assertEquals(Set.of("id", "version", "lineId", "quantity"), ((Map<?, ?>) correction.get("body")).keySet());
         verifyGrants(routes, "GET " + path + "/{id}/row-fields/export", Set.of(prefix + "query", prefix + "export"));

@@ -77,7 +77,11 @@ public class SalesAutomation {
     public void approved(SalesOrder doc, List<SalesLine> rows) {
         if (policies.get(PRODUCTION)) {
             sales.require("production");
-            generate(doc, rows, true, null, null);
+            // 首批已审款可能已手工转产。按真实销售行一次取回仍有效的关联，作废的目标不占用。
+            var occupied = new HashSet<>(salesLines.activeProductionLines(doc.id));
+            var remaining = rows.stream().filter(row -> !occupied.contains(row.id)).toList();
+            // 手工草稿保持原状态，自动审核仅作用于本次新生单据。配货仍按完整销售订单处理。
+            if (!remaining.isEmpty()) generate(doc, remaining, true, null, null);
         }
         if (policies.get(ALLOCATE)) allocateStock(doc, rows);
     }
@@ -141,8 +145,24 @@ public class SalesAutomation {
         var doc = sales.lockApproved(salesId, version);
         check(lineIds != null && !lineIds.isEmpty() && lineIds.size() <= 500, "请选择销售明细");
         var rows = SalesService.selection(doc.lines, lineIds, null);
-        check(rows.stream().noneMatch(row -> Boolean.TRUE.equals(row.lineClosed)), "销售明细已关闭");
-        check(!salesLines.hasProduction(salesId, lineIds), "所选销售明细已转生产，请勿重复下达");
+        return produceLocked(doc, rows, factoryId, periodId);
+    }
+
+    /**
+     * 同一销售头锁下复核完整目标集合，记录销售版本后按款生成草稿。调用方负责验证业务状态和来源归属。
+     *
+     * @param doc 本次已锁定的销售订单
+     * @param rows 已按目标款或生产通知范围核验的销售行
+     * @param factoryId 生产通知指定的加工厂，手工下达为空
+     * @param periodId 生产通知指定的周期方案，手工下达为空
+     * @return 新建生产草稿主键
+     * @throws BusinessException 任一行已关闭、重复下达或目标创建失败时整批回滚
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    List<Long> produceLocked(SalesOrder doc, List<SalesLine> rows, Long factoryId, Long periodId) {
+        var keys = rows.stream().map(SalesLine::getId).toList();
+        check(!keys.isEmpty() && rows.stream().noneMatch(row -> Boolean.TRUE.equals(row.lineClosed)), "销售明细已关闭");
+        check(!salesLines.hasProduction(doc.id, keys), "所选销售明细已转生产，请勿重复下达");
         sales.recordProduction(doc, false);
         return generate(doc, rows, false, factoryId, periodId);
     }

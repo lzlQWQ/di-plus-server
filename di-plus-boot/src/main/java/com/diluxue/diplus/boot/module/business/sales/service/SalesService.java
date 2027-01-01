@@ -736,6 +736,34 @@ public class SalesService {
         return doc.id.toString();
     }
 
+    /**
+     * 按已审核款手工转生产。锁销售单和来源档案，按实际款主键展开全部色码与 PO，再复用手工转产的占用和版本检查。
+     *
+     * @param input 同一销售订单的当前版本及勾选的销售行键
+     * @return 已推进版本的销售订单主键
+     * @throws BusinessException 授权、来源、款审或目标单据校验未通过时整批回滚
+     */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public String produceStyles(SalesUpdateDTO.Selection input) {
+        require("produce");
+        permit(authorized("status") && authorized("styleApproved") && authorized("lineClosed"));
+        var doc = get(input.id(), true);
+        check(Objects.equals(doc.version, input.version()) && Set.of("SUBMITTED", "APPROVED").contains(doc.status),
+                "销售订单状态或版本已变化");
+        check(input.lineIds() != null && !input.lineIds().isEmpty() && input.lineIds().size() <= 500, "请选择销售明细");
+        // 即使只勾选一个规格也不能遗漏筛选外的同款明细，亦不能依赖客户端款号文本。
+        var rows = children(doc.id);
+        var styles = verifiedProducts(doc, rows, true, true).stream().collect(Collectors.toMap(
+                ProductCustomerPriceVO::getSkuId, ProductCustomerPriceVO::getItemId));
+        var targets = selection(rows, input.lineIds(), styles);
+        // 历史整单直审没有逐行款审标记，语义与详情的款审状态相同。
+        check("APPROVED".equals(doc.status) || targets.stream().allMatch(row -> Boolean.TRUE.equals(row.styleApproved)),
+                "请选择已通过款审的款号，同款全部明细须已审核");
+        check(!custom.getObject().occupied(doc.id), "销售单已用于定制或生产通知，请从原通知办理");
+        automation.getObject().produceLocked(doc, targets, null, null);
+        return doc.id.toString();
+    }
+
     @SuppressWarnings("unchecked")
     public List<Map<String,Object>> quotas(Long id) {
         requireTransfer();
@@ -1186,6 +1214,10 @@ public class SalesService {
         // 整单审批没有逐款标记。首次局部撤销时，将未选中的款显式保留为已审。
         boolean materialize = undoComplete || financial && Boolean.TRUE.equals(doc.financeApproved);
         var selected = targets.stream().map(SalesLine::getId).collect(Collectors.toSet());
+        // 已审整单撤款走上面的全单下游检查，尚未整审时仅阻止撤回已转产的款。
+        if ("unapproveStyle".equals(action) && !undoComplete) {
+            check(!lines.hasProduction(doc.id, selected), "所选款已转生产，请先作废关联生产订单");
+        }
         // 调拨草稿只允许随其全部关联行恢复。暂存原关联，待明细重新开放后再核量恢复库存。
         var restoring = new HashMap<Long, Set<Long>>();
         if ("closeLine".equals(action)) {

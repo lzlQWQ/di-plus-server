@@ -62,10 +62,18 @@
                 JOIN trade_order p ON p.id=sp.production_id AND p.deleted=0 AND p.kind='PRODUCTION_ORDER'
                 WHERE sp.sales_id=#{orderId} AND p.status!='CANCELLED')
     </select>
+    <!-- 整单联动、勾选转产及撤款审共用同一套未作废生产订单条件。 -->
+    <sql id="activeProductionSource">
+        FROM sales_production sp
+        JOIN trade_order p ON p.id=sp.production_id AND p.kind='PRODUCTION_ORDER'
+        WHERE sp.sales_id=#{salesId} AND p.deleted=0 AND p.status!='CANCELLED'
+    </sql>
+    <select id="activeProductionLines" resultType="java.lang.Long">
+        SELECT sp.sales_line_id <include refid="activeProductionSource"/>
+        ORDER BY sp.production_id,sp.sales_line_id FOR UPDATE
+    </select>
     <select id="hasProduction" resultType="boolean">
-        SELECT EXISTS(SELECT 1 FROM sales_production sp
-          JOIN trade_order p ON p.id=sp.production_id AND p.kind='PRODUCTION_ORDER'
-          WHERE sp.sales_id=#{salesId} AND p.deleted=0 AND p.status!='CANCELLED'
+        SELECT EXISTS(SELECT 1 <include refid="activeProductionSource"/>
           AND sp.sales_line_id IN
           <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>)
     </select>

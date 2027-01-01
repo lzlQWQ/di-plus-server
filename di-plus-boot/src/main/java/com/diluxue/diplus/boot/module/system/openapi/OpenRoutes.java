@@ -797,7 +797,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
             case "GET /openapi/sales/order/{id}/piece-codes" -> "previewCodes";
             case "POST /openapi/sales/order/issue-codes" -> "issueCodes";
             case "POST /openapi/sales/order/discard-codes" -> "discardCodes";
-            case "POST /openapi/sales/order/produce" -> "produce";
+            case "POST /openapi/sales/order/produce", "POST /openapi/sales/order/style-productions" -> "produce";
             case "POST /openapi/sales/order" -> "add";
             case "POST /openapi/sales/order/approveStyle" -> "approveStyle";
             case "POST /openapi/sales/order/unapproveStyle" -> "unapproveStyle";

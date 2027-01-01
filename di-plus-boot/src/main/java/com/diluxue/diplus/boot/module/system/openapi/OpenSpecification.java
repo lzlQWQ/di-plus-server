@@ -457,6 +457,12 @@ public class OpenSpecification {
                 op.put("description", op.get("description") + "。id 传销售订单主键。只返回双方可见的关联生产订单主键、单号和状态，另核对目标详情接口授权。");
             } else if (sales && path.endsWith("-codes")) {
                 op.put("description", op.get("description") + "。预发件码按已审核且未使用的订单整单办理，写入传最新版本。另验装箱查询、件码及规格字段。");
+            } else if (sales && path.endsWith("/style-productions")) {
+                op.put("description", op.get("description") + "。按款转产默认关闭，须独立授予当前接口，原整单转产权不自动开通本接口。"
+                        + "传同单 1 至 500 个不同明细主键 lineIds 和单头最新版本。已提交时只允许已审核款，整单已审核也可指定款。"
+                        + "同款全部颜色、尺码和 PO 一起生成生产草稿。含已关闭、已转产明细或原单被定制或生产通知占用时整批拒绝。"
+                        + "另授生产订单查询、新增及 POST /openapi/order/production-order 和 GET /openapi/order/production-order/snapshots。"
+                        + "成功返回销售订单主键，请回读销售版本。");
             } else if (sales && selection()) {
                 op.put("description", op.get("description") + "。传同单的 1 至 500 个明细主键 lineIds 和单头最新版本。按款审撤与关闭恢复明细分别复核对应整单权限。");
             } else if (sales && !path.contains("/row-fields/")) {
@@ -1883,7 +1889,7 @@ public class OpenSpecification {
         /** 款号用料确认和销售按行操作均只接收单头主键、版本和所选行。 */
         private boolean selection() {
             return path.startsWith("/openapi/product/item/material/") && !path.endsWith("/sample")
-                    || path.matches("/openapi/sales/order/(approveStyle|unapproveStyle|financeStyle|unfinanceStyle|closeLine|reopenLine)");
+                    || path.matches("/openapi/sales/order/(approveStyle|unapproveStyle|financeStyle|unfinanceStyle|closeLine|reopenLine|style-productions)");
         }
 
         /** 仅在支持作为后续单据来源的样衣详情开放参照查询。 */
@@ -2791,7 +2797,8 @@ public class OpenSpecification {
                         + "不传保留原记录，新行不自动匹配。原行清空须两项同时传 null。订单行的 skuBarcode 和 skuRecorded 仅供读取。"
                         + "公司启用 itemOrders 后，新建、新增行、换款或重新配码会检查下单许可。历史多款及来源转单沿用原有规则。";
                 case "POST /openapi/order/production-order/imports", "POST /openapi/order/production-order/imports/excel",
-                        "POST /openapi/order/production-order/mps", "POST /openapi/sales/order/produce", "PUT /openapi/order/custom/produce" ->
+                        "POST /openapi/order/production-order/mps", "POST /openapi/sales/order/produce",
+                        "POST /openapi/sales/order/style-productions", "PUT /openapi/order/custom/produce" ->
                         "公司启用 itemOrders 时，新建生产订单、新增行或原行换款须逐款检查下单许可。样品和销售的免查设置不适用于生产订单。";
                 case "POST /openapi/sample/order", "PUT /openapi/sample/order", "PUT /openapi/project/design/transfer" ->
                         "启用 itemOrders 且未启用 apsOrders 时，新建样品订单或更换单头款号须检查下单许可。同款增删色码不重新检查。";

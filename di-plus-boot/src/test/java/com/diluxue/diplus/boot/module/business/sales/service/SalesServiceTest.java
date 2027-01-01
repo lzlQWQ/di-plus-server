@@ -397,6 +397,127 @@ class SalesServiceTest {
         assertThrows(BusinessException.class, () -> SalesService.selection(rows, List.of(7L), Map.of(8L, 40L)));
     }
 
+    /** 同款不同颜色、规格与 PO 一次下达。关键信息不可见、混入未审核行或来源变化时整批拒绝。 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void styleProductionUsesVerifiedItemsAndLocksOccupiedReviewUntilRelease() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "sales-style"), SalesOrder.class);
+        var orders = mock(SalesOrderDao.class);
+        var lines = mock(SalesLineDao.class);
+        var policies = (ObjectProvider<SalesAutomation>) mock(ObjectProvider.class);
+        var automation = mock(SalesAutomation.class);
+        when(policies.getObject()).thenReturn(automation);
+        var custom = (ObjectProvider<CustomOrderService>) mock(ObjectProvider.class);
+        var notices = mock(CustomOrderService.class);
+        when(custom.getObject()).thenReturn(notices);
+        var sales = spy(new SalesService(null, orders, lines, null, mock(DataScopeOperations.class), null, null,
+                null, null, null, mock(SalesAudit.class), policies, mock(SalesCosts.class), custom));
+        var doc = new SalesOrder();
+        doc.id = 42L;
+        doc.customerId = 51L;
+        doc.status = "SUBMITTED";
+        doc.version = 3;
+        var first = orderLine();
+        first.styleApproved = true;
+        var sibling = orderLine();
+        sibling.id = 17L;
+        sibling.skuId = 18L;
+        sibling.po = "异地";
+        sibling.styleApproved = true;
+        var other = orderLine();
+        other.id = 27L;
+        other.skuId = 28L;
+        other.styleApproved = false;
+        var rows = List.of(first, sibling, other);
+        var products = List.of(skuForOrder(8L, 33L), skuForOrder(18L, 33L), skuForOrder(28L, 44L));
+        doReturn(true).when(sales).authorized(anyString());
+        doReturn(true).when(sales).granted(anyString());
+        doReturn(doc).when(sales).get(doc.id, true);
+        doReturn(rows).when(sales).children(doc.id);
+        doReturn(List.of(new CustomerArchiveEntity())).when(sales).clients(eq(List.of(51L)), isNull(), anyBoolean(), eq(true), eq(false));
+        doReturn(products).when(sales).products(eq(List.of(8L, 18L, 28L)), isNull(), anyBoolean(), eq(true), eq(false));
+        var selected = new SalesUpdateDTO.Selection(doc.id, 3, List.of(first.id));
+        doReturn(false, true).when(sales).authorized("styleApproved");
+        assertThrows(BusinessException.class, () -> sales.produceStyles(selected));
+        assertThrows(BusinessException.class, () -> sales.produceStyles(new SalesUpdateDTO.Selection(doc.id, 2, List.of(first.id))));
+        for (var ids : List.of(List.of(7L, 7L), List.of(7L, 99L), List.of(7L, 27L), List.<Long>of())) {
+            assertThrows(BusinessException.class, () -> sales.produceStyles(new SalesUpdateDTO.Selection(doc.id, 3, ids)));
+        }
+        sibling.styleApproved = false;
+        assertThrows(BusinessException.class, () -> sales.produceStyles(selected));
+        sibling.styleApproved = true;
+        when(notices.occupied(doc.id)).thenReturn(true, false);
+        assertThrows(BusinessException.class, () -> sales.produceStyles(selected));
+        verifyNoInteractions(automation);
+        assertEquals("42", sales.produceStyles(selected));
+        verify(automation).produceLocked(same(doc), argThat(chosen -> chosen.size() == 2
+                && chosen.get(0) == first && chosen.get(1) == sibling), isNull(), isNull());
+        // 同款任一行在用，不能从另一行撤审。作废后按新版本解除，不影响其他款。
+        var occupied = Set.of(first.id, sibling.id);
+        when(lines.hasProduction(doc.id, occupied)).thenReturn(true, false);
+        when(lines.updateById(any(SalesLine.class))).thenReturn(1);
+        when(orders.update(eq(doc), any())).thenAnswer(call -> {
+            doc.version++;
+            return 1;
+        });
+        try (var session = mockStatic(RequestUtil.class)) {
+            assertThrows(BusinessException.class, () -> sales.review("unapproveStyle", selected));
+            verify(lines, never()).updateById(any(SalesLine.class));
+            assertEquals("42", sales.review("unapproveStyle", selected));
+            assertEquals(4, doc.version);
+            assertFalse(first.styleApproved);
+            assertFalse(sibling.styleApproved);
+            // SalesLine 沿用 BaseEntity 的相等性。逐条按业务主键核实实际写入对象。
+            var updated = org.mockito.ArgumentCaptor.forClass(SalesLine.class);
+            verify(lines, times(2)).updateById(updated.capture());
+            assertEquals(List.of(first.id, sibling.id), updated.getAllValues().stream().map(row -> row.id).toList());
+            assertThrows(BusinessException.class, () -> sales.produceStyles(selected));
+            // 整单直审的历史记录没有逐款标记，仍可指定款，不得退回全单。
+            doc.status = "APPROVED";
+            sales.produceStyles(new SalesUpdateDTO.Selection(doc.id, 4, List.of(other.id)));
+            verify(automation).produceLocked(same(doc), argThat(chosen -> chosen.size() == 1
+                    && chosen.get(0) == other), isNull(), isNull());
+            // 旧整单入口仍校验所有销售行，已有占用时不会对未转部分静默下达。
+            var actual = new SalesAutomation(null, sales, null, null, null, null, lines, null, null, null, null, null, null);
+            when(policies.getObject()).thenReturn(actual);
+            var all = List.of(first.id, sibling.id, other.id);
+            when(lines.hasProduction(doc.id, all)).thenReturn(true);
+            assertThrows(BusinessException.class, () -> sales.produce(new SalesUpdateDTO.Transition(doc.id, 4)));
+            verify(lines).hasProduction(doc.id, all);
+            assertEquals(4, doc.version);
+            // 原通知撤销推进版本，撤销前读取的整单和按款请求均不得重放。
+            sales.recordProduction(doc, true);
+            assertEquals(5, doc.version);
+            assertThrows(BusinessException.class, () -> sales.produce(new SalesUpdateDTO.Transition(doc.id, 4)));
+            assertThrows(BusinessException.class, () -> sales.produceStyles(new SalesUpdateDTO.Selection(doc.id, 4, List.of(first.id))));
+        }
+    }
+
+    /** 以同一生产关联定义判断末款自动转产和撤审占用；保留已完工记录，只释放已作废或已删除目标。 */
+    @Test
+    void productionLinkQueriesUseActualSalesLinesAndSameActiveTargetPredicate() throws Exception {
+        var config = new MybatisConfiguration();
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(config, "sales-style-lock"), SalesLine.class);
+        var resource = "mapper/business/sales/SalesLineDao.xml";
+        try (var stream = Resources.getResourceAsStream(resource)) {
+            new XMLMapperBuilder(stream, config, resource, config.getSqlFragments()).parse();
+        }
+        var ns = SalesLineDao.class.getName() + ".";
+        var active = config.getMappedStatement(ns + "activeProductionLines", false)
+                .getBoundSql(Map.of("salesId", 42L)).getSql().replaceAll("\\s+", " ").trim();
+        var selected = config.getMappedStatement(ns + "hasProduction", false)
+                .getBoundSql(Map.of("salesId", 42L, "ids", List.of(7L, 17L))).getSql().replaceAll("\\s+", " ");
+        for (var sql : List.of(active, selected)) {
+            assertTrue(sql.contains("sp.sales_id=?"));
+            assertTrue(sql.contains("p.id=sp.production_id AND p.kind='PRODUCTION_ORDER'"));
+            assertTrue(sql.contains("p.deleted=0 AND p.status!='CANCELLED'"));
+        }
+        assertTrue(active.startsWith("SELECT sp.sales_line_id"));
+        assertTrue(active.endsWith("FOR UPDATE"));
+        assertTrue(selected.contains("sp.sales_line_id IN"));
+        assertEquals(3, selected.chars().filter(c -> c == '?').count());
+    }
+
     /** 跨款分两次审核，只有最后一款执行一次自动化；财审不重复下达。 */
     @Test
     @SuppressWarnings("unchecked")

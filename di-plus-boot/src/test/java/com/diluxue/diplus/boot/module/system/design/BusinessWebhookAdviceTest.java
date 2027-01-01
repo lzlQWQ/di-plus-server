@@ -117,6 +117,8 @@ class BusinessWebhookAdviceTest {
             assertEquals(action,BusinessWebhookAdvice.documentAction(PageModule.salesOrder,method));
             assertNull(BusinessWebhookAdvice.documentAction(PageModule.orderTask,method));
         }
+        assertEquals("produce", BusinessWebhookAdvice.documentAction(PageModule.salesOrder, "executeStyleProductions"));
+        assertNull(BusinessWebhookAdvice.documentAction(PageModule.orderTask, "executeStyleProductions"));
         // 批量检验与批量审核使用独立配置。
         for (var kind:List.of(SupplyKind.FabricQuality,SupplyKind.AccessoryQuality)) {
             assertEquals("inspectionApprovalBatch",BusinessWebhookAdvice.action("updateInspectionApproval",null,new Object[]{kind,null}));

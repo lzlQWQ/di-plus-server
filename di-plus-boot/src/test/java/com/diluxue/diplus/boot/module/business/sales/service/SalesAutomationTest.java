@@ -258,7 +258,7 @@ class SalesAutomationTest {
         when(settings.get(SalesPolicies.PRODUCTION)).thenReturn(true);
         when(sales.authorized(anyString())).thenReturn(true);
         when(sales.products(List.of(11L), null, true, true, false)).thenReturn(List.of(product));
-        var automation = new SalesAutomation(settings, sales, trade, null, null, null, null, null, null, null, null, null, null);
+        var automation = new SalesAutomation(settings, sales, trade, null, null, null, mock(SalesLineDao.class), null, null, null, null, null, null);
         var before = OrderKind.current();
         assertThrows(BusinessException.class, () -> automation.approved(new SalesOrder(), List.of(line(8, 11, "P1", "5"))));
         assertSame(before, OrderKind.current());
@@ -308,17 +308,58 @@ class SalesAutomationTest {
         });
         when(saved.selectList(any())).thenReturn(List.of(target));
         when(links.insert(any(SalesProduction.class))).thenReturn(1);
-        var automation = new SalesAutomation(settings, sales, trade, null, saved, links, null, null, null,
+        var sources = mock(SalesLineDao.class);
+        when(sources.activeProductionLines(21L)).thenReturn(List.of(6L, 7L));
+        var automation = new SalesAutomation(settings, sales, trade, null, saved, links, sources, null, null,
                 fields, null, mock(Validator.class), mock(ProductItemMaterialDao.class));
         var doc = new SalesOrder();
         doc.id = 21L;
         doc.version = 3;
         doc.dueDate = target.getDueDate();
-        automation.approved(doc, List.of(line(8, 11, "P1", "5")));
+        // 两款已经手工下达，末款审核只生成第三款，不重复下达前两款或改变其生产状态。
+        var remaining = line(8, 11, "P1", "5");
+        automation.approved(doc, List.of(line(6, 9, "P2", "3"), line(7, 10, "P3", "4"), remaining));
+        verify(sources).activeProductionLines(21L);
+        verify(sales).products(List.of(11L), null, true, true, false);
+        verify(trade).create(any());
         verify(links).insert(argThat((SalesProduction link) -> link.getId().equals(100L)
                 && link.getSalesLineId().equals(8L) && link.getSalesId().equals(21L)
                 && link.getProductionId().equals(91L) && link.getSalesVersion().equals(3)));
         verify(trade, never()).transition(any(), anyString());
+
+        // 终态解除后重新手工下达必须记入推进后的销售版本，即使开启自动审单也不能自动审核手工草稿。
+        when(settings.get(SalesPolicies.APPROVE_PRODUCTION)).thenReturn(true);
+        when(sources.hasProduction(21L, List.of(8L))).thenReturn(true, false);
+        doAnswer(call -> {
+            doc.version++;
+            return null;
+        }).when(sales).recordProduction(doc, false);
+        assertThrows(BusinessException.class, () -> automation.produceLocked(doc, List.of(remaining), null, null));
+        assertEquals(3, doc.version);
+        assertEquals(List.of(91L), automation.produceLocked(doc, List.of(remaining), null, null));
+        assertEquals(4, doc.version);
+        verify(links).insert(argThat((SalesProduction link) -> link.getSalesLineId().equals(8L) && link.getSalesVersion().equals(4)));
+        verify(trade, never()).transition(any(), anyString());
+    }
+
+    /** 全部销售行已转时，即使公司要求自动审核也不能动先前的手工草稿。 */
+    @Test
+    void lastApprovalDoesNotRecreateOrApproveExistingStyleDrafts() {
+        var settings = mock(AutomationService.class);
+        var sales = mock(SalesService.class);
+        var trade = mock(TradeOrderService.class);
+        var sources = mock(SalesLineDao.class);
+        when(settings.get(SalesPolicies.PRODUCTION)).thenReturn(true);
+        when(settings.get(SalesPolicies.APPROVE_PRODUCTION)).thenReturn(true);
+        when(settings.get(SalesPolicies.ALLOCATE)).thenReturn(false);
+        when(sources.activeProductionLines(21L)).thenReturn(List.of(8L, 9L, 10L));
+        var automation = new SalesAutomation(settings, sales, trade, null, null, null, sources, null, null, null, null, null, null);
+        var doc = new SalesOrder();
+        doc.id = 21L;
+        automation.approved(doc, List.of(line(8, 11, "A", "3"), line(9, 12, "B", "2"), line(10, 13, "C", "4")));
+        verify(sources).activeProductionLines(21L);
+        verify(sales).require("production");
+        verifyNoInteractions(trade);
     }
 
     /** 同码同量也必须核对目标主键、行序、PO 及交期。 */

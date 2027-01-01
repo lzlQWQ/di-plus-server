@@ -29,6 +29,9 @@ public interface SalesLineDao extends BaseMapper<SalesLine> {
     /** 核实是否存在未作废的下游，包括未发但已关闭的配货。 */
     boolean hasDownstream(@Param("orderId") Long orderId);
 
+    /** 整单审核时在销售头锁下读取仍被生产单占用的原始销售行，避免重复转产。 */
+    List<Long> activeProductionLines(@Param("salesId") Long salesId);
+
     /** 在销售头锁下检查选中销售行的有效下达，作废记录保留追溯。 */
     boolean hasProduction(@Param("salesId") Long salesId, @Param("ids") Collection<Long> ids);
 

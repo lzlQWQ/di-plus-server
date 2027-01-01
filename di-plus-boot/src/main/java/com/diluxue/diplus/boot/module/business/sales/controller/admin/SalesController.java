@@ -167,6 +167,16 @@ public class SalesController {
         return ResponseDTO.ok(service.produce(input));
     }
 
+    /** 勾选同单销售行，按已审核款号分别创建生产草稿。 */
+    @PostMapping("/style-productions")
+    @SaCheckPermission(value = "sales:order:produce", type = "admin")
+    @RepeatSubmit
+    @Operation(summary = "按已审核款号转生产订单")
+    public ResponseDTO<String> executeStyleProductions(@Valid @RequestBody SalesUpdateDTO.Selection input) {
+        // 只传原始行键，实际款及目标生产明细在服务端按锁内资料确定。
+        return ResponseDTO.ok(service.produceStyles(input));
+    }
+
     /** 按已审销售各行的整件数量预发件码。 */
     @PostMapping("/issue-codes")
     @SaCheckPermission(value = "sales:order:issueCodes", type = "admin")
