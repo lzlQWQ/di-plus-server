@@ -1055,6 +1055,9 @@ public final class StockFields {
     /** 配货单查看和修改。 */
     @FieldResource(value = "stockAllocate", name = "配货单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Allocate extends AllocateCreate {
+        /** 配比只在原配货草稿专用入口编辑，普通单头、明细与导入均不接受。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "配货配比", editable = true, order = 231)
+        private Boolean ratios;
         /** 按报工或原库存批次追溯制单，不能直接编辑。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "制单号", editable = false, order = 149)
         private Boolean mpsLineId;

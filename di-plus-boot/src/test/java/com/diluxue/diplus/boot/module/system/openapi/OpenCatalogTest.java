@@ -850,6 +850,8 @@ class OpenCatalogTest {
                 "POST /openapi/cooperation/refund", "POST /openapi/cooperation/consume/transitions/post",
                 "GET /openapi/basic/warehouse-rule/recommendation", "GET /openapi/basic/warehouse-rule/options",
                 "POST /openapi/stock/selfin", "GET /openapi/stock/selfin/options/progressId",
+                "GET /openapi/stock/allocate/10001/ratios", "PUT /openapi/stock/allocate/ratios",
+                "POST /openapi/stock/allocate/ratio-dispatches",
                 "POST /openapi/stock/factoryreject", "GET /openapi/stock/allocate/page",
                 "POST /openapi/stock/salereturn/transitions/post", "GET /openapi/stock/month/page",
                 "POST /openapi/stock/month/closures", "POST /openapi/stock/month/reversals",
@@ -1071,6 +1073,19 @@ class OpenCatalogTest {
         verifyGrants(routes, "POST /openapi/stock/transfer/scan-previews", Set.of("stock:transfer:query", "stock:transfer:scan"));
         verifyGrants(routes, "POST /openapi/stock/transfer/frame-previews", Set.of("stock:transfer:query", "stock:transfer:scan", "stock:frame:query"));
         verifyGrants(routes, "POST /openapi/stock/otherout/frame-previews", Set.of("stock:otherout:query", "stock:frame:query", "basic:warehouse:query"));
+        // 配比读取、编辑和按保存配比转出分别授权，临时箱容无法替代原方案。
+        var readRatio = "GET /openapi/stock/allocate/{id}/ratios";
+        var editRatio = "PUT /openapi/stock/allocate/ratios";
+        var dispatchRatio = "POST /openapi/stock/allocate/ratio-dispatches";
+        verifyGrants(routes, readRatio, Set.of("stock:allocate:query", "basic:warehouse:query"));
+        verifyGrants(routes, editRatio, Set.of("stock:allocate:query", "basic:warehouse:query", "stock:allocate:update", "stock:allocate:ratio"));
+        verifyDedicatedAction(routes, dispatchRatio);
+        var example = (Map<?, ?>) OpenExamples.select(editRatio).get("body");
+        assertEquals(false, example.get("clear"));
+        assertEquals(2, ((List<?>) example.get("groups")).size());
+        assertEquals(Set.of("id", "version"), stockRequest(docs, "/openapi/stock/allocate/ratio-dispatches").keySet());
+        assertTrue(operation(docs, editRatio).get("description").toString().contains("stockAllocate.ratios"));
+        assertTrue(operation(docs, dispatchRatio).get("description").toString().contains("POST /openapi/stock/sale"));
         assertEquals(true, stockRequest(docs, "/openapi/stock/allocate/packages").get("combineAllocations"));
         assertFalse(stockRequest(docs, "/openapi/stock/allocate/shipments").containsKey("combineAllocations"));
         verifyGrants(routes, "POST /openapi/stock/incoming/direct-receipts", Set.of("stock:incoming:query", "stock:incoming:directReceive"));
@@ -3231,6 +3246,12 @@ class OpenCatalogTest {
         }
         if (key.contains("/sale/reviews/")) {
             verifyGrants(routes, key, Set.of("stock:sale:query", "basic:warehouse:query", "stock:sale:" + key.substring(key.lastIndexOf('/') + 1)));
+            return;
+        }
+        if (key.equals("POST /openapi/stock/allocate/ratio-dispatches")) {
+            // 不复用旧按箱操作的应用授权，新动作还须独立转出权限。
+            verifyGrants(routes, key, Set.of("stock:allocate:query", "basic:warehouse:query", "stock:allocate:ratioDispatch",
+                    "stock:allocate:pack", "stock:sale:query", "stock:sale:transfer", "stock:sale:add"));
             return;
         }
         if (key.startsWith("POST /openapi/stock/allocate/")) {

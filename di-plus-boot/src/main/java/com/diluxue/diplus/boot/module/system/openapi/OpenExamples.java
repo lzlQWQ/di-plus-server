@@ -2486,6 +2486,19 @@ final class OpenExamples {
                     "POST /openapi/stock/transfer/batch-transitions/reverse", "POST /openapi/stock/transfer/batch-transitions/void" ->
                     Map.of("body", Map.of("documents", List.of(Map.of("id", "10001", "version", 1),
                             Map.of("id", "10002", "version", 3))), "data", List.of("10001", "10002"));
+            case "GET /openapi/stock/allocate/{id}/ratios" ->
+                    Map.of("data", Map.of("id", "10001", "version", 1, "number", "PH-001", "status", "DRAFT",
+                            "warehouseId", "10002", "warehouseName", "示例仓库", "customerId", "10003", "customerName", "示例客户",
+                            "lines", List.of(Map.of("id", "10004", "version", 2, "styleId", "10005", "styleName", "示例款号",
+                                    "color", "蓝", "size", "M", "unit", "件", "lotName", "示例批次", "quantity", "5")),
+                            "groups", List.of()));
+            case "PUT /openapi/stock/allocate/ratios" ->
+                    Map.of("body", Map.of("id", "10001", "version", 1, "clear", false, "groups", List.of(
+                            Map.of("boxCount", 2, "tail", false, "lines", List.of(Map.of("id", "10004", "version", 2, "unitsPerBox", 2))),
+                            Map.of("boxCount", 1, "tail", true, "lines", List.of(Map.of("id", "10004", "version", 2, "unitsPerBox", 1))))),
+                            "data", "10001");
+            case "POST /openapi/stock/allocate/ratio-dispatches" ->
+                    Map.of("body", Map.of("id", "10001", "version", 4), "data", List.of("20001", "20002", "20003"));
             case "POST /openapi/stock/allocate/packages" ->
                     Map.of("body", Map.of("documents", List.of(Map.of("id", "10001", "version", 1),
                             Map.of("id", "10002", "version", 2)), "capacity", 12, "combineAllocations", true),

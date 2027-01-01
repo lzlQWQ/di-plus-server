@@ -4575,6 +4575,15 @@ public class OpenSpecification {
                         "按仓库传 1 至 500 个条码，每码最多 160 字符。按原码顺序返回各码对应的批次列表。无权、重复或结果超过 500 行时整批拒绝。仅预览。";
                 case "/openapi/stock/count/frame-previews", "/openapi/stock/transfer/frame-previews", "/openapi/stock/otherout/frame-previews" ->
                         "按仓库传 1 至 50 个原框码，每码最多 100 字符，不加框#前缀。按原码顺序返回各框批次。无权、重复或结果超过 500 行时整批拒绝。仅预览。";
+                case "/openapi/stock/allocate/{id}/ratios" -> "仅在整单配货及来源可见时返回配货单版本、逐行版本、件数和已保存方案。"
+                        + "须有 stockAllocate.ratios 查看权，另授 GET /openapi/stock/allocate/{id}。";
+                case "/openapi/stock/allocate/ratios" -> "仅当前配货草稿可编辑，另授 GET /openapi/stock/allocate/{id}/ratios、"
+                        + "GET /openapi/stock/allocate/{id} 和 PUT /openapi/stock/allocate。须有 stockAllocate.ratios 编辑权。"
+                        + "主键用字符串，版本、箱数和每箱件数用整数。按原行逐组保存，尾包各一箱并排在末尾。"
+                        + "最多 100 箱和 1000 项非零配比。clear=true 且 groups=[] 明确清空。审核或过账前须逐行配平。";
+                case "/openapi/stock/allocate/ratio-dispatches" -> "单张已过账配货不能已有有效出库占用。仅传原单字符串主键和最新版本。"
+                        + "另授 GET /openapi/stock/allocate/{id}/ratios、GET /openapi/stock/allocate/{id}、"
+                        + "POST /openapi/stock/allocate/packages 和 POST /openapi/stock/sale。仅按已保存配比逐箱生成销售出库草稿，整批回滚。";
                 case "/openapi/stock/allocate/packages" -> "指定正整数箱容，另授 POST /openapi/stock/sale。默认逐单分箱。"
                         + "combineAllocations=true 时合并 2 至 50 张同仓同客户、已过账且有余量的配货单，至多 100 箱，每箱至多 500 行。";
                 case "/openapi/stock/packing/actions/combine" -> "提交 2 至 20 份同类同仓同客户的已稽查计划和最新版本，扫描全部内箱。"

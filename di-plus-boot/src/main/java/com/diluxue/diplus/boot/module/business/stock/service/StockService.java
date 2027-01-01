@@ -41,6 +41,8 @@ import com.diluxue.diplus.boot.module.business.stock.controller.admin.StockCount
 import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
 import com.diluxue.diplus.boot.module.business.stock.packing.service.PackingService;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao;
+import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockRatioDTO;
+import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockRatioVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockLine;
@@ -93,6 +95,8 @@ import static java.math.BigDecimal.ZERO;
 public class StockService {
     @Autowired
     private DeliverySignatureGuard deliverySignatures;
+    @Autowired
+    private StockRatios allocationRatios;
     @Autowired
     private SaleProofs saleProofs;
     @Autowired
@@ -2272,6 +2276,126 @@ public class StockService {
         }
     }
 
+    /** 源字段、实际仓库和来源范围取交集；原件编辑与配比编辑分别授权。 */
+    private void ratioAccess(boolean editing) {
+        require(allocate, "query");
+        require(List.of("ratios", "number", "status", "warehouseId", "customerId", "lines", "lotId", "quantity",
+                "styleId", "color", "size", "unit").stream().allMatch(key -> authorized(allocate, key)));
+        if (editing) {
+            require(allocate, "ratio");
+            require(allocate, "update");
+            require(fields.canEdit(allocate.resource, "ratios"));
+        }
+    }
+
+    /** 全行来源复核，任何一条缺少当前真实批次、单据、销售明细或规格的权限，整张拒绝。 */
+    private void verifyRatioSource(StockDocument doc, List<StockLine> rows) {
+        // 普通配货不受专用配比规则影响，进入配比功能才要求能看整张数量与色码。
+        ratioAccess(false);
+        verifyStored(allocate, doc, rows);
+        require(references.label(allocate, "warehouseId", doc.warehouseId) != null
+                && references.label(allocate, "customerId", doc.customerId) != null);
+        for (var row : rows) {
+            require(row.styleId != null && references.label(allocate, "styleId", row.styleId) != null
+                    && references.label(allocate, "lotId", row.lotId) != null);
+            require(List.of("color", "size", "unit").stream().allMatch(key -> references.canSeeDimension(allocate, row, key)));
+            if (row.po != null) require(authorized(allocate, "po") && references.canSeeDimension(allocate, row, "po"));
+            if (row.skuId != null) require(authorized(allocate, "skuId") && references.canSeeDimension(allocate, row, "skuId"));
+            if (row.salesLineId != null) require(authorized(allocate, "salesLineId"));
+        }
+    }
+
+    /**
+     * 查询本人可操作的一张配货单及其配比。整单采用一致读，避免响应拼接不同修订的单头和行。
+     * @param id 配货单主键
+     * @return 原行身份、版本、显示标签、全部件数与方案
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public StockRatioVO ratios(Long id) {
+        RequestUtil.requireOpenRoute("GET /openapi/stock/allocate/{id}");
+        ratioAccess(false);
+        var doc = read(allocate, id, false);
+        var rows = children(doc.id);
+        verifyRatioSource(doc, rows);
+        var groups = allocationRatios.current(doc);
+        if (!groups.isEmpty()) StockRatios.batches(doc, rows, groups, false);
+        // 单头和明细都只输出该操作需使用、且已复核过来源的字段。绝不返回原明细实体。
+        var sources = rows.stream().map(row -> {
+            // 销售订单的引用列只认原展示索引，未命中或开放入口绝不用库存行键代替销售主单键。
+            var salesLine = visible(allocate, row, List.of("salesLineId"), true, null);
+            StockReferences.displayHeads(allocate, salesLine);
+            return new StockRatioVO.Source(row.id, row.version, row.styleId,
+                    references.label(allocate, "styleId", row.styleId), references.label(allocate, "skuId", row.skuId),
+                    references.label(allocate, "lotId", row.lotId), (String) salesLine.get("salesLineName"),
+                    (String) salesLine.get("salesOrderId"), row.po, row.color, row.size, row.unit,
+                    row.quantity.stripTrailingZeros().toPlainString());
+        }).toList();
+        RequestUtil.verifyCurrentSession();
+        return new StockRatioVO(doc.id, doc.version, doc.number, doc.status,
+                doc.warehouseId, references.label(allocate, "warehouseId", doc.warehouseId),
+                doc.customerId, references.label(allocate, "customerId", doc.customerId), sources, groups);
+    }
+
+    /**
+     * 在锁仓及原单后替换全部分组，允许草稿暂留未配件数。只有明确清空才移除最后一组。
+     * @param input 原单版本、清空标志与有序分组
+     * @return 已推进版本的原配货主键
+     */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public String replaceRatios(StockRatioDTO input) {
+        RequestUtil.requireOpenRoute("GET /openapi/stock/allocate/{id}/ratios");
+        RequestUtil.requireOpenRoute("GET /openapi/stock/allocate/{id}");
+        RequestUtil.requireOpenRoute("PUT /openapi/stock/allocate");
+        ratioAccess(true);
+        check(input.clear() != null && input.groups() != null && input.clear() == input.groups().isEmpty(),
+                "请提供配比明细或明确清空原方案");
+        var doc = lockDocuments(allocate, List.of(input.id()), null).getFirst();
+        RequestUtil.verifyCurrentSession();
+        ratioAccess(true);
+        check(DRAFT.equals(doc.status) && Objects.equals(input.version(), doc.version), "仅能编辑当前版本的配货草稿");
+        warehouses(doc);
+        var rows = children(doc.id);
+        verifyRatioSource(doc, rows);
+        var before = allocationRatios.current(doc);
+        if (input.clear()) {
+            check(!before.isEmpty(), "没有已保存的配比，请刷新");
+        } else {
+            // 业务原行不得通过名称或同色汇总匹配，且不修改原行数量与预占。
+            StockRatios.batches(doc, rows, input.groups(), false);
+        }
+        doc.setUpdateTime(null);
+        persist(allocate, doc, DRAFT);
+        allocationRatios.replace(doc, before, input.groups());
+        audit.record(doc, input.clear() ? "clearRatio" : "ratio", DRAFT);
+        return doc.id.toString();
+    }
+
+    /** 保留历史方案的单据只在审核、恢复与重新过账时逐行核量。撤销、冲销和作废仍按原逆向规则处理。 */
+    private void verifySavedRatios(StockDocument doc, List<StockLine> rows) {
+        var groups = allocationRatios.current(doc);
+        if (groups.isEmpty()) return;
+        require(authorized(allocate, "ratios"));
+        RequestUtil.requireOpenRoute("GET /openapi/stock/allocate/{id}/ratios");
+        verifyRatioSource(doc, rows);
+        StockRatios.batches(doc, rows, groups, true);
+    }
+
+    /**
+     * 独立地按已保存的配货配比转出，不能临时改分组、合并原单或改变颜色与批次。
+     * @param source 一张已过账的配货单及其当前版本
+     * @return 每箱出库草稿的主键
+     */
+    @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
+    public List<String> dispatchRatios(StockRatioDTO.Source source) {
+        RequestUtil.requireOpenRoute("GET /openapi/stock/allocate/{id}/ratios");
+        RequestUtil.requireOpenRoute("GET /openapi/stock/allocate/{id}");
+        RequestUtil.requireOpenRoute("POST /openapi/stock/allocate/packages");
+        require(allocate, "ratioDispatch");
+        ratioAccess(false);
+        var origin = new Transition(source.id(), source.version());
+        return dispatch(DispatchMode.pack, new Dispatch(List.of(origin), null, null, null), true);
+    }
+
     /** 服务端入口绑定配货业务动作及操作权限后缀。 */
     public enum DispatchMode { ship, pack, relocate }
 
@@ -2337,6 +2461,12 @@ public class StockService {
      */
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public List<String> dispatch(DispatchMode mode, Dispatch input) {
+        // 历史按箱转出仍只认统一箱容，不自动改用已保存的配比。
+        return dispatch(mode, input, false);
+    }
+
+    /** 显式按配比沿用原配货转出事务，复核原单、销售价格、目标字段、动态必填和已有占用。 */
+    private List<String> dispatch(DispatchMode mode, Dispatch input, boolean byRatio) {
         // 应用白名单逐项复核，必须在任何原单加锁、关闭或转单之前全部通过。
         if (mode == DispatchMode.relocate) {
             // 调拨会释放原配货并新建调拨，两项外部授权缺一不可。
@@ -2350,7 +2480,9 @@ public class StockService {
         require(allocate, mode.name());
         require(List.of("status", "warehouseId", "customerId", "lines", "quantity", "lotId")
                 .stream().allMatch(key -> authorized(allocate, key)));
-        check((mode == DispatchMode.pack) == (input.capacity() != null)
+        check(!byRatio || mode == DispatchMode.pack && input.documents().size() == 1 && input.combineAllocations() == null,
+                "按配比转出只支持单张配货，不可合箱");
+        check((mode == DispatchMode.pack && !byRatio) == (input.capacity() != null)
                 && (mode == DispatchMode.pack || input.combineAllocations() == null)
                 && (mode == DispatchMode.relocate) == (input.targetWarehouseId() != null)
                 && (mode == DispatchMode.relocate || input.targetBinId() == null), "请按操作核对箱容、合箱、调入仓和库位");
@@ -2400,7 +2532,17 @@ public class StockService {
                 used.putAll(occupied);
             }
             // 不改写来源实体，分箱结果仅保留原行键及高精度数量。
-            var batches = dispatchBatches(rows, used, input.capacity());
+            List<Map<Long, BigDecimal>> batches;
+            if (byRatio) {
+                // 只接受整张未被任何有效出库占用的原单。作废或删除全部旧出库后才允许按当前版本重新办理。
+                RequestUtil.verifyCurrentSession();
+                require(allocate, "ratioDispatch");
+                verifyRatioSource(doc, rows);
+                check(used.isEmpty(), "配货已有有效出库占用，请核对下游或按原有余量方式转出");
+                batches = StockRatios.batches(doc, rows, allocationRatios.current(doc), true);
+            } else {
+                batches = dispatchBatches(rows, used, input.capacity());
+            }
             check(results.size() + batches.size() <= MAX_DISPATCH, "一次最多生成 100 张草稿，请分批操作");
             if (mode == DispatchMode.relocate) {
                 // 原关闭会排除尚未过账的出库单。关闭、匹配及调拨任一步失败均回滚。
@@ -2419,7 +2561,8 @@ public class StockService {
                     source.setUpdateTime(null);
                     persist(allocate, source, POSTED);
                     // 合箱后所有来源单都能查到此次转出。
-                    audit.record(source, mode == DispatchMode.pack ? "shipByBox" : mode.name(), POSTED);
+                    var action = byRatio ? "ratioDispatch" : mode == DispatchMode.pack ? "shipByBox" : mode.name();
+                    audit.record(source, action, POSTED);
                 }
             }
         }
@@ -2865,6 +3008,12 @@ public class StockService {
             // 解除配货或删除全部承接行也需要转单权。
             if ((k == sale || k == allocate) && requiresTransfer(k, stored)) require(k, "transfer");
             verifyStored(k, previous, stored);
+            // 普通编辑会推进已提交原行的版本。已保存配比不得因另一路表单或工作簿写入而悄然失效。
+            if (k == allocate && (input.getLines() != null || !Objects.equals(previous.customerId, doc.customerId)
+                    || !Objects.equals(previous.warehouseId, doc.warehouseId)) && !allocationRatios.current(previous).isEmpty()) {
+                require(authorized(allocate, "ratios"));
+                check(false, "请先在配货配比中明确清空方案，再修改原行、仓库或客户");
+            }
         }
         // 按提交的行主键合并，无写权字段保持原值。
         var rows = merge(k, input, stored, add);
@@ -3097,6 +3246,9 @@ public class StockService {
         }
         // 库存引擎按持久化明细过账，不能在审批请求中附带行值。
         var rows = children(doc.id);
+        if (k == allocate && Set.of("approve", "post", "reopen").contains(action)) {
+            verifySavedRatios(doc, rows);
+        }
         // 冲销与过账共用同一锁顺序，删除还须排除已有流水的单据。
         if ((k == sale || k == salereturn) && Set.of("reverse", "unapprove", "delete", "void").contains(action)) {
             statements.guardStock(doc, "delete".equals(action));
@@ -3141,6 +3293,11 @@ public class StockService {
                     .eq(StockDocument::getStatus, previous);
             check(documents.delete(scopes.query(q, k.scope, StockDocument::getDepartmentId, StockDocument::getCreateBy)) == 1,
                     "当前版本无法删除，请刷新重试");
+            if (k == allocate) {
+                // 删除配货时一并逻辑删除所有仍有效的附属配比，任一失败整体回滚。
+                var groups = allocationRatios.current(doc);
+                if (!groups.isEmpty()) allocationRatios.replace(doc, groups, List.of());
+            }
         } else {
             doc.status = target;
             // 入库实际过账后才允许下游锁定新批次。单据及其自动动作同一事务提交。

@@ -48,6 +48,8 @@ class StockRegistrationTest {
             assertEquals(expected, catalog.get(kind.resource + "Create"), kind.title);
             // 查询和修改共用主资源，计算列不得授权修改。
             readonly.forEach(key -> expected.put(key, false));
+            // 配比是专用草稿动作，仅在原配货资源授权，不能随普通新增或明细导入写入。
+            if (kind == StockKind.allocate) expected.put("ratios", true);
             // 自制入库的财审通过独立动作处理。
             if (kind == StockKind.selfin) expected.put("financeApproved", false);
             // 条码启停仅由原入库单的独立动作写入，普通新建不可指定。
