@@ -51,7 +51,10 @@ public enum FileFolderTypeEnum implements BaseEnum {
     FINANCE_EXPENSE(16, FileFolderTypeEnum.FOLDER_PRIVATE + "/finance/expense/", "异常费用凭据"),
 
     /** 内部询价附件，仅允许通过原询价明细或报价记录读取。 */
-    SRM_BID(17, FileFolderTypeEnum.FOLDER_PRIVATE + "/srm/bid/", "内部询价附件");
+    SRM_BID(17, FileFolderTypeEnum.FOLDER_PRIVATE + "/srm/bid/", "内部询价附件"),
+
+    /** 材质图册及分类封面，仅通过对应原档的图片接口读取。 */
+    MATERIAL_GALLERY(18, FileFolderTypeEnum.FOLDER_PRIVATE + "/material/gallery/", "材质图册");
 
     /**
      * 公用读取文件夹 public
@@ -91,7 +94,8 @@ public enum FileFolderTypeEnum implements BaseEnum {
      */
     public static boolean isProtectedKey(String key) {
         // 技术档案、财务凭据和询价附件均纳入受保护键判定，禁止经通用入口签发直链或下载
-        return isProductTechArchiveKey(key) || isFinanceExpenseKey(key) || matchesFolderPrefix(key, SRM_BID.folder);
+        return isProductTechArchiveKey(key) || isFinanceExpenseKey(key) || matchesFolderPrefix(key, SRM_BID.folder)
+                || matchesFolderPrefix(key, MATERIAL_GALLERY.folder);
     }
 
     /** 异常费用凭据不走通用文件预览、签名或下载。 */

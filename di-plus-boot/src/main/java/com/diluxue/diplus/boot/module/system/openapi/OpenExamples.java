@@ -996,6 +996,32 @@ final class OpenExamples {
                 default -> Map.of();
             };
         }
+        if (key.contains(" /openapi/material/gallery")) {
+            // 分类与材质示例分开，不使用真实文件、应用或账号。
+            boolean category = key.contains("/gallery-category");
+            var item = category
+                    ? Map.of("id", "12011", "version", 3, "code", "GA01", "name", "平纹")
+                    : Map.of("id", "12012", "version", 1, "name", "原白平纹", "categoryId", "12011",
+                            "categoryLabel", "GA01 · 平纹", "status", "DRAFT", "picture", true);
+            var id = category ? "12011" : "12012";
+            int version = category ? 3 : 1;
+            var action = Map.of("id", id, "version", version);
+            if (key.endsWith("/page")) return Map.of("query", Map.of("pageNum", 1, "pageSize", 20),
+                    "data", Map.of("pageNum", 1, "pageSize", 20, "pages", 1, "total", 1, "list", List.of(item), "emptyFlag", false));
+            if (key.endsWith("/exports")) return Map.of("query", Map.of("keyword", "平纹"));
+            if (key.endsWith("/options")) return Map.of("data", List.of(Map.of("value", "12011", "label", "GA01 · 平纹")));
+            if (key.endsWith("/{id}/picture")) return Map.of("path", Map.of("id", id), "query", Map.of("version", version));
+            if (key.endsWith("/{id}/pictures")) return Map.of("path", Map.of("id", id), "query", Map.of("version", version),
+                    "body", Map.of("file", "@swatch.png"), "data", "12014");
+            if (key.endsWith("/pictures")) return Map.of("body", Map.of("file", "@swatch.png"), "data", "12013");
+            if (key.endsWith("/{fileId}")) return Map.of("path", Map.of("fileId", "12013"));
+            if (key.endsWith("/{id}")) return Map.of("path", Map.of("id", id), "data", item);
+            if (key.endsWith("/unapprove")) return Map.of("body", Map.of("id", id, "version", version + 1));
+            if (key.endsWith("/approve") || key.startsWith("DELETE ")) return Map.of("body", action);
+            if (key.startsWith("PUT ")) return Map.of("body", Map.of("id", id, "version", version, "remark", "归档"));
+            return Map.of("body", category ? Map.of("code", "GA01", "name", "平纹")
+                    : Map.of("categoryId", "12011", "categoryVersion", 3, "name", "原白平纹", "picture", "12013"), "data", id);
+        }
         return switch (key) {
             case "DELETE /openapi/material/accessory/changes/approval",
                     "DELETE /openapi/material/item/changes/approval",

@@ -182,6 +182,10 @@ public enum DataScopeTypeEnum implements BaseEnum {
     DESIGN_TASK(1087, 1087, "设计师任务", "按建档部门和创建人控制"),
     /** 主级与子级分别检查范围，读取子级还要复核关联的主级。 */
     MATERIAL_TECHNIQUE(1089, 1089, "面料工艺目录", "按建档部门和创建人控制"),
+    /** 材质图册单独授权，不继承物料或开发单权限。 */
+    MATERIAL_GALLERY(1090, 1090, "材质图册", "按建档部门和创建人控制"),
+    /** 材质分类单独授权，不继承物料或开发单权限。 */
+    MATERIAL_GALLERY_CATEGORY(1091, 1091, "材质分类", "按建档部门和创建人控制"),
     BASIC_PALLET(1097, 1097, "托盘档案", "按建档部门和创建人控制"),
     PRODUCT_CRAFT_BANK(1137, 1137, "工艺库", "按建档部门和创建人控制"),
     PERSONNEL_TEAM(1142, 1142, "生产班组", "按建档部门和创建人控制"),

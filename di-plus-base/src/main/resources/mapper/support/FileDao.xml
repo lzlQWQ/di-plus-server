@@ -30,6 +30,8 @@
             AND file.folder_type != 15
             <!-- 财务凭据及询价附件的名称和存储键仅从对应原单授权读取。 -->
             AND file.folder_type NOT IN (16, 17)
+            <!-- 材质图册和分类图片不出现在通用文件分页和统计中。 -->
+            AND file.folder_type != 18
             <!-- 文件夹类型 -->
             <if test="queryDTO.folderType != null">
                 AND file.folder_type = #{queryDTO.folderType}

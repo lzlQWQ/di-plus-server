@@ -89,6 +89,10 @@ public class FileController extends SupportBaseController {
         if (FileFolderTypeEnum.SRM_BID.equalsValue(uploadDTO.getFolder())) {
             return ResponseDTO.userErrorParam("请从内部询价上传图稿或报价凭证");
         }
+        // 图册与分类使用同一私有目录，但用途、应用和归属由各自原档确定。
+        if (FileFolderTypeEnum.MATERIAL_GALLERY.equalsValue(uploadDTO.getFolder())) {
+            return ResponseDTO.userErrorParam("请从材质分类或材质图册上传图片");
+        }
         return fileService.upload(uploadDTO, requestUser);
     }
 

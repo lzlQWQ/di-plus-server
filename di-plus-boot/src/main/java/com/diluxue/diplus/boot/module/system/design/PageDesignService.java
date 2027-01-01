@@ -462,6 +462,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
             case materialPricing -> keys.addAll(List.of("spec","colorCode","validTo","remark"));
             // 类别与父级建档后不可更换，仅可选文本允许公司追加必填与值规则。
             case materialTechnique -> keys.addAll(List.of("nameEn", "commonName", "remark"));
+            // 公司可追加备注或图片必填，分类编码在新增时可走系统编号。
+            case materialGallery, materialGalleryCategory -> keys.addAll(List.of("picture", "remark"));
             case noticeFabric,noticeAccessory -> keys.addAll(List.of("dueDate","remark"));
             case sampleQuote -> keys.addAll(List.of("customerId","color","size","laborCost","otherCost","profitRate","remark"));
             case sampleOrder,sampleSchedule,sampleReview,sampleLoan,sampleProgress,sampleCapacity,sampleWage -> keys.add("remark");
@@ -552,6 +554,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
             case finishedInspection -> Set.of("number","date","batchQty","inspectionQty","badQty","lines");
             case materialPricing -> Set.of("materialId","unitName","minQty","validFrom");
             case materialTechnique -> Set.of("kind", "code", "name");
+            case materialGallery -> Set.of("categoryId", "name");
+            case materialGalleryCategory -> Set.of("name");
             case qualityPlan -> Set.of("name","kind","effectiveDate");
             case mpsOrder -> Set.of("number","date","productionId","dueDate","lines");
             case mpsSample -> Set.of("number","kind","date","purpose","employeeId","warehouseId","lotId","quantity");
@@ -922,6 +926,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
                     if ("kind".equals(key)) check(Arrays.stream(MaterialTechniqueKind.values())
                             .anyMatch(kind -> kind.equalsValue(value)), "工艺类别无效");
                     if ("keyword".equals(key)) check(value.length() <= 100, "工艺目录关键词过长");
+                } else if ("materialGallery".equals(resource) || "materialGalleryCategory".equals(resource)) {
+                    if ("keyword".equals(key)) check(value.length() <= 100, "材质关键词过长");
                 } else if ("mpsSample".equals(resource)) {
                     if ("kind".equals(key)) check(Set.of("LOAN","RETURN").contains(value),"借还类型无效");
                     if ("keyword".equals(key)) check(value.length()<=100,"样衣单号过长");
@@ -1121,6 +1127,12 @@ public class PageDesignService implements DictService.ReferenceGuard {
             if (access.canView(resource, "kind")) allowed.add("kind");
             if (List.of("code", "name", "nameEn", "commonName", "remark").stream()
                     .anyMatch(key -> access.canView(resource, key))) allowed.add("keyword");
+            return allowed;
+        }
+        if (module == PageModule.materialGallery || module == PageModule.materialGalleryCategory) {
+            // 分类主键与受控原件不作为跨账号共享的默认筛选条件。
+            var keys = module == PageModule.materialGallery ? List.of("name", "remark") : List.of("code", "name", "remark");
+            if (allowed(resource, "query") && keys.stream().anyMatch(key -> access.canView(resource, key))) allowed.add("keyword");
             return allowed;
         }
         if (module==PageModule.orderTask || module==PageModule.qualityPlan || module==PageModule.materialPricing) {

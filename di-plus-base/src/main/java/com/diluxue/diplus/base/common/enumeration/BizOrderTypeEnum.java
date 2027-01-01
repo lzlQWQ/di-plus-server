@@ -254,6 +254,8 @@ public enum BizOrderTypeEnum {
 
     /** 物料分类。 */
     MATERIAL_CATEGORY("WF", "物料分类"),
+    /** 材质分类建档未填写编码时，使用独立的两位号段。 */
+    MATERIAL_GALLERY_CATEGORY("MG", "材质分类"),
 
     /** 面辅料。 */
     MATERIAL_ITEM("WL", "面辅料"),

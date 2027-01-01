@@ -184,6 +184,7 @@ class OpenCatalogTest {
                     () -> verifyTasksAndPurchases(routes, docs),
                     () -> verifyMaterialDevelopment(routes, docs),
                     () -> verifyMaterialTechnique(routes),
+                    () -> verifyGallery(routes),
                     () -> verifyDelivery(routes, docs),
                     () -> verifySales(routes, docs),
                     () -> verifySampleFlows(routes, docs),
@@ -3183,5 +3184,34 @@ class OpenCatalogTest {
         verifyGrants(routes, "GET /openapi/pageFields/materialTechnique/extensions", Set.of(query));
         assertFalse(routes.catalog().stream().anyMatch(route ->
                 route.key().equals("PUT /openapi/pageFields/materialTechnique/values")));
+    }
+
+    /** 两个档案的读、写、私有原件和扩展授权均相互独立。 */
+    private void verifyGallery(OpenRoutes routes) {
+        // 文件直读仍要经原业务入口，通用上传权限不能单独取得任何一页的图片。
+        for (boolean category : List.of(false, true)) {
+            String path = category ? "/openapi/material/gallery-category" : "/openapi/material/gallery";
+            String resource = category ? "materialGalleryCategory" : "materialGallery";
+            String prefix = category ? "material:galleryCategory:" : "material:gallery:";
+            String query = prefix + "query";
+            verifyGrants(routes, "GET " + path + "/page", Set.of(query));
+            verifyGrants(routes, "GET " + path + "/{id}", Set.of(query));
+            verifyGrants(routes, "GET " + path + "/exports", Set.of(query, prefix + "export"));
+            verifyGrants(routes, "POST " + path, Set.of(query, prefix + "add"));
+            verifyGrants(routes, "PUT " + path, Set.of(query, prefix + "update"));
+            verifyGrants(routes, "DELETE " + path, Set.of(query, prefix + "delete"));
+            verifyGrants(routes, "POST " + path + "/pictures", Set.of(query, prefix + "add", "support:file:upload"));
+            verifyGrants(routes, "POST " + path + "/{id}/pictures", Set.of(query, prefix + "update", "support:file:upload"));
+            verifyGrants(routes, "DELETE " + path + "/pictures/{fileId}", Set.of(query, "support:file:upload"));
+            verifyGrants(routes, "GET " + path + "/{id}/picture", Set.of(query));
+            verifyGrants(routes, "GET /openapi/pageFields/" + resource + "/extensions", Set.of(query));
+            assertFalse(routes.catalog().stream().anyMatch(route ->
+                    route.key().equals("PUT /openapi/pageFields/" + resource + "/values")));
+            if (category) verifyGrants(routes, "GET " + path + "/options", Set.of(query));
+            if (!category) {
+                verifyGrants(routes, "POST " + path + "/approve", Set.of(query, prefix + "approve"));
+                verifyGrants(routes, "POST " + path + "/unapprove", Set.of(query, prefix + "unapprove"));
+            }
+        }
     }
 }

@@ -98,6 +98,21 @@ class ProtectedFileStorageTest {
         }
     }
 
+    /** 上传独立图册测试对象 -> 静态根目录和通用入口均不可读 -> 业务授权后可流式返回。 */
+    @Test
+    void galleryPicturesAreOutsideThePublicResourceRoot() throws IOException {
+        var content = new byte[]{3, 4, 5};
+        var file = new MockMultipartFile("file", "swatch.png", "image/png", content);
+        var uploaded = localStorage.upload(file, FileFolderTypeEnum.MATERIAL_GALLERY.getFolder() + "g-0-0/").getData();
+        assertNull(uploaded.getFileUrl());
+        assertFalse(Files.exists(uploadRoot.resolve(uploaded.getFileKey())));
+        assertFalse(localStorage.getFileUrl(uploaded.getFileKey()).getOk());
+        assertFalse(localStorage.download(uploaded.getFileKey()).getOk());
+        try (var stream = localStorage.openStream(uploaded.getFileKey())) {
+            assertArrayEquals(content, stream.readAllBytes());
+        }
+    }
+
     /** 执行流程：在空临时目录下载不存在的历史对象 -> 核验仅返回缺失提示。 */
     @Test
     void missingLocalObjectIsRejectedWithoutSubstituteContent() {

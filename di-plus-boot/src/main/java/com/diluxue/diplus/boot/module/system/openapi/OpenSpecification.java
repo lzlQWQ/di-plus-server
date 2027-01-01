@@ -216,6 +216,18 @@ public class OpenSpecification {
                         + "新增二级同时传 parentId、parentVersion 和与上级相同的 kind。编码按类别及上级唯一。"
                         + "修改和删除须传 id 与原 version，不能更换类别或上级，有明细不能删除主级。");
             }
+            if (path.equals("/openapi/material/gallery") || path.startsWith("/openapi/material/gallery/")
+                    || path.equals("/openapi/material/gallery-category") || path.startsWith("/openapi/material/gallery-category/")
+                    || path.startsWith("/openapi/pageFields/materialGallery/") || path.startsWith("/openapi/pageFields/materialGalleryCategory/")) {
+                // 公开说明所有原件、状态和分类来源约束，文档本身不授予操作权。
+                op.put("description", op.get("description")
+                        + "。材质分类与材质图册独立授权。分类用 parentId、parentVersion 关联上级，编码缺省由系统生成。"
+                        + "材质用 categoryId、categoryVersion 选择分类。名称可重复，必须按真实主键与版本办理。"
+                        + "分类来源需 GET /openapi/material/gallery-category/{id}、分类编码、名称和记录范围。"
+                        + "修改和删除传 id、原 version。更换分类另核移类操作。草稿 DRAFT 可编辑，审核后 APPROVED 需先撤销审核。"
+                        + "上传 JPG 或 PNG 需 support:file:upload、图片查看和对应新增或编辑权。picture 输入本人同一应用、同用途的暂存键，"
+                        + "查询仅返回是否有图，读取原件另核原档详情与版本。替换图需先按原档和版本上传。未绑定图片可按上传目标丢弃。");
+            }
             if (development) {
                 op.put("description", op.get("description") + developmentNotes());
                 if (path.equals("/openapi/material/development") && verb.equals("POST")) {
@@ -1032,6 +1044,7 @@ public class OpenSpecification {
                 case srmReview -> "按当前身份的评估中心和任务可见范围读取。";
                 case materialDevelopment -> "已关联正式面料或暂存明细时另核验对应资料的可见范围。";
                 case materialTechnique -> "二级须另有 GET /openapi/material/technique/{id}、上级目录、名称、类别查看权及上级可见范围。";
+                case materialGallery, materialGalleryCategory -> "需有原档详情路径及本人的记录范围。关联分类另核来源详情、编码及名称查看权。";
                 case materialPricing -> "取值须能查看 materialPricing.materialId。面料和辅料分别核验档案查询、编码、名称及数据范围。"
                         + "已指定供应商或币种的规则另需相应关联字段、档案查询和名称查看权。";
                 case orderTask -> "取值须有 order:productionorder:query 并能查看 orderTask.productionId、productionOrder 的 orderNo、status、adjustmentStatus。"
