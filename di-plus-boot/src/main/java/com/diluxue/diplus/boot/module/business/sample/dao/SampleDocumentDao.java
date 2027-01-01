@@ -22,6 +22,13 @@ public interface SampleDocumentDao extends BaseMapper<SampleDocument> {
      */
     boolean productionTaken(@Param("sampleId") Long sampleId);
 
+    /**
+     * 按原样单主键检查全公司有效加工占用，不返回其他部门单号。
+     * @param sampleId 已核实操作范围的原样单主键
+     * @return 草稿及已审加工单占用，作废和删除后释放
+     */
+    boolean processingTaken(@Param("sampleId") Long sampleId);
+
     /** 持有评审行锁后检查占用。仅用于互斥校验，不能将结果返回给调用者。 */
     @Select("SELECT schedule_id FROM sample_repair_link WHERE review_id=#{reviewId}")
     Long repairOwner(Long reviewId);

@@ -2289,6 +2289,15 @@ final class OpenExamples {
                             "reportedQuantity", "6", "lastReportDate", "2026-12-23", "attainment", "60", "overdue", true)));
             case "GET /openapi/sample/review/{id}/evidence-export" ->
                     Map.of("query", Map.of("version", 1, "allReviews", true));
+            case "GET /openapi/sample/order/{id}/processing-source" ->
+                    Map.of("data", Map.of("id","10001","version",2,"number","YP-0001","dueDate","2027-01-10",
+                            "styleId","10002","styleName","示例样款","factoryId","10003","factoryName","示例加工厂",
+                            "lines",List.of(Map.of("id","10004","version",1,"color","藏青","size","M","quantity","2"))));
+            case "POST /openapi/sample/order/processing-drafts" ->
+                    Map.of("body",Map.of("id","10001","version",2,"lines",List.of(Map.of("id","10004","version",1)),
+                            "draft",Map.of("date","2027-01-02","dueDate","2027-01-10","factoryId","10003","processId","10005",
+                                    "lines",List.of(Map.of("lineType","OUTPUT","styleId","10002","color","藏青","size","M",
+                                            "quantity","2","price","12.50")))), "data","10006");
             case "GET /openapi/sample/quote/{id}/production-materials" ->
                     Map.of("query", Map.of("version", 1, "productionOrderId", "10002", "productionOrderVersion", 2),
                             "data", Map.of("version", 1, "bound", false, "productionOrderId", "10002",

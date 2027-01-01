@@ -406,6 +406,10 @@ public class OpenSpecification {
             if (sampleKind == SampleKind.quote && path.endsWith("/quote") && verb.equals("POST")) {
                 op.put("description", op.get("description") + "。引用生产订单时同时传 productionOrderId 和 productionOrderVersion，来源订单和款号均需有效且可见。");
             }
+            if (cooperation == CooperationKind.process && path.endsWith("/{id}")) {
+                op.put("description", op.get("description") + "。样单转入的加工单按来源权限提供只读 sampleOrderId 和 sampleOrderName，"
+                        + "需另授 GET /openapi/sample/order/{id}。来源字段禁止写入，产出配码和数量不可改挂。");
+            }
             if (cooperation != null && path.endsWith("/buy-receipt-trace")) {
                 op.put("description", op.get("description") + "。传入口单据主键及当前 version，按已审核外购单的原始行序核对入库、退货和预占。"
                         + "须同时具备三类单据查询权及完整的字段、来源和数据范围。已财审可核数量扣除有效退货及预占，不代表应付对账结果。");
@@ -1742,6 +1746,38 @@ public class OpenSpecification {
                         Map.of("styleVersion", 1, "quote", sampleDocument(false)))), true);
                 return;
             }
+            if (body != null && path.equals("/openapi/sample/order/processing-drafts")) {
+                // 外层为样单配码引用，内层为真实加工表单，二者不能使用同一套可写列。
+                var id = Map.of("type","string","pattern","^[1-9][0-9]{0,18}$");
+                var version = Map.of("type","integer","format","int32","minimum",0);
+                var link = Map.of("type","object","required",List.of("id","version"),
+                        "properties",Map.of("id",id,"version",version));
+                var refs = Map.of("type","array","items",link,"minItems",1,"maxItems",500,
+                        "description","仅与 draft.lines 的 OUTPUT 行一一对应，不合并重复配码");
+                var header = new LinkedHashMap<String,Object>();
+                var line = new LinkedHashMap<String,Object>();
+                CooperationKind.process.headers.stream().filter(key -> !Set.of("productionId","mpsId").contains(key))
+                        .forEach(key -> header.put(key, documentProperty(key, CooperationKind.process)));
+                CooperationKind.process.columns.stream().filter(key -> !"productionLineId".equals(key))
+                        .forEach(key -> line.put(key, documentProperty(key, CooperationKind.process)));
+                var extensions = Map.of("type","object","additionalProperties",
+                        Map.of("type","array","items",Map.of("type","string")));
+                line.put("rowExtensions",extensions);
+                header.put("extensions",extensions);
+                var output = Map.of("required",List.of("styleId","color","size"),
+                        "properties",Map.of("lineType",Map.of("enum",List.of("OUTPUT"))));
+                var material = Map.of("required",List.of("materialId"),
+                        "properties",Map.of("lineType",Map.of("enum",List.of("BOM"))));
+                var item = Map.of("type","object","properties",line,"required",List.of("lineType","quantity"),
+                        "oneOf",List.of(output,material));
+                header.put("lines",Map.of("type","array","items",item,"minItems",1,"maxItems",500));
+                var draft = Map.of("type","object","properties",header,
+                        "required",List.of("date","dueDate","factoryId","processId","lines"));
+                var properties = Map.of("id",id,"version",version,"lines",refs,"draft",draft);
+                payload("application/json",Map.of("type","object","properties",properties,
+                        "required",List.of("id","version","lines","draft")),examples.get("body"),true);
+                return;
+            }
             if (body != null && path.equals("/openapi/cooperation/process/allocations")) {
                 // 外协批量分配沿用新增模型，补足按厂和工序分组需要的三个单头字段。
                 var fields = List.of("productionId", "processId", "factoryId");
@@ -2935,6 +2971,12 @@ public class OpenSpecification {
                 case "GET /openapi/sample/schedule/orders/{id}/progress" -> "id 为已审样品订单主键。另授样品订单、样板排期和进度详情。"
                         + "从生产订单转入时另授生产订单详情。按可见节点和人员汇总已审来源，"
                         + "双方有权的配码任务另按原行分组并显示 orderLineName、scheduleLineName。无键历史保留原汇总。";
+                case "GET /openapi/sample/order/{id}/processing-source" -> "仅已审且尚无有效外协加工单的样单可预览。"
+                        + "逐行保留主键和版本。另授 GET /openapi/sample/order/{id}。";
+                case "POST /openapi/sample/order/processing-drafts" -> "提交样单及原配码版本和一张真实加工草稿。"
+                        + "须保留样单指定的工厂和所有配码、件数，显式选择启用的外发工序。另授 GET /openapi/sample/order/{id}、"
+                        + "GET /openapi/sample/order/{id}/processing-source、POST /openapi/cooperation/process 和 GET /openapi/cooperation/process/{id}。"
+                        + "不自动审核或通知。草稿、已审占用，作废或删除后可重转。";
                 case "GET /openapi/sample/quote/{id}/production-materials" -> "传报价当前 version。已绑定报价限其原生产单，"
                         + "未绑定时首次可省略生产单，另选时同时传 productionOrderId、productionOrderVersion。"
                         + "另授报价、生产单、款号和实际使用的面辅料详情。只列出已授权且客户、款号、色码、PO、物料及单位可核实的行。"
@@ -4130,6 +4172,10 @@ public class OpenSpecification {
                         : sales || mps ? List.of("number", "status", "totalQuantity", "createTime", "updateTime") : finance == null
                         ? List.of("number", "status", "totalQuantity", "createByName", "updateByName", "createTime", "updateTime")
                         : List.of("number", "status", "baseAmount", "balance", "createTime", "updateTime", "approveTime", "postTime", "reverseTime");
+                if (cooperation == CooperationKind.process && path.endsWith("/{id}")) {
+                    props.put("sampleOrderId",str);
+                    props.put("sampleOrderName",str);
+                }
                 // 财务合计区分原币和本币，不提供库存数量或人员字段。
                 summary.forEach(k -> props.put(k, sampleKind == null ? documentProperty(k) : str));
                 if (cooperation != null && !cooperation.outside() || line.containsKey("amount")) {
@@ -4179,6 +4225,16 @@ public class OpenSpecification {
          * @return 字符串业务列的 OpenAPI 描述
          */
         private Map<String,Object> documentProperty(String key) {
+            return documentProperty(key, cooperation);
+        }
+
+        /**
+         * 执行流程：按实际表单所属的单据类型解释字段，样单转外协的嵌套草稿使用加工单约束。
+         * @param key 表单字段键
+         * @param kind 外协表单类型，非外协表单为空
+         * @return 单据属性及允许值
+         */
+        private Map<String,Object> documentProperty(String key, CooperationKind kind) {
             // Excel 以文字识别来源，业务接口接收主键。两类协议共享列名，输入形态单独标明。
             String label = notice != null || mps ? NoticeExcelVO.TITLES.getOrDefault(key, key)
                     : sales ? SalesExcelVO.TITLES.getOrDefault(key, key) : finance != null ? FinanceExcelVO.TITLES.getOrDefault(key, key)
@@ -4215,15 +4271,15 @@ public class OpenSpecification {
                 return Map.of("type", "string", "description", label, "enum", Arrays.stream(FinanceKind.Status.values()).map(Enum::name).toList());
             }
             // 核销数量不包含损耗，合计包含损耗，两个概念在契约中分开。
-            if (cooperation == CooperationKind.consume && "quantity".equals(key)) label = "实耗数量，可为零";
-            if (cooperation == CooperationKind.consume && "totalQuantity".equals(key)) label = "实耗和损耗合计";
+            if (kind == CooperationKind.consume && "quantity".equals(key)) label = "实耗数量，可为零";
+            if (kind == CooperationKind.consume && "totalQuantity".equals(key)) label = "实耗和损耗合计";
             if (key.endsWith("Id") || key.startsWith("imageFileId")) label += "（传关联主键字符串）";
             return switch (key) {
                 case "date", "dueDate" -> Map.of("type", "string", "description", label, "format", "date");
                 case "lineType" -> Map.of("type", "string", "description", label,
-                        "enum", cooperation.bom() ? List.of("OUTPUT", "BOM") : List.of("OUTPUT"));
+                        "enum", kind.bom() ? List.of("OUTPUT", "BOM") : List.of("OUTPUT"));
                 case "status" -> Map.of("type", "string", "description", label,
-                        "enum", (stock == null ? cooperation.posting : stock.posting)
+                        "enum", (stock == null ? kind.posting : stock.posting)
                                 ? List.of("DRAFT", "APPROVED", "POSTED", "VOID") : List.of("DRAFT", "APPROVED", "VOID"));
                 default -> Map.of("type", "string", "description", label);
             };

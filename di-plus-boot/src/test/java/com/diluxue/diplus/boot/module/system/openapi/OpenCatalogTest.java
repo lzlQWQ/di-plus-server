@@ -586,6 +586,27 @@ class OpenCatalogTest {
             verifyGrants(routes, "PUT /openapi/product/pattern/" + action, Set.of("product:pattern:query", "product:pattern:" + action));
             verifyGrants(routes, "PUT /openapi/product/craft-bank/" + action, Set.of("product:craftBank:query", "product:craftBank:" + action));
         }
+        // 转外协不能借用送厂登记、转生产单或普通加工单新增权限。
+        for (String key : List.of("GET /openapi/sample/order/{id}/processing-source",
+                "POST /openapi/sample/order/processing-drafts")) {
+            verifyGrants(routes, key, Set.of("sample:order:query","sample:order:transferProcess","cooperation:process:query",
+                    "cooperation:process:add","cooperation:process:transfer","product:item:query",
+                    "partner:factory:query","process:outsource:query"));
+            var example = OpenExamples.select(key);
+            var source = example.get(key.startsWith("GET") ? "data" : "body").toString();
+            assertTrue(source.contains("version=2") && source.contains("10004") && source.contains("version=1"));
+            assertFalse(source.contains("productionId") || source.contains("autoTriggerId") || source.contains("sampleLineId"));
+            if (key.startsWith("POST")) {
+                assertTrue(source.contains("processId") && source.contains("lineType=OUTPUT"));
+                // 样单只提供配码引用，嵌套的加工单须保留产出、用料两类明细。
+                var nested = io.swagger.v3.core.util.Json.mapper().valueToTree(operation(docs, key))
+                        .at("/requestBody/content/application~1json/schema/properties/draft/properties/lines/items");
+                assertEquals(List.of("OUTPUT", "BOM"), io.swagger.v3.core.util.Json.mapper()
+                        .convertValue(nested.at("/properties/lineType/enum"), List.class));
+                assertFalse(nested.path("properties").has("productionLineId"));
+                assertEquals(2, nested.path("oneOf").size());
+            }
+        }
         // 生产单刷新为独立操作。读取预览与保存均须明确的来源和目标操作权。
         for (String key : List.of("GET /openapi/sample/quote/{id}/production-materials",
                 "PUT /openapi/sample/quote/production-materials")) {

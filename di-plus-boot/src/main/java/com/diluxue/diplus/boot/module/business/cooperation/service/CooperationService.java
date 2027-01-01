@@ -1,5 +1,8 @@
 package com.diluxue.diplus.boot.module.business.cooperation.service;
 
+import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleProcessingDTO;
+import com.diluxue.diplus.boot.module.business.sample.domain.vo.SampleProcessingVO;
+import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
 import com.diluxue.diplus.boot.module.business.process.constant.ProcessEnums;
 import com.diluxue.diplus.boot.module.business.stock.service.ReceiptService;
 import com.diluxue.diplus.boot.module.business.supply.service.DeliverySignatureGuard;
@@ -94,6 +97,9 @@ public class CooperationService {
 
     @jakarta.annotation.Resource
     private BasicAgreementService agreements;
+    /** 仅样单转入的加工业务需要回查原样单，普通外协不加载跨模块依赖。 */
+    @Autowired
+    private ObjectProvider<SampleService> sampleOrders;
     @Autowired
     private ObjectProvider<ProductionCloseService> productionClosing;
     @Autowired
@@ -175,6 +181,8 @@ public class CooperationService {
         return switch (key) {
             case "po" -> authorized(k,"styleId");
             case "spec" -> authorized(k,"materialId");
+            case "sampleOrderId" -> k==process && granted("sample:order:query")
+                    && fields.canView("sampleOrder","number") && fields.canView("sampleOrder","status");
             case "sourceId","sourceLineId" -> allocation.visible(k,key);
             case "customerId" -> (k == buyin || k == processin) && receipts.customerVisible();
             case "stockId" -> stock.visible(k);
@@ -486,6 +494,14 @@ public class CooperationService {
         var result=new ArrayList<CooperationVO>();
         for (var doc:docs) {
             var out=visible(k,doc,headers,strict);
+            // 来源样单只在获授权的单张详情中回显。列表、外发、导出不带关联主键与配码行键。
+            if (k==process && detail && !strict && doc.sampleOrderId!=null && authorized(k,"sampleOrderId")) {
+                var label=sampleOrders.getObject().processingNumber(doc.sampleOrderId,false);
+                if (label!=null && authorized(k,"sampleOrderId")) {
+                    out.put("sampleOrderId",doc.sampleOrderId.toString());
+                    out.put("sampleOrderName",label);
+                }
+            }
             if (detail && !strict && doc.receiptImage != null) receipts.preview(out, doc.receiptImage);
             if (doc.mpsId!=null && !out.containsKey("mpsId") && strict && authorized(k,"mpsId")) require(false);
             out.put("version",doc.version);
@@ -926,6 +942,20 @@ public class CooperationService {
         boolean forward=Set.of("create","update","approve","post").contains(action);
         // 出库客户是入库自行指定的销售对象，绝不从供应商或加工厂推定。
         if (doc.customerId != null) require(authorized(k, "customerId") && receipts.customer(doc.customerId) != null);
+        if (doc.sampleOrderId!=null) {
+            // 普通更新、动态字段、明细工作簿、加工调整试算及审批均须复查真实来源。
+            require(k==process && authorized(k,"sampleOrderId"));
+            if ("update".equals(action)) require(k,"transfer");
+            if (!forward) {
+                // 允许已停用档案的旧单退出，但不能借作废或删除越过原单权限。
+                require(sampleOrders.getObject().processingNumber(doc.sampleOrderId,true)!=null);
+            } else if (!"create".equals(action)) {
+                // 新建已在原单锁内核对。后续以有效占用保护来源，不反向锁定样单。
+                var source=sampleOrders.getObject().processingSource(doc.sampleOrderId,false,false);
+                require(authorized(k,"sampleOrderId"));
+                SampleProcessingGuard.verify(source,doc,rows);
+            }
+        }
         if (forward) calculate(k,doc,rows);
         // 入库触发领料时，加工单是额度来源，入库单是另一项必须独立复核的授权来源。
         processingAutomation.verifyTrigger(this, k, doc, action);
@@ -1124,6 +1154,49 @@ public class CooperationService {
         return result;
     }
 
+    /** 预览和提交须同时具备外协查询、新增、转单及实际填写的独立字段权限。 */
+    private void requireSampleTransfer() {
+        require(process,"add");
+        require(process,"transfer");
+        require(granted("sample:order:transferProcess") && authorized(process,"sampleOrderId")
+                && authorized(process,"status") && List.of("date","factoryId","dueDate","processId","lines",
+                "lineType","styleId","color","size","quantity").stream().allMatch(key ->
+                authorized(process,key) && fields.canEdit(process.resource+"Create",key)));
+    }
+
+    /**
+     * 查询原单配码，不占用单据。开放应用同时核对样单详情权限。
+     * @param id 样单主键
+     * @return 已裁剪的授权来源
+     */
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public SampleProcessingVO sampleSource(Long id) {
+        // 预览本身不要求开放应用持有写路由。按最小权限可只单独预览。
+        requireSampleTransfer();
+        var source=sampleOrders.getObject().processingSource(id,true,false);
+        requireSampleTransfer();
+        return source;
+    }
+
+    /**
+     * 在同一事务内锁定样单、核实配码与占用，再进入原加工单草稿的授权、发号、扩展及审计流程。
+     * @param input 用户明确选择的样单、逐行版本和新加工单正文
+     * @return 外协加工单字符串主键
+     */
+    @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
+    public String transferSample(SampleProcessingDTO input) {
+        // 新路由不能替代原单或目标操作授权，单独授予普通新增也不能指定样单来源。
+        RequestUtil.requireOpenRoute("GET /openapi/sample/order/{id}/processing-source");
+        RequestUtil.requireOpenRoute("POST /openapi/cooperation/process");
+        RequestUtil.requireOpenRoute("GET /openapi/cooperation/process/{id}");
+        requireSampleTransfer();
+        var source=sampleOrders.getObject().processingSource(input.id(),true,true);
+        requireSampleTransfer();
+        check(input.draft()!=null && input.draft().getId()==null && input.draft().getVersion()==null,
+                "样单转外协只能新建加工草稿");
+        return save(process,input.draft(),true,null,source,input);
+    }
+
     /** 仅草稿允许修改，原单无权字段从数据库保留。 */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String save(CooperationKind k,CooperationUpdateDTO input,boolean add) {
@@ -1132,6 +1205,12 @@ public class CooperationService {
 
     /** 进入现有保存流程 -> 自动转出仅允许新建时附带服务端触发键 -> 逐列授权并写入。 */
     String save(CooperationKind k, CooperationUpdateDTO input, boolean add, Long triggerId) {
+        return save(k,input,add,triggerId,null,null);
+    }
+
+    /** 专用转单的预览来自当前事务锁定的样单，任何普通保存都不接收此上下文。 */
+    private String save(CooperationKind k, CooperationUpdateDTO input, boolean add, Long triggerId,
+                        SampleProcessingVO source, SampleProcessingDTO transfer) {
         require(k,add?"add":"update");
         require(authorized(k,"status"));
         check(add ? input.getId()==null && input.getVersion()==null : input.getId()!=null && input.getVersion()!=null,
@@ -1160,6 +1239,13 @@ public class CooperationService {
         for (var row:rows) {
             if (row.id==null) row.id=ids.nextLongId();
             row.documentId=doc.id;
+        }
+        if (source!=null) {
+            // 只接受样单转单专用入口提供的受锁来源，原料、费用等继续走同一表单的字段权限。
+            require(add && k==process && triggerId==null && transfer!=null && transfer.draft()==input);
+            SampleProcessingGuard.bind(source,transfer,doc,rows);
+        } else if (previous!=null && previous.sampleOrderId!=null) {
+            SampleProcessingGuard.protect(previous,doc);
         }
         // 作废采购释放数量，保留原加工行的物料和规格，防止反审后来源被改挂。
         if (!add && k == material && input.getLines() != null) {

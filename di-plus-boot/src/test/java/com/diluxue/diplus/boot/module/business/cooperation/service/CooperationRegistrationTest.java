@@ -45,6 +45,8 @@ class CooperationRegistrationTest {
             assertEquals(expected, catalog.get(kind.resource + "Create"), kind.title);
             // 查询和修改共用主资源，计算列不得授权修改。
             readonly.forEach(key -> expected.put(key, false));
+            // 样品订单只由专用转单入口绑定，不是普通外协新增或编辑字段。
+            if (kind == CooperationKind.process) expected.put("sampleOrderId", false);
             // 外购和外协入库沿用独立财审动作，普通新增及修改均不允许直接写入财审标志。
             if (kind == CooperationKind.buyin || kind == CooperationKind.processin) {
                 expected.put("financeApproved", false);

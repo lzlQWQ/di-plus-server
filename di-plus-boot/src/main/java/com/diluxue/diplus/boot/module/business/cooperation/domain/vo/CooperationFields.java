@@ -458,6 +458,9 @@ public final class CooperationFields {
     /** 外协加工单查看及修改字段。 */
     @FieldResource(value = "cooperationProcess", name = "外协加工单", purpose = FieldResource.Purpose.OUTPUT)
     public static class Process extends ProcessCreate {
+        /** 原样品订单仅按对应样单的查询范围回显，不能直接挂接。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来源样品订单", editable = false, order = 37)
+        private Boolean sampleOrderId;
         /** 调整原因。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "调整原因", editable = true, order = 50)
         private Boolean adjustmentReason;

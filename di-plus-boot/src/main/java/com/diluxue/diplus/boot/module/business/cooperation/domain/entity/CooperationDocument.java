@@ -61,6 +61,12 @@ public class CooperationDocument extends BaseEntity implements PageDesignService
     /** 交货日期。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public LocalDate dueDate;
+    /** 仅样品订单专用转单写入的来源主键，不作为生产订单或一般外协来源。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public Long sampleOrderId;
+    /** 转单时样品订单的版本，后续财审或登记送厂不重写。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public Integer sampleOrderVersion;
     /** 来源单据。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long sourceId;

@@ -55,6 +55,7 @@ import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleQuoteDTO;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleReturnDTO;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleStockAddDTO;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleStockQueryDTO;
+import com.diluxue.diplus.boot.module.business.sample.domain.vo.SampleProcessingVO;
 import com.diluxue.diplus.boot.module.business.sample.domain.vo.SampleStockVO;
 import com.diluxue.diplus.boot.module.business.sample.domain.vo.SampleReturnVO;
 import com.diluxue.diplus.boot.module.business.sample.domain.entity.*;
@@ -1370,6 +1371,66 @@ public class SampleService {
                 && (granted(wage.permission+"add") || granted(wage.permission+"update"))
                 && List.of("workLineId","sourceId","employeeId","quantity","workName").stream().allMatch(key -> authorized(wage,key)));
         return project(k,id,false,true);
+    }
+
+    /**
+     * 样单转外协与后续加工单写入共用的来源校验。首次提交持有样单锁，已有加工单由有效占用保护。
+     * @param id 授权的样品订单主键
+     * @param creating 预览或首次生成草稿时校验转单权和全公司有效占用
+     * @param lock 仅首次生成锁定原单，已有目标锁的编辑不得逆向加锁
+     * @return 已审核单头与全部原配码，不带客户、借样标签、价格或动态字段
+     */
+    public SampleProcessingVO processingSource(Long id, boolean creating, boolean lock) {
+        RequestUtil.requireOpenRoute("GET /openapi/sample/order/{id}");
+        require((!lock || creating) && (!creating || granted(order.permission+"transferProcess"))
+                && List.of("number","status","styleId","factoryId","dueDate","lines","color","size","quantity")
+                .stream().allMatch(key -> authorized(order,key)));
+        // 不能把经办人可读范围作为样单操作范围，避免通过预览取得越权单据。
+        var doc=read(order,id,lock);
+        check(APPROVED.equals(doc.status) && doc.version!=null && doc.styleId!=null && doc.dueDate!=null,
+                "请选择配码完整的已审核样品订单");
+        if (creating) check(!documents.processingTaken(id),"已有有效外协加工单，请先核对原加工单");
+        var styles=lookup("styleId",Set.of(doc.styleId),null,true);
+        require(styles.size()==1);
+        String factoryName=null;
+        if (doc.factoryId!=null) {
+            // 停用、身份不符和无权工厂不能自动带入，也不能转为未指定。
+            var factories=lookup("factoryId",Set.of(doc.factoryId),null,true);
+            require(factories.size()==1);
+            factoryName=factories.getFirst().label();
+        }
+        var items=children(id);
+        check(!items.isEmpty() && items.size()<=500,"样品订单须有 1 至 500 条配码行");
+        var colors=variants(order,"color",doc.styleId);
+        var sizes=variants(order,"size",doc.styleId);
+        var lines=new ArrayList<SampleProcessingVO.Line>();
+        for (var line:items) {
+            // 逐行复核归属及启用状态，禁止用相同显示名称合并不同主键。
+            check(id.equals(line.documentId) && line.id!=null && line.version!=null && line.quantity!=null
+                    && line.quantity.signum()>0 && colors.contains(line.color) && sizes.contains(line.size),
+                    "配码行已变化或款色尺码已停用，请核对原单");
+            lines.add(new SampleProcessingVO.Line(line.id,line.version,line.color,line.size,line.quantity.toPlainString()));
+        }
+        return new SampleProcessingVO(doc.id,doc.version,doc.number,doc.dueDate.toString(),
+                doc.styleId,styles.getFirst().label(),doc.factoryId,factoryName,List.copyOf(lines));
+    }
+
+    /**
+     * 外协详情仅在双方授权交集内显示原单号。逆向释放也要复核原样单操作范围，但不要求已停用档案再次启用。
+     * @param id 由已授权加工单读取的原样单主键
+     * @param reversing 逆向操作使用操作范围，缺权拒绝。详情缺权时省略来源
+     * @return 已授权的原单号或空值
+     */
+    public String processingNumber(Long id, boolean reversing) {
+        if (!granted(order.permission+"query") || !authorized(order,"number") || !authorized(order,"status")) {
+            require(!reversing);
+            return null;
+        }
+        RequestUtil.requireOpenRoute("GET /openapi/sample/order/{id}");
+        if (reversing) return read(order,id,false).number;
+        // 无权原单不返回主键及单号，不在错误信息中泄露记录是否存在。
+        var options=lookup("sourceId",Set.of(id),null,false);
+        return options.isEmpty()?null:options.getFirst().label();
     }
 
     /**

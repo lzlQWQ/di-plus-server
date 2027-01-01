@@ -12,6 +12,10 @@
     <select id="productionTaken" resultType="boolean" useCache="false" flushCache="true">
         SELECT EXISTS (SELECT 1 FROM sample_production_link WHERE active_sample_id=#{sampleId})
     </select>
+    <!-- 只返回占用结果。提交方持有样单锁，不能将当前用户的外协范围误当成全公司余量。 -->
+    <select id="processingTaken" resultType="boolean" useCache="false" flushCache="true">
+        SELECT EXISTS (SELECT 1 FROM cooperation_document WHERE active_sample_order_id=#{sampleId})
+    </select>
     <!-- 撤审、作废前持有原样单行锁。作废或已删除的生产草稿已释放，归还完毕的样衣仍留有历史。 -->
     <select id="referenced" resultType="boolean" useCache="false" flushCache="true">
         SELECT EXISTS (
@@ -19,6 +23,8 @@
             WHERE h.deleted=0 AND h.status IN ('DRAFT','APPROVED','RETURNED') AND (h.source_id=#{id} OR l.source_id=#{id})
         ) OR EXISTS (
             SELECT 1 FROM sample_production_link WHERE active_sample_id=#{id}
+        ) OR EXISTS (
+            SELECT 1 FROM cooperation_document WHERE active_sample_order_id=#{id}
         ) OR EXISTS (
             SELECT 1 FROM finished_inspection
             WHERE mps_id IS NULL AND sample_id=#{id} AND deleted=0 AND status IN ('DRAFT','APPROVED')

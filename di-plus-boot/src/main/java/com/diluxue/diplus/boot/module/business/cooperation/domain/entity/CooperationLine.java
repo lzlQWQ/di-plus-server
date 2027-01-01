@@ -36,6 +36,12 @@ public class CooperationLine extends BaseEntity implements DetailColumn {
     public Integer seq;
     /** OUTPUT 表示产出或本次出入库，BOM 表示加工耗用。 */
     public String lineType;
+    /** 仅样单转入的产出行记载原配码主键，不能用颜色尺码代替。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public Long sampleLineId;
+    /** 转单时原样单配码行版本。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    public Integer sampleLineVersion;
     /** 直接来源行。 */
     @TableField(updateStrategy = FieldStrategy.ALWAYS)
     public Long sourceLineId;
