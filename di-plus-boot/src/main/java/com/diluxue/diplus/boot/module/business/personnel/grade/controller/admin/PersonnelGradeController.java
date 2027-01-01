@@ -50,7 +50,7 @@ public class PersonnelGradeController {
     @GetMapping("/options")
     @SaCheckPermission(value = {"personnel:grade:query"}, type = "admin")
     @Operation(summary = "职务等级·可选等级")
-    public ResponseDTO<List<SelectOptionVO>> options(@RequestParam(required = false) @Size(max = 100) String keyword) {
+    public ResponseDTO<List<SelectOptionVO>> queryOptions(@RequestParam(required = false) @Size(max = 100) String keyword) {
         // 编码、名称、启用状态和档案范围由来源服务复核。
         return ResponseDTO.ok(service.options(keyword));
     }
@@ -68,7 +68,7 @@ public class PersonnelGradeController {
     @RepeatSubmit
     @SaCheckPermission(value = {"personnel:grade:query", "personnel:grade:availability"}, type = "admin")
     @Operation(summary = "职务等级·启停")
-    public ResponseDTO<Void> availability(@Valid @RequestBody PersonnelGradeUpdateDTO.Availability input) {
+    public ResponseDTO<Void> updateAvailability(@Valid @RequestBody PersonnelGradeUpdateDTO.Availability input) {
         // 不允许普通资料编辑提交状态。
         service.availability(input);
         return ResponseDTO.ok();

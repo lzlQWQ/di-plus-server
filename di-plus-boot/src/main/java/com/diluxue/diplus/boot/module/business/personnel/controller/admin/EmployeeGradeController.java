@@ -48,7 +48,7 @@ public class EmployeeGradeController {
     @SaCheckPermission(value = {"personnel:employee:query", "personnel:employee:update", "personnel:employee:gradeQuery",
             "personnel:employee:gradeAssign", "personnel:grade:query"}, type = "admin")
     @Operation(summary = "关联员工职务等级")
-    public ResponseDTO<Void> assign(@Valid @RequestBody EmployeeGradeDTO input) {
+    public ResponseDTO<Void> createAssignment(@Valid @RequestBody EmployeeGradeDTO input) {
         service.assign(input);
         return ResponseDTO.ok();
     }
@@ -59,7 +59,7 @@ public class EmployeeGradeController {
     @SaCheckPermission(value = {"personnel:employee:query", "personnel:employee:update", "personnel:employee:gradeQuery",
             "personnel:employee:gradeRelease", "personnel:grade:query"}, type = "admin")
     @Operation(summary = "解除员工职务等级")
-    public ResponseDTO<Void> release(@Valid @RequestBody EmployeeGradeDTO input) {
+    public ResponseDTO<Void> removeAssignment(@Valid @RequestBody EmployeeGradeDTO input) {
         service.release(input);
         return ResponseDTO.ok();
     }
