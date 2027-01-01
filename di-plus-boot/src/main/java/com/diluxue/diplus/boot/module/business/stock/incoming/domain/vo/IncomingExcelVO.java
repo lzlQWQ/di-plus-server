@@ -52,6 +52,10 @@ public class IncomingExcelVO {
     @ExcelProperty("本厂工序名称")
     @FieldProperty("processName")
     private String processName;
+    /** 有权查看的原工序编码与名称，避免在工作簿暴露内部主键。 */
+    @ExcelProperty("来料加工工序")
+    @FieldProperty("incomingProcessIds")
+    private String incomingProcessText;
     /** 业务日期。 */
     @ExcelProperty("业务日期")
     @FieldProperty("date")

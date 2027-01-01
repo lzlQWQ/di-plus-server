@@ -183,6 +183,7 @@ class OpenCatalogTest {
                     () -> verifyFinance(routes, docs),
                     () -> verifyInspection(routes, docs),
                     () -> verifyTasksAndPurchases(routes, docs),
+                    () -> verifyProcessIncoming(routes),
                     () -> verifyMaterialDevelopment(routes, docs),
                     () -> verifyMaterialTechnique(routes),
                     () -> verifyGallery(routes),
@@ -3333,5 +3334,24 @@ class OpenCatalogTest {
         verifyGrants(routes, "GET /openapi/pageFields/workstationEquipment/extensions", Set.of(devices));
         assertFalse(routes.catalog().stream().anyMatch(route -> route.key().startsWith("PUT /openapi/pageFields/workstation")
                 && route.key().endsWith("/values")));
+    }
+
+    /** 核对来料工序八项业务操作 -> 单独启停授权 -> 只允许在原档事务内写入扩展值。 */
+    private void verifyProcessIncoming(OpenRoutes routes) {
+        // 公共查询是所有档案写操作的最小前置。
+        String path = "/openapi/process/incoming";
+        String query = "process:incoming:query";
+        verifyGrants(routes, "GET " + path + "/page", Set.of(query));
+        verifyGrants(routes, "GET " + path + "/{id}", Set.of(query));
+        verifyGrants(routes, "GET " + path + "/options", Set.of(query));
+        verifyGrants(routes, "GET " + path + "/exports", Set.of(query, "process:incoming:export"));
+        verifyGrants(routes, "POST " + path, Set.of(query, "process:incoming:add"));
+        verifyGrants(routes, "PUT " + path, Set.of(query, "process:incoming:update"));
+        verifyGrants(routes, "PUT " + path + "/availability", Set.of(query, "process:incoming:availability"));
+        verifyGrants(routes, "DELETE " + path, Set.of(query, "process:incoming:delete"));
+        // 原档只读扩展结构和关联查询按档案权限开放，不提供绕过版本的通用写入口。
+        verifyGrants(routes, "GET /openapi/pageFields/processIncoming/extensions", Set.of(query));
+        assertFalse(routes.catalog().stream().anyMatch(route ->
+                route.key().equals("PUT /openapi/pageFields/processIncoming/values")));
     }
 }

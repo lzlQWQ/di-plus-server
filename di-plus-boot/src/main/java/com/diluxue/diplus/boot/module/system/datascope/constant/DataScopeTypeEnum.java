@@ -171,6 +171,8 @@ public enum DataScopeTypeEnum implements BaseEnum {
     PIECE_STOCK(1063, 1063, "裁片与半成品专账", "按建档部门和创建人控制"),
     STOCK_PACKING(1064, 1064, "成品装箱与稽查", "按建档部门和创建人控制"),
     STOCK_TRANSPORT(1065, 1065, "预约与装运", "按建档部门和创建人控制"),
+    /** 来料加工工序档案单独按建档归属授权。 */
+    PROCESS_INCOMING(1100, 1100, "来料加工工序", "按建档部门和创建人控制"),
     STOCK_INCOMING(1066, 1066, "客供来料加工", "按建档部门和创建人控制"),
     FINANCE_VOUCHER(1069, 1069, "记账凭证", "按建档部门和创建人控制"),
     FINANCE_RECEIVABLEEXPENSE(1071, 1071, "应收异常费用单", "按建档部门和创建人控制"),

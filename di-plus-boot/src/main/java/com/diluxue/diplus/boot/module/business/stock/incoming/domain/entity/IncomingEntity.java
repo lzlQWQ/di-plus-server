@@ -53,6 +53,9 @@ public class IncomingEntity extends BaseEntity {
     private Long processId;
     /** 本厂工序名称。 */
     private String processName;
+    /** 公司必填与授权合并使用的有序工序键，持久化只走来料关联表。 */
+    @TableField(exist = false)
+    private List<Long> incomingProcessIds;
     /** 业务日期。 */
     @TableField("biz_date")
     private LocalDate date;

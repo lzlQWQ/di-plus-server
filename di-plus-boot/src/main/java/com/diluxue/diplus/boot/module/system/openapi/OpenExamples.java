@@ -64,6 +64,7 @@ final class OpenExamples {
             case "partner" -> partner(key);
             case "performance" -> performance(key);
             case "pieces" -> pieces(key);
+            case "process" -> processIncoming(key);
             case "product" -> product(key);
             case "production" -> production(key);
             case "project" -> project(key);
@@ -73,6 +74,29 @@ final class OpenExamples {
             case "srm" -> srm(key);
             case "stock" -> stock(key);
             case "workpay" -> workpay(key);
+            default -> Map.of();
+        };
+    }
+
+    /**
+     * 来料专用工序档案示例 -> 区分工序键和来料键 -> 按真实操作映射查询、版本与状态。
+     * @param key 开放平台原操作键
+     * @return 当前工序示例，其他工序沿用通用示例
+     */
+    private static Map<String, Object> processIncoming(String key) {
+        // 原键使用字符串，状态用布尔值，版本用于并发保护。
+        var row = Map.of("id", "42101", "version", 0, "code", "IP01", "name", "包边", "enabled", true);
+        return switch (key) {
+            case "GET /openapi/process/incoming/page" -> Map.of("query", Map.of("pageNum", 1, "pageSize", 20, "enabled", true),
+                    "data", Map.of("pageNum", 1, "pageSize", 20, "emptyFlag", false, "total", 1, "pages", 1, "list", List.of(row)));
+            case "GET /openapi/process/incoming/{id}" -> Map.of("path", Map.of("id", "42101"), "data", row);
+            case "GET /openapi/process/incoming/options" -> Map.of("query", Map.of("keyword", "包边"),
+                    "data", List.of(Map.of("value", "42101", "label", "IP01 · 包边")));
+            case "GET /openapi/process/incoming/exports" -> Map.of("query", Map.of("pageNum", 1, "pageSize", 20, "enabled", true));
+            case "POST /openapi/process/incoming" -> Map.of("body", Map.of("code", "IP01", "name", "包边"), "data", "42101");
+            case "PUT /openapi/process/incoming" -> Map.of("body", Map.of("id", "42101", "version", 0, "remark", "客户包边工序"));
+            case "PUT /openapi/process/incoming/availability" -> Map.of("body", Map.of("id", "42101", "version", 1, "enabled", false));
+            case "DELETE /openapi/process/incoming" -> Map.of("body", Map.of("id", "42102", "version", 0));
             default -> Map.of();
         };
     }
@@ -2403,7 +2427,7 @@ final class OpenExamples {
                     "10", "revision", "0"), Map.of("batch", "A2", "eventMark", "2", "id", "11", "revision", "0")), "targetId",
                     "10"), "data", "10001");
             case "POST /openapi/stock/incoming" ->
-                    Map.of("body", Map.of("customerId", "123", "customerItem", "Q001", "date", "2026-12-29",
+                    Map.of("body", Map.of("incomingProcessIds", List.of("42101"), "customerId", "123", "customerItem", "Q001", "date", "2026-12-29",
                     "price", "5.00", "quantity", "50", "unit", "件", "warehouseId", "456"), "data", "10001");
             case "POST /openapi/stock/incoming/direct-receipts" ->
                     Map.of("body", Map.of("customerId", "123", "warehouseId", "456", "customerItem", "Q001", "unit", "件",

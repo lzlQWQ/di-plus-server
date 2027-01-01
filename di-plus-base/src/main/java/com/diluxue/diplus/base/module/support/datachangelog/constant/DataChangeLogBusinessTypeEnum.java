@@ -126,6 +126,8 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     PIECE_STOCK(DataChangeLogBusinessTypeEnum.PIECE_STOCK_VALUE, "裁片与半成品专账", true),
     STOCK_PACKING(DataChangeLogBusinessTypeEnum.STOCK_PACKING_VALUE, "成品装箱与稽查", true),
     STOCK_TRANSPORT(DataChangeLogBusinessTypeEnum.STOCK_TRANSPORT_VALUE, "预约与装运", true),
+    /** 客户来料专用工序的建档、启停与删除记录。 */
+    PROCESS_INCOMING(DataChangeLogBusinessTypeEnum.PROCESS_INCOMING_VALUE, "来料加工工序", true),
     STOCK_INCOMING(DataChangeLogBusinessTypeEnum.STOCK_INCOMING_VALUE, "客供来料加工", true),
     STOCK_DELIVERY_MONTH(DataChangeLogBusinessTypeEnum.STOCK_DELIVERY_MONTH_VALUE, "送货月结", true),
     FINANCE_VOUCHER(DataChangeLogBusinessTypeEnum.FINANCE_VOUCHER_VALUE, "记账凭证", true),
@@ -363,6 +365,8 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     public static final int STOCK_PACKING_VALUE = 1064;
     /** 预约与装运审计编码。 */
     public static final int STOCK_TRANSPORT_VALUE = 1065;
+    /** 专用工序档案审计类型，与来料单据分离。 */
+    public static final int PROCESS_INCOMING_VALUE = 1100;
     /** 客供来料加工审计编码。 */
     public static final int STOCK_INCOMING_VALUE = 1066;
     /** 送货月结审计编码。 */

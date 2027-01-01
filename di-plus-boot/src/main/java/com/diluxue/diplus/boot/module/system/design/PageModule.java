@@ -51,6 +51,8 @@ public enum PageModule {
     processGroup("工序组档案", "process:group:", "processGroup", "process_group", "", "code", "name", null),
     processOperation("工序档案", "process:operation:", "processOperation", "process_operation", "", "code", "name", null),
     processCategory("工序分类", "process:category:", "processCategory", "process_category", "", "code", "name", null),
+    /** 客供工序档案与本厂外发工序使用各自的权限、表和范围。 */
+    processIncoming("来料加工工序", "process:incoming:", "processIncoming", "process_incoming", "", "code", "name", DataScopeTypeEnum.PROCESS_INCOMING, true),
     processOutsource("外发工序", "process:outsource:", "processOutsource", "process_outsource", "", "code", "name", null),
     processPart("部位档案", "process:part:", "processPart", "process_part", "", "code", "name", null),
     supplySubject("凭证科目", "supply:subject:", "supplySubject", "supply_record", "Subject", "number", "name", null),
@@ -431,6 +433,7 @@ public enum PageModule {
             case processGroup -> "工序档案·工序组档案";
             case processOperation -> "工序档案·工序主档";
             case processCategory -> "工序档案·工序分类";
+            case processIncoming -> "工序档案·来料加工工序";
             case processOutsource -> "工序档案·外发工序";
             case processPart -> "工序档案·部位档案";
             case basicWarehouse -> "基础档案·仓库";

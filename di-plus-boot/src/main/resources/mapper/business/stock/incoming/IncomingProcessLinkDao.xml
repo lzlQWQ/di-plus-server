@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.stock.incoming.dao.IncomingProcessLinkDao">
+    <!-- 档案删除由服务持有原档排它锁。活动原单即使跨部门也要阻断，不能回传业务信息。 -->
+    <select id="inUse" resultType="java.lang.Integer">
+        SELECT 1
+        FROM stock_incoming_process link
+        JOIN stock_incoming doc ON doc.id = link.incoming_id AND doc.deleted = 0
+        WHERE link.process_id = #{processId} AND link.deleted = 0
+          AND doc.status IN ('DRAFT', 'APPROVED', 'POSTED')
+        LIMIT 1
+    </select>
+</mapper>

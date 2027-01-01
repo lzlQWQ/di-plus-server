@@ -1109,6 +1109,11 @@ public class MvcConfig implements WebMvcConfigurer {
                 ProcessPartUpdateDTO.class,
                 ProcessPartExcelVO.class,
                 ProcessPartLogVO.class,
+                com.diluxue.diplus.boot.module.business.process.incoming.domain.dto.ProcessIncomingAddDTO.class,
+                com.diluxue.diplus.boot.module.business.process.incoming.domain.dto.ProcessIncomingUpdateDTO.class,
+                com.diluxue.diplus.boot.module.business.process.incoming.domain.vo.ProcessIncomingVO.class,
+                com.diluxue.diplus.boot.module.business.process.incoming.domain.vo.ProcessIncomingVO.Create.class,
+                com.diluxue.diplus.boot.module.business.process.incoming.domain.vo.ProcessIncomingExcelVO.class,
                 // 外发工序主视图、新增/编辑输入、全量导出及受控变更日志视图（5 个受控模型）
                 ProcessOutsourceVO.class,
                 ProcessOutsourceAddDTO.class,

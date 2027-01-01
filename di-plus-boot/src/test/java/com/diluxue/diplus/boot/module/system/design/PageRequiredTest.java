@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.system.design;
 
+import com.diluxue.diplus.boot.module.business.process.incoming.domain.entity.ProcessIncomingEntity;
+import com.diluxue.diplus.boot.module.business.stock.incoming.domain.entity.IncomingEntity;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.aps.node.domain.entity.ApsNodeEntity;
@@ -100,6 +102,41 @@ class PageRequiredTest {
         service.validateRequired(ORDER,current,old);
     }
 
+    /** 公司开启工序必填 -> 对有填写权的新根单生效 -> 保留无权字段与历史空值，禁止清空已填关联。 */
+    @Test
+    void incomingProcessesRespectGrantsAndKeepLegacyTransfersOpen() {
+        // 使用实际页面配置入口，根单与下游的可填性分别验证。
+        String resource = "stockIncoming";
+        String key = "incomingProcessIds";
+        var json = """
+                {"fields":[],"actions":[],"appearance":{"order":[],"hidden":[],"formHidden":[],"buttons":[],
+                "requiredFields":["incomingProcessIds"],"clientOnlyFields":[]}}
+                """;
+        when(dao.current(resource)).thenReturn(new PageDesignDao.Page(resource, 1, json));
+        when(access.definition(resource, key)).thenReturn(new FieldAccess.Definition(resource, "客供来料加工", key, "来料加工工序", true));
+        // 不可见、可见但没有填写权时均沿用全局必填边界。
+        var current = new IncomingEntity();
+        current.setIncomingProcessIds(List.of());
+        service.validateRequired(resource, current, null);
+        when(access.canView(resource, key)).thenReturn(true);
+        service.validateRequired(resource, current, null);
+        when(access.canEdit(resource + "Create", key)).thenReturn(true);
+        assertThrows(BusinessException.class, () -> service.validateRequired(resource, current, null));
+        // 历史转单没有原工序时不得擅自写入新键，也不能卡住收发和冲销。
+        current.setSourceId(201L);
+        service.validateRequired(resource, current, null);
+        current.setSourceId(null);
+        // 历史根单原来为空可保持为空，填过之后不得显式清空。
+        var prior = new IncomingEntity();
+        when(access.canEdit(resource, key)).thenReturn(true);
+        service.validateRequired(resource, current, prior);
+        prior.setIncomingProcessIds(List.of(301L));
+        assertThrows(BusinessException.class, () -> service.validateRequired(resource, current, prior));
+        current.setIncomingProcessIds(List.of(302L, 301L));
+        service.validateRequired(resource, current, null);
+        service.validateRequired(resource, current, prior);
+    }
+
     @Test void requiredCannotBeHiddenAndClientOnlyMustBelongToAdditionalRules() {
         List<String> none = List.of();
         List<String> remark = List.of("remark");
@@ -179,6 +216,8 @@ class PageRequiredTest {
                 case materialGallery -> new MaterialGalleryEntity();
                 case materialGalleryCategory -> new MaterialGalleryCategoryEntity();
                 case materialProcess -> new MaterialProcessEntity();
+                case processIncoming -> new ProcessIncomingEntity();
+                case stockIncoming -> new IncomingEntity();
                 case mpsSample -> new MpsSampleEntity();
                 case financeImportBill -> new com.diluxue.diplus.boot.module.business.finance.importbill.domain.entity.ImportBillEntity();
                 case noticeFabric,noticeAccessory -> new NoticeDocument();

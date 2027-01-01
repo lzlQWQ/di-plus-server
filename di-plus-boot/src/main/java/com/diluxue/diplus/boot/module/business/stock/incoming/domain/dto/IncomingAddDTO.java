@@ -40,6 +40,12 @@ public class IncomingAddDTO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @Positive
     private Long processId;
+    /** 专用来料加工工序，按主键和选择顺序传入，不可用本厂工序或客户说明替代。 */
+    @com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString
+    @FieldProperty
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @Size(max = 50)
+    private List<@NotNull @Positive Long> incomingProcessIds;
     /** 客户款号。 */
     @FieldProperty(requiredOnCreate = true)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

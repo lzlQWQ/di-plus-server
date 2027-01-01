@@ -265,6 +265,22 @@ public class OpenSpecification {
                         + "预览 append=true 需修改权，同归属目标草稿仅追加新分配，PUT copies 要保留目标全部原行。"
                         + "新建复制需新增权。skipBorrowed=true 排除原借调行。追溯需另授 GET /openapi/dispatch/jobs/{id}。");
             }
+            if (path.equals("/openapi/process/incoming") || path.startsWith("/openapi/process/incoming/")
+                    || path.startsWith("/openapi/pageFields/processIncoming/")) {
+                // 原档、来料单和本厂外发工序分别授权，独立履行状态和版本校验。
+                op.put("description", op.get("description")
+                        + "。来料加工工序独立建档，编码唯一。新增默认启用，修改、启停与删除必须传原 id、version。"
+                        + "启停另授 process:incoming:availability，停用不改变原单。有效来料仍有引用时不能删除。"
+                        + "可选项仅返回当前范围内的启用档案，须能查看编码、名称与启用状态。");
+            }
+            if (path.equals("/openapi/stock/incoming") || path.startsWith("/openapi/stock/incoming/")) {
+                // 按板下游和结算只允许沿用原工序，旧单无关联时不补写。
+                op.put("description", op.get("description")
+                        + "。做板或直收可传 incomingProcessIds，按顺序填写至多 50 个不重复的专用工序主键字符串。"
+                        + "本厂 processId 与客户 processRemark 仍分开填写。公司可对根单启用专用工序必填。"
+                        + "选用、继承和查看专用工序须有来料字段及工序档案授权，并授 GET /openapi/process/incoming/{id}。"
+                        + "收发、退货与结算沿原单继承，不接收替代工序。");
+            }
             if (development) {
                 op.put("description", op.get("description") + developmentNotes());
                 if (path.equals("/openapi/material/development") && verb.equals("POST")) {

@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.system.design;
 
+import com.diluxue.diplus.boot.module.business.stock.incoming.domain.entity.IncomingEntity;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.diluxue.diplus.base.common.code.UserErrorCode;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
@@ -464,6 +465,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
             // 两类来源通用的检验阶段和缺陷数可由公司设为必填。
             case finishedInspection -> keys.addAll(List.of("inspectionStage","minorQty","majorQty","remark"));
             // 价格、损耗与供应商，以及客户方案与抽检档位均有互斥的条件项。
+            // 来料专用工序档案只允许自定义备注约束；工序顺序只由做板和直收入口填写。
+            case processIncoming -> keys.add("remark");
+            case stockIncoming -> keys.add("incomingProcessIds");
             case materialPricing -> keys.addAll(List.of("spec","colorCode","validTo","remark"));
             // 类别与父级建档后不可更换，仅可选文本允许公司追加必填与值规则。
             case materialTechnique -> keys.addAll(List.of("nameEn", "commonName", "remark"));
@@ -562,6 +566,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             case orderTask -> Set.of("number","productionId","title","assigneeId","dueDate");
             // 制单和样单二选一，来源主键及配码由检验服务按实际来源成对校验。
             case finishedInspection -> Set.of("number","date","batchQty","inspectionQty","badQty","lines");
+            case processIncoming -> Set.of("code", "name");
             case materialPricing -> Set.of("materialId","unitName","minQty","validFrom");
             case materialTechnique -> Set.of("kind", "code", "name");
             case materialGallery -> Set.of("categoryId", "name");
@@ -1617,6 +1622,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
         // 单据新增独立授权。历史三档与排产三档沿用原写权，已拆出新增权限的字段优先使用对应资源。
         var module = PageModule.valueOf(resource);
         java.util.function.Predicate<String> writable = key -> {
+            // 按板收货、发退和结算的工序只能沿原单继承，不能让新配置倒逼历史单补档。
+            if (module == PageModule.stockIncoming && "incomingProcessIds".equals(key)
+                    && row instanceof IncomingEntity incoming && incoming.getSourceId() != null) return false;
             boolean separate = old == null && ((!module.original() && !module.aps())
                     || access.definition(resource + "Create", key) != null);
             return access.canView(resource, key) && access.canEdit(separate ? resource + "Create" : resource, key);

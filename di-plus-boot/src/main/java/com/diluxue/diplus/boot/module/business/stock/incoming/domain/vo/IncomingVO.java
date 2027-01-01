@@ -1,5 +1,7 @@
 package com.diluxue.diplus.boot.module.business.stock.incoming.domain.vo;
 
+import com.diluxue.diplus.base.module.support.audit.security.AuditField;
+import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.base.common.permission.*;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
 import com.diluxue.diplus.boot.module.business.stock.incoming.constant.*;
@@ -67,6 +69,14 @@ public class IncomingVO implements PageDesignService.Row {
     /** 本厂工序名称。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "本厂工序名称", editable = false, order = 140)
     private String processName;
+    /** 本单有序工序主键。原档缺权时整组隐藏，避免泄露选用数量。 */
+    @com.diluxue.diplus.base.common.json.annotation.SerializeElementsAsString
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来料加工工序", editable = true, order = 141)
+    private List<Long> incomingProcessIds;
+    /** 来料档案授权投影，只按已核验的本单工序键返回原标签。 */
+    @FieldProperty(kind = FieldProperty.Kind.MAP, value = "incomingProcessIds")
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    private Map<String, String> incomingProcessLabels;
     /** 业务日期。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "业务日期", editable = true, order = 150)
     private LocalDate date;
@@ -164,6 +174,9 @@ public class IncomingVO implements PageDesignService.Row {
         @SerializeAsString
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "本厂外发工序", editable = true, order = 30)
         private Long processId;
+        /** 做板与直接收货的来料专用工序新增填写权。 */
+        @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "来料加工工序", editable = true, order = 31)
+        private List<Long> incomingProcessIds;
         /** 客户款号。 */
         @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "客户款号", editable = true, order = 40)
         private String customerItem;

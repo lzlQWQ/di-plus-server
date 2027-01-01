@@ -117,6 +117,7 @@ class SupportBoundaryTest {
                 Map.entry(DataScopeTypeEnum.PIECE_STOCK, 1063),
                 Map.entry(DataScopeTypeEnum.STOCK_PACKING, 1064),
                 Map.entry(DataScopeTypeEnum.STOCK_TRANSPORT, 1065),
+                Map.entry(DataScopeTypeEnum.PROCESS_INCOMING, 1100),
                 Map.entry(DataScopeTypeEnum.STOCK_INCOMING, 1066),
                 Map.entry(DataScopeTypeEnum.FINANCE_VOUCHER, 1069),
                 Map.entry(DataScopeTypeEnum.FINANCE_RECEIVABLEEXPENSE, 1071),

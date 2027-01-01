@@ -99,7 +99,7 @@ class IncomingServiceTest {
         });
         // 真实 ServiceImpl 以原有 mapper 字段取数。
         var service = new IncomingService(null, null, null, null, new DataScopeOperations(resolver), resolver, fields,
-                null, null, null, null);
+                null, null, null, null, mock(IncomingProcesses.class));
         // 不创建 Spring 或数据库连接。
         ReflectionTestUtils.setField(service, "baseMapper", mapper);
         // 管理员的菜单权限不代替来源字段权。
@@ -173,7 +173,7 @@ class IncomingServiceTest {
         rights.setPermissionList(List.of("stock:incoming:query", "stock:incoming:return", "stock:incoming:export",
                 "customer:archive:query", "basic:warehouse:query"));
         var service = new IncomingService(null, null, null, null, new DataScopeOperations(resolver), resolver, fields,
-                design, null, null, null);
+                design, null, null, null, mock(IncomingProcesses.class));
         // 所有负向分支都须在真正的分页或导出前被拒绝。
         var mapper = mock(IncomingDao.class);
         ReflectionTestUtils.setField(service, "baseMapper", mapper);
@@ -361,7 +361,7 @@ class IncomingServiceTest {
             return 1;
         });
         var service = new IncomingService(events, warehouses, customers, null, new DataScopeOperations(resolver), resolver,
-                fields, null, null, null, periods);
+                fields, null, null, null, periods, mock(IncomingProcesses.class));
         ReflectionTestUtils.setField(service, "baseMapper", mapper);
         // 只启用事务回调登记，测试不提交、不发布外部事件。
         var user = mock(RequestUser.class);
@@ -455,6 +455,10 @@ class IncomingServiceTest {
         assertTrue(fields.definition("stockIncoming", "quantity").editable());
         assertFalse(fields.definition("stockIncoming", "settledFee").editable());
         assertFalse(fields.definition("stockIncoming", "sourceId").editable());
+        // 主单和专用工序新增填写分别授权，关联文字只映射原工序字段。
+        assertTrue(fields.definition("stockIncoming", "incomingProcessIds").editable());
+        assertTrue(fields.definition("stockIncomingCreate", "incomingProcessIds").editable());
+        assertNull(fields.definition("stockIncoming", "incomingProcessLabels"));
     }
 
     /** 直收必须同时填写客户工艺、本厂工序和条码，且不能从外部指定板号或来源。 */

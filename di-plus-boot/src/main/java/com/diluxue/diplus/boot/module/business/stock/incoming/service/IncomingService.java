@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.stock.incoming.service;
 
+import com.diluxue.diplus.boot.module.business.stock.incoming.domain.entity.IncomingProcessLink;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
@@ -83,6 +84,7 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> im
     private final BizNoUtil numbers;
     private final AuditEventPublisher publisher;
     private final StockPeriodGuard periods;
+    private final IncomingProcesses incomingProcesses;
 
     /** 业务冲突 -> 仅记录固定原因 -> 拒绝整笔交易。 */
     private static void check(boolean ok, String message) {
@@ -257,6 +259,8 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> im
                 row.setSourceNumber(null);
             });
         }
+        // 来料专用工序按当前主单和原档权限批量回读，禁止按本厂工序名称补齐。
+        incomingProcesses.fill(result);
         design.fill(RESOURCE, result);
         return result;
     }
@@ -288,6 +292,10 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> im
         // 固定值仅映射到受控导出模型。
         var fixed = rows.stream().map(row -> {
             var out = BeanUtil.copy(row, IncomingExcelVO.class);
+            // 工作簿只附加已授权的历史文字，不包含工序主键、版本或隐藏行。
+            if (row.getIncomingProcessLabels() != null && !row.getIncomingProcessLabels().isEmpty()) {
+                out.setIncomingProcessText(String.join("、", row.getIncomingProcessLabels().values()));
+            }
             out.setKind(row.getKind().getDesc());
             out.setStatus(row.getStatus().getDesc());
             out.setDate(DateUtil.format(row.getDate(), DateFormatterEnum.YMD));
@@ -400,11 +408,13 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> im
         require(doc.getDepartmentId() != null);
         // 只将有效、授权的客户、仓库和工序写入草稿，失败整笔回滚。
         verify(doc, true);
-        return insert(doc, input.getExtensions());
+        // 首建按有序专用工序主键核验，未启用公司必填时兼容无关联的旧请求。
+        var selected = incomingProcesses.select(input.getIncomingProcessIds(), List.of(), true);
+        return insert(doc, input.getExtensions(), selected);
     }
 
     /** 生成唯一单号 -> 初始化数量与金额 -> 同时保存公司动态字段与审计。 */
-    private String insert(IncomingEntity doc, Map<String, List<String>> extensions) {
+    private String insert(IncomingEntity doc, Map<String, List<String>> extensions, List<IncomingProcessLink> selected) {
         // 新建时未产生下游占用。
         doc.setNumber(numbers.generateOrderNo(BizOrderTypeEnum.STOCK_INCOMING));
         doc.setStatus(DRAFT);
@@ -414,7 +424,8 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> im
         doc.setReturnReserved(ZERO);
         doc.setReturned(ZERO);
         calculate(doc);
-        // 原单和转单都要校验公司字段规则。
+        // 新建根单校验公司专用工序必填。转单按原单传递，旧无关联记录仍可继续流转。
+        doc.setIncomingProcessIds(IncomingProcesses.keys(selected));
         design.validateRequired(RESOURCE, doc, null);
         RequestUtil.verifyCurrentSession();
         try {
@@ -424,6 +435,8 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> im
             // 继续向事务边界抛出，按板收货时同时回滚来源占用和版本。
             throw writeConflict(doc.getKind(), failure);
         }
+        // 采用新生成的当前单主键落明细，任一失败连同上游预占一起回滚。
+        incomingProcesses.store(doc.getId(), 0, selected);
         design.save(RESOURCE, doc.getId(), extensions, true);
         audit(doc, null, "新增");
         return doc.getId().toString();
@@ -488,8 +501,9 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> im
                     "本操作只沿用收货批次的条码、色号和尺码");
         }
         // 占用一经成功便递增来源版本，重复提交旧版本无法生成第二笔。
+        var inherited = incomingProcesses.inherit(source.getId());
         reserve(source, doc, doc.getQuantity(), ZERO);
-        return insert(doc, input.getExtensions());
+        return insert(doc, input.getExtensions(), inherited);
     }
 
     /** 做板归属与来源业务字段逐项复制，不携带主键、状态、占用和原经办信息。 */
@@ -596,8 +610,23 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> im
         var row = current(input.getId(), input.getVersion());
         check(row.getStatus() == DRAFT, "只能编辑草稿");
         verify(row, false);
+        // 仅根单可换工序。显式提交时先还原原键，省略字段不得更新或清空历史值。
+        boolean processEdit = fields.submitted(input, "incomingProcessIds");
+        if (processEdit) {
+            check(row.getKind() == BOARD || directReceipt(row) && fields.canView(RESOURCE, "sourceId")
+                    && fields.canView(RESOURCE, "boardId"), "转单来源字段不可改写");
+        }
+        // 原单根键只从当前已授权记录读取。
+        var previousLinks = processEdit ? incomingProcesses.original(row.getId()) : List.<IncomingProcessLink>of();
+        if (processEdit) row.setIncomingProcessIds(IncomingProcesses.keys(previousLinks));
         var old = BeanUtil.copy(row, IncomingUpdateDTO.class);
         var changed = fields.merge(old, input);
+        // 即使新旧列表相同也要对明确提交的工序复核原档权限及范围。
+        var selected = processEdit ? incomingProcesses.select(changed.getIncomingProcessIds(), previousLinks, false)
+                : List.<IncomingProcessLink>of();
+        if (processEdit) changed.setIncomingProcessIds(IncomingProcesses.keys(selected));
+        // 只按原键及选择顺序判变，其他字段保存不触碰关联。
+        boolean replaceProcesses = processEdit && !Objects.equals(old.getIncomingProcessIds(), changed.getIncomingProcessIds());
         // 直收没有做板来源，初次录入的客户、工序、工价允许在草稿期按权限修正。
         boolean direct = directReceipt(row);
         if (direct) {
@@ -623,6 +652,8 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> im
         // 已过账上游不允许重算价格，仅按本次草稿数量差异占用。
         var previous = BeanUtil.copy(row, IncomingEntity.class);
         applyChanges(changed, row);
+        // 空数组是显式清空，按主单旧值和公司规则重新核验。
+        if (processEdit) row.setIncomingProcessIds(changed.getIncomingProcessIds());
         design.validateRequired(RESOURCE, row, previous);
         // 直接收货和做板的来源档案均可重选，需再次检查新仓和工序的可用性。
         if (row.getKind() == BOARD || direct) verify(row, true);
@@ -631,6 +662,8 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> im
         }
         calculate(row);
         persist(row, previous, "修改草稿");
+        // 主单状态与原版本更新成功后才能替换本单明细，失败由当前事务完整回滚。
+        if (replaceProcesses) incomingProcesses.store(row.getId(), previousLinks.size(), selected);
         return row.getId().toString();
     }
 
