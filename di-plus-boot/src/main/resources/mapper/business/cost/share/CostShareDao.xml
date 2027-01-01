@@ -43,4 +43,10 @@
     <select id="wageUsed" resultType="boolean" flushCache="true" useCache="false">
         SELECT EXISTS(SELECT 1 FROM mps_cost_share WHERE active_wage = #{id} FOR SHARE)
     </select>
+    <!-- 只枚举真实制单行。不能按项目文本推断来源或截取前若干单。 -->
+    <select id="allocationIds" resultType="long" useCache="false" flushCache="true">
+        SELECT d.id FROM mps_cost_share_project p JOIN mps_cost_share d ON d.id=p.share_id
+        WHERE p.mps_id=#{mpsId} AND p.revision=#{revision} AND d.status IN ('APPROVED','POSTED')
+        ORDER BY d.id
+    </select>
 </mapper>

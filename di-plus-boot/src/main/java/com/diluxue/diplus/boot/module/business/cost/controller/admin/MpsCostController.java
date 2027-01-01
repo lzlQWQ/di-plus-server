@@ -8,10 +8,13 @@ import com.diluxue.diplus.base.common.util.ExcelUtil;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.boot.module.business.reportnote.domain.dto.ReportNoteDTO;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
+import com.diluxue.diplus.boot.module.business.cost.domain.dto.MpsCostClosureDTO;
 import com.diluxue.diplus.boot.module.business.cost.domain.dto.MpsCostQueryDTO;
 import com.diluxue.diplus.boot.module.business.cost.domain.dto.MpsCostUpdateDTO;
+import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostClosureVO;
 import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostVO;
 import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostExcelVO;
+import com.diluxue.diplus.boot.module.business.cost.service.MpsCostClosureService;
 import com.diluxue.diplus.boot.module.business.cost.service.MpsCostService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -36,6 +39,7 @@ import org.springframework.web.bind.annotation.*;
 @OperateLog(recordResponseData = false)
 public class MpsCostController {
     private final MpsCostService service;
+    private final MpsCostClosureService closures;
 
     /** 核验制单归属与备注版本 -> 仅保存已授权的独立动态备注。 */
     @PutMapping("/notes")
@@ -54,6 +58,52 @@ public class MpsCostController {
     public ResponseDTO<PageResult<MpsCostVO>> queryPage(@Valid @ModelAttribute MpsCostQueryDTO query) {
         // 查询和导出统一权限和筛选
         return ResponseDTO.ok(service.queryPage(query));
+    }
+
+    /** 预览已审分摊归集，按制单主键及来源修订复核权限。 */
+    @GetMapping("/{id}/allocations")
+    @Operation(summary = "预览已审分摊归集")
+    @SaCheckPermission(value = {"mps:cost:query", "mps:cost:allocation", "cost:share:query"}, type = "admin")
+    public ResponseDTO<MpsCostClosureVO> queryAllocations(@PathVariable @Positive Long id) {
+        return ResponseDTO.ok(closures.queryAllocations(id));
+    }
+
+    /** 查询核算归集和结案历史，按制单主键及来源修订复核权限。 */
+    @GetMapping("/{id}/closures")
+    @Operation(summary = "查询核算归集和结案历史")
+    @SaCheckPermission(value = {"mps:cost:query", "mps:cost:allocation", "cost:share:query", "mps:cost:history"}, type = "admin")
+    public ResponseDTO<List<MpsCostClosureVO>> queryClosures(@PathVariable @Positive Long id) {
+        return ResponseDTO.ok(closures.queryHistory(id));
+    }
+
+    /** 采集分摊费用，按制单主键及来源修订复核权限。 */
+    @PutMapping("/allocations")
+    @Operation(summary = "采集分摊费用")
+    @SaCheckPermission(value = {"mps:cost:query", "mps:cost:allocation", "cost:share:query", "mps:cost:aggregate"}, type = "admin")
+    @RepeatSubmit
+    public ResponseDTO<Void> executeAggregation(@RequestBody @Valid MpsCostClosureDTO body) {
+        closures.change(body, MpsCostClosureService.Action.COLLECTED);
+        return ResponseDTO.ok();
+    }
+
+    /** 核算结案，按制单主键及来源修订复核权限。 */
+    @PutMapping("/closures")
+    @Operation(summary = "核算结案")
+    @SaCheckPermission(value = {"mps:cost:query", "mps:cost:allocation", "cost:share:query", "mps:cost:close"}, type = "admin")
+    @RepeatSubmit
+    public ResponseDTO<Void> executeClosing(@RequestBody @Valid MpsCostClosureDTO.Close body) {
+        closures.change(body, MpsCostClosureService.Action.CLOSED);
+        return ResponseDTO.ok();
+    }
+
+    /** 核算解结，按制单主键及来源修订复核权限。 */
+    @PutMapping("/reopenings")
+    @Operation(summary = "核算解结")
+    @SaCheckPermission(value = {"mps:cost:query", "mps:cost:allocation", "cost:share:query", "mps:cost:reopen"}, type = "admin")
+    @RepeatSubmit
+    public ResponseDTO<Void> executeReopening(@RequestBody @Valid MpsCostClosureDTO body) {
+        closures.change(body, MpsCostClosureService.Action.REOPENED);
+        return ResponseDTO.ok();
     }
 
     /** 复核来源 -> 返回实时试算与缺项。 */

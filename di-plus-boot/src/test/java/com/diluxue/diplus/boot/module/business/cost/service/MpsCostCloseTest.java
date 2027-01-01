@@ -97,6 +97,16 @@ class MpsCostCloseTest {
         verifyNoInteractions(costs, supply, steps, cooperation);
     }
 
+    /** 没有分摊的制单结案后也不能直接撤销原核算，解结只解除本层限制。 */
+    @Test
+    void closedRevisionBlocksRevokeUntilReopened() {
+        when(costs.closureActive(10L, 2)).thenReturn(true, false);
+        assertThrows(BusinessException.class, () -> service.requireOpenCost(10L, 2));
+        assertDoesNotThrow(() -> service.requireOpenCost(10L, 2));
+        verify(costs, times(2)).closureActive(10L, 2);
+        verify(costs, never()).insert(any(MpsCostEntity.class));
+    }
+
     /** 版本冲突或没有任何实际加工来源时拒绝结案归集。 */
     @Test
     void staleOrIncompleteSnapshotFails() {

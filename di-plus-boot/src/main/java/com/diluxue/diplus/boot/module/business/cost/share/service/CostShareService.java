@@ -21,6 +21,7 @@ import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeL
 import com.diluxue.diplus.base.module.support.datachangelog.constant.DataChangeLogBusinessTypeEnum;
 import com.diluxue.diplus.base.module.support.datachangelog.dao.DataChangeLogDao;
 import com.diluxue.diplus.base.module.support.datachangelog.domain.dto.query.DataChangeLogQueryDTO;
+import com.diluxue.diplus.boot.module.business.cost.domain.bo.CostClosureBO;
 import com.diluxue.diplus.boot.module.business.cost.service.MpsCostService;
 import com.diluxue.diplus.boot.module.business.cost.share.dao.CostShareDao;
 import com.diluxue.diplus.boot.module.business.cost.share.dao.CostShareProjectDao;
@@ -593,6 +594,81 @@ public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity>
         check(!baseMapper.mpsUsed(mpsId), "核算结果仍用于成本分摊，请先作废或冲销分摊单");
     }
 
+    /** 仅审核、撤审和冲销会改变可归集金额，待摊编辑、作废及已审转结转不改变该集合。 */
+    static boolean changesClosure(Action action) {
+        return action == Action.APPROVE || action == Action.REVOKE || action == Action.REVERSE;
+    }
+
+    /** 核算采集不借用月末查询、单头总额或附加查看授权。 */
+    public void requireCollection() {
+        require("query");
+        RequestUtil.requireOpenRoute("GET /openapi/cost/share/{id}");
+        permit(view(MAIN, "number", "date", "status", "amount", "expense", "adjustment", "projects", "byQuantity")
+                && view(LINE, "mpsId", "number", "cost", "quantity", "allocated"));
+    }
+
+    /**
+     * 读取所有已审及已结转分摊中属于目标制单和修订的金额，任何原单失权均整次拒绝。
+     * @param mpsId 已授权制单
+     * @param revision 已确认核算修订
+     * @param quantity 原确认件数
+     * @param baseAmount 原确认成本
+     * @return 按分摊单主键排序的各轮分摊依据
+     */
+    public List<CostClosureBO.Source> collectForCost(Long mpsId, Integer revision, String quantity, String baseAmount) {
+        requireCollection();
+        var result = new ArrayList<CostClosureBO.Source>();
+        // 归集写入已持有制单锁，分摊动作按单头、工资、制单的顺序持锁，此处不得倒序锁单头或工资。
+        for (var id : baseMapper.allocationIds(mpsId, revision)) {
+            var doc = read(id, false, false);
+            check(APPROVED.name().equals(doc.getStatus()) || POSTED.name().equals(doc.getStatus()), "分摊已变化，请刷新");
+            if (doc.getWageId() != null) {
+                check(doc.getWageVersion() != null && doc.getWageAmount() != null, "请核对原分摊工资依据");
+                wage(doc, false);
+            }
+            var rows = items(id);
+            validateAllocation(doc, rows);
+            // 不按行号或款号关联。不得合入同一分摊单上的其他制单和独立项目。
+            var project = collectionProject(rows, mpsId, revision, quantity, baseAmount);
+            result.add(new CostClosureBO.Source(id, project.getId(), doc.getVersion(), doc.getNumber(),
+                    doc.getDate().toString(), doc.getStatus(), project.getAllocated().toPlainString(),
+                    doc.getWageId(), doc.getWageVersion()));
+        }
+        return List.copyOf(result);
+    }
+
+    /** 只取与原确认修订、数量和总成本都相符的唯一制造项目。 */
+    static CostShareProjectEntity collectionProject(List<CostShareProjectEntity> rows, Long mpsId, Integer revision,
+                                                     String quantity, String baseAmount) {
+        var matched = rows.stream().filter(row -> mpsId.equals(row.getMpsId()) && revision.equals(row.getRevision())).toList();
+        check(matched.size() == 1, "分摊项目缺失或重复，请核对确认修订");
+        var project = matched.getFirst();
+        check(project.getCost().compareTo(new BigDecimal(baseAmount)) == 0
+                && project.getQuantity().compareTo(new BigDecimal(quantity)) == 0 && project.getAllocated().signum() >= 0,
+                "分摊依据与原确认核算不一致");
+        return project;
+    }
+
+    /**
+     * 结案、解结和历史回读重新验证原单及人员范围。已撤审、冲销的分摊仍按原身份验权。
+     * @param id 原制单
+     * @param revision 原核算版本
+     * @param result 当时的归集依据，禁止用当前金额替换
+     */
+    public void verifyCostCollection(Long id, Integer revision, CostClosureBO result) {
+        requireCollection();
+        for (var source : result.sources()) {
+            var doc = read(source.shareId(), false, false);
+            var row = projects.selectById(source.projectId());
+            permit(row != null && doc.getId().equals(row.getShareId()) && id.equals(row.getMpsId())
+                    && revision.equals(row.getRevision()) && Objects.equals(doc.getWageId(), source.wageId()));
+            if (source.wageId() != null) {
+                permit(view(MAIN, "wageId", "wageNumber", "wageAmount"));
+                payroll.verifyWageHistory(source.wageId());
+            }
+        }
+    }
+
     /** 复核来源状态 -> 仅允许作废凭证只读反查已冲销单据。 */
     static boolean voucherEligible(String status, boolean lock) {
         return POSTED.name().equals(status) || !lock && REVERSED.name().equals(status);
@@ -758,7 +834,13 @@ public class CostShareService extends ServiceImpl<CostShareDao, CostShareEntity>
         var rows = items(doc.getId());
         // 撤审、冲销和作废允许释放已发生业务变化的来源，仍须通过来源权限。
         boolean fresh = action != Action.REVERSE && action != Action.REVOKE && action != Action.CANCEL;
-        for (var row : rows) verify(row, true, fresh);
+        for (var row : rows) {
+            verify(row, true, fresh);
+            // 同一分摊可关联多张制单，逐行取得原锁后才能改变归集集合。结转不改变已审金额。
+            if (row.getMpsId() != null && changesClosure(action)) {
+                costs.requireOpenCost(row.getMpsId(), row.getRevision());
+            }
+        }
         switch (action) {
             case UPDATE -> edit(doc, rows, (CostShareUpdateDTO.Edit) input);
             case APPEND, ADJUST, RECALCULATE -> calculate(doc, rows, input);

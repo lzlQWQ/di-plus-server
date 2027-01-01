@@ -251,6 +251,32 @@ class CostShareServiceTest {
         for (var key : List.of("wageId", "wageAmount", "amount", "projects")) assertFalse(node.has(key));
     }
 
+    /** 归集只认本制单和本次修订，不能用匹配到的第一行、单头总额或同名项目代替。 */
+    @Test
+    void closureUsesOnlyOwnRevisionAndRejectsDuplicateAndStaleProject() {
+        var previous = round(7, 1, "50.00");
+        var own = round(8, 2, "11.00");
+        var other = round(9, 2, "39.00");
+        other.setMpsId(78L);
+        var manual = row("3", "100.00000001");
+        var rows = List.of(previous, other, manual, own);
+        assertSame(own, CostShareService.collectionProject(rows, 77L, 2, "3", "100.00000001"));
+        assertThrows(BusinessException.class, () -> CostShareService.collectionProject(rows, 77L, 3, "3", "100.00000001"));
+        assertThrows(BusinessException.class, () -> CostShareService.collectionProject(rows, 77L, 2, "4", "100.00000001"));
+        assertThrows(BusinessException.class, () -> CostShareService.collectionProject(rows, 77L, 2, "3", "100.00000002"));
+        assertThrows(BusinessException.class, () ->
+                CostShareService.collectionProject(List.of(own, own), 77L, 2, "3", "100.00000001"));
+    }
+
+    /** 审核增额、撤审与冲销减额须先解结，已审转结转不会重复计入。 */
+    @Test
+    void onlyTransitionsAffectingEffectiveAllocationsRequireReleasedClosure() {
+        var transitions = Set.of(CostShareService.Action.APPROVE, CostShareService.Action.REVOKE, CostShareService.Action.REVERSE);
+        for (var action : CostShareService.Action.values()) {
+            assertEquals(transitions.contains(action), CostShareService.changesClosure(action));
+        }
+    }
+
     /** 建立同一制单的多轮分摊，金额与核算成本分开保存。 */
     private CostShareProjectEntity round(long id, int revision, String amount) {
         // 每轮引用相同核算快照，归集时只能取一次原始成本。
@@ -301,6 +327,12 @@ class CostShareServiceTest {
             assertNotNull(stream);
             new XMLMapperBuilder(stream, configuration, path, configuration.getSqlFragments()).parse();
         }
+        // 核算采集必须枚举同版所有应复核原单，包括普通范围外的键，不能先截取有权部分。
+        var all = configuration.getMappedStatement(CostShareDao.class.getName() + ".allocationIds")
+                .getBoundSql(Map.of("mpsId", 77L, "revision", 2)).getSql();
+        assertTrue(all.contains("p.mps_id=? AND p.revision=? AND d.status IN ('APPROVED','POSTED')"));
+        assertTrue(all.contains("ORDER BY d.id"));
+        assertFalse(all.contains("LIMIT") || all.contains("FOR UPDATE") || all.contains("FOR SHARE"));
         // 本人或部门仅在明确授权时可用。
         var statement = configuration.getMappedStatement(CostShareDao.class.getName() + ".postedRounds");
         var scope = new ResolvedDataScope(ResolvedDataScope.Kind.SELF_OR_DEPARTMENTS, 2L, List.of(8L));
@@ -346,6 +378,53 @@ class CostShareServiceTest {
         } finally {
             RequestUtil.remove();
         }
+    }
+
+    /** 有跨单归集动作不代表可绕过分摊金额或工资字段受控模型。 */
+    @Test
+    void closureFieldsAndOpenRouteMustPassBeforeReadingAnySourceKey() {
+        var permissions = new UserPermission();
+        permissions.setPermissionList(List.of("cost:share:query", "mps:cost:allocation"));
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        when(fields.canView("costShareProject", "allocated")).thenReturn(false);
+        var dao = mock(CostShareDao.class);
+        var service = new CostShareService(null, null, null, fields, null, null, null, null, null, null, null, null);
+        ReflectionTestUtils.setField(service, "baseMapper", dao);
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        try {
+            RequestUtil.setPermissionSource(() -> permissions);
+            assertThrows(BusinessException.class, () -> service.collectForCost(77L, 2, "3", "100"));
+            when(fields.canView("costShareProject", "allocated")).thenReturn(true);
+            RequestUtil.setOpenAccount(43L);
+            assertThrows(BusinessException.class, () -> service.collectForCost(77L, 2, "3", "100"));
+            verifyNoInteractions(dao);
+        } finally {
+            RequestUtil.remove();
+        }
+    }
+
+    /** 已审工资失去查看权限、存档版本过期时，不得使用新的工资金额回填。 */
+    @Test
+    void wageVersionAndAmountRemainBoundToOriginalShare() {
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        var payroll = mock(WorkpayService.class);
+        var service = new CostShareService(null, null, null, fields, null, null, payroll, null, null, null, null, null);
+        var doc = new CostShareEntity();
+        doc.setDate(LocalDate.of(2026, 12, 1));
+        doc.setWageId(61L);
+        doc.setWageVersion(8);
+        doc.setWageAmount(new BigDecimal("21.00"));
+        when(payroll.wage(61L, false)).thenReturn(new WorkpayService.Wage(61L, "2026-12", new BigDecimal("21"), 9),
+                new WorkpayService.Wage(61L, "2026-12", new BigDecimal("22"), 8));
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "wage", doc, false));
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "wage", doc, false));
+        when(fields.canView("costShare", "wageAmount")).thenReturn(false);
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "wage", doc, false));
+        verify(payroll, times(2)).wage(61L, false);
+        assertEquals(8, doc.getWageVersion());
+        assertEquals(new BigDecimal("21.00"), doc.getWageAmount());
     }
 
     /** 原单已持锁时存在有效分摊 -> 工资与制单均不可撤销。 */

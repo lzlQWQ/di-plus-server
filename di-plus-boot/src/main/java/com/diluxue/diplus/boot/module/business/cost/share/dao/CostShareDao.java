@@ -42,4 +42,12 @@ public interface CostShareDao extends BaseMapper<CostShareEntity> {
      * @return 是否占用，查询异常回滚
      */
     boolean wageUsed(@Param("id") Long id);
+
+    /**
+     * 根据已授权制单及确认修订，列出须复核的全部已审分摊单键。不能先按人员缩小分母。
+     * @param mpsId 目标制单
+     * @param revision 原确认修订
+     * @return 待逐单复核的内部主键，任一单失权时调用方必须整次拒绝
+     */
+    List<Long> allocationIds(@Param("mpsId") Long mpsId, @Param("revision") Integer revision);
 }

@@ -10,4 +10,9 @@
             GROUP BY mps_id) last_event
             ON last_event.mps_id = evt.mps_id AND last_event.revision = evt.revision
     </select>
+    <!-- 确认、采集与分摊状态动作共享制单锁，按同一修订末次归集判定占用。 -->
+    <select id="closureActive" resultType="boolean" useCache="false" flushCache="true">
+        SELECT COALESCE((SELECT state = 'CLOSED' FROM mps_cost_closure
+            WHERE mps_id = #{id} AND revision = #{revision} ORDER BY seq DESC LIMIT 1), FALSE)
+    </select>
 </mapper>

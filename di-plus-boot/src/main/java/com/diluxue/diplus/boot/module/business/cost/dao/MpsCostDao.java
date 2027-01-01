@@ -33,4 +33,12 @@ public interface MpsCostDao extends BaseMapper<MpsCostEntity> {
                 .eq(MpsCostEntity::getMpsId, mpsId).orderByDesc(MpsCostEntity::getRevision).last("LIMIT 1 FOR UPDATE"));
         return last != null && (deleting || last.getConfirmed());
     }
+
+    /**
+     * 已持有生产制单排他锁，检查同一修订的末次归集状态。只返回是否结案。
+     * @param id 制单主键
+     * @param revision 原确认修订
+     * @return 核算是否仍在结案期间
+     */
+    boolean closureActive(@Param("id") Long id, @Param("revision") Integer revision);
 }

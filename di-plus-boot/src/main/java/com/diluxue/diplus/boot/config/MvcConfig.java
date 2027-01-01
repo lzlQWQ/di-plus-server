@@ -42,6 +42,8 @@ import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.vo.BasicWa
 import com.diluxue.diplus.boot.module.business.supply.domain.vo.SupplyFields;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockFields;
 import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesFields;
+import com.diluxue.diplus.boot.module.business.cost.domain.dto.MpsCostClosureDTO;
+import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostClosureVO;
 import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostExcelVO;
 import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostLineVO;
 import com.diluxue.diplus.boot.module.business.cost.domain.vo.MpsCostVO;
@@ -802,6 +804,7 @@ public class MvcConfig implements WebMvcConfigurer {
                 // 往来与制单成本独立授予只读字段，导出模型映射到各自报表。
                 FinanceLedgerVO.class, FinanceLedgerExcelVO.class,
                 MpsCostVO.class, MpsCostLineVO.class, MpsCostExcelVO.class,
+                MpsCostClosureVO.class, MpsCostClosureVO.Source.class, MpsCostClosureDTO.Close.class,
                 WorkdayVO.class, WorkdayVO.Create.class, WorkdayExcelVO.class,
                 StockFields.Count.class, StockFields.CountCreate.class,
                 StockFields.Adjust.class, StockFields.AdjustCreate.class,

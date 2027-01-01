@@ -2160,6 +2160,29 @@ class OpenCatalogTest {
         verifyGrants(routes, "GET " + cost + "/{id}/history", Set.of("mps:cost:query", "mps:cost:history"));
         verifyGrants(routes, "POST " + cost + "/confirm", Set.of("mps:cost:query", "mps:cost:confirm"));
         verifyGrants(routes, "POST " + cost + "/revoke", Set.of("mps:cost:query", "mps:cost:revoke"));
+        // 采集、核算结案和解结均单独授权，原自动归集权不适用。
+        var closureRead = Set.of("mps:cost:query", "cost:share:query", "mps:cost:allocation");
+        verifyGrants(routes, "GET " + cost + "/{id}/allocations", closureRead);
+        verifyGrants(routes, "GET " + cost + "/{id}/closures",
+                Set.of("mps:cost:query", "cost:share:query", "mps:cost:allocation", "mps:cost:history"));
+        var allocation = (Map<?, ?>) operation(docs, "GET " + cost + "/{id}/allocations").get("x-response-example");
+        var pending = (Map<?, ?>) allocation.get("data");
+        assertEquals("17.5", pending.get("totalAmount"));
+        var history = (Map<?, ?>) operation(docs, "GET " + cost + "/{id}/closures").get("x-response-example");
+        var closureRows = (List<?>) history.get("data");
+        assertEquals("CLOSED", ((Map<?, ?>) closureRows.getFirst()).get("state"));
+        assertFalse(closureRows.toString().contains("fingerprint"));
+        for (var action : Map.of("allocations", "aggregate", "closures", "close", "reopenings", "reopen").entrySet()) {
+            String key = "PUT " + cost + "/" + action.getKey();
+            var grants = new HashSet<>(closureRead);
+            grants.add("mps:cost:" + action.getValue());
+            verifyGrants(routes, key, grants);
+            var example = (Map<?, ?>) operation(docs, key).get("x-request-example");
+            var body = (Map<?, ?>) example.get("body");
+            assertEquals(pending.get("fingerprint"), body.get("fingerprint"));
+            assertEquals("close".equals(action.getValue()), body.containsKey("reason"));
+            assertFalse(body.containsKey("sources") || body.containsKey("totalAmount"));
+        }
         // 试算指纹按原文带回，撤销不能按同一版本重复确认。
         var trial = (Map<?, ?>) operation(docs, "GET " + cost + "/{id}").get("x-response-example");
         assertEquals(((Map<?, ?>) trial.get("data")).get("fingerprint"), stockRequest(docs, cost + "/confirm").get("fingerprint"));

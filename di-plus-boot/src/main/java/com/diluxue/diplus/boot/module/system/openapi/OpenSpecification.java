@@ -859,7 +859,14 @@ public class OpenSpecification {
                 // 锁排作用于拆分后的草稿，不能替代原排产单审核。
                 op.put("description", op.get("description") + "。" + scheduleNotes());
             }
-            if (cost) {
+            if (cost && (path.endsWith("/allocations") || path.endsWith("/closures") || path.endsWith("/reopenings"))) {
+                // 核算结案有独立顺序，不复用生产制单结案或原确认动作。
+                op.put("description", op.get("description") + "。id 是制单主键，取已确认修订的已审及已结转分摊。"
+                        + "另授 GET /openapi/mps/cost/{id} 和 GET /openapi/cost/share/{id}，涉及工资另授工资及实际来源。"
+                        + "GET /{id}/allocations 读取本版，GET /{id}/closures 回放历史并另授 GET /openapi/mps/cost/{id}/history。"
+                        + "写入带回最新 version、revision、seq、fingerprint。先采集，current=true 时才可填写 reason 结案。"
+                        + "解结后重新采集。每次写入都重新查询，未完整授权不返回部分金额。");
+            } else if (cost) {
                 // 制单修改及下游成本变化均可能使试算失效。
                 op.put("description", op.get("description") + "。id 为制单主键。详情实时试算，列表和历史按核算记录展示。"
                         + "确认须用最新试算的 version、revision 及 fingerprint。存在缺价、缺费等问题不能确认，核算及撤销均不产生财务流水。");
@@ -2443,6 +2450,14 @@ public class OpenSpecification {
                                 "quantity", 13, "unitName", fabric ? "米" : "个")));
             }
             if (cost) {
+                // 写入只提交预览的并发条件，结案另填说明，任何请求都不接受来源或金额。
+                if (path.endsWith("/allocations") || path.endsWith("/closures") || path.endsWith("/reopenings")) {
+                    var body = new LinkedHashMap<String, Object>(Map.of("id", "10001", "version", 2, "revision", 1,
+                            "seq", path.endsWith("/allocations") ? 0 : path.endsWith("/closures") ? 1 : 2,
+                            "fingerprint", "c".repeat(64)));
+                    if (path.endsWith("/closures")) body.put("reason", "已核对当期分摊");
+                    return body;
+                }
                 // 只确认最新明细的指纹，撤销则引用已确认的修订号。
                 return path.endsWith("/confirm")
                         ? Map.of("id", "10001", "version", 2, "revision", 0, "fingerprint", "a".repeat(64))
@@ -5027,6 +5042,23 @@ public class OpenSpecification {
          * @return 制单成本按当前入口投影的示例
          */
         private Object costResponse() {
+            // 本单十件，确认十五元，加已审分摊二元五角。历史列出实际状态，不返回可提交指纹。
+            if (path.endsWith("/allocations") || path.endsWith("/closures")) {
+                var row = new LinkedHashMap<String, Object>(Map.of("id", "10001", "number", "DEMO-MPS-01",
+                        "revision", 1, "totalQuantity", "10", "baseAmount", "15", "allocated", "2.5",
+                        "totalAmount", "17.5", "unitCost", "1.75", "sources", List.of(Map.of(
+                        "number", "DEMO-CS-01", "date", "2026-12-28", "status", "APPROVED", "allocated", "2.50"))));
+                if (path.endsWith("/closures")) {
+                    row.putAll(Map.of("seq", 1, "state", "COLLECTED", "operationTime", "2026-12-28 10:00:00"));
+                    var closed = new LinkedHashMap<>(row);
+                    closed.putAll(Map.of("seq", 2, "state", "CLOSED", "reason", "已核对当期分摊",
+                            "operationTime", "2026-12-28 10:30:00"));
+                    return List.of(closed, row);
+                }
+                row.putAll(Map.of("version", 2, "seq", 0, "state", "PENDING", "current", false,
+                        "fingerprint", "c".repeat(64)));
+                return row;
+            }
             // 示例十件共计十五元。实时试算和尚未核算的 revision=0 成对使用。
             boolean trial = path.endsWith("/{id}");
             // 无缺项时才展示完整总额和单价。

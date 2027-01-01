@@ -148,7 +148,7 @@ public class MpsCostService {
     }
 
     /** 当前请求的业务权限已经过应用与执行身份交集裁剪。 */
-    private static boolean allowed(String key) {
+    static boolean allowed(String key) {
         // 同一登录态的用户身份和权限集合
         var actor = RequestUtil.getRequestUser();
         var grants = RequestUtil.getUserPermission();
@@ -731,7 +731,10 @@ public class MpsCostService {
         var last = latest(doc.id);
         validate(input, doc.version, last, confirm);
         // 与分摊建单共用制单锁，释放有效分摊前禁止撤销核算。
-        if (!confirm) shares.getObject().assertMpsFree(doc.id);
+        if (!confirm) {
+            requireOpenCost(doc.id, last.getRevision());
+            shares.getObject().assertMpsFree(doc.id);
+        }
         // 历史撤销不能把冲销后的新成本记成旧版本
         var result = confirm ? collect(doc) : last.getResult();
         var access = accessible(result.sources());
@@ -746,6 +749,61 @@ public class MpsCostService {
         // 人工操作和结案归集使用同一修订序列。
         saveEvent(doc.id, input.getRevision() + 1, confirm, false, result,
                 confirm ? input.getFingerprint() : last.getFingerprint());
+    }
+
+    /**
+     * 在分摊审核、撤审、冲销及原确认撤销前检查当前制单核算结案。调用方已锁定制单。
+     * @param id 制单
+     * @param revision 对应确认修订
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void requireOpenCost(Long id, Integer revision) {
+        // 无归集历史或已解结均沿用原业务规则，不能通过审批路径改变已结案的成本金额。
+        check(!costs.closureActive(id, revision), "制单成本已结案，请先办理核算解结");
+    }
+
+    /** 无记录时同样核实制单、生产订单、款号及普通范围，不能以附加查看权读取归集金额。 */
+    MpsOrder requireClosureScope(Long id, boolean lock) {
+        authorize();
+        require(completeAccess() && see(COST, "number") && mps.authorized("number"));
+        var doc = mps.get(id, lock);
+        if (!lock) {
+            // 写入已经走普通范围并取得制单锁，读时额外验证这一张，不扫描其他制单。
+            var byId = Wrappers.lambdaQuery(MpsOrder.class).select(MpsOrder::getId).eq(MpsOrder::getId, id);
+            require(orders.selectOne(scopes.query(byId, DataScopeTypeEnum.MPS_ORDER,
+                    MpsOrder::getDepartmentId, MpsOrder::getCreateBy)) != null);
+        }
+        return doc;
+    }
+
+    /**
+     * 读取已确认成本的原始依据，独立核验费用来源、普通制单范围和跨档案授权。
+     * @param id 已确认制单
+     * @param lock 写入时先取得制单锁，再读最新确认修订
+     * @param revision 仅历史回读指定修订，其余场景取末次有效确认
+     * @return 原确认成本及其当前可用性，不使用实时试算金额替换
+     */
+    MpsCostVO closureBasis(Long id, boolean lock, Integer revision) {
+        // 所有归集金额与明细必须同时可见，原确认版本也需核实全部实际来源。
+        var doc = requireClosureScope(id, lock);
+        if (revision == null) require(COST_STATES.contains(doc.status));
+        var event = revision == null ? latest(id) : costs.selectOne(Wrappers.lambdaQuery(MpsCostEntity.class)
+                .eq(MpsCostEntity::getMpsId, id).eq(MpsCostEntity::getRevision, revision));
+        check(event != null && Boolean.TRUE.equals(event.getConfirmed()), "请先确认制单成本或刷新核算记录");
+        var result = event.getResult();
+        var access = accessible(result.sources());
+        require(result.sources().stream().allMatch(row -> readable(row, access)));
+        var basis = header(doc, event, Map.of());
+        calculate(result, basis, Set.of());
+        check(basis.getTotalAmount() != null && basis.getTotalQuantity() != null, "原核算依据不完整");
+        // 历史和解结可保留旧依据。正向重新采集或结案时必须拒绝已变化的来源。
+        if (revision == null && !costs.closureActive(id, event.getRevision())) {
+            var actual = collect(doc);
+            var current = accessible(actual.sources());
+            require(actual.sources().stream().allMatch(row -> readable(row, current)));
+            basis.setChanged(!event.getFingerprint().equals(fingerprint(actual)));
+        }
+        return basis;
     }
 
     /** 持有制单锁 -> 写入归集、确认或撤销的结果 -> 由制单修订唯一键防重。 */
