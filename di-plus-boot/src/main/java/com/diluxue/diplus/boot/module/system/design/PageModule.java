@@ -230,6 +230,7 @@ public enum PageModule {
     performanceRule("岗位绩效与工龄奖", "performance:rule:", "performanceRule", "performance_rule", "", "", "position", null, true),
     personnelCapacity("班组日人力", "personnel:capacity:", "personnelCapacity", "personnel_capacity", "", "", "", DataScopeTypeEnum.PERSONNEL_CAPACITY, true),
     personnelEmployee("业务员工", "personnel:employee:", "personnelEmployee", "personnel_employee", "", "code", "name", DataScopeTypeEnum.PERSONNEL_EMPLOYEE, true),
+    personnelGrade("职务等级", "personnel:grade:", "personnelGrade", "personnel_grade", "", "code", "name", DataScopeTypeEnum.PERSONNEL_GRADE, true),
     personnelTeam("生产班组", "personnel:team:", "personnelTeam", "personnel_team", "", "code", "name", DataScopeTypeEnum.PERSONNEL_TEAM, true),
     pieceStock("裁片与半成品专账", "pieces:stock:", "pieceStock", "piece_stock", "", "number", "", DataScopeTypeEnum.PIECE_STOCK, true),
     productApplication("款号申请", "product:application:", "productApplication", "product_application", "", "number", "name", DataScopeTypeEnum.PRODUCT_APPLICATION, true),
@@ -435,6 +436,7 @@ public enum PageModule {
             case processOperation -> "工序档案·工序主档";
             case processCategory -> "工序档案·工序分类";
             case processIncoming -> "工序档案·来料加工工序";
+            case personnelGrade -> "人事考勤·职务等级";
             case processOutsource -> "工序档案·外发工序";
             case processPart -> "工序档案·部位档案";
             case basicWarehouse -> "基础档案·仓库";

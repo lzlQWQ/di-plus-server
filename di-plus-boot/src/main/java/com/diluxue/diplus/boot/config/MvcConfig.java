@@ -1,5 +1,12 @@
 package com.diluxue.diplus.boot.config;
 
+import com.diluxue.diplus.boot.module.business.personnel.domain.dto.EmployeeGradeDTO;
+import com.diluxue.diplus.boot.module.business.personnel.domain.vo.EmployeeGradeVO;
+import com.diluxue.diplus.boot.module.business.personnel.domain.vo.EmployeeGradeExcelVO;
+import com.diluxue.diplus.boot.module.business.personnel.grade.domain.dto.PersonnelGradeAddDTO;
+import com.diluxue.diplus.boot.module.business.personnel.grade.domain.dto.PersonnelGradeUpdateDTO;
+import com.diluxue.diplus.boot.module.business.personnel.grade.domain.vo.PersonnelGradeVO;
+import com.diluxue.diplus.boot.module.business.personnel.grade.domain.vo.PersonnelGradeExcelVO;
 import com.diluxue.diplus.boot.module.business.personnel.domain.dto.EmployeeSkillDTO;
 import com.diluxue.diplus.boot.module.business.personnel.domain.vo.EmployeeSkillExcelVO;
 import com.diluxue.diplus.boot.module.business.personnel.domain.vo.EmployeeSkillVO;
@@ -653,6 +660,16 @@ public class MvcConfig implements WebMvcConfigurer {
                 com.diluxue.diplus.boot.module.business.personnel.domain.vo.EmployeeVO.class,
                 EmployeeSkillVO.class,
                 EmployeeSkillVO.Line.class,
+                EmployeeGradeDTO.class,
+                EmployeeGradeVO.class,
+                EmployeeGradeExcelVO.class,
+                PersonnelGradeAddDTO.class,
+                PersonnelGradeUpdateDTO.class,
+                PersonnelGradeVO.class,
+                PersonnelGradeExcelVO.class,
+                EmployeeGradeVO.Entry.class,
+                PersonnelGradeVO.Create.class,
+                PersonnelGradeVO.Salary.class,
                 EmployeeSkillDTO.class,
                 EmployeeSkillDTO.Line.class,
                 EmployeeSkillExcelVO.class,

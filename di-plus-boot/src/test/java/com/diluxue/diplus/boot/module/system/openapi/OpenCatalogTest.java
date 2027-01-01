@@ -184,6 +184,7 @@ class OpenCatalogTest {
                     () -> verifyInspection(routes, docs),
                     () -> verifyTasksAndPurchases(routes, docs),
                     () -> verifyProcessIncoming(routes),
+                    () -> verifyPersonnelGrade(routes, docs),
                     () -> verifyMaterialDevelopment(routes, docs),
                     () -> verifyMaterialTechnique(routes),
                     () -> verifyGallery(routes),
@@ -3390,7 +3391,7 @@ class OpenCatalogTest {
         verifyGrants(routes, "GET /openapi/pageFields/workHours/extensions", Set.of(query));
         // 明确提供的正加班示例应与时段相符，发薪选单仍只投影工资必需资料。
         var body = OpenExamples.select("POST " + path).get("body");
-        assertTrue(body instanceof java.util.Map<?, ?> input && "1".equals(input.get("regularHours"))
+        assertTrue(body instanceof Map<?, ?> input && "1".equals(input.get("regularHours"))
                 && "0.5".equals(input.get("overtimeHours")) && "10:00".equals(input.get("startTime"))
                 && "11:30".equals(input.get("endTime")));
         var payable = OpenExamples.select("GET " + path + "/payable").get("data").toString();
@@ -3454,5 +3455,37 @@ class OpenCatalogTest {
         verifyGrants(routes, "GET /openapi/pageFields/processIncoming/extensions", Set.of(query));
         assertFalse(routes.catalog().stream().anyMatch(route ->
                 route.key().equals("PUT /openapi/pageFields/processIncoming/values")));
+    }
+
+    /** 职务等级和业务员工关联分权，选项不提供薪资，变更示例不接受员工薪资输入。 */
+    private void verifyPersonnelGrade(OpenRoutes routes, OpenSpecification docs) {
+        String grade = "/openapi/personnel/grade";
+        String source = "personnel:grade:query";
+        for (var suffix : List.of("/page", "/{id}", "/options")) {
+            verifyGrants(routes, "GET " + grade + suffix, Set.of(source));
+        }
+        verifyGrants(routes, "GET " + grade + "/{id}/salary", Set.of(source, "personnel:grade:salary"));
+        verifyGrants(routes, "GET " + grade + "/exports", Set.of(source, "personnel:grade:export"));
+        verifyGrants(routes, "POST " + grade, Set.of(source, "personnel:grade:add"));
+        verifyGrants(routes, "PUT " + grade, Set.of(source, "personnel:grade:update"));
+        verifyGrants(routes, "PUT " + grade + "/availability", Set.of(source, "personnel:grade:availability"));
+        verifyGrants(routes, "DELETE " + grade, Set.of(source, "personnel:grade:delete"));
+        verifyGrants(routes, "GET /openapi/pageFields/personnelGrade/extensions", Set.of(source));
+        assertFalse(routes.catalog().stream().anyMatch(route ->
+                route.key().equals("PUT /openapi/pageFields/personnelGrade/values")));
+        var path = "/openapi/business/personnel/employees";
+        String query = "personnel:employee:query";
+        String read = "personnel:employee:gradeQuery";
+        String edit = "personnel:employee:update";
+        verifyGrants(routes, "GET " + path + "/{id}/grades", Set.of(query, read, source));
+        verifyGrants(routes, "GET " + path + "/{id}/grades/export", Set.of(query, read, source, "personnel:employee:gradeExport"));
+        verifyGrants(routes, "POST " + path + "/grades", Set.of(query, read, source, edit, "personnel:employee:gradeAssign"));
+        verifyGrants(routes, "DELETE " + path + "/grades", Set.of(query, read, source, edit, "personnel:employee:gradeRelease"));
+        var sample = operation(docs, "GET " + grade + "/options");
+        assertFalse(sample.get("x-request-example").toString().contains("salary"));
+        var assign = operation(docs, "POST " + path + "/grades");
+        assertTrue(assign.get("description").toString().contains("GET /openapi/personnel/grade/{id}/salary"));
+        var body = (Map<?, ?>) ((Map<?, ?>) assign.get("x-request-example")).get("body");
+        assertEquals(Set.of("employeeId", "version", "gradeId", "gradeVersion", "gradeDate"), body.keySet());
     }
 }

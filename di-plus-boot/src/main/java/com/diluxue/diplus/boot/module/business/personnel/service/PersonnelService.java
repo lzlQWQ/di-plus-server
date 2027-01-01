@@ -490,14 +490,24 @@ public class PersonnelService {
      * @param owner 已在本事务内按范围锁定的员工
      */
     void commitSkills(EmployeeEntity owner) {
+        commitEmployeeDetail(owner, "业务员工工序技能", EmployeeSkillAccess.CONFLICT);
+    }
+
+    /** 职务等级关联或解除确认 -> 同事务推进员工版本并记脱敏变更，不覆盖原等级文字或工资。 */
+    void commitGrade(EmployeeEntity owner) {
+        commitEmployeeDetail(owner, "业务员工职务等级", "员工或职务等级已变化，请刷新后重试");
+    }
+
+    /** 按锁内员工主键、部门和原版本检查写入范围，实际变化才增加一次版本和审计。 */
+    private void commitEmployeeDetail(EmployeeEntity owner, String title, String conflict) {
         // 同一版本只能被主档或技能保存其中之一推进。
         var update = Wrappers.lambdaUpdate(EmployeeEntity.class).eq(EmployeeEntity::getId, owner.getId())
                 .eq(EmployeeEntity::getVersion, owner.getVersion())
                 .set(EmployeeEntity::getVersion, owner.getVersion() + 1);
         RequestUtil.verifyCurrentSession();
         check(employeeDao.update(new EmployeeEntity(), scopes.update(update, DataScopeTypeEnum.PERSONNEL_EMPLOYEE,
-                EmployeeEntity::getDepartmentId)) == 1, EmployeeSkillAccess.CONFLICT);
-        audit(DataChangeLogBusinessTypeEnum.PERSONNEL_EMPLOYEE_VALUE, owner.getId(), owner.getVersion(), "业务员工工序技能");
+                EmployeeEntity::getDepartmentId)) == 1, conflict);
+        audit(DataChangeLogBusinessTypeEnum.PERSONNEL_EMPLOYEE_VALUE, owner.getId(), owner.getVersion(), title);
     }
 
     /** 在范围内加锁 -> 合并授权属性 -> 主档与扩展同事务按版本更新。 */

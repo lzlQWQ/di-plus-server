@@ -469,6 +469,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             // 价格、损耗与供应商，以及客户方案与抽检档位均有互斥的条件项。
             // 来料专用工序档案只允许自定义备注约束；工序顺序只由做板和直收入口填写。
             case processIncoming -> keys.add("remark");
+            case personnelGrade -> keys.addAll(List.of("complement", "remark"));
             case stockIncoming -> keys.add("incomingProcessIds");
             case materialPricing -> keys.addAll(List.of("spec","colorCode","validTo","remark"));
             // 类别与父级建档后不可更换，仅可选文本允许公司追加必填与值规则。
@@ -570,6 +571,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             // 制单和样单二选一，来源主键及配码由检验服务按实际来源成对校验。
             case finishedInspection -> Set.of("number","date","batchQty","inspectionQty","badQty","lines");
             case processIncoming -> Set.of("code", "name");
+            case personnelGrade -> Set.of("code", "name");
             case materialPricing -> Set.of("materialId","unitName","minQty","validFrom");
             case materialTechnique -> Set.of("kind", "code", "name");
             case materialGallery -> Set.of("categoryId", "name");

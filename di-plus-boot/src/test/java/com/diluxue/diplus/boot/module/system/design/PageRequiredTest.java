@@ -1,6 +1,8 @@
 package com.diluxue.diplus.boot.module.system.design;
 
+import com.diluxue.diplus.boot.module.business.personnel.grade.domain.entity.PersonnelGradeEntity;
 import com.diluxue.diplus.boot.module.business.process.incoming.domain.entity.ProcessIncomingEntity;
+import com.diluxue.diplus.boot.module.business.workpay.hours.domain.entity.WorkHoursEntity;
 import com.diluxue.diplus.boot.module.business.stock.incoming.domain.entity.IncomingEntity;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
@@ -217,6 +219,8 @@ class PageRequiredTest {
                 case materialGalleryCategory -> new MaterialGalleryCategoryEntity();
                 case materialProcess -> new MaterialProcessEntity();
                 case processIncoming -> new ProcessIncomingEntity();
+                case workHours -> new WorkHoursEntity();
+                case personnelGrade -> new PersonnelGradeEntity();
                 case stockIncoming -> new IncomingEntity();
                 case mpsSample -> new MpsSampleEntity();
                 case financeImportBill -> new com.diluxue.diplus.boot.module.business.finance.importbill.domain.entity.ImportBillEntity();

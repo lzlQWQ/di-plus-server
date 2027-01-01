@@ -283,7 +283,28 @@ public class OpenSpecification {
                         + "预览 append=true 需修改权，同归属目标草稿仅追加新分配，PUT copies 要保留目标全部原行。"
                         + "新建复制需新增权。skipBorrowed=true 排除原借调行。追溯需另授 GET /openapi/dispatch/jobs/{id}。");
             }
-            if (path.equals("/openapi/process/incoming") || path.startsWith("/openapi/process/incoming/")
+            if (path.equals("/openapi/personnel/grade") || path.startsWith("/openapi/personnel/grade/")
+                || path.startsWith("/openapi/pageFields/personnelGrade/")) {
+            // 最低薪资总要检查独立操作、字段与应用路由。候选不携带金额。
+            op.put("description", op.get("description")
+                    + "。职务等级按建档部门和创建人范围控制。编码唯一，名称必填。编制只记录人数，不扣减名额。"
+                    + "新增默认启用，更新、启停与删除提交原 id 和 version。启停另核 enabled 修改权。有关联历史不可删除。"
+                    + "最低薪资非负，最多两位小数。读取、筛选、排序、写入及导出金额须有 personnel:grade:salary、"
+                    + "字段 salary 查看和 GET /openapi/personnel/grade/{id}/salary 授权。新增与修改另核对应字段编辑权。"
+                    + "选项仅返回启用档案的主键与编码、名称。动态字段随主档按版本提交，示例金额仅供有权调用者参考。");
+        }
+        if (path.startsWith("/openapi/business/personnel/employees/") && path.contains("/grades")) {
+            // 查询和变更均要求两类来源可访问，历史失权不允许漏行或推断。
+            op.put("description", op.get("description")
+                    + "。先授 GET /openapi/business/personnel/employees/{id}、GET /openapi/business/personnel/employees/{id}/grades"
+                    + " 及 GET /openapi/personnel/grade/{id}。须能查看员工姓名、gradeAssignments、gradeId、gradeDate，"
+                    + "并核等级编码、名称、启用状态与双方记录范围。关联另授 GET /openapi/personnel/grade/options。"
+                    + "写入核对员工版本、入离职日、关联分组、职务等级和生效日修改权。关联使用当前启用档版本，解除使用当前关联的快照版本。"
+                    + "生效日不能早于上次变更或晚于今天。变更历史按员工版本倒序，首行 assigned 为真时才有有效关联。"
+                    + "查看最低薪资还须 gradeSalary、personnelGrade.salary 查看权、personnel:grade:salary 和"
+                    + " GET /openapi/personnel/grade/{id}/salary。原等级文字、工资和部门不变，解除动作保留原历史。");
+        }
+        if (path.equals("/openapi/process/incoming") || path.startsWith("/openapi/process/incoming/")
                     || path.startsWith("/openapi/pageFields/processIncoming/")) {
                 // 原档、来料单和本厂外发工序分别授权，独立履行状态和版本校验。
                 op.put("description", op.get("description")

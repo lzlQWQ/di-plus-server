@@ -64,6 +64,7 @@ final class OpenExamples {
             case "partner" -> partner(key);
             case "performance" -> performance(key);
             case "pieces" -> pieces(key);
+            case "personnel" -> personnelGrade(key);
             case "process" -> processIncoming(key);
             case "product" -> product(key);
             case "production" -> production(key);
@@ -74,6 +75,32 @@ final class OpenExamples {
             case "srm" -> srm(key);
             case "stock" -> stock(key);
             case "workpay" -> workpay(key);
+            default -> Map.of();
+        };
+    }
+
+    /**
+     * 职务等级示例使用虚构档案。选择器只给编码与名称，金额示例以已获得全部薪资授权为前提。
+     * @param key 开放接口键
+     * @return 按操作裁剪的路径、入参或示范结果
+     */
+    private static Map<String, Object> personnelGrade(String key) {
+        var row = Map.of("id", "43101", "version", 0, "code", "DEMO-G1", "name", "示例一级",
+                "salary", "1200.00", "complement", 5, "sortOrder", 10, "enabled", true);
+        return switch (key) {
+            case "GET /openapi/personnel/grade/page" -> Map.of("query", Map.of("pageNum", 1, "pageSize", 20, "enabled", true),
+                    "data", Map.of("pageNum", 1, "pageSize", 20, "total", 1, "pages", 1, "emptyFlag", false, "list", List.of(row)));
+            case "GET /openapi/personnel/grade/{id}" -> Map.of("path", Map.of("id", "43101"), "data", row);
+            case "GET /openapi/personnel/grade/{id}/salary" -> Map.of("path", Map.of("id", "43101"),
+                    "data", Map.of("salary", "1200.00"));
+            case "GET /openapi/personnel/grade/options" -> Map.of("query", Map.of("keyword", "DEMO-G1"),
+                    "data", List.of(Map.of("value", "43101", "label", "DEMO-G1 · 示例一级")));
+            case "GET /openapi/personnel/grade/exports" -> Map.of("query", Map.of("pageNum", 1, "pageSize", 20, "enabled", true));
+            case "POST /openapi/personnel/grade" -> Map.of("body", Map.of("code", "DEMO-G1", "name", "示例一级",
+                    "salary", "1200.00", "complement", 5, "sortOrder", 10), "data", "43101");
+            case "PUT /openapi/personnel/grade" -> Map.of("body", Map.of("id", "43101", "version", 0, "complement", 6));
+            case "PUT /openapi/personnel/grade/availability" -> Map.of("body", Map.of("id", "43101", "version", 1, "enabled", false));
+            case "DELETE /openapi/personnel/grade" -> Map.of("body", Map.of("id", "43102", "version", 0));
             default -> Map.of();
         };
     }
@@ -553,6 +580,16 @@ final class OpenExamples {
                             "pageNum", 1, "pageSize", 20, "pages", 1, "total", 1),
                             "query", Map.of("pageNum", 1, "pageSize", 20));
             case "GET /openapi/business/personnel/capacities/{id}" -> Map.of("data", capacityRecord());
+            case "GET /openapi/business/personnel/employees/{id}/grades" ->
+                    Map.of("path", Map.of("id", "10001"), "data", Map.of("id", "10001", "employeeName", "示例员工", "version", 4,
+                            "gradeAssignments", List.of(Map.of("id", "73001", "gradeId", "43101", "gradeVersion", 0,
+                                    "gradeCode", "DEMO-G1", "gradeName", "示例一级", "gradeDate", "2026-12-20",
+                                    "gradeSalary", "1200.00", "assigned", true))));
+            case "GET /openapi/business/personnel/employees/{id}/grades/export" -> Map.of("path", Map.of("id", "10001"));
+            case "POST /openapi/business/personnel/employees/grades" -> Map.of("body", Map.of("employeeId", "10001",
+                    "version", 3, "gradeId", "43101", "gradeVersion", 0, "gradeDate", "2026-12-20"));
+            case "DELETE /openapi/business/personnel/employees/grades" -> Map.of("body", Map.of("employeeId", "10001",
+                    "version", 4, "gradeId", "43101", "gradeVersion", 0, "gradeDate", "2026-12-21"));
             case "GET /openapi/business/personnel/employees/{id}/operation-skills" ->
                     Map.of("path", Map.of("id", "10001"), "data", Map.of("id", "10001", "employeeName", "示例员工",
                             "version", 2, "revision", 1, "operationSkills", List.of(Map.of("id", "71001", "version", 1,

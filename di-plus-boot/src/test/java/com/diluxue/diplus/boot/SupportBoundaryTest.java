@@ -118,6 +118,8 @@ class SupportBoundaryTest {
                 Map.entry(DataScopeTypeEnum.STOCK_PACKING, 1064),
                 Map.entry(DataScopeTypeEnum.STOCK_TRANSPORT, 1065),
                 Map.entry(DataScopeTypeEnum.PROCESS_INCOMING, 1100),
+                Map.entry(DataScopeTypeEnum.WORK_HOURS, 1102),
+                Map.entry(DataScopeTypeEnum.PERSONNEL_GRADE, 1104),
                 Map.entry(DataScopeTypeEnum.STOCK_INCOMING, 1066),
                 Map.entry(DataScopeTypeEnum.FINANCE_VOUCHER, 1069),
                 Map.entry(DataScopeTypeEnum.FINANCE_RECEIVABLEEXPENSE, 1071),
@@ -184,6 +186,8 @@ class SupportBoundaryTest {
                 case WORKSTATION_PLAN -> "按建档部门和创建人控制，另校验制单、班组与人员或设备组范围";
                 case WORKSTATION_EQUIPMENT -> "按建档部门和创建人控制，机台同时核验设备组范围";
                 case ANNUAL_ALLOCATION -> "按建档部门和创建人控制，交集限定可用企划";
+                case PERSONNEL_GRADE -> "按建档部门和创建人控制，关联历史同时核验员工范围";
+                case WORK_HOURS -> "按建档部门和创建人控制，同时核验业务员工和生产来源";
                 default -> "按建档部门和创建人控制";
             };
             assertEquals(expectedDesc, scope.getDataScopeTypeDesc());

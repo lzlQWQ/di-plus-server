@@ -157,6 +157,7 @@ public enum DataScopeTypeEnum implements BaseEnum {
     FINISHED_INSPECTION(773, 773, "成品检验单", "按建档部门和创建人控制"),
     PRODUCT_PATTERN(1037, 1037, "版单与版型", "按建档部门和创建人控制"),
     PERSONNEL_EMPLOYEE(1042, 1042, "业务员工", "按建档部门和创建人控制"),
+    PERSONNEL_GRADE(1104, 1104, "职务等级", "按建档部门和创建人控制，关联历史同时核验员工范围"),
     ATTENDANCE_RECORD(1043, 1043, "考勤与人事", "按建档部门和创建人控制"),
     PERFORMANCE_ACCOUNT(1044, 1044, "绩效与额外奖励", "按建档部门和创建人控制"),
     WORK_HOURS(1102, 1102, "计时工单", "按建档部门和创建人控制，同时核验业务员工和生产来源"),
