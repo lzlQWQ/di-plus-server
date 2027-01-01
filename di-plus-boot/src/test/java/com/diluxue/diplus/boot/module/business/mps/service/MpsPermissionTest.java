@@ -1,5 +1,17 @@
 package com.diluxue.diplus.boot.module.business.mps.service;
 
+import java.time.LocalDate;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsData;
+import com.diluxue.diplus.boot.module.business.order.dao.OrderLineDao;
+import com.diluxue.diplus.boot.module.business.order.dao.ProductionBomDao;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.ProductionBomEntity;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemColorDao;
+import com.diluxue.diplus.boot.module.business.product.item.dao.ProductItemSizeDao;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemColorEntity;
+import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemSizeEntity;
+import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao;
+import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import org.springframework.test.util.ReflectionTestUtils;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
@@ -70,6 +82,11 @@ class MpsPermissionTest {
     @Mock TradeOrderDao production;
     @Mock MpsOrderDao orders;
     @Mock MpsLineDao lines;
+    @Mock OrderLineDao sourceLines;
+    @Mock ProductionBomDao boms;
+    @Mock ProductItemColorDao colors;
+    @Mock ProductItemSizeDao sizes;
+    @Mock MaterialItemDao materials;
     @Mock ProductItemDao styles;
     /** 范围组合使用真实逻辑，避免将本人关联范围误用为执行权限。 */
     private final DataScopeResolver resolver = mock(DataScopeResolver.class);
@@ -78,7 +95,9 @@ class MpsPermissionTest {
 
     /** 初始化实体字段元数据 -> 允许不连接数据库时解析受控查询的投影和筛选列。 */
     @BeforeAll static void metadata() {
-        for (var type : List.of(TradeOrderEntity.class, MpsOrder.class, MpsLine.class, ProductItemEntity.class)) {
+        for (var type : List.of(TradeOrderEntity.class, MpsOrder.class, MpsLine.class, ProductItemEntity.class,
+                OrderLineEntity.class, ProductionBomEntity.class, ProductItemColorEntity.class, ProductItemSizeEntity.class,
+                MaterialItemEntity.class)) {
             if (TableInfoHelper.getTableInfo(type) == null) {
                 // 不改动其他测试已登记的元数据。
                 TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), type.getName()), type);
@@ -90,6 +109,175 @@ class MpsPermissionTest {
         var auth = mock(UserPermission.class);
         when(auth.getPermissionList()).thenReturn(List.of(permissions));
         return auth;
+    }
+
+    /** 同款两行以真实主键、颜色、尺码和 PO 定位，部分下达或替换任一配码都必须拒绝。 */
+    @Test
+    void salesAdjustmentRequiresExactlyOneCompleteAllocationPerProductionLine() {
+        var doc = new MpsOrder();
+        doc.id = 8L;
+        doc.productionId = 7L;
+        doc.totalQuantity = new BigDecimal("15");
+        var first = productionLine(11L, "黑", "A", "10");
+        var second = productionLine(12L, "白", "B", "5");
+        var source = Map.of(11L, productionLine(11L, "黑", "A", "13"), 12L, second);
+        var a = draftLine(first, 21L);
+        var b = draftLine(second, 22L);
+        var rows = List.of(a, b);
+        var qty = new BigDecimal("13");
+        assertSame(a, MpsService.saleQuantityLine(doc, rows, source, first, qty));
+        assertThrows(BusinessException.class, () -> MpsService.saleQuantityLine(doc, List.of(a), source, first, qty));
+        assertThrows(BusinessException.class, () -> MpsService.saleQuantityLine(doc, List.of(a, a), source, first, qty));
+        b.quantity = BigDecimal.ONE;
+        assertThrows(BusinessException.class, () -> MpsService.saleQuantityLine(doc, rows, source, first, qty));
+        b.quantity = second.getQuantity();
+        b.color = "黑";
+        assertThrows(BusinessException.class, () -> MpsService.saleQuantityLine(doc, rows, source, first, qty));
+        b.color = second.getColor();
+        a.po = "另一个 PO";
+        assertThrows(BusinessException.class, () -> MpsService.saleQuantityLine(doc, rows, source, first, qty));
+        a.po = first.getPo();
+        a.piecesPerSet = 1;
+        assertThrows(BusinessException.class, () -> MpsService.saleQuantityLine(doc, rows, source, first, qty));
+        a.piecesPerSet = null;
+        a.orderId = 88L;
+        assertThrows(BusinessException.class, () -> MpsService.saleQuantityLine(doc, rows, source, first, qty));
+        assertEquals(BigDecimal.TEN, a.quantity);
+    }
+
+    /** 销售侧授权不能代替制单修改权。逐项撤回编辑权、范围和来源可见性，最终按原用量只改一行。 */
+    @Test
+    void salesQuantityRequiresDirectDraftWriteAndPreservesFrozenMaterials() {
+        var reader = permissions("mps:order:query", "order:productionorder:query", "product:item:query");
+        var editor = permissions("mps:order:query", "mps:order:update", "order:productionorder:query",
+                "product:item:query", "material:item:query");
+        var owner = new TradeOrderEntity();
+        owner.setId(7L);
+        owner.setStatus("APPROVED");
+        owner.setVersion(5);
+        owner.setTotalQty(new BigDecimal("18"));
+        owner.setSuitData(new TradeOrderEntity.SuitData(List.of()));
+        var first = productionLine(11L, "黑", "A", "10");
+        var second = productionLine(12L, "白", "B", "5");
+        var next = productionLine(11L, "黑", "A", "13");
+        var qty = next.getQuantity();
+        var a = draftLine(first, 21L);
+        var b = draftLine(second, 22L);
+        var doc = new MpsOrder();
+        doc.id = 8L;
+        doc.productionId = 7L;
+        doc.date = doc.dueDate = LocalDate.of(2026, 12, 31);
+        doc.productionVersion = 4;
+        doc.version = 2;
+        doc.status = MpsService.DRAFT;
+        doc.totalQuantity = new BigDecimal("15");
+        var originalMaterial = new MpsData.Material(71L, 81L, false, "M", "面布", null, null, null, null, null, null,
+                null, new BigDecimal("1.50"), BigDecimal.TEN, List.of(11L, 12L));
+        var frozen = new MpsData(List.of(originalMaterial), List.of(), List.of(), List.of(), List.of());
+        doc.productionData = frozen;
+        var bom = new ProductionBomEntity();
+        bom.setId(71L);
+        bom.setMaterialId(81L);
+        bom.setItemId(50L);
+        bom.setAccessoryFlag(false);
+        bom.setMaterialCode("M");
+        bom.setMaterialName("面布");
+        bom.setQuantity(new BigDecimal("1.50000000"));
+        bom.setLossRate(BigDecimal.TEN);
+        var item = new ProductItemEntity();
+        item.setId(50L);
+        var material = new MaterialItemEntity();
+        material.setId(81L);
+        var linked = new MpsOrder();
+        linked.id = doc.id;
+        linked.version = 2;
+        var cutting = mock(CuttingService.class);
+        ReflectionTestUtils.setField(service, "cutting", cutting);
+        try (var request = mockStatic(RequestUtil.class)) {
+            request.when(RequestUtil::getUserPermission).thenReturn(reader);
+            Runnable sync = () -> service.synchronizeSaleQuantity(owner, 4, linked, first, qty);
+            assertThrows(BusinessException.class, sync::run);
+            request.when(RequestUtil::getUserPermission).thenReturn(editor);
+            when(fields.canView(anyString(), anyString())).thenReturn(true);
+            when(fields.canEdit("mpsOrder", "lines")).thenReturn(true);
+            when(fields.canEdit("mpsOrder", "quantity")).thenReturn(false, true);
+            assertThrows(BusinessException.class, sync::run);
+            verifyNoInteractions(production, orders, lines, audit);
+            when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 7L, List.of()));
+            when(production.selectOne(any())).thenReturn(owner);
+            when(orders.selectOne(any())).thenReturn(null, doc);
+            assertThrows(BusinessException.class, sync::run);
+            verify(orders).selectOne(argThat(q -> q.getCustomSqlSegment().contains("create_by")));
+            when(lines.selectList(any())).thenReturn(List.of(a, b));
+            when(styles.selectList(any())).thenReturn(List.of(), List.of(item));
+            assertThrows(BusinessException.class, sync::run);
+            doc.status = MpsService.APPROVED;
+            assertThrows(BusinessException.class, sync::run);
+            doc.status = MpsService.DRAFT;
+            doc.productionVersion = 3;
+            assertThrows(BusinessException.class, sync::run);
+            doc.productionVersion = 4;
+            linked.version = 1;
+            assertThrows(BusinessException.class, sync::run);
+            linked.version = 2;
+            doThrow(new BusinessException("已有执行占用")).doNothing().when(cutting).requireMpsFree(8L, false);
+            assertThrows(BusinessException.class, sync::run);
+            when(sourceLines.selectList(any())).thenReturn(List.of(next, second));
+            when(boms.selectList(any())).thenReturn(List.of(bom));
+            when(materials.selectList(any())).thenReturn(List.of(), List.of(material));
+            assertThrows(BusinessException.class, sync::run);
+            bom.setQuantity(BigDecimal.ONE);
+            assertThrows(BusinessException.class, sync::run);
+            assertSame(frozen, doc.productionData);
+            assertEquals(BigDecimal.TEN, a.quantity);
+            verify(orders, never()).update(any(MpsOrder.class), any());
+            verifyNoInteractions(audit);
+            bom.setQuantity(new BigDecimal("1.5"));
+            when(orders.update(eq(doc), any())).thenAnswer(call -> {
+                doc.version++;
+                return 1;
+            });
+            when(lines.update(same(a), any())).thenReturn(1);
+            sync.run();
+            assertEquals(5, doc.productionVersion);
+            assertEquals(3, doc.version);
+            assertEquals(0, owner.getTotalQty().compareTo(doc.totalQuantity));
+            assertSame(frozen, doc.productionData);
+            assertEquals(21L, a.id);
+            assertEquals("保留备注", a.lineRemark);
+            assertEquals(qty, a.quantity);
+            assertEquals(second.getQuantity(), b.quantity);
+            assertEquals(22L, b.id);
+            var allocated = MpsService.allocate(originalMaterial, List.of(a, b));
+            assertEquals(0, new BigDecimal("21.45").compareTo(allocated.getFirst().quantity()));
+            assertEquals(0, new BigDecimal("8.25").compareTo(allocated.getLast().quantity()));
+            verify(lines).update(same(a), any());
+            verify(lines, never()).update(same(b), any());
+            verify(audit).record(doc, "syncQuantity", MpsService.DRAFT);
+            verify(design).notifySuccess("mpsOrder", "update", List.of(8L));
+        }
+    }
+
+    private static OrderLineEntity productionLine(Long id, String color, String po, String quantity) {
+        var source = new OrderLineEntity();
+        source.setId(id);
+        source.setItemId(50L);
+        source.setOrderId(7L);
+        source.setColor(color);
+        source.setSizeName("M");
+        source.setPo(po);
+        source.setQuantity(new BigDecimal(quantity));
+        return source;
+    }
+
+    private static MpsLine draftLine(OrderLineEntity source, Long id) {
+        var line = MpsService.from(source);
+        line.id = id;
+        line.orderId = 8L;
+        line.version = 1;
+        line.quantity = source.getQuantity();
+        line.lineRemark = "保留备注";
+        return line;
     }
 
     @Test

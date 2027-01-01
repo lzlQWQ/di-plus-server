@@ -474,7 +474,8 @@ public class OpenSpecification {
             if (sales && path.endsWith("/adjust")) {
                 op.put("description", op.get("description") + "。已审核订单按单行调整。传 id、version、lineId 和 quantity 或 price，二者只可填一项。"
                         + "调量另需 sales:order:adjust，不能低于已占用量。调价另需 sales:order:reprice。"
-                        + "启用同步且已有生产订单时，另验转产、目标查询及相应修改、调整、审批权限和接口授权。");
+                        + "启用同步且已有生产订单时，另验转产、目标查询及相应修改、调整、审批权限和接口授权。"
+                        + "调量同步到唯一整量的未执行普通制单草稿时，还需制单查询、修改、配码和件数编辑权限，并单独授权 PUT /openapi/mps/order。调价不修改制单。");
             } else if (sales && path.endsWith("/production")) {
                 op.put("description", op.get("description") + "。id 传销售订单主键。只返回双方可见的关联生产订单主键、单号和状态，另核对目标详情接口授权。");
             } else if (sales && path.endsWith("-codes")) {

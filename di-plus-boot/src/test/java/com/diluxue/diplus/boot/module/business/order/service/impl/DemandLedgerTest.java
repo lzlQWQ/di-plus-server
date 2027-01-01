@@ -1,5 +1,15 @@
 package com.diluxue.diplus.boot.module.business.order.service.impl;
 
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
+import com.diluxue.diplus.boot.module.business.mps.dao.MpsOrderDao;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
+import com.diluxue.diplus.boot.module.business.notice.dao.NoticeDao;
+import com.diluxue.diplus.boot.module.business.notice.dao.NoticeSourceDao;
+import com.diluxue.diplus.boot.module.business.notice.domain.entity.NoticeLine;
+import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
+import com.diluxue.diplus.boot.module.business.sample.dao.SampleDocumentDao;
+import com.diluxue.diplus.boot.module.business.task.dao.OrderTaskDao;
+import org.springframework.test.util.ReflectionTestUtils;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.DemandShares;
@@ -21,6 +31,58 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DemandLedgerTest {
+    /** 一张制单仍需制单服务核权。两张、调价或任一实际计划占用均不得进入同步分支。 */
+    @Test
+    void salesQuantitySelectsOneCandidateAndKeepsAllMaterialOccupancyGuards() {
+        if (TableInfoHelper.getTableInfo(MpsOrder.class) == null) {
+            TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "mps"), MpsOrder.class);
+        }
+        var headers = mock(TradeOrderDao.class);
+        var mps = mock(MpsOrderDao.class);
+        var notices = mock(NoticeSourceDao.class);
+        var ledger = spy(new DemandLedger(mock(SupplyDao.class), mock(CooperationDocumentDao.class), null,
+                headers, null, null, null, null, null, null, mps));
+        ReflectionTestUtils.setField(ledger, "tasks", mock(OrderTaskDao.class));
+        ReflectionTestUtils.setField(ledger, "sampleDocuments", mock(SampleDocumentDao.class));
+        ReflectionTestUtils.setField(ledger, "noticeDocuments", mock(NoticeDao.class));
+        ReflectionTestUtils.setField(ledger, "noticeSources", notices);
+        var owner = new TradeOrderEntity();
+        owner.setId(7L);
+        owner.setStatus("APPROVED");
+        var draft = new MpsOrder();
+        draft.id = 51L;
+        draft.version = 2;
+        var usage = new DemandLedger.Balances();
+        var key = new DemandLedger.Key(23L, "31");
+        doReturn(List.of(owner)).when(ledger).lockHeaders(Set.of(7L), OrderKind.PRODUCTION_ORDER);
+        doReturn(usage).when(ledger).balances(Set.of(7L), null, true);
+        when(headers.materialProcessingClaim(7L, null)).thenReturn(null);
+        OrderKind.PRODUCTION_ORDER.withTarget(() -> {
+            assertNull(ledger.guardSalesQuantity(owner, List.of()));
+            when(mps.selectList(any())).thenReturn(List.of(draft, new MpsOrder()));
+            assertThrows(BusinessException.class, () -> ledger.guardSalesQuantity(owner, List.of()));
+            when(mps.selectList(any())).thenReturn(List.of(draft));
+            // 原价、撤回、普通改动仍走旧保护，不能因为只剩一张草稿就放行。
+            assertThrows(BusinessException.class, () -> ledger.guard(owner, List.of()));
+            assertThrows(BusinessException.class, () -> ledger.guard(owner, List.of(), true));
+            assertSame(draft, ledger.guardSalesQuantity(owner, List.of()));
+            verify(mps, atLeastOnce()).selectList(argThat(q -> q.getCustomSqlSegment().endsWith("LIMIT 2 FOR UPDATE")));
+            for (var occupied : List.of(usage.pending, usage.purchased, usage.offsets, usage.issued)) {
+                occupied.put(key, BigDecimal.ONE);
+                assertThrows(BusinessException.class, () -> ledger.guardSalesQuantity(owner, List.of()));
+                occupied.clear();
+            }
+            when(notices.pendingIssues(7L)).thenReturn(List.of(new NoticeLine()), List.of());
+            assertThrows(BusinessException.class, () -> ledger.guardSalesQuantity(owner, List.of()));
+            when(headers.materialProcessingClaim(7L, null)).thenReturn(1, (Integer) null);
+            assertThrows(BusinessException.class, () -> ledger.guardSalesQuantity(owner, List.of()));
+            when(headers.hasPhysical(7L, "OrderColor")).thenReturn(true, false);
+            assertThrows(BusinessException.class, () -> ledger.guardSalesQuantity(owner, List.of()));
+            assertSame(draft, ledger.guardSalesQuantity(owner, List.of()));
+            return null;
+        });
+    }
+
     /** 10 米需求已审 8 米、草稿 1.5 米。计划剩 0.5 米，按 1 米阈值审核时实际还剩 2 米。 */
     @Test
     void draftDoesNotTriggerEarlyClosure() {

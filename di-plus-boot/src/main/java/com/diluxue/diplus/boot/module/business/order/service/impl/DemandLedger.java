@@ -36,6 +36,8 @@ import static com.diluxue.diplus.boot.module.business.order.service.OrderReferen
 import com.diluxue.diplus.boot.module.business.mps.dao.MpsOrderDao;
 import com.diluxue.diplus.boot.module.business.cutting.service.CuttingService;
 import org.springframework.beans.factory.ObjectProvider;
+import com.diluxue.diplus.boot.module.business.notice.dao.NoticeSourceDao;
+import com.diluxue.diplus.boot.module.business.quality.physical.domain.entity.PhysicalEntity;
 import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
 import com.diluxue.diplus.boot.module.business.task.dao.OrderTaskDao;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -76,6 +78,9 @@ class DemandLedger {
     private final OrderReferences refs;
     @jakarta.annotation.Resource
     private com.diluxue.diplus.boot.module.business.automation.service.AutomationService planSettings;
+    /** 锁单后仍要复核未过账领料，不能只看已过账用量。 */
+    @Autowired
+    private NoticeSourceDao noticeSources;
     private final MpsOrderDao mps;
     @Autowired
     private ObjectProvider<CuttingService> cutting;
@@ -464,6 +469,24 @@ class DemandLedger {
      * @param deleting 删除时额外保护作废外协单和作废或冲销费用单的历史关系
      */
     void guard(TradeOrderEntity owner, List<OrderLineEntity> children, boolean deleting) {
+        guard(owner, children, deleting, false);
+    }
+
+    /**
+     * 已审销售调量专用。锁生产单、检查全部原有执行占用，再锁定唯一待核对的制单。
+     * @param owner 已通过销售来源、审核版本和调整权限核验的生产订单
+     * @param children 调整前的完整生产配码
+     * @return 待同步制单的真实主键和锁内版本，无有效制单时为空
+     */
+    MpsOrder guardSalesQuantity(TradeOrderEntity owner, List<OrderLineEntity> children) {
+        check(current() == PRODUCTION_ORDER && "APPROVED".equals(owner.getStatus()) && !owner.planLocked(),
+                "请核对生产订单状态及物料计划");
+        return guard(owner, children, false, true);
+    }
+
+    /** 普通操作拒绝有效制单。销售调量还须在原事务内完成目标制单的独立核权和写入。 */
+    private MpsOrder guard(TradeOrderEntity owner, List<OrderLineEntity> children, boolean deleting, boolean salesQuantity) {
+        MpsOrder draft = null;
         // 只在生产订单入口追加外协来源校验，其他单据保留原有检查。
         var kind = current();
         if (!kind.requisition()) {
@@ -486,10 +509,17 @@ class DemandLedger {
                 // 已完成任务也可能进入绩效待审或关单。保留来源，正常订单结案不走该分支。
                 check(deleting || !tasks.performanceOccupied(owner.getId()), "请先删除节点绩效或恢复绩效关单");
                 // 来源锁与制单下达共用，变更时检查活动额度，删除时还保护历史。
-                check(mps.selectList(Wrappers.lambdaQuery(MpsOrder.class).select(MpsOrder::getId)
-                        .eq(MpsOrder::getProductionId, owner.getId())
-                        .ne(!deleting, MpsOrder::getStatus, "VOID").last("LIMIT 1 FOR UPDATE")).isEmpty(),
-                        deleting ? "已有生产制单引用，不能删除" : "存在有效生产制单，请先作废相关制单");
+                // 不按当前部门缩减引用集。销售调量只需读取前两张即可排除跨部门拆单，不向前端披露目标资料。
+                var linked = mps.selectList(Wrappers.lambdaQuery(MpsOrder.class)
+                        .select(MpsOrder::getId, MpsOrder::getVersion)
+                        .eq(MpsOrder::getProductionId, owner.getId()).ne(!deleting, MpsOrder::getStatus, "VOID")
+                        .orderByAsc(MpsOrder::getId).last(salesQuantity ? "LIMIT 2 FOR UPDATE" : "LIMIT 1 FOR UPDATE"));
+                if (salesQuantity && linked.size() == 1) {
+                    draft = linked.getFirst();
+                    check(draft.id != null && draft.version != null, "制单状态异常，请先核对来源");
+                } else {
+                    check(linked.isEmpty(), deleting ? "已有生产制单引用，不能删除" : "存在有效生产制单，请先作废相关制单");
+                }
             } else {
                 check(!finance.prepaymentReferences(kind.name(), owner.getId(), deleting),
                         deleting ? "已有预付款记录，须保留采购单" : "请先作废或冲销关联预付款单");
@@ -503,7 +533,7 @@ class DemandLedger {
                                 : "采购单仍被应付异常费用单引用，请先解除关联、作废或冲销费用单");
             }
         }
-        if (!kind.requisition() && kind != PRODUCTION_ORDER) return;
+        if (!kind.requisition() && kind != PRODUCTION_ORDER) return null;
         lockHeaders(Set.of(owner.getId()),kind);
         if (kind.requisition()) {
             check(transfers(children.stream().map(OrderLineEntity::getId).collect(Collectors.toSet()), null, true).isEmpty(),
@@ -511,7 +541,17 @@ class DemandLedger {
         } else {
             var usage = balances(Set.of(owner.getId()), null, true);
             check(usage.pending.isEmpty() && usage.purchased.isEmpty(), "订单已有有效需求占用，请先释放关联申购和直采");
+            if (draft != null) {
+                // 未启用料单审核时仍可能有库存或在途抵扣。保持与计划撤审一致的占用口径。
+                check(usage.offsets.isEmpty() && usage.issued.values().stream().allMatch(qty -> qty.signum() == 0)
+                        && noticeSources.pendingIssues(owner.getId()).isEmpty()
+                        && orders.materialProcessingClaim(owner.getId(), null) == null,
+                        "生产用料已有抵扣、领料或加工占用，请先处理相关单据");
+                check(!orders.hasPhysical(owner.getId(), PhysicalEntity.Source.OrderColor.name()),
+                        "请先处理生产配码关联的物测单");
+            }
         }
+        return draft;
     }
 
     List<TradeOrderEntity> lockHeaders(Set<Long> ids, OrderKind kind) {

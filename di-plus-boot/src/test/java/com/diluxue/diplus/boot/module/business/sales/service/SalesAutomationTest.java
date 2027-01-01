@@ -1,5 +1,6 @@
 package com.diluxue.diplus.boot.module.business.sales.service;
 
+import com.diluxue.diplus.boot.module.business.order.domain.dto.OrderActionDTO;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
@@ -185,6 +186,54 @@ class SalesAutomationTest {
             var helper = new MapperBuilderAssistant(new MybatisConfiguration(), "sales-production-bom");
             helper.setCurrentNamespace(ProductItemMaterialDao.class.getName());
             TableInfoHelper.initTableInfo(helper, ProductItemMaterialEntity.class);
+        }
+    }
+
+    /** 关闭数量同步不读取下游，已审生产另验开关和审批授权，再按实际关联行转交生产服务。 */
+    @Test
+    void approvedSalesQuantityUsesBothSwitchesAndBoundProductionRow() {
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "sales-quantity"), TradeOrderEntity.class);
+        var settings = mock(AutomationService.class);
+        var sales = mock(SalesService.class);
+        var trade = mock(TradeOrderService.class);
+        var orders = mock(TradeOrderDao.class);
+        var sources = mock(SalesLineDao.class);
+        var fields = mock(FieldAccess.class);
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(OrderKind.PRODUCTION_ORDER.scope))
+                .thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.SELF, 42L, List.of()));
+        var automation = new SalesAutomation(settings, sales, trade, orders, null, null, sources, null, null,
+                fields, new DataScopeOperations(resolver), null, null);
+        var doc = new SalesOrder();
+        doc.id = 7L;
+        var selected = line(11L, 31L, "P1", "13");
+        var link = new SalesProduction();
+        link.setId(56L);
+        link.setProductionId(28L);
+        var target = new TradeOrderEntity();
+        target.setVersion(3);
+        target.setId(28L);
+        target.setStatus("APPROVED");
+        when(settings.get(SalesPolicies.SYNC_PRICE)).thenReturn(false);
+        when(settings.get(SalesPolicies.SYNC_QTY)).thenReturn(false, true);
+        when(settings.get(SalesPolicies.SYNC_APPROVED)).thenReturn(false, true);
+        when(sources.activeProduction(7L, 11L)).thenReturn(link);
+        when(sales.granted(anyString())).thenReturn(true);
+        when(orders.selectOne(any())).thenReturn(target);
+        when(fields.canView("productionOrder", "status")).thenReturn(true);
+        try (var request = mockStatic(RequestUtil.class)) {
+            automation.synchronize(doc, selected, true);
+            automation.synchronize(doc, selected, false);
+            verifyNoInteractions(sources, trade, orders);
+            assertThrows(BusinessException.class, () -> automation.synchronize(doc, selected, true));
+            when(sales.granted("order:productionorder:acceptadjustment")).thenReturn(false, true);
+            assertThrows(BusinessException.class, () -> automation.synchronize(doc, selected, true));
+            verifyNoInteractions(trade);
+            automation.synchronize(doc, selected, true);
+            verify(trade).synchronizeSale(argThat((OrderActionDTO input) -> input.getId().equals(28L)
+                    && input.getVersion().equals(3)), eq(56L), eq(selected.quantity), eq(true));
+            request.verify(() -> RequestUtil.requireOpenRoute("PUT /openapi/order/production-order/adjustments"));
+            request.verify(() -> RequestUtil.requireOpenRoute("PUT /openapi/order/production-order/adjustments/accept"));
         }
     }
 

@@ -1,5 +1,8 @@
 package com.diluxue.diplus.boot.module.business.order.service.impl;
 
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
+import com.diluxue.diplus.boot.module.business.mps.service.MpsService;
+import java.util.Set;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
@@ -43,7 +46,8 @@ class ProductionAdjustmentTest {
     private final DataScopeOperations scopes = mock(DataScopeOperations.class, call ->
             List.of("query", "read").contains(call.getMethod().getName()) ? call.getArgument(0) : RETURNS_DEFAULTS.answer(call));
     private final ProductionAdjustmentHistory log = new ProductionAdjustmentHistory(history, fields);
-    private final TradeOrderServiceImpl service = new TradeOrderServiceImpl(mock(DemandLedger.class), orders, lines, mock(PurchaseSettlement.class), null, null, log,
+    private final DemandLedger demand = mock(DemandLedger.class);
+    private final TradeOrderServiceImpl service = new TradeOrderServiceImpl(demand, orders, lines, mock(PurchaseSettlement.class), null, null, log,
             scopes, null, fields, null, null, null, null, null, null, null);
     private final TradeOrderEntity order = new TradeOrderEntity();
     private final OrderLineEntity first = new OrderLineEntity();
@@ -118,6 +122,99 @@ class ProductionAdjustmentTest {
         ReflectionTestUtils.setField(service, "closureSettings", settings);
         service.transition(request(), "close");
         assertEquals("CLOSED", order.getStatus());
+    }
+
+    /** 生产订单锁内核对真实销售关联。原版本、原生产行及调整后数量交给制单，不能把新值当作调整前基数。 */
+    @Test
+    void salesQuantityPassesLockedDraftAndPreviousAmountOnlyAfterProductionUpdate() {
+        var mps = mock(MpsService.class);
+        ReflectionTestUtils.setField(service, "mpsService", mps);
+        var linked = new MpsOrder();
+        linked.id = 31L;
+        linked.version = 2;
+        first.setOrderId(7L);
+        when(orders.hasSalesOrigin(7L)).thenReturn(true);
+        when(demand.guardSalesQuantity(eq(order), any())).thenReturn(linked);
+        when(orders.update(eq(order), any())).thenAnswer(call -> {
+            order.setVersion(order.getVersion() + 1);
+            return 1;
+        });
+        var changed = new BigDecimal("13");
+        service.synchronizeSale(request(), first.getId(), changed, true);
+        if (TableInfoHelper.getTableInfo(TradeOrderEntity.class) == null) {
+            TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "sales-adjust"), TradeOrderEntity.class);
+        }
+        verify(orders).selectOne(argThat(q -> q.getCustomSqlSegment().endsWith("FOR UPDATE")));
+        verify(mps).synchronizeSaleQuantity(eq(order), eq(4), same(linked),
+                argThat(prior -> prior.getId().equals(11L) && prior.getQuantity().compareTo(BigDecimal.TEN) == 0), eq(changed));
+        assertEquals(5, order.getVersion());
+        assertEquals(0, order.getTotalQty().compareTo(new BigDecimal("23")));
+        assertEquals(0, first.getQuantity().compareTo(changed));
+        assertEquals(0, other.getQuantity().compareTo(BigDecimal.TEN));
+        assertEquals(1, events.size());
+        assertEquals(4, events.getFirst().getOrderVersion());
+        assertEquals(0, events.getFirst().getOldQuantity().compareTo(BigDecimal.TEN));
+        assertEquals(0, events.getFirst().getNewQuantity().compareTo(changed));
+    }
+
+    /** 开放应用只获生产订单授权时，禁止以销售调量代替制单修改授权。 */
+    @Test
+    void salesQuantityChecksApplicationMpsWriteBeforeProductionChanges() {
+        var checked = new ArrayList<String>();
+        RequestUtil.setOpenAccount(91L);
+        RequestUtil.setOpenRouteVerifier(key -> {
+            checked.add(key);
+            throw new BusinessException("无制单修改接口权限");
+        });
+        when(orders.hasSalesOrigin(7L)).thenReturn(true);
+        when(demand.guardSalesQuantity(eq(order), any())).thenReturn(new MpsOrder());
+        assertThrows(BusinessException.class,
+                () -> service.synchronizeSale(request(), first.getId(), BigDecimal.ONE, true));
+        assertEquals(List.of("PUT /openapi/mps/order"), checked);
+        verify(orders, never()).update(any(TradeOrderEntity.class), any());
+        assertTrue(events.isEmpty());
+    }
+
+    /** 已下发、计划行审核或已确认备料不能借销售同步绕开生产审核。调价仍按旧规则拦截有效制单。 */
+    @Test
+    void salesSyncRejectsReleasedConfirmedOrReviewedSourcesAndDoesNotRelaxRepricing() {
+        var mps = mock(MpsService.class);
+        ReflectionTestUtils.setField(service, "mpsService", mps);
+        when(orders.hasSalesOrigin(7L)).thenReturn(true);
+        var input = request();
+        order.setProductionReviews(Set.of("released"));
+        assertThrows(BusinessException.class, () -> service.synchronizeSale(input, 11L, BigDecimal.ONE, true));
+        order.setProductionReviews(null);
+        order.setMaterialPlanRows(Set.of("99:11"));
+        assertThrows(BusinessException.class, () -> service.synchronizeSale(input, 11L, BigDecimal.ONE, true));
+        order.setMaterialPlanRows(Set.of());
+        order.setMaterialConfirmedRows(Set.of("99:11"));
+        assertThrows(BusinessException.class, () -> service.synchronizeSale(input, 11L, BigDecimal.ONE, true));
+        order.setMaterialConfirmedRows(Set.of());
+        order.setVersion(5);
+        assertThrows(BusinessException.class, () -> service.synchronizeSale(input, 11L, BigDecimal.ONE, true));
+        order.setVersion(4);
+        doThrow(new BusinessException("存在有效制单")).when(demand).guard(eq(order), any());
+        assertThrows(BusinessException.class, () -> service.synchronizeSale(input, 11L, BigDecimal.ONE, false));
+        verify(demand, never()).guardSalesQuantity(any(), any());
+        verify(orders, never()).update(any(TradeOrderEntity.class), any());
+        verifyNoInteractions(mps);
+        assertTrue(events.isEmpty());
+    }
+
+    /** 制单侧的范围或下游拒绝必须传播到销售事务，不能只记录告警后放行。 */
+    @Test
+    void salesSyncPropagatesDraftFailureToCaller() {
+        var mps = mock(MpsService.class);
+        ReflectionTestUtils.setField(service, "mpsService", mps);
+        when(orders.hasSalesOrigin(7L)).thenReturn(true);
+        var linked = new MpsOrder();
+        when(demand.guardSalesQuantity(eq(order), any())).thenReturn(linked);
+        var conflict = new BusinessException("制单已变化");
+        doThrow(conflict).when(mps).synchronizeSaleQuantity(eq(order), eq(4), same(linked), any(), eq(BigDecimal.ONE));
+        var error = assertThrows(BusinessException.class,
+                () -> service.synchronizeSale(request(), first.getId(), BigDecimal.ONE, true));
+        assertSame(conflict, error);
     }
 
     /** 只申请首行的 PO 和数量。 */

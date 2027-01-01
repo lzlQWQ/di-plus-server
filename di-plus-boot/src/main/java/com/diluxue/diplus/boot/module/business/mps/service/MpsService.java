@@ -24,6 +24,7 @@ import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocume
 import com.diluxue.diplus.boot.module.business.cost.dao.MpsCostDao;
 import com.diluxue.diplus.boot.module.business.cost.service.MpsCostPolicies;
 import com.diluxue.diplus.boot.module.business.cost.service.MpsCostService;
+import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.ObjectProvider;
 import com.diluxue.diplus.boot.module.business.finished.dao.FinishedInspectionDao;
 import com.diluxue.diplus.boot.module.business.material.item.MaterialArchive;
@@ -581,6 +582,11 @@ public class MpsService {
         for (var key : ISSUE_FIELDS) {
             writable(key, true);
         }
+        return checkedSourceLines(owner, lock);
+    }
+
+    /** 下达和调量均核对完整生产配码及所有款号的操作范围，修改已有制单不借用新增权限。 */
+    private List<OrderLineEntity> checkedSourceLines(TradeOrderEntity owner, boolean lock) {
         var query = Wrappers.lambdaQuery(OrderLineEntity.class).eq(OrderLineEntity::getOrderId, owner.getId())
                 .orderByAsc(OrderLineEntity::getPositionNo, OrderLineEntity::getId);
         if (lock) query.last("FOR UPDATE");
@@ -1147,15 +1153,7 @@ public class MpsService {
             // 新旧物料均需可见，不能借刷新移除超出当前授权的旧档。
             var all = new ArrayList<>(rows(doc.productionData.materials()));
             all.addAll(latest);
-            var visible = visibleMaterials(all);
-            for (var line : all) {
-                permit(visible.contains(line.materialId()));
-                // 不能利用是否发生变化来判断被档案授权隐藏的规格、色号和单位。
-                var resource = MaterialArchive.of(line.accessoryFlag()).resource;
-                permit((line.specName() == null || view(resource, "specifications"))
-                        && (line.colorNumber() == null || view(resource, "colors"))
-                        && (line.unitName() == null || view(resource, "processUnitId")));
-            }
+            verifyMaterialAccess(all);
             if (!replaceMaterials(doc, latest)) continue;
             requireUnused(doc.id, false);
             doc.productionVersion = owner.getVersion();
@@ -1165,6 +1163,145 @@ public class MpsService {
         }
         if (!updated.isEmpty()) design.notifySuccess(RESOURCE, "update", updated);
         return updated.size();
+    }
+
+    /** 新旧用料逐行核对档案范围和来源展示字段，防止同步覆盖未获授权的历史内容。 */
+    private void verifyMaterialAccess(List<MpsData.Material> all) {
+        var visible = visibleMaterials(all);
+        for (var line : all) {
+            permit(visible.contains(line.materialId()));
+            // 不能利用是否发生变化来判断被档案授权隐藏的规格、色号和单位。
+            var resource = MaterialArchive.of(line.accessoryFlag()).resource;
+            permit((line.specName() == null || view(resource, "specifications"))
+                    && (line.colorNumber() == null || view(resource, "colors"))
+                    && (line.unitName() == null || view(resource, "processUnitId")));
+        }
+    }
+
+    /**
+     * 销售调量只同步唯一整单制单草稿。复核生产与制单版本、操作范围、配码、物料及下游后，更新一条配码和制单总量。
+     * @param owner 当前事务刚完成数量调整的生产订单
+     * @param previousVersion 生产订单调整前的锁内版本
+     * @param linked 在全部部门中唯一有效的制单主键与锁内版本
+     * @param prior 销售转产关联的原生产配码
+     * @param quantity 销售调整后已写入生产单的数量
+     * @throws BusinessException 任何一端失权、来源变化或存在执行占用，原事务全部回滚
+     */
+    @Transactional(propagation = Propagation.MANDATORY, rollbackFor = Exception.class)
+    public void synchronizeSaleQuantity(TradeOrderEntity owner, Integer previousVersion, MpsOrder linked,
+                                        OrderLineEntity prior, BigDecimal quantity) {
+        // 与普通制单编辑相同的菜单、操作范围及修改字段授权。重算数量不重新下达制单或替换工序。
+        require("update");
+        writable("lines", false);
+        writable("quantity", false);
+        permit(authorized("status") && authorized("productionLineId") && authorized("orderQuantity")
+                && authorized("totalQuantity") && authorized("itemId") && authorized("color")
+                && authorized("sizeName") && authorized("po") && view(ORDER, "productionBom"));
+        var current = parent(owner.getId(), true, true);
+        check(previousVersion != null && owner.getVersion() != null && previousVersion >= 0
+                && owner.getVersion() == previousVersion + 1 && Objects.equals(current.getVersion(), owner.getVersion())
+                && APPROVED.equals(current.getStatus()) && !current.planLocked()
+                && (current.getProductionReviews() == null || !current.getProductionReviews().contains("released")),
+                "关联生产订单状态或版本已变化，请刷新核对");
+        // 下达时冻结的套装明细必须明确为空。缺少原始依据的历史单不按普通单猜测。
+        check(current.getSuitData() != null && current.getSuitData().parts() != null
+                && current.getSuitData().parts().isEmpty(), "仅支持配码完整的普通款制单调量");
+        var doc = get(linked.id, true);
+        check(DRAFT.equals(doc.status) && doc.productionId.equals(current.getId())
+                && Objects.equals(doc.version, linked.version) && previousVersion.equals(doc.productionVersion)
+                && doc.splitItemId == null && doc.splitPartId == null && doc.reverseCustomerId == null
+                && doc.reverseSourceNo == null && !Boolean.TRUE.equals(doc.cutAllowedFlag)
+                && !Boolean.TRUE.equals(doc.closedByProduction), "制单已变化、已拆分或不是可编辑的普通草稿");
+        check(doc.date != null && doc.dueDate != null && !doc.dueDate.isBefore(doc.date),
+                "请先核对制单开单日期和交期");
+        requireUnused(doc.id, false);
+        var source = checkedSourceLines(current, true);
+        var available = source.stream().collect(Collectors.toMap(OrderLineEntity::getId, Function.identity()));
+        var detail = children(doc.id);
+        var target = saleQuantityLine(doc, detail, available, prior, quantity);
+        verifySaleMaterials(doc, source, target.itemId);
+        // 保留原技术资料及行键。制单用量按原配码关联、单耗、损耗和新件数由 allocate 逐行计算。
+        var before = new MpsOrder();
+        BeanUtils.copyProperties(doc, before);
+        target.quantity = quantity;
+        doc.totalQuantity = validateDocument(doc, detail, available);
+        check(current.getTotalQty() != null && current.getTotalQty().compareTo(doc.totalQuantity) == 0,
+                "制单合计与生产数量不一致");
+        doc.productionVersion = current.getVersion();
+        design.validateRequired(RESOURCE, doc, before);
+        persist(doc, DRAFT);
+        // 只推进本次配码版本，行号、备注、其他配码和工序均保留。
+        var update = Wrappers.lambdaUpdate(MpsLine.class).eq(MpsLine::getId, target.id)
+                .eq(MpsLine::getOrderId, doc.id).eq(MpsLine::getProductionLineId, prior.getId())
+                .eq(MpsLine::getQuantity, prior.getQuantity());
+        target.setUpdateBy(null);
+        target.setUpdateTime(null);
+        check(lines.update(target, update) == 1, EXPIRED);
+        var ids = detail.stream().map(MpsLine::getId).toList();
+        design.saveRows(RESOURCE, doc.id, "lines", detail, ids, ids, false);
+        design.save(RESOURCE, doc.id, null, false);
+        audit.record(doc, "syncQuantity", DRAFT);
+        design.notifySuccess(RESOURCE, "update", List.of(doc.id));
+    }
+
+    /**
+     * 核对整单一一对应的真实生产行键和调整前件数。部分下达、错配色码或合计不符时拒绝。
+     * @param doc 制单草稿
+     * @param detail 原配码明细
+     * @param source 当前生产单完整配码
+     * @param prior 目标行修改前的生产配码
+     * @param quantity 目标行修改后的件数
+     * @return 唯一对应的原制单配码
+     */
+    static MpsLine saleQuantityLine(MpsOrder doc, List<MpsLine> detail, Map<Long, OrderLineEntity> source,
+                                    OrderLineEntity prior, BigDecimal quantity) {
+        check(!detail.isEmpty() && detail.size() == source.size() && prior.getId() != null
+                && Objects.equals(prior.getOrderId(), doc.productionId) && prior.getQuantity() != null
+                && quantity != null && quantity.signum() > 0 && quantity.stripTrailingZeros().scale() <= 0
+                && quantity.compareTo(prior.getQuantity()) != 0, "请核对原生产单件数和制单配码");
+        var seen = new HashSet<Long>();
+        MpsLine matched = null;
+        BigDecimal total = ZERO;
+        for (var line : detail) {
+            var actual = source.get(line.productionLineId);
+            check(line.id != null && line.version != null && doc.id.equals(line.orderId) && actual != null
+                    && doc.productionId.equals(actual.getOrderId()) && seen.add(line.productionLineId)
+                    && line.setItemId == null && line.setSkuId == null && line.childSkuId == null && line.piecesPerSet == null
+                    && actual.getItemId().equals(line.itemId) && Objects.equals(actual.getPo(), line.po)
+                    && Objects.equals(actual.getColor(), line.color) && Objects.equals(actual.getSizeName(), line.sizeName),
+                    "制单款号、颜色、尺码或 PO 与生产来源不符");
+            boolean selected = prior.getId().equals(line.productionLineId);
+            var original = selected ? prior.getQuantity() : actual.getQuantity();
+            check(line.quantity != null && line.quantity.signum() > 0 && line.quantity.stripTrailingZeros().scale() <= 0
+                    && original != null && line.quantity.compareTo(original) == 0, "仅支持整单整量下达的制单草稿");
+            total = total.add(line.quantity);
+            if (selected) {
+                check(quantity.compareTo(actual.getQuantity()) == 0 && actual.getItemId().equals(prior.getItemId())
+                        && Objects.equals(actual.getColor(), prior.getColor()) && Objects.equals(actual.getSizeName(), prior.getSizeName())
+                        && Objects.equals(actual.getPo(), prior.getPo()), "生产配码已变更，请重新核对");
+                matched = line;
+            }
+        }
+        check(matched != null && doc.totalQuantity != null && total.compareTo(doc.totalQuantity) == 0,
+                "制单原件数或对应关系已变化");
+        return matched;
+    }
+
+    /** 只允许冻结用料完全匹配原生产单。用量刷新、重新配码或历史快照不完整时须先单独核对。 */
+    private void verifySaleMaterials(MpsOrder doc, List<OrderLineEntity> source, Long itemId) {
+        check(doc.productionData != null && doc.productionData.materials() != null, "制单缺少下达时的用料快照");
+        var previous = doc.productionData.materials();
+        var latest = captureMaterials(doc.productionId, itemId, source, null, sizeIndex(itemId));
+        if (previous.isEmpty() && latest.isEmpty()) return;
+        permit(authorized("requiredQty") && authorized("materialCode") && authorized("materialName")
+                && authorized("unitName") && authorized("specName") && authorized("usageName") && authorized("colorNumber"));
+        var all = new ArrayList<>(previous);
+        all.addAll(latest);
+        verifyMaterialAccess(all);
+        check(previous.stream().allMatch(m -> m.bomId() != null && m.productionLines() != null
+                        && m.singleQty() != null && m.singleQty().signum() > 0)
+                && previous.stream().map(MpsService::normalized).toList().equals(latest.stream().map(MpsService::normalized).toList()),
+                "制单用料或适用配码已变化，请先单独核对用料");
     }
 
     /** 核对下达时的套装组成与实物身份，仍由主件承担未指明所属子款的用料。 */

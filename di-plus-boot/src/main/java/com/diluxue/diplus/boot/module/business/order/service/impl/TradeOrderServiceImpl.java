@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.order.service.impl;
 
 import com.diluxue.diplus.boot.module.business.basic.contract.service.BasicAgreementService;
+import com.diluxue.diplus.boot.module.business.mps.domain.entity.MpsOrder;
 import com.diluxue.diplus.boot.module.business.quality.physical.domain.entity.PhysicalEntity;
 import com.diluxue.diplus.boot.module.business.stock.transport.service.TransportService;
 
@@ -2512,8 +2513,9 @@ public class TradeOrderServiceImpl implements TradeOrderService {
     @DataChangeAudit(businessType = DataChangeLogBusinessTypeEnum.TRADE_ORDER_VALUE,
             action = DataChangeLogActionEnum.UPDATE, targetDataId = "#input.id", operation = "销售调整同步生产")
     public void synchronizeSale(OrderActionDTO input, Long lineId, java.math.BigDecimal value, boolean quantity) {
-        check(current() == PRODUCTION_ORDER && orders.hasSalesOrigin(input.getId()), "生产单无销售关联");
-        var row = read(input.getId(), input.getVersion());
+        check(current() == PRODUCTION_ORDER && input.getVersion() != null && orders.hasSalesOrigin(input.getId()), "生产单无销售关联或版本已变化");
+        // 销售单已锁，先在生产订单操作范围内读锁定版本，再读取生产行和制单，避免并发拆单漏检。
+        var row = read(input.getId(), input.getVersion(), false, true);
         ProductionReview.lineChange(row);
         check(Set.of("DRAFT", "APPROVED").contains(row.getStatus())
                 && !"PENDING".equals(row.getAdjustmentStatus()), "生产单已财审、结案或正在审批，无法联动");
@@ -2525,7 +2527,17 @@ public class TradeOrderServiceImpl implements TradeOrderService {
         fields.requireEdit("fabricPurchaseLine", key);
         var list = details(row.getId());
         var original = BeanUtil.copyList(list, OrderLineEntity.class);
-        demand.guard(row, list);
+        MpsOrder linked = null;
+        if (quantity && "APPROVED".equals(row.getStatus())) {
+            linked = demand.guardSalesQuantity(row, list);
+            if (linked != null) {
+                check(fields.canView("productionReview", "released"), "无权核对生产订单下发状态");
+                RequestUtil.requireOpenRoute("PUT /openapi/mps/order");
+            }
+        } else {
+            // 调价及生产草稿始终沿用原有有效制单阻断，不获取同步修改的例外。
+            demand.guard(row, list);
+        }
         var line = list.stream().filter(item -> lineId.equals(item.getId())).findFirst().orElse(null);
         check(line != null, "生产关联明细已变化");
         if (quantity) line.setQuantity(value);
@@ -2543,6 +2555,11 @@ public class TradeOrderServiceImpl implements TradeOrderService {
             adjustments.append(approval, row.getVersion(), prior, proposed, "销售调量同步");
         }
         saveAdjustment(row, original, list, null);
+        if (linked != null) {
+            // 同一事务锁内复核制单。拒绝任何范围、版本或用量偏差时，连同生产、销售和调整历史一并撤回。
+            var prior = original.stream().filter(item -> lineId.equals(item.getId())).findFirst().orElseThrow();
+            mpsService.synchronizeSaleQuantity(row, input.getVersion(), linked, prior, value);
+        }
     }
 
     /** 将本次申请作用到传入的行上，试算与接受共用同一个金额算法。 */

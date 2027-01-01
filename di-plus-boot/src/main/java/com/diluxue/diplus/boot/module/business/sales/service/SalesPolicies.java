@@ -19,7 +19,7 @@ public final class SalesPolicies implements AutomationService.Policies {
     static final Key<Boolean> APPROVE_PRODUCTION = Key.flag("salesToProductionApprove", GROUP, "自动审核生产订单",
             "创建后调用生产审核，失败时撤回本次整笔审核。").requires(PRODUCTION);
     static final Key<Boolean> SYNC_QTY = Key.flag("imsOrderSynUpdateApsOrderQty", GROUP, "已审调量同步生产",
-            "同步到关联生产明细。已审生产单须有调整与审批权，已有下游时阻止变更。");
+            "已审生产单需调整与审批权。唯一整量、未执行的普通制单草稿另验制单修改权并同步件数，拆分或已有执行占用时阻止。");
     static final Key<Boolean> SYNC_PRICE = Key.flag("imsOrderSynUpdateApsOrderPrice", GROUP, "已审调价同步生产",
             "按销售行关联更新生产价格，仅对尚未执行的关联单据生效。");
     static final Key<Boolean> SYNC_APPROVED = Key.flag("salesSyncApprovedProduction", GROUP, "允许同步已审核生产订单",

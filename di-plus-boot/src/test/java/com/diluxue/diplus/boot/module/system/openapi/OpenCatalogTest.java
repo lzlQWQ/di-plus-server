@@ -2126,6 +2126,7 @@ class OpenCatalogTest {
         assertTrue(description.contains("按款转产默认关闭"));
         assertTrue(description.contains("GET /openapi/order/production-order/snapshots"));
         assertTrue(description.contains("itemOrders"));
+        assertTrue(operation(docs, "PUT " + path + "/adjust").get("description").toString().contains("PUT /openapi/mps/order"));
         var correction = (Map<?, ?>) operation(docs, "PUT " + path + "/adjust").get("x-request-example");
         assertEquals(Set.of("id", "version", "lineId", "quantity"), ((Map<?, ?>) correction.get("body")).keySet());
         verifyGrants(routes, "GET " + path + "/{id}/row-fields/export", Set.of(prefix + "query", prefix + "export"));

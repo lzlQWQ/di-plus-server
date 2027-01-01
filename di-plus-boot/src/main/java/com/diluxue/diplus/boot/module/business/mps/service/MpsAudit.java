@@ -45,6 +45,7 @@ public class MpsAudit {
         add("新建", DataChangeLogActionEnum.INSERT),
         update("修改", DataChangeLogActionEnum.UPDATE),
         refreshBom("刷新用料·", DataChangeLogActionEnum.UPDATE),
+        syncQuantity("同步配码数量·", DataChangeLogActionEnum.UPDATE),
         approve("审核", DataChangeLogActionEnum.UPDATE),
         unapprove("反审核", DataChangeLogActionEnum.UPDATE),
         allowCut("允许开裁·", DataChangeLogActionEnum.UPDATE),
