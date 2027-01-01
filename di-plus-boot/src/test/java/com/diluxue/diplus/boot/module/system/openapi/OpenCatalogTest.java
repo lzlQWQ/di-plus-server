@@ -646,8 +646,22 @@ class OpenCatalogTest {
             }
         }
         verifyGrants(routes, "PUT /openapi/sample/quote/labor-cost", Set.of("sample:quote:query", "sample:quote:update", "sample:quote:applyLabor"));
-        verifyGrants(routes, "GET /openapi/sample/schedule/orders/{id}/progress",
+        String sampleProgress = "GET /openapi/sample/schedule/orders/{id}/progress";
+        verifyGrants(routes, sampleProgress,
                 Set.of("sample:progress:track", "sample:progress:query", "sample:schedule:query", "sample:order:query"));
+        // 显式查看逐次报工才附带单号。原接入方只查汇总时不新增必传参数。
+        var progressOperation = operation(docs, sampleProgress);
+        var details = ((List<?>) progressOperation.get("parameters")).stream().map(p -> (Map<?, ?>) p)
+                .filter(p -> "details".equals(p.get("name")) && "query".equals(p.get("in"))).findFirst().orElseThrow();
+        assertEquals(false, details.get("required"));
+        assertEquals(true, details.get("example"));
+        assertEquals(Map.of("details", true), OpenExamples.select(sampleProgress).get("query"));
+        assertTrue(progressOperation.get("description").toString().contains("进度单号查看权"));
+        var progressData = (List<?>) ((Map<?, ?>) progressOperation.get("x-response-example")).get("data");
+        var reports = (List<?>) ((Map<?, ?>) progressData.getFirst()).get("reports");
+        assertEquals(2, reports.size());
+        assertEquals(Set.of("id", "date", "number", "seq", "quantity"), ((Map<?, ?>) reports.getFirst()).keySet());
+        assertEquals("4", ((Map<?, ?>) reports.getFirst()).get("quantity"));
         verifyGrants(routes, "GET /openapi/production/schedule/macro-plans",
                 Set.of("supply:schedule:query", "supply:schedule:capacityQuery"));
         verifyGrants(routes, "PUT /openapi/order/custom/technical-snapshot",

@@ -2339,9 +2339,14 @@ final class OpenExamples {
     private static Map<String, Object> sample(String key) {
         return switch (key) {
             case "GET /openapi/sample/schedule/orders/{id}/progress" ->
-                    Map.of("data", List.of(Map.of("id", "10011", "nodeName", "裁剪", "employeeName", "示例员工",
-                            "startDate", "2026-12-22", "endDate", "2026-12-24", "plannedQuantity", "10",
-                            "reportedQuantity", "6", "lastReportDate", "2026-12-23", "attainment", "60", "overdue", true)));
+                    Map.of("query", Map.of("details", true), "data", List.of(Map.ofEntries(
+                            Map.entry("id", "10011"), Map.entry("nodeName", "裁剪"), Map.entry("employeeName", "示例员工"),
+                            Map.entry("startDate", "2026-12-22"), Map.entry("endDate", "2026-12-24"),
+                            Map.entry("plannedQuantity", "10"), Map.entry("reportedQuantity", "6"),
+                            Map.entry("lastReportDate", "2026-12-23"), Map.entry("attainment", "60"), Map.entry("overdue", true),
+                            Map.entry("reports", List.of(
+                                    Map.of("id", "10013", "date", "2026-12-23", "number", "DEMO-PG-02", "seq", 1, "quantity", "4"),
+                                    Map.of("id", "10012", "date", "2026-12-22", "number", "DEMO-PG-01", "seq", 1, "quantity", "2"))))));
             case "GET /openapi/sample/review/{id}/evidence-export" ->
                     Map.of("query", Map.of("version", 1, "allReviews", true));
             case "GET /openapi/sample/order/{id}/processing-source" ->

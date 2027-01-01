@@ -1218,14 +1218,29 @@ public class SampleService {
     }
 
     /**
-     * 复核样单和三端字段 -> 分别筛选已审单头 -> 批量读取行和名称 -> 按节点、人员统计件数。
-     * 缺少行来源权限时不输出该组，未安排的报工和未报工的安排均保留。
+     * 执行流程：接收原汇总请求 -> 关闭逐笔返回开关 -> 按原权限返回可见计划与报工总量。
      * @param orderId 已审核样品订单主键
+     * @return 不含报工明细的节点统计
+     * @throws BusinessException 来源、状态或汇总权限不足
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public List<SampleVO.ProgressRow> trackProgress(Long orderId) {
+        // 旧调用不要求进度单号权限，也不能附加逐笔数据。
+        return trackProgress(orderId, false);
+    }
+
+    /**
+     * 执行流程：按需核对进度单号及三端权限 -> 筛选各自可见的已审单头 -> 批量读取行和名称 -> 在同一快照中汇总，按需返回逐行报工。
+     * 人员或节点不可见时排除该组。配码或排期任务不可见时按原人员和节点归组。只有一侧单据时保留可见的实际件数。
+     * @param orderId 已审核样品订单主键
+     * @param details 是否把本次查询中的进度单号、行序、日期和件数一并返回
      * @return 可见范围内的节点跟踪表
      * @throws BusinessException 缺权、订单未审核或明细超过限制
      */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public List<SampleVO.ProgressRow> trackProgress(Long orderId) {
+    public List<SampleVO.ProgressRow> trackProgress(Long orderId, boolean details) {
+        // 先查进度单号授权，不允许借明细开关试探单号或对应记录是否存在。
+        if (details) require(authorized(progress, "number"));
         // 读取双方的明细、人员、件数和业务日期前先核验操作与字段的交集。
         require(granted(progress.permission + "track") && authorized(schedule, "startDate")
                 && authorized(schedule, "endDate") && authorized(progress, "date"));
@@ -1250,9 +1265,24 @@ public class SampleService {
         for (var kind : List.of(schedule, progress)) {
             // 仅已审单有效，已关闭的进度仍计入，撤审和作废后自动退出。
             var query = Wrappers.lambdaQuery(SampleDocument.class)
-                    .select(SampleDocument::getId, SampleDocument::getKind, SampleDocument::getDate, SampleDocument::getNumber)
                     .eq(SampleDocument::getSourceId, orderId).eq(SampleDocument::getKind, kind.name())
                     .eq(SampleDocument::getStatus, APPROVED).orderByDesc(SampleDocument::getCreateTime, SampleDocument::getId);
+            // 部分用户只能读进度汇总。只在需要且有权展示时选择单号，不读取排期的单头业务日。
+            if (kind == schedule) {
+                if (authorized(schedule, "number")) {
+                    // 任务来源名称需要可见的排期单号。
+                    query.select(SampleDocument::getId, SampleDocument::getKind, SampleDocument::getNumber);
+                } else {
+                    // 没有排期单号权限时仍允许核对可见计划件数。
+                    query.select(SampleDocument::getId, SampleDocument::getKind);
+                }
+            } else if (details) {
+                // 已验进度单号权限，报工行取自该单头的业务日期和编号。
+                query.select(SampleDocument::getId, SampleDocument::getKind, SampleDocument::getDate, SampleDocument::getNumber);
+            } else {
+                // 只查汇总时取最近报工日期，数据库投影排除进度单号。
+                query.select(SampleDocument::getId, SampleDocument::getKind, SampleDocument::getDate);
+            }
             // 明细仅按已获授权的单据读取，严禁来源键为空时放开全表。
             documents.selectList(scopes.read(query, kind.scope, SampleDocument::getDepartmentId, SampleDocument::getCreateBy))
                     .forEach(doc -> sources.put(doc.id, doc));
@@ -1278,7 +1308,8 @@ public class SampleService {
                 && authorized(progress, "scheduleLineId") && sourceStyleVisible(sample)) {
             SampleAssignments.track(names, rows, sources, SampleAssignments.ordered(sample.id, children(sample.id)));
         }
-        return progressRows(rows, sources, names, DateUtil.today());
+        // 总量和逐次报工取同一可重复读快照，避免二次取数混入新撤审或其他部门的进度行。
+        return progressRows(rows, sources, names, DateUtil.today(), details);
     }
 
     /**
@@ -1291,45 +1322,79 @@ public class SampleService {
      */
     static List<SampleVO.ProgressRow> progressRows(List<SampleLine> rows, Map<Long, SampleDocument> sources,
                                                    Map<String, Map<String, String>> names, LocalDate today) {
-        // 保留查询时的行序，避免把同名员工或不同节点混算。
-        var groups = rows.stream().collect(Collectors.groupingBy(
+        // 原有汇总不携带进度单号、行序或单次报工信息。
+        return progressRows(rows, sources, names, today, false);
+    }
+
+    /**
+     * 执行流程：排除越权或无来源的记录 -> 按真实任务与人员归组 -> 计算计划和进度 -> 明细模式附上按业务日排序的报工行，汇总模式省略该属性。
+     * @param rows 原排期和进度记录的明细
+     * @param sources 已审且符合本人及部门范围的单头
+     * @param names 经员工、节点、配码和任务可见性裁剪的标题
+     * @param today 上海业务日期
+     * @param details 已核对单号字段后是否同时返回每次上报
+     * @return 带可选逐行报工的节点统计
+     * @throws BusinessException 可见行件数缺失，不能以零件代替
+     */
+    static List<SampleVO.ProgressRow> progressRows(List<SampleLine> rows, Map<Long, SampleDocument> sources,
+                                                   Map<String, Map<String, String>> names, LocalDate today, boolean details) {
+        // 没有可见来源或缺少节点、人员的旧行不参与分组，也不暴露是否存在报工。
+        var groups = rows.stream().filter(row -> row.documentId != null && sources.containsKey(row.documentId)
+                && row.nodeId != null && row.employeeId != null).collect(Collectors.groupingBy(
                 row -> SampleAssignments.group(row, sources.get(row.documentId), names), LinkedHashMap::new, Collectors.toList()));
         // 汇总表只保留双方字段都可见的组，不把人员主键作为展示值。
         var result = new ArrayList<SampleVO.ProgressRow>();
         // 每个组可能只有计划、只有上报或同时存在两方记录。
         for (var entry : groups.entrySet()) {
+            // 组内记录只来自同一节点、员工和可见任务。
             var group = entry.getValue();
+            // 原始分组键用于读取获准展示的配码与排期任务。
             var key = entry.getKey();
             // 从本组任意一行取得共同的节点和员工主键。
             var first = group.getFirst();
             // 字典项停用或人员不在查看范围时不计入对应工作量。
             var node = names.getOrDefault("nodeId", Map.of()).get(first.nodeId.toString());
+            // 授权人员映射不存在时不得以人员主键替代姓名。
             var employee = names.getOrDefault("employeeId", Map.of()).get(first.employeeId.toString());
             if (node == null || employee == null) continue;
             // 取组内最小明细键作为只读表格的唯一行标识。
             var id = first.id;
+            // 只有显式逐笔查看才构造明细。汇总请求不分配列表或填充单号。
+            List<SampleVO.ProgressReport> reports = details ? new ArrayList<>() : null;
             // 同一员工在同一节点的计划件数与上报件数分别累加。
             var planned = ZERO;
+            // 实际产量只统计当前组的逐次报工件数。
             var reported = ZERO;
             // 分段排期只标明起止边界，最近上报取业务日期，不依赖输入顺序。
             LocalDate start = null;
+            // 跨段排期取最迟的截止日作为逾期判断边界。
             LocalDate end = null;
+            // 最近报工日只按有日期的可见进度单更新。
             LocalDate last = null;
             // 每条已审明细只归集一次，返修不按同名或同日去重。
             for (var row : group) {
                 // 根据已授权单头的类型判断计划或完成量。
                 var source = sources.get(row.documentId);
                 if (row.id < id) id = row.id;
+                // 缺失件数不能默认为零。只对已经通过可见性检查的记录报错。
+                check(row.quantity != null, "节点件数缺失，请核对可见的已审排期与进度");
                 // 计划取最早起日和最迟止日，进度取最后一次报工业务日期。
                 if (schedule.name().equals(source.kind)) {
                     // 每个计划分段都有独立工作量。
                     planned = planned.add(row.quantity);
-                    if (start == null || row.startDate.isBefore(start)) start = row.startDate;
-                    if (end == null || row.endDate.isAfter(end)) end = row.endDate;
+                    if (row.startDate != null && (start == null || row.startDate.isBefore(start))) start = row.startDate;
+                    if (row.endDate != null && (end == null || row.endDate.isAfter(end))) end = row.endDate;
                 } else {
                     // 进度单件数指本次已完成数量，不累计人工百分数。
                     reported = reported.add(row.quantity);
-                    if (last == null || source.date.isAfter(last)) last = source.date;
+                    // 历史日期缺失的行保留件数，不以创建时间替代或清空已有的最近日期。
+                    if (source.date != null && (last == null || source.date.isAfter(last))) last = source.date;
+                    // 不按单号、同人或同日去重。行主键用于前端定位，不能作为缺失单号的展示值。
+                    if (reports != null) {
+                        // 保留每次报工的真实明细键和原行序，件数以无损十进制文本输出。
+                        reports.add(new SampleVO.ProgressReport(row.id.toString(), source.date, source.number, row.seq,
+                                row.quantity.stripTrailingZeros().toPlainString()));
+                    }
                 }
             }
             // 向下保留两位，接近完成不能提前显示为已完成，超量如实显示。
@@ -1337,11 +1402,18 @@ public class SampleService {
                     .divide(planned, 2, RoundingMode.DOWN).stripTrailingZeros().toPlainString();
             // 仅未达计划且已过最后截止日的组合标记逾期。
             boolean overdue = end != null && today.isAfter(end) && reported.compareTo(planned) < 0;
+            // 单组先按业务日期倒序，再按原单号和行序稳定排列。空日期与空单号置后。
+            if (reports != null) {
+                reports.sort(Comparator.comparing(SampleVO.ProgressReport::date, Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(SampleVO.ProgressReport::number, Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(SampleVO.ProgressReport::seq, Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(SampleVO.ProgressReport::id));
+            }
             // 以十进制字符串跨端传递，避免大件数丢失精度。
             result.add(new SampleVO.ProgressRow(id.toString(), node, employee, start, end, planned.stripTrailingZeros().toPlainString(),
                     reported.stripTrailingZeros().toPlainString(), last, rate, overdue,
                     key.orderLineId() == null ? null : names.get("orderLineId").get(key.orderLineId().toString()),
-                    key.taskId() == null ? null : names.get("scheduleLineId").get(key.taskId().toString())));
+                    key.taskId() == null ? null : names.get("scheduleLineId").get(key.taskId().toString()), reports));
         }
         return result;
     }

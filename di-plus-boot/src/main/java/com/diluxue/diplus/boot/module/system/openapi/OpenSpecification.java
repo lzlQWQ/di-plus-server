@@ -3071,7 +3071,9 @@ public class OpenSpecification {
                         + "进度来源可按公司配置传已审同款 patternId 和 patternVersion 取价，此时不再传 price。";
                 case "GET /openapi/sample/schedule/orders/{id}/progress" -> "id 为已审样品订单主键。另授样品订单、样板排期和进度详情。"
                         + "从生产订单转入时另授生产订单详情。按可见节点和人员汇总已审来源，"
-                        + "双方有权的配码任务另按原行分组并显示 orderLineName、scheduleLineName。无键历史保留原汇总。";
+                        + "双方有权的配码任务另按原行分组并显示 orderLineName、scheduleLineName。无键历史保留原汇总。"
+                        + "默认不返回 reports。details=true 时另验进度单号查看权，按业务日降序附上同组逐次报工。"
+                        + "每行含字符串主键 id、业务日 date、单号 number、原行序 seq 和字符串件数 quantity。历史缺日期时排末。";
                 case "GET /openapi/sample/order/{id}/processing-source" -> "仅已审且尚无有效外协加工单的样单可预览。"
                         + "逐行保留主键和版本。另授 GET /openapi/sample/order/{id}。";
                 case "POST /openapi/sample/order/processing-drafts" -> "提交样单及原配码版本和一张真实加工草稿。"
@@ -3280,6 +3282,10 @@ public class OpenSpecification {
         }
 
         private void parameter(String name,JsonNode type,boolean pathValue,boolean required, PageParam.Headers headers) {
+            // 明细属于显式授权的附加信息，省略开关时保持原汇总响应。
+            if (!pathValue && path.equals("/openapi/sample/schedule/orders/{id}/progress") && name.equals("details")) {
+                type = Json.mapper().valueToTree(Map.of("type", "boolean", "default", false));
+            }
             if (development) {
                 // 单头导出使用同一筛选条件，不要求发送分页参数。
                 if (path.endsWith("/exports") && Set.of("pageNum", "pageSize", "searchCount", "sortItemList").contains(name)) return;
