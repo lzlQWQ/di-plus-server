@@ -8,7 +8,7 @@
             <when test="header.field == 'id'">id</when>
             <when test="header.field == 'feedbackContent'">feedback_content</when>
             <when test="header.field == 'feedbackAttachment'">feedback_attachment</when>
-            <when test="header.field == 'userName'">visible_employee_name</when>
+            <when test="header.field == 'userName'">visible_employee.visible_employee_name</when>
             <when test="header.field == 'userType'">user_type</when>
             <when test="header.field == 'createTime'">create_time</when>
             <otherwise>NULL</otherwise>
@@ -24,7 +24,7 @@
             <if test="query.searchWord != null and query.searchWord != '' ">
                 AND (
                 INSTR(feedback_content,#{query.searchWord})
-                OR INSTR(visible_employee_name,#{query.searchWord})
+                OR INSTR(visible_employee.visible_employee_name,#{query.searchWord})
                 )
             </if>
             <if test="query.startDate != null">

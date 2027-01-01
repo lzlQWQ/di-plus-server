@@ -16,9 +16,9 @@
             <when test="header.field == 'route'">c.route</when>
             <when test="header.field == 'requestId'">c.request_id</when>
             <when test="header.field == 'appId'">a.app_id</when>
-            <when test="header.field == 'actor'">visible_employee_name</when>
+            <when test="header.field == 'actor'">visible_employee.visible_employee_name</when>
             <when test="header.field == 'delegated'">
-                CASE WHEN c.delegated = 1 THEN '人员代办' WHEN visible_employee_name IS NULL THEN '—' ELSE '应用' END
+                CASE WHEN c.delegated = 1 THEN '人员代办' WHEN visible_employee.visible_employee_name IS NULL THEN '—' ELSE '应用' END
             </when>
             <when test="header.field == 'code'">c.result_code</when>
             <when test="header.field == 'status'">c.http_status</when>

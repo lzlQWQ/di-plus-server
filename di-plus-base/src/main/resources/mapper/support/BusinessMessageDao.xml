@@ -10,7 +10,7 @@
             <when test="header.field == 'messageChannel'">message_channel</when>
             <when test="header.field == 'title'">title</when>
             <when test="header.field == 'content'">content</when>
-            <when test="header.field == 'receiverUserName'">visible_employee_name</when>
+            <when test="header.field == 'receiverUserName'">visible_employee.visible_employee_name</when>
             <when test="header.field == 'readFlag'">read_flag</when>
             <when test="header.field == 'readTime'">read_time</when>
             <when test="header.field == 'createTime'">create_time</when>
