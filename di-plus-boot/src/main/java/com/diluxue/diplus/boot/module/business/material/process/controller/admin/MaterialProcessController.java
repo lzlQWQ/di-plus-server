@@ -48,7 +48,7 @@ public class MaterialProcessController {
     @GetMapping("/options/{field}")
     @SaCheckPermission(value = {"material:process:query"}, type = "admin")
     @Operation(summary = "面料加工工序·选择来源档案")
-    public ResponseDTO<List<MaterialProcessVO.Option>> options(@PathVariable String field,
+    public ResponseDTO<List<MaterialProcessVO.Option>> queryOptions(@PathVariable String field,
             @RequestParam MaterialProcessSource source, @RequestParam(required = false) String keyword) {
         return ResponseDTO.ok(sources.options(field, source, keyword));
     }
@@ -57,7 +57,7 @@ public class MaterialProcessController {
     @GetMapping("/owners/{id}")
     @SaCheckPermission(value = {"material:process:query"}, type = "admin")
     @Operation(summary = "面料加工工序·读取原档版本")
-    public ResponseDTO<MaterialProcessVO.Option> ownerOption(@PathVariable Long id, @RequestParam String ownerKind) {
+    public ResponseDTO<MaterialProcessVO.Option> queryOwnerOption(@PathVariable Long id, @RequestParam String ownerKind) {
         return ResponseDTO.ok(service.ownerOption(ownerKind, id));
     }
 
@@ -129,7 +129,7 @@ public class MaterialProcessController {
     @RepeatSubmit
     @SaCheckPermission(value = {"material:process:query", "material:process:approve"}, type = "admin")
     @Operation(summary = "面料加工工序·审核")
-    public ResponseDTO<Void> approve(@Valid @RequestBody MaterialProcessActionDTO input) {
+    public ResponseDTO<Void> updateApproval(@Valid @RequestBody MaterialProcessActionDTO input) {
         service.approve(input);
         return ResponseDTO.ok();
     }
@@ -139,7 +139,7 @@ public class MaterialProcessController {
     @RepeatSubmit
     @SaCheckPermission(value = {"material:process:query", "material:process:unapprove"}, type = "admin")
     @Operation(summary = "面料加工工序·撤销审核")
-    public ResponseDTO<Void> unapprove(@Valid @RequestBody MaterialProcessActionDTO input) {
+    public ResponseDTO<Void> removeApproval(@Valid @RequestBody MaterialProcessActionDTO input) {
         service.unapprove(input);
         return ResponseDTO.ok();
     }
@@ -149,7 +149,7 @@ public class MaterialProcessController {
     @RepeatSubmit
     @SaCheckPermission(value = {"material:process:query", "material:process:transfer", "material:item:query", "material:item:update"}, type = "admin")
     @Operation(summary = "面料加工工序·同步至正式面料")
-    public ResponseDTO<String> transfer(@Valid @RequestBody MaterialProcessActionDTO.Transfer input) {
+    public ResponseDTO<String> executeTransfer(@Valid @RequestBody MaterialProcessActionDTO.Transfer input) {
         return ResponseDTO.ok(service.transfer(input));
     }
 

@@ -50,7 +50,7 @@ public class ProcessIncomingController {
     @GetMapping("/options")
     @SaCheckPermission(value = {"process:incoming:query"}, type = "admin")
     @Operation(summary = "来料加工工序·可选工序")
-    public ResponseDTO<List<SelectOptionVO>> options(@RequestParam(required = false) @Size(max = 100) String keyword) {
+    public ResponseDTO<List<SelectOptionVO>> queryOptions(@RequestParam(required = false) @Size(max = 100) String keyword) {
         // 编码、名称、启用状态和档案范围由来源服务复核。
         return ResponseDTO.ok(service.options(keyword));
     }
@@ -60,7 +60,7 @@ public class ProcessIncomingController {
     @RepeatSubmit
     @SaCheckPermission(value = {"process:incoming:query", "process:incoming:availability"}, type = "admin")
     @Operation(summary = "来料加工工序·启停")
-    public ResponseDTO<Void> availability(@Valid @RequestBody ProcessIncomingUpdateDTO.Availability input) {
+    public ResponseDTO<Void> updateAvailability(@Valid @RequestBody ProcessIncomingUpdateDTO.Availability input) {
         // 不允许普通资料编辑提交状态。
         service.availability(input);
         return ResponseDTO.ok();

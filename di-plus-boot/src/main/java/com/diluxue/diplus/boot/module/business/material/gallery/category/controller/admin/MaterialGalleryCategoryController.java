@@ -119,7 +119,7 @@ public class MaterialGalleryCategoryController {
     @RepeatSubmit
     @SaCheckPermission(value = {"material:galleryCategory:query", "material:galleryCategory:update", "support:file:upload"}, type = "admin")
     @Operation(summary = "材质分类·上传替换图片")
-    public ResponseDTO<String> replace(@PathVariable @Positive Long id, @RequestParam @PositiveOrZero Integer version,
+    public ResponseDTO<String> updatePicture(@PathVariable @Positive Long id, @RequestParam @PositiveOrZero Integer version,
                                         @RequestParam MultipartFile file) {
         // 上传失败不改变当前生效的图片。
         return ResponseDTO.ok(service.upload(id, version, file));
@@ -130,7 +130,7 @@ public class MaterialGalleryCategoryController {
     @RepeatSubmit
     @SaCheckPermission(value = {"material:galleryCategory:query", "support:file:upload"}, type = "admin")
     @Operation(summary = "材质分类·丢弃暂存图片")
-    public ResponseDTO<Void> discard(@PathVariable @Positive Long fileId, @RequestParam(required = false) @Positive Long id,
+    public ResponseDTO<Void> removeDraftPicture(@PathVariable @Positive Long fileId, @RequestParam(required = false) @Positive Long id,
                                      @RequestParam(required = false) @PositiveOrZero Integer version) {
         // 写入前按新增或编辑权限和当前用途复核。
         service.discard(id, version, fileId);
@@ -141,7 +141,7 @@ public class MaterialGalleryCategoryController {
     @GetMapping("/{id}/picture")
     @SaCheckPermission(value = "material:galleryCategory:query", type = "admin")
     @Operation(summary = "材质分类·读取当前私有附件")
-    public void picture(@PathVariable @Positive Long id, @RequestParam @PositiveOrZero Integer version,
+    public void downloadPicture(@PathVariable @Positive Long id, @RequestParam @PositiveOrZero Integer version,
                         HttpServletResponse response) throws IOException {
         // 未授权文件不暴露原文件名或地址。
         service.download(id, version, response);
