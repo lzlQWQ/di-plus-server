@@ -43,8 +43,10 @@ public class IncomingQueryDTO extends ExtensionQuery {
     private IncomingKind kind;
     /** 仅取已过账且有可转数量的单据。 */
     private Boolean pending;
+    /** 仅列出退货量与退货占用合计仍小于发货量的已过账发货单，和 pending 互斥。 */
+    private Boolean returnable;
 
-    /** 按可见列搜索 -> 校验表头过滤及排序 -> 保留创建时间稳定次序，调用方另限数据范围。 */
+    /** 限定板号及业务 -> 可退按退货余额筛选，待转按普通余量筛选 -> 授权列搜索 -> 表头过滤及稳定排序。 */
     public LambdaQueryWrapper<IncomingEntity> toWrapper() {
         // 静态映射，客户端不能传入 SQL 列名。
         var columns = Map.<String, SFunction<IncomingEntity, ?>>ofEntries(
@@ -81,7 +83,12 @@ public class IncomingQueryDTO extends ExtensionQuery {
         var query = Wrappers.lambdaQuery(IncomingEntity.class).eq(kind != null, IncomingEntity::getKind, kind)
                 .and(boardId != null, q -> q.eq(IncomingEntity::getBoardId, boardId)
                         .or().eq(IncomingEntity::getKind, IncomingKind.BOARD).eq(IncomingEntity::getId, boardId));
-        if (Boolean.TRUE.equals(pending)) {
+        if (Boolean.TRUE.equals(returnable)) {
+            // 发货结清仍可退。按固定列比较，避免无符号数相减、浮点换算及分页后补筛。
+            query.eq(IncomingEntity::getKind, IncomingKind.SHIPMENT)
+                    .eq(IncomingEntity::getStatus, IncomingStatus.POSTED)
+                    .gtSql(IncomingEntity::getQuantity, "returned + return_reserved");
+        } else if (Boolean.TRUE.equals(pending)) {
             // 结算单不产生后续可转数量。
             query.eq(IncomingEntity::getStatus, IncomingStatus.POSTED)
                     .in(IncomingEntity::getKind, IncomingKind.BOARD, IncomingKind.RECEIPT, IncomingKind.SHIPMENT, IncomingKind.RETURN)

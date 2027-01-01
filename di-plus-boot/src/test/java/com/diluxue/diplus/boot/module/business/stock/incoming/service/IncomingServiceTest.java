@@ -1,5 +1,15 @@
 package com.diluxue.diplus.boot.module.business.stock.incoming.service;
 
+import com.diluxue.diplus.boot.module.business.stock.incoming.domain.entity.IncomingEventEntity;
+import java.util.ArrayList;
+import com.diluxue.diplus.base.common.domain.UserPermission;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.dao.BasicWarehouseDao;
+import com.diluxue.diplus.boot.module.business.basic.warehouse.domain.entity.BasicWarehouseEntity;
+import com.diluxue.diplus.boot.module.business.customer.dao.CustomerArchiveDao;
+import com.diluxue.diplus.boot.module.business.customer.domain.entity.CustomerArchiveEntity;
+import com.diluxue.diplus.boot.module.business.stock.service.StockPeriodGuard;
+import com.diluxue.diplus.boot.module.business.stock.incoming.dao.IncomingEventDao;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
@@ -114,6 +124,101 @@ class IncomingServiceTest {
         }
     }
 
+    /** 普通待结按剩余可结量 -> 可退按原发货量独立筛选 -> 退货与结算各自约束，不互相挤占。 */
+    @Test
+    void returnableAndPendingUseDifferentBalancesBeforePaging() {
+        // 初始化真实列映射，确保退货预占列名没有拼错。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "incoming-balances"), IncomingEntity.class);
+        // 同一发货类型下比较新旧筛选。
+        var query = new IncomingQueryDTO();
+        query.setKind(SHIPMENT);
+        query.setPending(true);
+        // 普通待结必须保留旧可转量表达式。
+        var settle = query.toWrapper().getSqlSegment().replaceAll("\\s+", "");
+        assertTrue(settle.contains("available>"));
+        assertFalse(settle.contains("return_reserved"));
+        // 即使不指定类型，可退也只能选出已过账发货。
+        query.setKind(null);
+        query.setPending(false);
+        query.setReturnable(true);
+        // 先渲染条件再核对类型和值，确保使用绑定枚举。
+        var wrapper = query.toWrapper();
+        var sql = wrapper.getSqlSegment().replaceAll("\\s+", "");
+        assertTrue(sql.contains("quantity>(returned+return_reserved)"));
+        assertFalse(sql.contains("available"));
+        assertTrue(wrapper.getParamNameValuePairs().values().containsAll(List.of(SHIPMENT, POSTED)));
+    }
+
+    /** 核可退授权和有效仓交集 -> 核冲突参数 -> 收回字段与退货操作，列表及导出均不得探测余额。 */
+    @Test
+    void returnableChecksFieldsActionsAndBothWarehouseScopes() {
+        // 数据范围使用真实查询包装器，不接数据库。
+        TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), "incoming-options"), IncomingEntity.class);
+        // 查询仓和操作仓各有一个不重叠的仓，以免被误作任一项通过即放行。
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(DataScopeTypeEnum.STOCK_INCOMING)).thenReturn(new ResolvedDataScope(
+                ResolvedDataScope.Kind.SELF, 7L, List.of()));
+        when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_QUERY)).thenReturn(new ResolvedDataScope(
+                ResolvedDataScope.Kind.WAREHOUSES, 7L, List.of(), null, List.of(41L, 42L)));
+        when(resolver.resolve(DataScopeTypeEnum.WAREHOUSE_OPERATE)).thenReturn(new ResolvedDataScope(
+                ResolvedDataScope.Kind.WAREHOUSES, 7L, List.of(), null, List.of(42L, 43L)));
+        // 初始允许查看来源字段，后面逐项收回。
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        // 传递原包装器，保留全部前置筛选。
+        var design = mock(PageDesignService.class);
+        when(design.restrict(any(), eq("stockIncoming"), isNull())).thenAnswer(call -> call.getArgument(0));
+        // 非管理员，依靠逐项显式授权。没有工序权限的订单不能入选。
+        var rights = new UserPermission();
+        rights.setPermissionList(List.of("stock:incoming:query", "stock:incoming:return", "stock:incoming:export",
+                "customer:archive:query", "basic:warehouse:query"));
+        var service = new IncomingService(null, null, null, null, new DataScopeOperations(resolver), resolver, fields,
+                design, null, null, null);
+        // 所有负向分支都须在真正的分页或导出前被拒绝。
+        var mapper = mock(IncomingDao.class);
+        ReflectionTestUtils.setField(service, "baseMapper", mapper);
+        // 保留板号，以便确认退货筛选没有覆盖追溯条件。
+        var query = new IncomingQueryDTO();
+        query.setPageNum(1L);
+        query.setPageSize(10L);
+        query.setBoardId(199L);
+        query.setReturnable(true);
+        RequestUtil.setRequestUser(mock(RequestUser.class));
+        RequestUtil.setPermissionSource(() -> rights);
+        try {
+            // 同时核对板号、本人仓、操作仓、来源工序与可退表达式。
+            LambdaQueryWrapper<IncomingEntity> wrapper = ReflectionTestUtils.invokeMethod(service, "filter", query);
+            assertNotNull(wrapper);
+            var sql = wrapper.getSqlSegment().replaceAll("\\s+", "");
+            assertTrue(sql.contains("quantity>(returned+return_reserved)") && sql.contains("board_id="));
+            assertTrue(sql.contains("owner_id=") && sql.contains("process_idISNULL"));
+            assertEquals(2, sql.split("warehouse_idIN", -1).length - 1);
+            assertTrue(wrapper.getParamNameValuePairs().values().containsAll(List.of(7L, 41L, 42L, 43L, 199L)));
+            // 排斥不同来源类型和普通余量队列。
+            query.setKind(RETURN);
+            assertThrows(BusinessException.class, () -> service.queryPage(query));
+            query.setKind(SHIPMENT);
+            query.setPending(true);
+            assertThrows(BusinessException.class, () -> service.exportRows(query));
+            query.setPending(false);
+            // 列表与导出使用同一个受控条件，隐藏任一来源字段均不可侧推。
+            for (var key : List.of("quantity", "returnReserved", "returned", "available", "warehouseId", "number")) {
+                when(fields.canView("stockIncoming", key)).thenReturn(false);
+                assertThrows(BusinessException.class, () -> service.queryPage(query));
+                assertThrows(BusinessException.class, () -> service.exportRows(query));
+                when(fields.canView("stockIncoming", key)).thenReturn(true);
+            }
+            // 只有通用查询和导出不能代替实际退货授权。
+            rights.setPermissionList(List.of("stock:incoming:query", "stock:incoming:export", "customer:archive:query", "basic:warehouse:query"));
+            assertThrows(BusinessException.class, () -> service.queryPage(query));
+            assertThrows(BusinessException.class, () -> service.exportRows(query));
+            verifyNoInteractions(mapper);
+        } finally {
+            // 清理测试身份及权限来源。
+            RequestUtil.remove();
+        }
+    }
+
     /** 创建未占用批次，后续场景按单据类别计算。 */
     private IncomingEntity batch(IncomingKind kind) {
         var row = new IncomingEntity();
@@ -173,6 +278,144 @@ class IncomingServiceTest {
         assertEquals(CREDIT, IncomingService.target(RETURN, SETTLEMENT));
         assertThrows(BusinessException.class, () -> IncomingService.target(BOARD, SHIPMENT));
         assertThrows(BusinessException.class, () -> IncomingService.target(RETURN, RETURN));
+    }
+
+    /** 构造同客户、同仓的原批及其下游 -> 设定来源和初始版本 -> 按类别计算可用量及金额。 */
+    private IncomingEntity linked(long id, Long sourceId, IncomingKind kind, IncomingStatus status, String quantity) {
+        // 与其他守恒测试共用价格和空占用，ID 只指向本用例构造的原单。
+        var row = batch(kind);
+        row.setId(id);
+        row.setSourceId(sourceId);
+        row.setStatus(status);
+        row.setOwnerId(7L);
+        row.setCustomerId(8L);
+        row.setWarehouseId(41L);
+        row.setDate(LocalDate.of(2026, 12, 20));
+        row.setVersion(0);
+        row.setQuantity(new BigDecimal(quantity));
+        // 保持件数、可转量和负向抵减金额一致。
+        IncomingService.calculate(row);
+        return row;
+    }
+
+    /** 核对退货撤审及过账 -> 先冲抵减再冲退货 -> 作废另一草稿，仅释放它的实际占用。 */
+    @Test
+    void settledShipmentReturnMustReverseCreditFirstAndRestoreOriginalReceipt() {
+        // 使用正式列映射，来源及下游查询按原主键定位。
+        for (var type : List.of(IncomingEntity.class, BasicWarehouseEntity.class, CustomerArchiveEntity.class)) {
+            TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), type.getName()), type);
+        }
+        // 直收批次发完，原正结算已经结清。
+        var receipt = linked(101L, null, RECEIPT, POSTED, "10");
+        var shipped = linked(102L, 101L, SHIPMENT, POSTED, "10");
+        IncomingService.adjust(receipt, false, BigDecimal.ZERO, BigDecimal.TEN);
+        IncomingService.adjust(shipped, false, BigDecimal.ZERO, BigDecimal.TEN);
+        // 两张独立草稿共同占用，第一张调减一件后保持第二张的占用。
+        var returned = linked(103L, 102L, RETURN, DRAFT, "3");
+        var other = linked(104L, 102L, RETURN, DRAFT, "2");
+        IncomingService.adjust(shipped, true, new BigDecimal("6"), BigDecimal.ZERO);
+        IncomingService.adjust(shipped, true, BigDecimal.ONE.negate(), BigDecimal.ZERO);
+        // 抵减只在退货过账之后加入活动单据。
+        var credit = linked(105L, 103L, CREDIT, APPROVED, "3");
+        var rows = new ArrayList<>(List.of(receipt, shipped, returned, other));
+        // 本用例仅考察可见原单的状态流转，范围交集另测。
+        var resolver = mock(DataScopeResolver.class);
+        when(resolver.resolve(any(DataScopeTypeEnum.class))).thenReturn(new ResolvedDataScope(ResolvedDataScope.Kind.ALL, 7L, List.of()));
+        var fields = mock(FieldAccess.class);
+        when(fields.canView(anyString(), anyString())).thenReturn(true);
+        // 来源锁的档案均存在，过账期间由 guard 复核。
+        var warehouses = mock(BasicWarehouseDao.class);
+        when(warehouses.selectOne(any())).thenReturn(new BasicWarehouseEntity());
+        var customers = mock(CustomerArchiveDao.class);
+        when(customers.selectOne(any())).thenReturn(new CustomerArchiveEntity());
+        var periods = mock(StockPeriodGuard.class);
+        // 模拟原主键复读、有效下游检查与版本递增，所有状态判断都走正式服务方法。
+        var mapper = mock(IncomingDao.class);
+        when(mapper.selectOne(any(), eq(true))).thenAnswer(call -> {
+            // 每次必须按原主键重新取数，不能改用条码或最近记录。
+            LambdaQueryWrapper<IncomingEntity> lookup = call.getArgument(0);
+            assertTrue(lookup.getSqlSegment().replaceAll("\\s+", "").contains("id="));
+            return rows.stream().filter(doc -> lookup.getParamNameValuePairs().containsValue(doc.getId())).findFirst().orElseThrow();
+        });
+        when(mapper.selectCount(any())).thenAnswer(call -> {
+            // 草稿、待过账及已过账的活动抵减均须阻断上游冲销。
+            LambdaQueryWrapper<IncomingEntity> downstream = call.getArgument(0);
+            assertTrue(downstream.getSqlSegment().replaceAll("\\s+", "").contains("source_id="));
+            var values = downstream.getParamNameValuePairs().values();
+            assertTrue(values.containsAll(List.of(DRAFT, APPROVED, POSTED)));
+            assertFalse(values.contains(REVERSED));
+            return rows.stream().filter(doc -> doc.getSourceId() != null && values.contains(doc.getSourceId())
+                    && values.contains(doc.getStatus())).count();
+        });
+        when(mapper.update(any(IncomingEntity.class), any())).thenAnswer(call -> {
+            // 替代持久化插件的版本回填，不把旧版本误作下一次提交依据。
+            IncomingEntity patch = call.getArgument(0);
+            patch.setVersion(patch.getVersion() + 1);
+            return 1;
+        });
+        // 收集真实服务生成的库存与结算流水。
+        var journal = new ArrayList<IncomingEventEntity>();
+        var events = mock(IncomingEventDao.class);
+        when(events.insert(any(IncomingEventEntity.class))).thenAnswer(call -> {
+            journal.add(call.getArgument(0));
+            return 1;
+        });
+        var service = new IncomingService(events, warehouses, customers, null, new DataScopeOperations(resolver), resolver,
+                fields, null, null, null, periods);
+        ReflectionTestUtils.setField(service, "baseMapper", mapper);
+        // 只启用事务回调登记，测试不提交、不发布外部事件。
+        var user = mock(RequestUser.class);
+        when(user.getAdministratorFlag()).thenReturn(true);
+        when(user.getUserId()).thenReturn(7L);
+        RequestUtil.setRequestUser(user);
+        TransactionSynchronizationManager.initSynchronization();
+        try {
+            // 过期来源版本不得创建第二笔退货。
+            var stale = new IncomingAddDTO.Transfer();
+            stale.setSourceId(shipped.getId());
+            stale.setSourceVersion(1);
+            assertThrows(BusinessException.class, () -> service.transfer(stale, RETURN));
+            // 审核、撤审、再审都不释放两张草稿的占用。
+            service.transition(new IncomingUpdateDTO.Transition(103L, 0), APPROVE);
+            service.transition(new IncomingUpdateDTO.Transition(103L, 1), UNAPPROVE);
+            service.transition(new IncomingUpdateDTO.Transition(103L, 2), APPROVE);
+            assertEquals(new BigDecimal("5"), shipped.getReturnReserved());
+            assertTrue(journal.isEmpty());
+            // 只有过账才恢复原收货保管量。正结算保持结清。
+            service.transition(new IncomingUpdateDTO.Transition(103L, 3), POST);
+            assertEquals(other.getQuantity(), shipped.getReturnReserved());
+            assertEquals(returned.getQuantity(), shipped.getReturned());
+            assertEquals(returned.getQuantity(), receipt.getAvailable());
+            assertEquals(BigDecimal.ZERO, shipped.getAvailable());
+            // 已审核抵减、已入账抵减分别阻断退货冲销。
+            rows.add(credit);
+            IncomingService.adjust(returned, false, credit.getQuantity(), BigDecimal.ZERO);
+            assertThrows(BusinessException.class, () -> service.transition(new IncomingUpdateDTO.Transition(103L, 4), REVERSE));
+            service.transition(new IncomingUpdateDTO.Transition(105L, 0), POST);
+            // 抵减过账同步更新退货版本，必须使用新版本以证明是活动下游阻断。
+            assertThrows(BusinessException.class, () -> service.transition(new IncomingUpdateDTO.Transition(103L, returned.getVersion()), REVERSE));
+            assertEquals(POSTED, returned.getStatus());
+            assertEquals(2, journal.size());
+            assertEquals(new BigDecimal("-6.300003"), journal.get(1).getFeeDelta());
+            // 依原主键逆序冲销，再作废另一张退货草稿。
+            service.transition(new IncomingUpdateDTO.Transition(105L, credit.getVersion()), REVERSE);
+            service.transition(new IncomingUpdateDTO.Transition(103L, returned.getVersion()), REVERSE);
+            assertEquals(other.getQuantity(), shipped.getReturnReserved());
+            service.transition(new IncomingUpdateDTO.Transition(104L, 0), CANCEL);
+            assertEquals(BigDecimal.ZERO, receipt.getAvailable());
+            assertEquals(BigDecimal.ZERO, shipped.getReturned());
+            assertEquals(BigDecimal.ZERO, shipped.getReturnReserved());
+            assertEquals(BigDecimal.TEN, shipped.getUsed());
+            // 两次过账、两次被阻断的冲销和两次实际冲销都要先核原仓期间。
+            verify(periods, times(6)).requireMaterialOpen(41L, null, receipt.getDate());
+            assertEquals(4, journal.size());
+            assertEquals(0, journal.stream().map(IncomingEventEntity::getStockDelta).reduce(BigDecimal.ZERO, BigDecimal::add).signum());
+            assertEquals(0, journal.stream().map(IncomingEventEntity::getFeeDelta).reduce(BigDecimal.ZERO, BigDecimal::add).signum());
+        } finally {
+            // 不执行 afterCommit 回调，不残留上下文。
+            TransactionSynchronizationManager.clearSynchronization();
+            RequestUtil.remove();
+        }
     }
 
     /** 结算、抵扣和收发每笔冲销严格对冲。 */

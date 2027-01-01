@@ -203,7 +203,17 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> im
         return super.baseMapper.selectList(scoped(query)).stream().map(IncomingEntity::getId).toList();
     }
 
-    /** 业务条件和动态字段在计数前过滤。 */
+    /** 检查基础来源字段 -> 退货另验两项退货数量，结算另验价款 -> 通过后才允许读取来源。 */
+    private void sourceFields(IncomingKind requested) {
+        // 普通余量仍受原转单权限约束，包括已结清发货。
+        view("kind", "status", "number", "quantity", "warehouseId", "customerId", "available");
+        // 已退和预占分别影响可退余额，缺任一项均禁止推断。
+        if (requested == RETURN) view("returned", "returnReserved");
+        // 抵减复用原结算验权。
+        if (requested == SETTLEMENT) view("price", "amount");
+    }
+
+    /** 验证查询权限 -> 可退额外限定退货操作和操作仓 -> 叠加动态条件及查询范围 -> 列表和导出共用。 */
     private LambdaQueryWrapper<IncomingEntity> filter(IncomingQueryDTO query) {
         query.setSortItemList(null);
         if (query.getKind() != null) view("kind");
@@ -215,7 +225,26 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> im
             view("number");
         }
         if (Boolean.TRUE.equals(query.getPending())) view("kind", "available", "status");
-        return scoped(design.restrict(query.toWrapper(), RESOURCE, query.getExtensionFilter()));
+        // 仅退货选单需要操作仓，普通列表继续允许查看只读仓的历史。
+        ResolvedDataScope operating = null;
+        if (Boolean.TRUE.equals(query.getReturnable())) {
+            // 导出权和通用查询权均不能代替退货权限。
+            require(granted("stock:incoming:query") && granted("stock:incoming:return"));
+            // 不能通过分页总数或导出行数探测不可见的退货占用。
+            sourceFields(RETURN);
+            // 待结、待抵减的普通余量和可退余额是不同条件。
+            check(!Boolean.TRUE.equals(query.getPending()) && (query.getKind() == null || query.getKind() == SHIPMENT),
+                    "可退发货仅支持发货单，不能同时勾选仅剩余可转");
+            // 操作范围为空时直接拒绝，禁止按全部仓返回。
+            operating = warehouseScope(true);
+        }
+        // 先约束查询仓、客户、工序及做板归属，再叠加操作范围，避免以一项授权替代另一项。
+        var result = scoped(design.restrict(query.toWrapper(), RESOURCE, query.getExtensionFilter()));
+        if (operating != null && operating.kind() != ResolvedDataScope.Kind.ALL) {
+            // 查询和操作仓只取交集。
+            result.in(IncomingEntity::getWarehouseId, operating.warehouseIds());
+        }
+        return result;
     }
 
     /** 读取已授权页 -> 批量匹配主键对应的扩展值。 */
@@ -436,9 +465,8 @@ public class IncomingService extends ServiceImpl<IncomingDao, IncomingEntity> im
     /** 原单及来源字段验权 -> 同版本占用 -> 复制业务信息生成独立草稿。 */
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)
     public String transfer(IncomingAddDTO.Transfer input, IncomingKind requested) {
-        view("kind", "status", "number", "quantity", "warehouseId", "customerId", "available");
-        if (requested == RETURN) view("returned", "returnReserved");
-        if (requested == SETTLEMENT) view("price", "amount");
+        // 和可退发货筛选共用来源字段门槛，保存时仍按当前身份独立复核。
+        sourceFields(requested);
         // 来源编号和数量均由服务端读取，客户、仓库及工价不接受调用方改写。
         var source = current(input.getSourceId(), input.getSourceVersion());
         var kind = target(source.getKind(), requested);
