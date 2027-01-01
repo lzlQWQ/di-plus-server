@@ -231,7 +231,7 @@ public class OrderApprovalService {
         // 保证等待行锁期间撤权后无法执行。
         RequestUtil.verifyCurrentSession();
         if (action == COPY) {
-            // 只发送通用提示，不复制业务字段。
+            // 标记为抄送入口，不复制业务字段。
             copy(event);
         } else {
             // 业务处置与抄送分开判定。
@@ -314,7 +314,8 @@ public class OrderApprovalService {
         var message = new BusinessMessageSendDTO();
         // 站内类型无需投递任何外部渠道。
         message.setMessageChannel(BusinessMessageChannelEnum.MAIL.getValue());
-        message.setBusinessType(BusinessMessageBusinessTypeEnum.GENERAL.getValue());
+        // 只提示收件人打开抄送列表，消息不附原单标识或操作凭据。
+        message.setBusinessType(BusinessMessageBusinessTypeEnum.APPROVAL_COPY.getValue());
         message.setReceiverUserType(UserTypeEnum.ADMIN_USER.getValue());
         message.setReceiverUserId(event.getCopyUserId());
         message.setTitle("收到订单审批抄送");

@@ -67,6 +67,8 @@ final class ProgressFilters {
     /** 字段权限已由 PageUtil 校验。额外过滤条件和关键词依然只读授权后的值。 */
     static boolean matches(PurchaseProgressQueryDTO q, PurchaseProgressVO row) {
         if (q.getReviewed() != null && !q.getReviewed().equals(row.getReviewed())) return false;
+        // 只看当前快照中的催复时间，已撤销登记的历史提醒不应再次命中。
+        if (q.getReminded() != null && q.getReminded() != (row.getReplyRemindedAt() != null)) return false;
         if (q.getPending() != null || q.getOverdue() != null) {
             if (row.getPendingQty() == null) return false;
             boolean pending = new BigDecimal(row.getPendingQty()).signum() > 0;

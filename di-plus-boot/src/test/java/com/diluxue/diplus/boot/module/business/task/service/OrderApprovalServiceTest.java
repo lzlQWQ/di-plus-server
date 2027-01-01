@@ -6,6 +6,9 @@ import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.module.support.message.constant.BusinessMessageBusinessTypeEnum;
+import com.diluxue.diplus.base.module.support.message.constant.BusinessMessageChannelEnum;
+import com.diluxue.diplus.base.module.support.message.domain.dto.BusinessMessageSendDTO;
 import com.diluxue.diplus.base.module.support.message.service.BusinessMessageService;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
@@ -21,6 +24,7 @@ import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import java.util.List;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.*;
+import org.mockito.ArgumentCaptor;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 
@@ -188,6 +192,28 @@ class OrderApprovalServiceTest {
         var record = service.history(4L).records().getFirst();
         assertNull(record.getOpinion());
         assertNull(record.getCopyUserName());
+    }
+
+    /** 抄送实际经过原审批事务，消息服务只用模拟对象，不能改接收人或泄露原单。 */
+    @Test
+    void copyNotificationHasNoSourceOrDecisionAuthority() {
+        // 原单版本及事件修订号沿用审批校验。
+        var copy = new OrderApprovalUpdateDTO.Copy();
+        copy.setId(row.getId());
+        copy.setVersion(row.getVersion());
+        copy.setRevision(0);
+        copy.setCopyUserId(90L);
+        // 只捕获内部抄送，不得调用原单审核写回。
+        service.apply(copy, COPY);
+        verifyNoInteractions(trade);
+        ArgumentCaptor<BusinessMessageSendDTO> notification = ArgumentCaptor.captor();
+        verify(messages).sendMessage(notification.capture());
+        // 消息只定向到收件人可查的抄送列表，不能携带原单主键。
+        var message = notification.getValue();
+        assertEquals(copy.getCopyUserId(), message.getReceiverUserId());
+        assertEquals(BusinessMessageChannelEnum.MAIL.getValue(), message.getMessageChannel());
+        assertEquals(BusinessMessageBusinessTypeEnum.APPROVAL_COPY.getValue(), message.getBusinessType());
+        assertNull(message.getDataId());
     }
 
     @Test

@@ -15,7 +15,11 @@ public enum BusinessMessageBusinessTypeEnum implements BaseEnum {
      */
     GENERAL(0, "通用消息"),
     /** 订单任务站内提醒，跳转后重新校验任务权限。 */
-    ORDER_TASK(1, "订单任务");
+    ORDER_TASK(1, "订单任务"),
+    /** 仅供收件人查阅抄送列表，不能据此获得审核或原单权限。 */
+    APPROVAL_COPY(2, "订单审批抄送"),
+    /** 经办人按权限查看当前已催复采购行，不携带原单或人员信息。 */
+    PURCHASE_REMINDER(3, "采购站内催复");
     /**
      * 稳定持久化编码。
      */

@@ -247,6 +247,8 @@ public class PurchaseProgressService {
         var visible = visible();
         if (query.getAccessoryFlag() != null) require(visible.contains("accessoryFlag"));
         if (query.getReviewed() != null) require(visible.contains("reviewed"));
+        // “已催复”和“未催复”均会透露当前进度快照，列表与导出在筛选前统一核验。
+        if (query.getReminded() != null) require(visible.contains("replyRemindedAt"));
         if (query.getPending() != null || query.getOverdue() != null) require(visible.contains("pendingQty"));
         if (query.getOverdue() != null) require(visible.contains("delayDays"));
         if (query.getDateStart() != null || query.getDateEnd() != null) require(visible.contains("dueDate"));
@@ -536,7 +538,8 @@ public class PurchaseProgressService {
         var batch = new ArrayList<BusinessMessageSendDTO>();
         for (var owner : owners) {
             var message = new BusinessMessageSendDTO();
-            message.setBusinessType(BusinessMessageBusinessTypeEnum.GENERAL.getValue());
+            // 经办人每批仍只收一封，进入报表后按当前来源和字段权限复查已催复行。
+            message.setBusinessType(BusinessMessageBusinessTypeEnum.PURCHASE_REMINDER.getValue());
             message.setMessageChannel(BusinessMessageChannelEnum.MAIL.getValue());
             message.setReceiverUserType(UserTypeEnum.ADMIN_USER.getValue());
             message.setReceiverUserId(owner);

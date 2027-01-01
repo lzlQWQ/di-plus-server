@@ -26,7 +26,8 @@ import lombok.EqualsAndHashCode;
         "qualifiedQty", "rejectedQty", "rejectedReturnQty", "stockInQty", "returnedQty", "netQty",
         "transitQty", "reservedQty", "pendingQty", "dueDate", "lastReceiptDate", "delayDays",
         "reviewerName", "reviewTime", "remark1", "remark2", "remark3", "remark4",
-        "remark5"})
+        "remark5", "replyOverDays", "replyPoints", "replyReason", "replyRegisteredAt",
+        "replyRemindedAt", "lineClosedAt", "lineClosedBy", "lineCloseReason"})
 public class PurchaseProgressQueryDTO extends ExtensionQuery {
     /** 选定的采购单头动态列，静态列仍走 headerSort。 */
     @Size(max = 64, groups = {Default.class, PageParam.Filter.class})
@@ -61,6 +62,8 @@ public class PurchaseProgressQueryDTO extends ExtensionQuery {
     private String keyword;
     /** 复核状态。 */
     private Boolean reviewed;
+    /** 按当前快照有无站内催复时间筛选，省略时不限制，须具备该时间字段的查看权限。 */
+    private Boolean reminded;
     /** 是否逾期未交。 */
     private Boolean overdue;
     /** 是否存在欠交。 */

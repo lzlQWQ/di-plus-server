@@ -1,6 +1,17 @@
 package com.diluxue.diplus.boot.module.business.progress.service;
 
 import com.diluxue.diplus.base.common.domain.PageParam;
+import com.diluxue.diplus.base.common.domain.RequestUser;
+import com.diluxue.diplus.base.common.util.PageUtil;
+import com.diluxue.diplus.base.common.util.RequestUtil;
+import com.diluxue.diplus.base.module.support.message.constant.BusinessMessageBusinessTypeEnum;
+import com.diluxue.diplus.base.module.support.message.constant.BusinessMessageChannelEnum;
+import com.diluxue.diplus.base.module.support.message.domain.dto.BusinessMessageSendDTO;
+import com.diluxue.diplus.base.module.support.message.service.BusinessMessageService;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
+import com.diluxue.diplus.boot.module.system.user.dao.UserDao;
+import org.mockito.ArgumentCaptor;
+import org.springframework.test.util.ReflectionTestUtils;
 import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.DemandShares;
@@ -34,6 +45,103 @@ class PurchaseProgressTest {
     private static final LocalDateTime NOW = TODAY.atStartOfDay();
     private static final Set<String> KEYS = Set.of("quantity", "receivedQty", "transitQty",
             "qualifiedQty", "stockInQty", "returnedQty", "rejectedReturnQty");
+
+    /** 同一经办人只收一次站内提醒，接收者失效时整批拒绝，消息服务不实际投递。 */
+    @Test
+    void remindersKeepOwnerDeduplicationAndDoNotCarryAnOrder() {
+        // 采购主单、人员和消息都用内存对象。
+        var users = mock(UserDao.class);
+        var messages = mock(BusinessMessageService.class);
+        var service = new PurchaseProgressService(null, null, null, null, users, null, null,
+                null, null, null, null, messages, null);
+        var orders = List.of(new TradeOrderEntity(), new TradeOrderEntity(), new TradeOrderEntity());
+        orders.get(0).setOwnerId(4L);
+        orders.get(1).setOwnerId(4L);
+        orders.get(2).setOwnerId(5L);
+        // 两名经办人均有效才允许向模拟服务交付一批。
+        when(users.selectCount(any())).thenReturn(2L, 1L);
+        ReflectionTestUtils.invokeMethod(service, "notifyOwners", orders);
+        ArgumentCaptor<List<BusinessMessageSendDTO>> batch = ArgumentCaptor.captor();
+        verify(messages).sendMessage(batch.capture());
+        // 同一批可包含多张采购单，消息不能携带其中一张的主键。
+        var sent = batch.getValue();
+        assertEquals(2, sent.size());
+        assertEquals(Set.of(4L, 5L), sent.stream().map(BusinessMessageSendDTO::getReceiverUserId).collect(Collectors.toSet()));
+        assertTrue(sent.stream().allMatch(item -> item.getDataId() == null
+                && BusinessMessageChannelEnum.MAIL.getValue().equals(item.getMessageChannel())
+                && BusinessMessageBusinessTypeEnum.PURCHASE_REMINDER.getValue().equals(item.getBusinessType())));
+        // 一名经办人失效不能改发剩余人，不能产生第二批。
+        assertThrows(BusinessException.class, () -> ReflectionTestUtils.invokeMethod(service, "notifyOwners", orders));
+        verifyNoMoreInteractions(messages);
+    }
+
+    /** 筛选依据是当前快照中的可见时间。先查范围，再按最新催复排序，撤销的历史不匹配。 */
+    @Test
+    void reminderFilterAndHeaderSortMatchTheCurrentSnapshot() {
+        // 不带条件仍可查无催复时间的采购行。
+        var query = new PurchaseProgressQueryDTO();
+        var first = new PurchaseProgressVO();
+        var second = new PurchaseProgressVO();
+        assertTrue(ProgressFilters.matches(query, first));
+        query.setReminded(true);
+        assertFalse(ProgressFilters.matches(query, first));
+        first.setReplyRemindedAt(NOW);
+        second.setReplyRemindedAt(NOW.plusHours(1));
+        assertTrue(ProgressFilters.matches(query, first));
+        // 表头按催复时间倒序，缺时间不会排到最新记录前。
+        var sort = new PageParam.HeaderSort();
+        sort.setField("replyRemindedAt");
+        sort.setAsc(false);
+        query.setHeaderSort(sort);
+        var rows = new ArrayList<>(List.of(first, second));
+        ProgressFilters.sort(query, rows);
+        assertSame(second, rows.getFirst());
+        // 撤销登记后最新时间清空，未催复筛选才命中。
+        first.setReplyRemindedAt(null);
+        assertFalse(ProgressFilters.matches(query, first));
+        query.setReminded(false);
+        assertTrue(ProgressFilters.matches(query, first));
+        assertFalse(ProgressFilters.matches(query, second));
+    }
+
+    /** 八个既有表头须按字段逐一校验，撤权后不能借排序或布尔筛选推断被遮蔽的催复时间。 */
+    @Test
+    void reminderTimeFilteringNeverBypassesFieldAccess() {
+        // 用当前授权上下文校验准入声明和服务层，调用链在查库前被拒。
+        var rights = mock(FieldAccess.class);
+        var actor = mock(RequestUser.class);
+        when(actor.getAdministratorFlag()).thenReturn(true);
+        var sources = mock(ProgressSources.class);
+        var service = new PurchaseProgressService(null, null, null, null, null, rights, null,
+                null, sources, null, null, null, null);
+        var query = new PurchaseProgressQueryDTO();
+        query.setPageNum(1L);
+        query.setPageSize(10L);
+        var sort = new PageParam.HeaderSort();
+        sort.setAsc(false);
+        query.setHeaderSort(sort);
+        try (var current = mockStatic(FieldAccess.class); var request = mockStatic(RequestUtil.class)) {
+            // 查询与导出均可进入字段校验，权限只在本测试线程生效。
+            current.when(FieldAccess::current).thenReturn(rights);
+            request.when(RequestUtil::getRequestUser).thenReturn(actor);
+            for (String field : List.of("replyOverDays", "replyPoints", "replyReason", "replyRegisteredAt",
+                    "replyRemindedAt", "lineClosedAt", "lineClosedBy", "lineCloseReason")) {
+                // 只开启当前列，撤权后相同表头必须被拒。
+                sort.setField(field);
+                when(rights.canView("purchaseProgress", field)).thenReturn(true);
+                assertDoesNotThrow(() -> PageUtil.validateHeaders(query));
+                when(rights.canView("purchaseProgress", field)).thenReturn(false);
+                assertThrows(BusinessException.class, () -> PageUtil.validateHeaders(query));
+            }
+            // 不提交表头也不能借查询总数看到有无催复，包含显式 false。
+            query.setHeaderSort(null);
+            for (boolean reminded : List.of(true, false)) {
+                query.setReminded(reminded);
+                assertThrows(BusinessException.class, () -> service.queryPage(query));
+                assertThrows(BusinessException.class, () -> service.export(query));
+            }
+        }
+    }
 
     /** 登记 -> 催复 -> 复核 -> 撤复核 -> 撤登记。每步均须使用当前进度版本。 */
     @Test
