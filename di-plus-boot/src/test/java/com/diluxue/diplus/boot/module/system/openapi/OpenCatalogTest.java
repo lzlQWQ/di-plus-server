@@ -3210,6 +3210,7 @@ class OpenCatalogTest {
             verifyGrants(routes, "POST " + path + "/{id}/pictures", Set.of(query, prefix + "update", "support:file:upload"));
             verifyGrants(routes, "DELETE " + path + "/pictures/{fileId}", Set.of(query, "support:file:upload"));
             verifyGrants(routes, "GET " + path + "/{id}/picture", Set.of(query));
+            verifyGrants(routes, "GET " + path + "/{id}/picture/preview", Set.of(query));
             verifyGrants(routes, "GET /openapi/pageFields/" + resource + "/extensions", Set.of(query));
             assertFalse(routes.catalog().stream().anyMatch(route ->
                     route.key().equals("PUT /openapi/pageFields/" + resource + "/values")));

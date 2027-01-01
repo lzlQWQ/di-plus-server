@@ -225,8 +225,10 @@ public class OpenSpecification {
                         + "材质用 categoryId、categoryVersion 选择分类。名称可重复，必须按真实主键与版本办理。"
                         + "分类来源需 GET /openapi/material/gallery-category/{id}、分类编码、名称和记录范围。"
                         + "修改和删除传 id、原 version。更换分类另核移类操作。草稿 DRAFT 可编辑，审核后 APPROVED 需先撤销审核。"
-                        + "上传 JPG 或 PNG 需 support:file:upload、图片查看和对应新增或编辑权。picture 输入本人同一应用、同用途的暂存键，"
-                        + "查询仅返回是否有图，读取原件另核原档详情与版本。替换图需先按原档和版本上传。未绑定图片可按上传目标丢弃。");
+                        + "上传 JPG、PNG 或 XLS、XLSX 需 support:file:upload、图片字段查看和对应新增或编辑权。picture 输入本人同一应用、同用途的暂存键，"
+                        + "查询仅返回是否有原件及 pictureType，读取原件另核原档详情与版本。替换需先按原档和版本上传。"
+                        + "未绑定附件可按上传目标丢弃。Excel 静态文字预览还需同一应用的原档 detail 和原件 picture 路径。"
+                        + "预览不求值，truncated=true 时请按权限另行下载原件。");
             }
             if (path.equals("/openapi/material/process") || path.startsWith("/openapi/material/process/")
                     || path.startsWith("/openapi/pageFields/materialProcess/")) {

@@ -8,6 +8,7 @@ import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.system.design.PageDesignService;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.diluxue.diplus.boot.module.business.material.gallery.constant.MaterialGalleryFormat;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -47,10 +48,15 @@ public class MaterialGalleryVO implements PageDesignService.Row, UserService.App
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "材质名称", editable = true, order = 2)
     private String name;
 
-    /** 只表示是否有已绑定图片，不包含原件或地址。 */
+    /** 只表示是否有已绑定私有附件，不包含原件或地址。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "图片", editable = true, order = 3)
     private Boolean picture;
+
+    /** 当前原件的受控扩展名，取值见 {@link MaterialGalleryFormat}。不回显原始文件名。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty(value = "picture")
+    private String pictureType;
 
     /** 备注。 */
     @AuditField(policy = AuditFieldPolicy.IGNORE)

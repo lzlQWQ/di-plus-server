@@ -34,6 +34,8 @@ import com.diluxue.diplus.boot.module.system.design.PageModule;
 import com.diluxue.diplus.boot.module.system.design.PageRecords;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import com.diluxue.diplus.boot.module.system.user.service.UserService;
+import com.diluxue.diplus.boot.module.business.material.gallery.domain.vo.MaterialGalleryPreviewVO;
+import com.diluxue.diplus.boot.module.business.material.gallery.constant.MaterialGalleryFormat;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.time.LocalDateTime;
@@ -194,6 +196,8 @@ public class MaterialGalleryService implements PageRecords.ReferenceSource {
             if (MaterialGalleryFiles.matches(file, false, row.getId(), false)) {
                 authorized.put(row.getId(), file);
                 value.setPicture(true);
+                // 授权后只提供预览分流所需的标准类型。
+                value.setPictureType(MaterialGalleryFormat.find(file.getFileType()).getValue());
                 if (fields.canView(RESOURCE, "uploadedAt")) value.setUploadedAt(file.getCreateTime());
             }
         }
@@ -247,14 +251,26 @@ public class MaterialGalleryService implements PageRecords.ReferenceSource {
     }
 
     /** 每次读图重新核对原档详情、字段、版本、分类及文件绑定，旧地址不携带授权。 */
-    public void download(Long id, Integer version, HttpServletResponse response) throws IOException {
+    private MaterialGalleryEntity originalAttachment(Long id, Integer version) {
         require(fields.canView(RESOURCE, "picture"));
         RequestUtil.requireOpenRoute("GET /openapi/material/gallery/{id}");
         var row = record(id, false);
         check(row.getVersion().equals(version), CHANGED);
         source(row.getCategoryId(), false);
-        // 不接受请求中的文件主键或路径。
+        return row;
+    }
+
+    /** 原件读取不接受客户端指定的文件主键、存储路径或 MIME。 */
+    public void download(Long id, Integer version, HttpServletResponse response) throws IOException {
+        var row = originalAttachment(id, version);
         pictures.download(row.getId(), row.getPicture(), false, response);
+    }
+
+    /** 工作簿预览与原件读取使用相同的档案、字段、来源、版本及应用边界。 */
+    public MaterialGalleryPreviewVO previewWorkbook(Long id, Integer version) throws IOException {
+        RequestUtil.requireOpenRoute("GET /openapi/material/gallery/{id}/picture");
+        var row = originalAttachment(id, version);
+        return pictures.preview(row.getId(), row.getPicture(), false);
     }
 
     /** 复核本层和上级 -> 按完整查询取全部行 -> 转换枚举与姓名 -> 同序追加公司可见动态列。 */

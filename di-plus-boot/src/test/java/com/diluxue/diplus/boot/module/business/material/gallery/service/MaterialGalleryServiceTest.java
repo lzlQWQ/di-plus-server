@@ -292,6 +292,14 @@ class MaterialGalleryServiceTest {
         assertFalse(MaterialGalleryFiles.matches(file, false, 91L, false));
         file.setFileKey(FileFolderTypeEnum.MATERIAL_GALLERY.getFolder() + "g-721-91/demo.png");
         assertTrue(MaterialGalleryFiles.matches(file, false, 91L, false));
+        // 工作簿也必须匹配文件类型、应用、归属和用途，不能仅替换图片对象后缀。
+        file.setFileKey(FileFolderTypeEnum.MATERIAL_GALLERY.getFolder() + "g-721-91/demo.xlsx");
+        assertFalse(MaterialGalleryFiles.matches(file, false, 91L, false));
+        file.setFileType("xlsx");
+        assertTrue(MaterialGalleryFiles.matches(file, false, 91L, false));
+        assertFalse(MaterialGalleryFiles.matches(file, true, 91L, false));
+        assertFalse(MaterialGalleryFiles.matches(file, false, 90L, false));
+        file.setFileType("png");
         file.setFileKey(FileFolderTypeEnum.MATERIAL_GALLERY.getFolder() + "g-721-91/../demo.png");
         assertFalse(MaterialGalleryFiles.matches(file, false, 91L, false));
     }

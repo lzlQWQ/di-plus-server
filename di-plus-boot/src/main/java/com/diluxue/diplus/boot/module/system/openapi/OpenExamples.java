@@ -1002,7 +1002,7 @@ final class OpenExamples {
             var item = category
                     ? Map.of("id", "12011", "version", 3, "code", "GA01", "name", "平纹")
                     : Map.of("id", "12012", "version", 1, "name", "原白平纹", "categoryId", "12011",
-                            "categoryLabel", "GA01 · 平纹", "status", "DRAFT", "picture", true);
+                            "categoryLabel", "GA01 · 平纹", "status", "DRAFT", "picture", true, "pictureType", "png");
             var id = category ? "12011" : "12012";
             int version = category ? 3 : 1;
             var action = Map.of("id", id, "version", version);
@@ -1011,6 +1011,10 @@ final class OpenExamples {
             if (key.endsWith("/exports")) return Map.of("query", Map.of("keyword", "平纹"));
             if (key.endsWith("/options")) return Map.of("data", List.of(Map.of("value", "12011", "label", "GA01 · 平纹")));
             if (key.endsWith("/{id}/picture")) return Map.of("path", Map.of("id", id), "query", Map.of("version", version));
+            if (key.endsWith("/{id}/picture/preview")) return Map.of(
+                    "path", Map.of("id", id), "query", Map.of("version", version),
+                    "data", Map.of("truncated", false, "sheets", List.of(Map.of(
+                            "title", "演示", "columns", List.of("A"), "numbers", List.of(1), "rows", List.of(List.of("布样"))))));
             if (key.endsWith("/{id}/pictures")) return Map.of("path", Map.of("id", id), "query", Map.of("version", version),
                     "body", Map.of("file", "@swatch.png"), "data", "12014");
             if (key.endsWith("/pictures")) return Map.of("body", Map.of("file", "@swatch.png"), "data", "12013");

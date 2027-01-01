@@ -13,6 +13,8 @@ import com.diluxue.diplus.base.module.support.file.domain.vo.FileVO;
 import com.diluxue.diplus.base.module.support.file.service.FileService;
 import com.diluxue.diplus.base.module.support.file.service.IFileStorageService;
 import com.diluxue.diplus.base.module.support.securityprotect.service.SecurityFileService;
+import com.diluxue.diplus.boot.module.business.material.gallery.constant.MaterialGalleryFormat;
+import com.diluxue.diplus.boot.module.business.material.gallery.domain.vo.MaterialGalleryPreviewVO;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.List;
@@ -38,7 +40,7 @@ import org.springframework.web.multipart.MultipartFile;
 public class MaterialGalleryFiles {
     /** 分类和材质分别标记为 c、g，应用与编辑目标为零分别表示管理端、新增。 */
     private static final Pattern KEY = Pattern.compile(Pattern.quote(FileFolderTypeEnum.MATERIAL_GALLERY.getFolder())
-            + "([cg])-([0-9]+)-([0-9]+)/[a-zA-Z0-9_-]+\\.(?i:jpe?g|png)");
+            + "([cg])-([0-9]+)-([0-9]+)/[a-zA-Z0-9_-]+\\.(?i:jpe?g|png|xlsx?)");
     private final FileService files;
     private final IFileStorageService storage;
     private final SecurityFileService security;
@@ -47,7 +49,7 @@ public class MaterialGalleryFiles {
     private static void require(boolean value) {
         if (!value) {
             log.error("图册文件归属校验失败，操作人 {}", RequestUtil.getRequestUserId());
-            throw new BusinessException(UserErrorCode.NO_PERMISSION, "请核对图片、原档和文件权限");
+            throw new BusinessException(UserErrorCode.NO_PERMISSION, "请核对附件、原档和文件权限");
         }
     }
 
@@ -89,11 +91,18 @@ public class MaterialGalleryFiles {
     public String upload(MultipartFile file, boolean category, Long target) {
         String name = file.getOriginalFilename();
         // 限定带标准后缀、无路径的名称，并对实际内容、体积及像素逐一验证。
-        if (name == null || !name.matches("(?i)[^\\\\/\\p{Cntrl}]+\\.(jpe?g|png)")) {
-            throw new BusinessException(UserErrorCode.PARAM_ERROR, "请上传 JPG 或 PNG 图片");
+        if (name == null || !name.matches("(?i)[^\\\\/\\p{Cntrl}]+\\.(jpe?g|png|xlsx?)")) {
+            throw new BusinessException(UserErrorCode.PARAM_ERROR, "请上传 JPG、PNG 图片或 XLS、XLSX 工作簿");
         }
-        var validation = security.checkImage(file, category ? "材质分类封面" : "材质图片");
-        if (!Boolean.TRUE.equals(validation.getOk())) throw new BusinessException(UserErrorCode.PARAM_ERROR, validation.getMsg());
+        // 先按容器检查内容及大小。后续上传仍经过 FileService 统一安全配置。
+        var format = MaterialGalleryFormat.find(name.substring(name.lastIndexOf('.') + 1));
+        require(format != null);
+        if (format.isWorkbook()) {
+            MaterialGalleryWorkbook.validate(file, format);
+        } else {
+            var validation = security.checkImage(file, category ? "材质分类封面" : "材质图片");
+            if (!Boolean.TRUE.equals(validation.getOk())) throw new BusinessException(UserErrorCode.PARAM_ERROR, validation.getMsg());
+        }
         var request = new FileUploadDTO();
         request.setFolder(FileFolderTypeEnum.MATERIAL_GALLERY.getValue());
         request.setSubFolder((category ? "c-" : "g-") + account() + "-" + Objects.toString(target, "0"));
@@ -101,7 +110,7 @@ public class MaterialGalleryFiles {
         // 危险内容和撤权会话均不可入库。
         RequestUtil.verifyCurrentSession();
         var response = files.upload(request, RequestUtil.getRequestUser());
-        if (!Boolean.TRUE.equals(response.getOk())) throw new BusinessException(UserErrorCode.PARAM_ERROR, "上传材质图片失败");
+        if (!Boolean.TRUE.equals(response.getOk())) throw new BusinessException(UserErrorCode.PARAM_ERROR, "上传材质附件失败");
         var id = response.getData().getId();
         var stored = load(List.of(id)).get(id);
         require(matches(stored, category, target, true));
@@ -135,17 +144,38 @@ public class MaterialGalleryFiles {
         require(files.remove(unused(id, category, source)));
     }
 
-    /** 原档和字段授权后 -> 复核绑定与应用 -> 不经静态或签名地址输出。 */
-    public void download(Long target, Long id, boolean category, HttpServletResponse response) throws IOException {
+    /** 受控图片或工作簿只能由原档实际主键和匹配的用途读取。 */
+    private FileVO original(Long target, Long id, boolean category) {
         require(target != null && id != null);
         var file = load(List.of(id)).get(id);
         require(matches(file, category, target, false));
-        // 身份、原档与文件仍有权后才读取对象，不接受调用方指定路径。
         RequestUtil.verifyCurrentSession();
+        return file;
+    }
+
+    /** 确认原档实际文件后才生成纯文本预览。未绑定文件与其他应用均不可读。 */
+    public MaterialGalleryPreviewVO preview(Long target, Long id, boolean category) throws IOException {
+        var file = original(target, id, category);
+        var format = MaterialGalleryFormat.find(file.getFileType());
+        require(format != null && format.isWorkbook());
+        try (var input = storage.openStream(file.getFileKey())) {
+            return MaterialGalleryWorkbook.preview(input, format);
+        }
+    }
+
+    /** 原档和字段授权后再输出原件。工作簿始终以附件方式下载，不暴露原名、文件主键和访问地址。 */
+    public void download(Long target, Long id, boolean category, HttpServletResponse response) throws IOException {
+        var file = original(target, id, category);
+        var format = MaterialGalleryFormat.find(file.getFileType());
+        require(format != null);
         try (var input = storage.openStream(file.getFileKey())) {
             response.setHeader("Cache-Control", "private, no-store");
             response.setHeader("X-Content-Type-Options", "nosniff");
-            response.setContentType("png".equalsIgnoreCase(file.getFileType()) ? "image/png" : "image/jpeg");
+            response.setContentType(format.getMime());
+            if (format.isWorkbook()) {
+                String prefix = category ? "material-template" : "material-gallery";
+                response.setHeader("Content-Disposition", "attachment; filename=" + prefix + "." + format.getValue());
+            }
             input.transferTo(response.getOutputStream());
         }
     }

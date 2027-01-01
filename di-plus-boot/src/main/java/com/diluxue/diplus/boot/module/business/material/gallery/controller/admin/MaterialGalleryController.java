@@ -12,6 +12,7 @@ import com.diluxue.diplus.boot.module.business.material.gallery.domain.dto.query
 import com.diluxue.diplus.boot.module.business.material.gallery.domain.vo.MaterialGalleryExcelVO;
 import com.diluxue.diplus.boot.module.business.material.gallery.domain.vo.MaterialGalleryVO;
 import com.diluxue.diplus.boot.module.business.material.gallery.service.MaterialGalleryService;
+import com.diluxue.diplus.boot.module.business.material.gallery.domain.vo.MaterialGalleryPreviewVO;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
@@ -159,10 +160,21 @@ public class MaterialGalleryController {
     /** 每次请求重新检查来源和版本 -> 按档案绑定返回图片流。 */
     @GetMapping("/{id}/picture")
     @SaCheckPermission(value = "material:gallery:query", type = "admin")
-    @Operation(summary = "材质图册·读取当前图片")
+    @Operation(summary = "材质图册·读取当前私有附件")
     public void picture(@PathVariable @Positive Long id, @RequestParam @PositiveOrZero Integer version,
                         HttpServletResponse response) throws IOException {
         // 未授权文件不暴露原文件名或地址。
         service.download(id, version, response);
+    }
+
+    /** 按实际原件及原档版本生成受限文字，不执行工作簿逻辑。 */
+    @GetMapping("/{id}/picture/preview")
+    @SaCheckPermission(value = "material:gallery:query", type = "admin")
+    @Operation(summary = "材质图册·预览 Excel 原件")
+    public ResponseDTO<MaterialGalleryPreviewVO> previewWorkbook(@PathVariable @Positive Long id,
+            @RequestParam @PositiveOrZero Integer version, HttpServletResponse response) throws IOException {
+        // 不让客户端中间缓存保留可能已经撤权的文字。
+        response.setHeader("Cache-Control", "private, no-store");
+        return ResponseDTO.ok(service.previewWorkbook(id, version));
     }
 }
