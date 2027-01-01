@@ -107,7 +107,9 @@ class WorkstationSources {
     private void mpsAccess() {
         action("query");
         view("mpsId");
-        permit(granted("mps:order:query") && mps.authorized("number") && mps.authorized("status"));
+        permit(granted("mps:order:query") && mps.authorized("number") && mps.authorized("status")
+                && mps.authorized("productionId") && mps.authorized("lines")
+                && (granted("product:item:queryFormalItem") || granted("product:item:queryDesignItem")));
         RequestUtil.requireOpenRoute("GET /openapi/mps/order/{id}");
     }
 
@@ -163,10 +165,33 @@ class WorkstationSources {
                 .map(x -> new WorkstationPlanVO.Step(x.id, x.operationId, x.seq + " · " + x.operationName)).toList());
     }
 
+    /** 只核验来源菜单及字段，记录范围仍由班组原查询控制。 */
+    private boolean teamVisible() {
+        return fields.canView(RESOURCE, "teamId") && granted("personnel:team:query")
+                && fields.canView("personnelTeam", "name");
+    }
+
+    /** 设备组主档归属和机台分配权限相互独立。 */
+    private boolean groupVisible() {
+        return fields.canView(RESOURCE, "groupId") && granted("workstation:equipment:query")
+                && fields.canView("workstationEquipment", "name") && fields.canView("workstationEquipment", "status")
+                && fields.canView("workstationEquipment", "parentId");
+    }
+
+    /** 空键也校验制单来源及至少一种方案归属。不读取任何制单、班组或设备记录。 */
+    void requireReferenceAccess() {
+        view("mode");
+        mpsAccess();
+        boolean team = teamVisible();
+        boolean group = groupVisible();
+        permit(team || group);
+        if (team) teamAccess();
+        if (group) equipmentAccess(false);
+    }
+
     /** 按班组来源控制候选和所属员工。 */
     private void teamAccess() {
-        view("teamId");
-        permit(granted("personnel:team:query") && fields.canView("personnelTeam", "name"));
+        permit(teamVisible());
         RequestUtil.requireOpenRoute("GET /openapi/business/personnel/teams/options");
     }
 
@@ -181,10 +206,8 @@ class WorkstationSources {
 
     /** 设备组与机台可分别被记录范围拒绝。 */
     private void equipmentAccess(boolean line) {
-        view("groupId");
+        permit(groupVisible());
         if (line) view("lines", "equipmentId");
-        permit(granted("workstation:equipment:query") && fields.canView("workstationEquipment", "name")
-                && fields.canView("workstationEquipment", "status") && fields.canView("workstationEquipment", "parentId"));
         RequestUtil.requireOpenRoute("GET /openapi/workstation/equipment/{id}");
     }
 
@@ -276,14 +299,11 @@ class WorkstationSources {
         query.in(WorkstationPlanEntity::getMpsId, documents);
         List<Long> teamsVisible = List.of();
         List<Long> groupsVisible = List.of();
-        if (!WorkstationMode.MACHINE.equalsValue(mode) && fields.canView(RESOURCE, "teamId") &&
-                granted("personnel:team:query") && fields.canView("personnelTeam", "name")) {
+        if (!WorkstationMode.MACHINE.equalsValue(mode) && teamVisible()) {
             teamAccess();
             teamsVisible = teamIds(false);
         }
-        if (!WorkstationMode.PERSON.equalsValue(mode) && fields.canView(RESOURCE, "groupId") &&
-                granted("workstation:equipment:query") && fields.canView("workstationEquipment", "name")
-                && fields.canView("workstationEquipment", "parentId") && fields.canView("workstationEquipment", "status")) {
+        if (!WorkstationMode.PERSON.equalsValue(mode) && groupVisible()) {
             equipmentAccess(false);
             groupsVisible = equipment.selectList(equipmentScope(Wrappers.lambdaQuery(WorkstationEquipmentEntity.class)
                     .select(WorkstationEquipmentEntity::getId).isNull(WorkstationEquipmentEntity::getParentId)))

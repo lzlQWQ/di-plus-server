@@ -305,8 +305,9 @@ public class WorkstationPlanReader implements PageRecords.ReferenceSource {
     @Override
     public List<Long> referenceIds(PageModule module, List<Long> ids) {
         permit(module == PageModule.workstationPlan);
-        var q = scoped();
+        sources.requireReferenceAccess();
         if (ids.isEmpty()) return List.of();
+        var q = scoped();
         sources.restrict(q, null);
         return plans.selectList(q.select(WorkstationPlanEntity::getId).in(WorkstationPlanEntity::getId, ids))
                 .stream().map(WorkstationPlanEntity::getId).toList();
