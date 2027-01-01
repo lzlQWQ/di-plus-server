@@ -137,12 +137,17 @@ public class AnnualSources {
 
     /** 新增或显式重选时建立人员快照，旧档查询不会改写。 */
     void validateStaff(List<AnnualAssignmentEntity> rows) {
+        validateStaff(rows, true);
+    }
+
+    /** 工作簿预览只读复核设计师和所属部门，实际保存及审核在原事务中加共享锁。 */
+    void validateStaff(List<AnnualAssignmentEntity> rows, boolean lock) {
         access.view(BATCH, "designerId", "quotaId", "itemName", "lines");
-        var pool = staff(rows, true);
+        var pool = staff(rows, lock);
         for (var row : rows) {
             var user = pool.get(row.getDesignerId());
             check(user != null && user.getRealName().length() <= 100, STALE);
-            if (row.getDesignerDepartmentId() == null) {
+            if (lock && row.getDesignerDepartmentId() == null) {
                 row.setDesignerDepartmentId(user.getDepartmentId());
                 row.setDesignerName(user.getRealName());
             }
@@ -162,19 +167,24 @@ public class AnnualSources {
 
     /** 校验分类仍为原中类下的小类，系列与季节的字典主键、标签和业务值一致。 */
     void validatePlan(AnnualPlanEntity doc, List<AnnualQuotaEntity> rows) {
+        validatePlan(doc, rows, true);
+    }
+
+    /** 工作簿预览只读复核年度、季节、系列和分类，实际保存及审核在原事务中加共享锁。 */
+    void validatePlan(AnnualPlanEntity doc, List<AnnualQuotaEntity> rows, boolean lock) {
         access.view(PLAN, "lines", "productYear", "seasonId", "seriesId", "middleId", "categoryId", "quantity");
         check(!rows.isEmpty() && StringUtils.isNotBlank(doc.getName()) && doc.getProductYear() != null, "请填写企划名称、年度及额度");
-        var options = dictionaries(true);
+        var options = dictionaries(lock);
         check(options.values().stream().anyMatch(opt -> available(opt, "productYear")
                 && doc.getProductYear().toString().equals(opt.getDataValue())), STALE);
         var season = doc.getSeasonId() == null ? null : options.get(doc.getSeasonId());
         check(available(season, "seasonId"), STALE);
-        if (doc.getSeasonValue() == null) {
+        if (lock && doc.getSeasonValue() == null) {
             doc.setSeasonLabel(season.getDataLabel());
             doc.setSeasonValue(season.getDataValue());
         }
         check(season.getDataLabel().equals(doc.getSeasonLabel()) && season.getDataValue().equals(doc.getSeasonValue()), STALE);
-        var cats = categories(rows, true);
+        var cats = categories(rows, lock);
         for (var row : rows) {
             check(row.getQuantity() != null && row.getQuantity() > 0 && row.getQuantity() <= 99999
                     && row.getMiddleId() != null && row.getCategoryId() != null && row.getSeriesId() != null, "请填写完整额度");
@@ -182,12 +192,12 @@ public class AnnualSources {
             var category = cats.get(row.getCategoryId());
             check(middle != null && category != null && !middle.getId().equals(category.getId())
                     && middle.getId().equals(category.getParentId()), STALE);
-            if (row.getMiddleVersion() == null) row.setMiddleVersion(middle.getVersion());
-            if (row.getCategoryVersion() == null) row.setCategoryVersion(category.getVersion());
+            if (lock && row.getMiddleVersion() == null) row.setMiddleVersion(middle.getVersion());
+            if (lock && row.getCategoryVersion() == null) row.setCategoryVersion(category.getVersion());
             check(middle.getVersion().equals(row.getMiddleVersion()) && category.getVersion().equals(row.getCategoryVersion()), STALE);
             var series = options.get(row.getSeriesId());
             check(available(series, "seriesId"), STALE);
-            if (row.getSeriesValue() == null) {
+            if (lock && row.getSeriesValue() == null) {
                 row.setSeriesLabel(series.getDataLabel());
                 row.setSeriesValue(series.getDataValue());
             }

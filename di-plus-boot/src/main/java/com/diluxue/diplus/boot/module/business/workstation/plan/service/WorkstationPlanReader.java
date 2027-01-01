@@ -231,6 +231,35 @@ public class WorkstationPlanReader implements PageRecords.ReferenceSource {
         return new WorkstationPlanExcelVO.Sheet(rows, columns);
     }
 
+    /**
+     * 只加载工位方案的实际明细。导入预览不占用写锁，保存仍由原提交入口加锁重验。
+     * @param id 主档主键
+     * @param section 当前行组
+     * @param writing 是否预览导入
+     * @return 携带当前主档版本、原行键及已授权动态值的记录
+     */
+    public WorkstationPlanEntity lineDocument(Long id, String section, boolean writing) {
+        check("lines".equals(section), "未知明细分组");
+        action(writing ? "import" : "export");
+        sources.view("lines", "stepId");
+        if (writing) {
+            action("update");
+            sources.view("status");
+            sources.write(false, "lines");
+        }
+        var doc = get(id, false);
+        check(!writing || WorkstationStatus.DRAFT.equalsValue(doc.getStatus()), CONFLICT);
+        sources.order(doc.getMpsId(), false, writing);
+        var selected = lines(id, false);
+        check(!selected.isEmpty() && selected.size() <= 500
+                && selected.stream().allMatch(line -> id.equals(line.getPlanId())), CONFLICT);
+        // 人员、班组、设备组、机台和制单工序权限与原详情保持一致。
+        sources.resources(doc, selected, false, writing);
+        design.fillRows(RESOURCE, id, "lines", selected, WorkstationLineEntity::getId);
+        doc.setLines(selected);
+        return doc;
+    }
+
     /** 按真实方案和完整明细范围导出，每项扩展值仍由权限及人员可见范围处理。 */
     public WorkstationPlanExcelVO.Details exportLines(Long id) {
         action("export");

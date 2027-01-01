@@ -3023,6 +3023,8 @@ class OpenCatalogTest {
             }
             verifyGrants(routes, "GET " + path + "/exports", Set.of(query, prefix + "export"));
             verifyGrants(routes, "GET " + path + "/{id}/lines/exports", Set.of(query, prefix + "export"));
+            verifyGrants(routes, "GET " + path + "/{id}/row-fields/export", Set.of(query, prefix + "export"));
+            verifyGrants(routes, "POST " + path + "/{id}/row-fields/import", Set.of(query, prefix + "import", prefix + "update"));
             verifyGrants(routes, "POST " + path, Set.of(query, prefix + "add"));
             verifyGrants(routes, "PUT " + path, Set.of(query, prefix + "update"));
             verifyGrants(routes, "PUT " + path + "/approval", Set.of(query, prefix + "approve"));
@@ -3307,6 +3309,9 @@ class OpenCatalogTest {
         verifyGrants(routes, "GET " + plan + "/operations", Set.of(query));
         verifyGrants(routes, "GET " + plan + "/exports", Set.of(query, "workstation:plan:export"));
         verifyGrants(routes, "GET " + plan + "/{id}/lines/exports", Set.of(query, "workstation:plan:export"));
+        verifyGrants(routes, "GET " + plan + "/{id}/row-fields/export", Set.of(query, "workstation:plan:export"));
+        verifyGrants(routes, "POST " + plan + "/{id}/row-fields/import",
+                Set.of(query, "workstation:plan:import", "workstation:plan:update"));
         verifyGrants(routes, "POST " + plan, Set.of(query, "workstation:plan:add"));
         verifyGrants(routes, "PUT " + plan, Set.of(query, "workstation:plan:update"));
         verifyGrants(routes, "PUT " + plan + "/approval", Set.of(query, "workstation:plan:approve"));

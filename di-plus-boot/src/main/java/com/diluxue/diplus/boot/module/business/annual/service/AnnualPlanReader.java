@@ -211,6 +211,33 @@ public class AnnualPlanReader implements PageRecords.ReferenceSource {
     }
 
 
+    /**
+     * 只加载年度企划的实际明细。导入预览不占用写锁，保存仍由原提交入口加锁重验。
+     * @param id 主档主键
+     * @param section 当前行组
+     * @param writing 是否预览导入
+     * @return 携带当前主档版本、原行键及已授权动态值的记录
+     */
+    public AnnualPlanEntity lineDocument(Long id, String section, boolean writing) {
+        check("lines".equals(section), "未知明细分组");
+        action(RESOURCE, writing ? "import" : "export");
+        access.view(RESOURCE, "lines");
+        if (writing) {
+            action(RESOURCE, "update");
+            access.view(RESOURCE, "status");
+            access.write(RESOURCE, false, "lines");
+        }
+        var doc = access.plan(id, false);
+        check(!writing || AnnualStatus.DRAFT.equalsValue(doc.getStatus()), CONFLICT);
+        var selected = access.quotas(id, false);
+        check(!selected.isEmpty() && selected.size() <= 500
+                && selected.stream().allMatch(line -> id.equals(line.getPlanId())), CONFLICT);
+        if (writing) sources.validatePlan(doc, selected, false);
+        design.fillRows(RESOURCE, id, "lines", selected, AnnualQuotaEntity::getId);
+        doc.setLines(selected);
+        return doc;
+    }
+
     /** 选择一张记录导出所有授权明细，动态值与明细主键顺序严格对应。 */
     public AnnualPlanExcelVO.Details exportLines(Long id) {
         action(RESOURCE, "export");

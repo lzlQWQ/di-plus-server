@@ -989,6 +989,9 @@ final class OpenExamples {
                     Map.of("query", Map.of("source", plan ? "seriesId" : "designerId"));
             case "GET /openapi/annual/plan/exports", "GET /openapi/annual/allocation/exports" ->
                     Map.of("query", Map.of("status", "DRAFT"));
+            case "GET /openapi/annual/plan/{id}/row-fields/export", "POST /openapi/annual/plan/{id}/row-fields/import",
+                    "GET /openapi/annual/allocation/{id}/row-fields/export", "POST /openapi/annual/allocation/{id}/row-fields/import" ->
+                    Map.of("path", Map.of("id", id), "query", Map.of("section", "lines"));
             case "GET /openapi/annual/plan/{id}/lines/exports", "GET /openapi/annual/allocation/{id}/lines/exports" ->
                     Map.of("path", Map.of("id", id));
             case "POST /openapi/annual/plan", "POST /openapi/annual/allocation" ->
@@ -1085,6 +1088,9 @@ final class OpenExamples {
                         "id", "32002", "version", 0, "specification", "标准针距"));
                 case "DELETE /openapi/workstation/equipment" -> Map.of("body", Map.of("id", "32002", "version", 1));
                 case "GET /openapi/workstation/plan/{id}" -> Map.of("path", Map.of("id", "32101"), "data", plan);
+                case "GET /openapi/workstation/plan/{id}/row-fields/export",
+                        "POST /openapi/workstation/plan/{id}/row-fields/import" ->
+                        Map.of("path", Map.of("id", "32101"), "query", Map.of("section", "lines"));
                 case "GET /openapi/workstation/plan/{id}/lines/exports" -> Map.of("path", Map.of("id", "32101"));
                 case "GET /openapi/workstation/plan/exports" -> Map.of("query", Map.of("mode", "PERSON", "status", "DRAFT"));
                 case "GET /openapi/workstation/plan/options" -> Map.of("query", Map.of("source", "TEAM", "keyword", "一组"));

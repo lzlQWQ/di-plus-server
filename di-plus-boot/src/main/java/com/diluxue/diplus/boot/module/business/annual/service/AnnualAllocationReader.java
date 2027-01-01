@@ -176,6 +176,43 @@ public class AnnualAllocationReader implements PageRecords.ReferenceSource {
     }
 
 
+    /**
+     * 只加载企划分配的实际明细。导入预览不占用写锁，保存仍由原提交入口加锁重验。
+     * @param id 主档主键
+     * @param section 当前行组
+     * @param writing 是否预览导入
+     * @return 携带当前主档版本、原行键及已授权动态值的记录
+     */
+    public AnnualAllocationEntity lineDocument(Long id, String section, boolean writing) {
+        check("lines".equals(section), "未知明细分组");
+        action(RESOURCE, writing ? "import" : "export");
+        access.view(RESOURCE, "lines");
+        if (writing) {
+            action(RESOURCE, "update");
+            access.view(RESOURCE, "status");
+            access.write(RESOURCE, false, "lines");
+        }
+        var parent = access.parent(id, false);
+        var doc = access.batch(id, parent, false);
+        var selected = access.lines(id, false);
+        check(!selected.isEmpty() && selected.size() <= 50
+                && selected.stream().allMatch(line -> id.equals(line.getAllocationId())), CONFLICT);
+        if (writing) {
+            access.view(PLAN, "status");
+            check(AnnualStatus.DRAFT.equalsValue(doc.getStatus()) && AnnualStatus.APPROVED.equalsValue(parent.getStatus())
+                    && parent.getVersion().equals(doc.getPlanVersion())
+                    && selected.stream().noneMatch(line -> line.getStyleId() != null), CONFLICT);
+            var quotas = access.quotas(parent.getId(), false);
+            AnnualAllocationService.capacity(quotas, access.consumed(parent.getId(), id, false), selected);
+            var keys = selected.stream().map(AnnualAssignmentEntity::getQuotaId).toList();
+            sources.validatePlan(parent, quotas.stream().filter(q -> keys.contains(q.getId())).toList(), false);
+            sources.validateStaff(selected, false);
+        }
+        design.fillRows(RESOURCE, id, "lines", selected, AnnualAssignmentEntity::getId);
+        doc.setLines(selected);
+        return doc;
+    }
+
     /** 选择一张记录导出所有授权明细，动态值与明细主键顺序严格对应。 */
     public AnnualAllocationExcelVO.Details exportLines(Long id) {
         action(RESOURCE, "export");

@@ -908,6 +908,9 @@ public class OpenSpecification {
                         + String.join("、", sampleKind.sections().keySet().stream().sorted().toList()) + "。" : "")
                         + (kind != null && kind.inspection() ? "理化项目传 tests，缺陷传 flaws，面料卷匹传 rolls。合并行动态列后将对应分组序列化为 JSON 字符串。" : "")
                         + (mps ? "配码传 lines，工序传 steps。" : "")
+                        + (path.startsWith("/openapi/annual/") || path.startsWith("/openapi/workstation/plan/")
+                        ? "明细分组固定传 lines。导入须具备本单的查询、导入和修改权、明细组及列权限，且原单仍为草稿。"
+                        + "上传字段名为 file，工作簿来自同一笔原单的 row-fields/export，普通明细报表不能用作模板。" : "")
                         + (cooperation == CooperationKind.process || cooperation == CooperationKind.material
                         ? "调整工序计价传 adjustmentCrafts，付款分期传 adjustmentTerms，合同费用传 adjustmentFees。" : "")
                         + (path.startsWith("/openapi/partner/factory/") ? "生产线传 lines，另验生产线权限。" : "")
@@ -3115,6 +3118,7 @@ public class OpenSpecification {
             }
             if (name.equals("section") && path.contains("/row-fields/")) {
                 example = path.startsWith("/openapi/material/process/") ? "steps"
+                        : path.startsWith("/openapi/annual/") || path.startsWith("/openapi/workstation/plan/") ? "lines"
                         : path.contains("/production-order/") ? "poRows"
                         : development ? "lines" : pricing ? "parts" : path.contains("/workpay/") ? "items"
                         : kind != null && kind.inspection() ? "tests"
@@ -3127,6 +3131,9 @@ public class OpenSpecification {
                 String resource = mps ? "mpsOrder" : sales ? "salesOrder" : pricing ? "materialPricing" : kind != null ? kind.resource
                         : development ? "materialDevelopment"
                         : path.startsWith("/openapi/material/process/") ? "materialProcess"
+                        : path.startsWith("/openapi/annual/plan/") ? "annualPlan"
+                        : path.startsWith("/openapi/annual/allocation/") ? "annualAllocation"
+                        : path.startsWith("/openapi/workstation/plan/") ? "workstationPlan"
                         : cooperation != null ? cooperation.resource : path.startsWith("/openapi/product/item/") ? "productItem"
                         : path.startsWith("/openapi/partner/factory/") ? "partnerFactory"
                         : path.startsWith("/openapi/partner/supplier/") ? "partnerSupplier" : "";

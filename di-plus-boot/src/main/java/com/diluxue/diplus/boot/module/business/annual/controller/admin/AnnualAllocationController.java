@@ -13,6 +13,8 @@ import com.diluxue.diplus.boot.module.business.annual.domain.vo.AnnualAllocation
 import com.diluxue.diplus.boot.module.business.annual.domain.vo.AnnualAllocationVO;
 import com.diluxue.diplus.boot.module.business.annual.service.AnnualAllocationReader;
 import com.diluxue.diplus.boot.module.business.annual.service.AnnualAllocationService;
+import com.diluxue.diplus.boot.module.system.design.PageModule;
+import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
@@ -20,8 +22,10 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 /**
  * 企划分配和真实派工来源。参数由校验器检查，所有业务范围在服务层执行。
@@ -35,6 +39,7 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/admin/annual/allocation")
 public class AnnualAllocationController {
     private final AnnualAllocationReader reader;
+    private final PageWorkbook workbook;
     private final AnnualAllocationService service;
 
     /** 分页查询。复核输入与来源权限后返回授权范围内结果。 */
@@ -138,5 +143,38 @@ public class AnnualAllocationController {
     public void exportLines(@PathVariable @Positive Long id, HttpServletResponse response) throws IOException {
         var sheet = reader.exportLines(id);
         ExcelUtil.exportExcelWithDynamicColumns(response, "企划分配明细.xlsx", AnnualAllocationExcelVO.Line.class, sheet.rows(), sheet.columns());
+    }
+
+    /**
+     * 读取原单和现有行，在当前可见列内输出含行键和版本的工作簿。
+     * @param id 已保存的企划分配主键
+     * @param section 仅接受 lines
+     * @param response 下载响应
+     * @throws IOException 工作簿输出失败
+     */
+    @GetMapping("/{id}/row-fields/export")
+    @SaCheckPermission(value = {"annual:allocation:query", "annual:allocation:export"}, type = "admin")
+    @Operation(summary = "企划分配·导出明细动态字段")
+    public void exportRowFields(@PathVariable @Positive Long id, @RequestParam String section,
+                                HttpServletResponse response) throws IOException {
+        var doc = reader.lineDocument(id, section, false);
+        workbook.exportRows(PageModule.annualAllocation, section, doc, doc.getVersion(), response);
+    }
+
+    /**
+     * 校验当前草稿、原行和工作簿版本，返回可合并到原单草稿的补丁。
+     * @param id 已保存的企划分配主键
+     * @param section 仅接受 lines
+     * @param file 由本单授权导出后填写的明细工作簿
+     * @return 按持久化明细主键索引的动态列补丁，不保存单据
+     */
+    @RepeatSubmit
+    @PostMapping(value = "/{id}/row-fields/import", consumes = "multipart/form-data")
+    @SaCheckPermission(value = {"annual:allocation:query", "annual:allocation:import", "annual:allocation:update"}, type = "admin")
+    @Operation(summary = "企划分配·预览明细动态字段导入")
+    public ResponseDTO<Map<String, Map<String, List<String>>>> previewRowFields(@PathVariable @Positive Long id,
+            @RequestParam String section, @RequestParam("file") MultipartFile file) {
+        var doc = reader.lineDocument(id, section, true);
+        return ResponseDTO.ok(workbook.previewRows(PageModule.annualAllocation, section, doc, doc.getVersion(), file));
     }
 }
