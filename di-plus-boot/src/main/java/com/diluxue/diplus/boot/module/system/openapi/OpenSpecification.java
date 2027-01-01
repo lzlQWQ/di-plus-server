@@ -445,7 +445,12 @@ public class OpenSpecification {
                 op.put("description", op.get("description") + "。样单转入的加工单按来源权限提供只读 sampleOrderId 和 sampleOrderName，"
                         + "需另授 GET /openapi/sample/order/{id}。来源字段禁止写入，产出配码和数量不可改挂。");
             }
-            if (cooperation != null && path.endsWith("/buy-receipt-trace")) {
+            if (cooperation != null && path.endsWith("/material-receipt-trace")) {
+                // 只读核对加工产出。加工领料的退料与入库额度分别计算。
+                op.put("description", op.get("description") + "。传当前单据主键和 version。须同时有物料加工查询及进度、两类加工入库查询、仓库查询和来源字段权限。"
+                        + "按加工产出原行列出入库单、行序、业务日期、仓库、当前状态和数量。已收只含已过账入库，待过账含草稿和已审未过账。"
+                        + "授权不完整时整份拒绝。余量不含退料抵减，不代表库存或应付。");
+            } else if (cooperation != null && path.endsWith("/buy-receipt-trace")) {
                 op.put("description", op.get("description") + "。传入口单据主键及当前 version，按已审核外购单的原始行序核对入库、退货和预占。"
                         + "须同时具备三类单据查询权及完整的字段、来源和数据范围。已财审可核数量扣除有效退货及预占，不代表应付对账结果。");
             } else if (cooperation != null && !path.contains("/row-fields/") && !path.endsWith("/approval-plan")) {
@@ -5268,6 +5273,20 @@ public class OpenSpecification {
                         data = Map.of("id", "10001", "version", 1, "status", "APPROVED", "lines", List.of(
                                 Map.of("id", "10002", "lineType", "BOM", "materialId", "10005", "quantity", "28",
                                         "accessoryFlag", false, "issuedQty", "6", "reservedQty", "1", "returnedQty", "1", "purchasedQty", "2", "availablePurchaseQty", "20")));
+                    } else if (cooperation != null && path.endsWith("/material-receipt-trace")) {
+                        // 入库入口示例标记当前单据。加工单入口只核原行，不选定某一笔入库。
+                        boolean accessory = cooperation == CooperationKind.accessoryin;
+                        // 已过账七件，另有待过账两件。余量按有效单占用计算。
+                        var posted = Map.of("number", "DEMO-RC-01", "date", "2026-12-30", "seq", 2,
+                                "warehouse", "示例一仓", "status", "POSTED", "quantity", "7", "current", cooperation != CooperationKind.material);
+                        // 已审核的入库在过账前占用加工额度，不计入实际已收。
+                        var pending = Map.of("number", "DEMO-RC-02", "date", "2026-12-31", "seq", 1,
+                                "warehouse", "示例二仓", "status", "APPROVED", "quantity", "2", "current", false);
+                        // 数量始终按单据原精度给出，示例不提供单价和金额。
+                        data = Map.of("number", "DEMO-MT-01", "lines", List.of(Map.of(
+                                "seq", 1, "material", accessory ? "示例辅料" : "示例面料", "spec", "示例规格",
+                                "accessoryFlag", accessory, "quantity", "12", "receivedQty", "7", "pendingQty", "2",
+                                "remainingQty", "3", "receipts", List.of(posted, pending))));
                     } else if (cooperation != null && path.endsWith("/buy-receipt-trace")) {
                         var totals = Map.of("postedReturn", "1", "pendingReturn", "2", "netInbound", "9",
                                 "reviewed", "7", "awaiting", "0");

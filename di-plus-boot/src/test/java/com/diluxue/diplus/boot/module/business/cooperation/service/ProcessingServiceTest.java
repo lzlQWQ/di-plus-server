@@ -88,7 +88,7 @@ class ProcessingServiceTest {
                 var lines = mock(CooperationLineDao.class);
                 when(lines.selectList(any())).thenReturn(List.of(source)).thenReturn(List.of(source)).thenReturn(List.of());
                 var processing = new ProcessingService(cooperation, mock(CooperationDocumentDao.class), lines,
-                        null, fields, null, new DataScopeOperations(resolver), materials, dictionaries, mock(NoticeService.class));
+                        null, fields, null, new DataScopeOperations(resolver), materials, dictionaries, mock(NoticeService.class), null, null);
                 processing.reserve(kind, null, List.of(raw(1L, ONE)), List.of());
             }
             verify(materials, times(2)).selectList(any());
@@ -174,7 +174,7 @@ class ProcessingServiceTest {
     @Test
     void hiddenSourceHasNoIdentifierOrLabel() {
         // 默认无字段权限，若继续访问来源会导致测试失败。
-        var service = new ProcessingService(null, null, null, null, mock(FieldAccess.class), null, null, null, null, null);
+        var service = new ProcessingService(null, null, null, null, mock(FieldAccess.class), null, null, null, null, null, null, null);
         // 客户端不应拿到未经复核的单号和来源键。
         var row = new OrderLineVO();
         row.setProcessingLineId(91L);
@@ -195,7 +195,7 @@ class ProcessingServiceTest {
         var service = mock(CooperationService.class);
         doThrow(BusinessException.class).when(service).require(material, "progress");
         // 直接 API 和作废恢复使用相同的权限交集。
-        var processing = new ProcessingService(service, null, null, null, null, null, null, null, null, null);
+        var processing = new ProcessingService(service, null, null, null, null, null, null, null, null, null, null, null);
         assertThrows(BusinessException.class, () -> processing.reserve(OrderKind.FABRIC_PURCHASE, null, List.of(raw(1L, ONE)), List.of()));
         assertThrows(BusinessException.class, () -> processing.reserve(OrderKind.FABRIC_PURCHASE, 8L, List.of(raw(1L, ONE)), List.of()));
         verify(service, times(2)).require(material, "purchase");
@@ -211,7 +211,7 @@ class ProcessingServiceTest {
         when(service.detail(material, 1L)).thenReturn(Map.of("status", "APPROVED", "lines", List.of(row)));
         // 没有合法物料时，其他业务的用量不应读取。
         var documents = mock(CooperationDocumentDao.class);
-        new ProcessingService(service, documents, null, null, null, null, null, null, null, null).progress(1L);
+        new ProcessingService(service, documents, null, null, null, null, null, null, null, null, null, null).progress(1L);
         verify(service).require(material, "progress");
         verifyNoInteractions(documents);
         assertEquals(Map.of("id", "1"), row);
@@ -226,7 +226,7 @@ class ProcessingServiceTest {
         when(service.detail(material, 2L)).thenReturn(Map.of("status", "VOID", "lines", List.of()));
         when(service.detail(material, 3L)).thenReturn(Map.of("status", "APPROVED"));
         // 逐项核验直接 API 调用。
-        var processing = new ProcessingService(service, null, null, null, null, null, null, null, null, null);
+        var processing = new ProcessingService(service, null, null, null, null, null, null, null, null, null, null, null);
         for (long id : List.of(1L, 2L, 3L)) assertThrows(BusinessException.class, () -> processing.progress(id));
     }
 
@@ -248,7 +248,7 @@ class ProcessingServiceTest {
         var fields = mock(FieldAccess.class);
         when(fields.canView(anyString(), anyString())).thenReturn(true);
         // 调用尚未访问数据库就应被拦截。
-        var processing = new ProcessingService(cooperation, null, null, null, fields, null, null, null, null, null);
+        var processing = new ProcessingService(cooperation, null, null, null, fields, null, null, null, null, null, null, null);
         var bound = raw(1L, ONE);
         var independent = raw(null, ONE);
         assertThrows(BusinessException.class, () -> processing.reserve(OrderKind.FABRIC_PURCHASE, null,

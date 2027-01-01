@@ -3086,6 +3086,17 @@ class OpenCatalogTest {
         assertEquals("GET /openapi/cooperation/buy/{id}/buy-receipt-trace", routes.resolve(receiptRequest, receiptHandler).key());
         receiptRequest.setAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE, Map.of("kind", "process", "id", "101"));
         assertNull(routes.resolve(receiptRequest, receiptHandler));
+        // 同一控制器按请求的真实入库类型匹配，未展开路径与其他业务均拒绝。
+        String materialPattern = "/openapi/cooperation/{kind}/{id}/material-receipt-trace";
+        assertThrows(BusinessException.class, () -> routes.binding("GET " + materialPattern));
+        // 以加工入库为入口，再模拟换为原料领用，不能借同一处理方法扩大授权。
+        var materialHandler = routes.binding("GET /openapi/cooperation/fabricin/{id}/material-receipt-trace").handler();
+        var materialRequest = new MockHttpServletRequest("GET", "/openapi/cooperation/fabricin/101/material-receipt-trace");
+        materialRequest.setAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE, materialPattern);
+        materialRequest.setAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE, Map.of("kind", "fabricin", "id", "101"));
+        assertEquals("GET /openapi/cooperation/fabricin/{id}/material-receipt-trace", routes.resolve(materialRequest, materialHandler).key());
+        materialRequest.setAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE, Map.of("kind", "fabricissue", "id", "101"));
+        assertNull(routes.resolve(materialRequest, materialHandler));
         // 复用同一 MVC 方法，分别验证合法动作、跨类别复用和未登记动作。
         var handler = routes.binding("POST /openapi/cooperation/buyin/transitions/post").handler();
         // 路径变量由 MVC 匹配结果提供，认证时需再次重建精确的授权键。
@@ -3109,6 +3120,31 @@ class OpenCatalogTest {
                         Set.of(document.permission + "query", document.permission + "add", document.permission + "transfer"));
             }
             // 入口使用三张单据的授权交集，其他外协类型及未展开的路径均不可访问。
+            String materialTrace = "GET " + path + "/{id}/material-receipt-trace";
+            if (Set.of(CooperationKind.material, CooperationKind.fabricin, CooperationKind.accessoryin).contains(document)) {
+                // 清单逐一比较五个权限，版本不得降为可省略的查询参数。
+                expected.add(materialTrace);
+                verifyGrants(routes, materialTrace, Set.of("cooperation:material:query", "cooperation:material:progress",
+                        "cooperation:fabricin:query", "cooperation:accessoryin:query", "basic:warehouse:query"));
+                var operation = operation(docs, materialTrace);
+                var params = (List<?>) operation.get("parameters");
+                assertTrue(params.stream().map(p -> (Map<?, ?>) p).anyMatch(p -> "version".equals(p.get("name"))
+                        && "query".equals(p.get("in")) && Boolean.TRUE.equals(p.get("required"))));
+                // 两笔不同状态的示例保持已收、待过账和余量独立，禁止泄露价格。
+                var example = (Map<?, ?>) operation.get("x-response-example");
+                var data = (Map<?, ?>) example.get("data");
+                var line = (Map<?, ?>) ((List<?>) data.get("lines")).getFirst();
+                assertEquals("7", line.get("receivedQty"));
+                assertEquals("2", line.get("pendingQty"));
+                assertEquals("3", line.get("remainingQty"));
+                assertEquals(document == CooperationKind.accessoryin, line.get("accessoryFlag"));
+                var receipts = (List<?>) line.get("receipts");
+                assertEquals(2, receipts.size());
+                assertEquals(document != CooperationKind.material, ((Map<?, ?>) receipts.getFirst()).get("current"));
+                assertFalse(data.toString().contains("price"));
+            } else {
+                assertThrows(BusinessException.class, () -> routes.binding(materialTrace), materialTrace);
+            }
             String trace = "GET " + path + "/{id}/buy-receipt-trace";
             if (Set.of(CooperationKind.buy, CooperationKind.buyin, CooperationKind.buyreturn).contains(document)) {
                 expected.add(trace);

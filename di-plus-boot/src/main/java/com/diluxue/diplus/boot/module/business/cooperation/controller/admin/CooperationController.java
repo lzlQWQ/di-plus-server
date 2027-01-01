@@ -1,6 +1,7 @@
 package com.diluxue.diplus.boot.module.business.cooperation.controller.admin;
 
 import cn.dev33.satoken.annotation.SaCheckLogin;
+import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.common.domain.PageParam;
 import com.diluxue.diplus.base.common.domain.PageParam.HeaderFilter;
@@ -30,6 +31,24 @@ import java.time.LocalDate;
 @OperateLog(recordResponseData=false)
 public class CooperationController {
     private final CooperationService service;
+    private final ProcessingService processing;
+
+    /**
+     * 从原加工单或任一加工入库单核对整张加工单的实际入库与待过账占用。
+     * @param kind 入口类别，服务端只接受物料加工、面料入库和辅料入库
+     * @param id 当前入口单据
+     * @param version 当前已读版本
+     * @return 授权范围完整的逐行核对
+     */
+    @GetMapping("/{id}/material-receipt-trace")
+    @Operation(summary = "查询物料加工产出入库核对")
+    @SaCheckPermission(value = {"cooperation:material:query", "cooperation:material:progress",
+            "cooperation:fabricin:query", "cooperation:accessoryin:query", "basic:warehouse:query"}, type = "admin")
+    public ResponseDTO<CooperationVO.MaterialReceipts> queryMaterialReceipts(@PathVariable CooperationKind kind,
+            @PathVariable @Positive Long id, @RequestParam @Min(0) Integer version) {
+        // 只接收入口单据，所有来源及已入库数量均从受权记录还原。
+        return ResponseDTO.ok(processing.queryMaterialReceipts(kind, id, version));
+    }
 
     /** 按当前入口授权和动态筛选分页。 */
     @GetMapping("/page")

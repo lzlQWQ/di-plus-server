@@ -1030,6 +1030,16 @@ public class OpenRoutes implements SmartInitializingSingleton {
                     List.of(CooperationKind.buy.permission + "query", CooperationKind.buyin.permission + "query",
                             CooperationKind.buyreturn.permission + "query"), false);
         }
+        // 加工入库核对覆盖整张加工单。三端的查询、进度和仓库权限缺一不可。
+        if (key.equals("GET /openapi/cooperation/{kind}/{id}/material-receipt-trace")) {
+            if (cooperation != CooperationKind.material && cooperation != CooperationKind.fabricin
+                    && cooperation != CooperationKind.accessoryin) return null;
+            // 使用实际入口类型登记授权，不向其他领料、结算或外购单扩展。
+            return new Route(key.replace("{kind}", cooperation.name()), cooperation.title, "查询物料加工产出入库核对",
+                    List.of(CooperationKind.material.permission + "query", CooperationKind.material.permission + "progress",
+                            CooperationKind.fabricin.permission + "query", CooperationKind.accessoryin.permission + "query",
+                            "basic:warehouse:query"), false);
+        }
         // 只有物料加工和两种加工入库会带出审核时的出入库方案。
         if (key.equals("GET /openapi/cooperation/{kind}/{id}/approval-plan")) {
             if (cooperation != CooperationKind.material && cooperation != CooperationKind.fabricin

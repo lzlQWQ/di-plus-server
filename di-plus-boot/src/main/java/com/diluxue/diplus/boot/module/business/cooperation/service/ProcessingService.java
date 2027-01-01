@@ -1,8 +1,11 @@
 package com.diluxue.diplus.boot.module.business.cooperation.service;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.module.support.dict.dao.DictDataDao;
+import com.diluxue.diplus.boot.module.business.cooperation.constant.BuyReceiptState;
+import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationAllocationDao;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationLineDao;
 import com.diluxue.diplus.boot.module.business.cooperation.domain.entity.CooperationDocument;
@@ -13,8 +16,10 @@ import com.diluxue.diplus.boot.module.business.material.item.dao.MaterialItemDao
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
 import com.diluxue.diplus.boot.module.business.notice.service.NoticeKind;
 import com.diluxue.diplus.boot.module.business.notice.service.NoticeService;
+import com.diluxue.diplus.boot.module.business.order.dao.ProductionBomDao;
 import com.diluxue.diplus.boot.module.business.order.dao.TradeOrderDao;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.OrderLineEntity;
+import com.diluxue.diplus.boot.module.business.order.domain.entity.ProductionBomEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.vo.OrderLineVO;
 import com.diluxue.diplus.boot.module.business.order.service.OrderKind;
@@ -26,10 +31,12 @@ import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.apache.commons.lang3.StringUtils;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import static com.diluxue.diplus.boot.module.business.cooperation.service.CooperationKind.*;
 import static com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService.granted;
+import static com.diluxue.diplus.boot.module.business.cooperation.service.CooperationService.require;
 import static com.diluxue.diplus.boot.module.business.order.service.OrderKind.ACCESSORY_PURCHASE;
 import static com.diluxue.diplus.boot.module.business.order.service.OrderKind.FABRIC_PURCHASE;
 import static com.diluxue.diplus.boot.module.business.order.service.OrderReferences.check;
@@ -54,6 +61,11 @@ public class ProcessingService {
     private final MaterialItemDao materials;
     private final DictDataDao dictionaries;
     private final NoticeService notices;
+    private final CooperationAllocationDao allocations;
+    private final ProductionBomDao productionBoms;
+
+    /** 按已核实的单头键分批查明细，批量大小不限制累计的单据数。 */
+    private static final int RECEIPT_BATCH = 300;
 
     /** 已领减退料 -> 加上有效采购占用 -> 负结余按零展示和拦截。统一使用采购单位。 */
     static BigDecimal available(BigDecimal plan, BigDecimal issued, BigDecimal reserved, BigDecimal returned, BigDecimal purchased) {
@@ -515,5 +527,279 @@ public class ProcessingService {
             line.setProcessingNo(number);
             if (number == null) line.setProcessingLineId(null);
         }
+    }
+
+    /**
+     * 由保存版本定位加工单，核实两类入库单及原生产用料后按产出行汇总。
+     * @param kind 当前单据入口，不能以其他委外单据套取数量
+     * @param id 当前单据主键
+     * @param version 窗口打开时的版本
+     * @return 完整可见的逐行入库情况，不包含价格、库存、财审或结算资料
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public CooperationVO.MaterialReceipts queryMaterialReceipts(CooperationKind kind, Long id, Integer version) {
+        // 入口只接受三种已登记单据，版本与主键均来自已保存的本单。
+        require((kind == material || kind == fabricin || kind == accessoryin)
+                && id != null && id > 0 && version != null && version >= 0);
+        // 先核完整权限，缺任一端时连空集和零值也不返回。
+        requireTraceAccess();
+        // 入库单只能沿自身加工来源回查，不能由调用方另传加工单键。
+        var entry = traceHead(kind, id);
+        // 加工单必须处于已审状态，非普通授权范围的人员关联只读不用于跨单汇总。
+        var order = kind == material ? entry : traceHead(material, entry.sourceId);
+        // 校验厂方、加工原单和可能存在的生产订单上游，不取其他无关字段。
+        require(order.sourceId == null && BuyReceiptState.APPROVED.name().equals(order.status)
+                && order.factoryId != null && references.label(material, "factoryId", order.factoryId) != null
+                && !cooperation.readableIssues(material, List.of(order)).isEmpty());
+        // 在有权入口上复核版本，拒绝用过期入库单读取已换源的加工单。
+        check(version.equals(entry.version), "当前单据已有变动，请重新打开后核对");
+        // 只读取产出行，领料、退料与实耗核销均不属于加工入库。
+        var output = traceLines(material, List.of(order.id));
+        // 用原行主键定位各批入库，不能以物料、规格或行序代替关联键。
+        var original = validateOutputs(order, output);
+        // 两种入库共享加工单额度，在同一快照核完两侧后才计算余量。
+        var byLine = new HashMap<Long, List<CooperationVO.Receipt>>();
+        for (var child : List.of(fabricin, accessoryin)) {
+            // 无论从加工单首次打开还是从一张入库单回看，整张加工单的有效入库范围不变。
+            traceReceipts(child, order, entry, original, byLine);
+        }
+        // 从入库单进入时，至少有一条真实入库行与入口键完全一致。
+        require(kind == material || byLine.values().stream().flatMap(List::stream).anyMatch(CooperationVO.Receipt::current));
+        // 以原转单的有效占用独立核算，任何一笔不一致均不返回部分数据。
+        return traceTotals(order, output, byLine);
+    }
+
+    /** 复用加工进度、三张原单查询及可用数量字段的授权交集。 */
+    private void requireTraceAccess() {
+        // 已收数量由独立加工进度授权控制，不可借入库查询越过。
+        cooperation.require(material, "progress");
+        for (var kind : List.of(material, fabricin, accessoryin)) {
+            // 入口、来源与可用量都要有查看权，人员关联范围不扩大跨单能力。
+            cooperation.require(kind, "query");
+            for (var key : List.of("number", "status", "lines", "lineType", "quantity", "available", "materialId", "spec")) {
+                // 物料、明细组及上游字段的依赖由既有字段策略统一判定。
+                require(cooperation.authorized(kind, key));
+            }
+            if (kind != material) {
+                for (var key : List.of("sourceId", "sourceLineId", "warehouseId", "date")) {
+                    // WarehouseId 同时核对仓库查询权和仓库标签字段。
+                    require(cooperation.authorized(kind, key));
+                }
+            }
+        }
+        // 工厂资料和已收量分别受原单来源与进度投影约束。
+        require(cooperation.authorized(material, "factoryId") && cooperation.authorized(material, "receivedQty"));
+    }
+
+    /** 基础条件含单据类别及仓库范围，只读取当前核对所需的业务列。 */
+    private LambdaQueryWrapper<CooperationDocument> traceColumns(CooperationKind kind) {
+        // 不读取任何金额、价格、账户或附件。加工厂和生产来源只由加工单提供。
+        var query = cooperation.criteria(kind);
+        if (kind == material) {
+            // 加工单核对只依赖授权来源，不带出业务日期、员工或跟单信息。
+            return query.select(CooperationDocument::getId, CooperationDocument::getKind, CooperationDocument::getNumber,
+                    CooperationDocument::getStatus, CooperationDocument::getSourceId, CooperationDocument::getFactoryId,
+                    CooperationDocument::getProductionId, CooperationDocument::getVersion);
+        }
+        // 入库只读取本单日期和实际入库仓库，不重用加工单的厂方字段。
+        return query.select(CooperationDocument::getId, CooperationDocument::getKind, CooperationDocument::getNumber,
+                CooperationDocument::getStatus, CooperationDocument::getSourceId, CooperationDocument::getDate,
+                CooperationDocument::getWarehouseId, CooperationDocument::getVersion);
+    }
+
+    /** 按单头普通范围读取当前入口和来源，作废、缺失和失权统一拒绝。 */
+    private CooperationDocument traceHead(CooperationKind kind, Long id) {
+        // 缺失来源时禁止将空键作为不带条件的查询。
+        require(id != null && id > 0);
+        // 业务条件在收敛部门与创建人范围之前附加。
+        var query = traceColumns(kind).eq(CooperationDocument::getId, id);
+        // 原有仓库范围与本单数据范围同时生效。
+        var row = documents.selectOne(cooperation.scoped(kind, query, false));
+        // 入口版本必须存在，空单号不作为合法来源。
+        require(row != null && id.equals(row.id) && kind.name().equals(row.kind) && row.version != null
+                && StringUtils.isNotBlank(row.number) && !BuyReceiptState.VOID.name().equals(row.status));
+        // 入库单仍须命中当前仓库档案权限，不能只凭仓库名称判断。
+        require(kind == material || references.canSeeWarehouse(row.warehouseId));
+        return row;
+    }
+
+    /** 只在本批所有单头有权后按原序读取所需行，投入用料不参与产出入库。 */
+    private List<CooperationLine> traceLines(CooperationKind kind, List<Long> ids) {
+        // 加工单只取产出，入库单须完整复核每一行类型及对应的加工原行。
+        var query = Wrappers.lambdaQuery(CooperationLine.class).select(CooperationLine::getId,
+                        CooperationLine::getDocumentId, CooperationLine::getSeq, CooperationLine::getLineType,
+                        CooperationLine::getSourceLineId, CooperationLine::getMaterialId, CooperationLine::getSpec,
+                        CooperationLine::getSourceBomId, CooperationLine::getQuantity)
+                .in(CooperationLine::getDocumentId, ids).eq(kind == material, CooperationLine::getLineType, "OUTPUT")
+                .orderByAsc(CooperationLine::getDocumentId, CooperationLine::getSeq, CooperationLine::getId);
+        // 保留原单行序，同物料同规格不能合并。
+        var rows = lines.selectList(query);
+        // 每张有效单据均应存在明细，且同张单据的行序不应重复。
+        var sequences = new HashMap<Long, Set<Integer>>();
+        // 同一批次出现重复主键或错误单头时，拒绝用行数相等代替真实对应。
+        var keys = new HashSet<Long>();
+        for (var row : rows) {
+            // 加工产出和入库均以实际原行数量为准，负数和空值无有效计量意义。
+            require(row.id != null && row.id > 0 && keys.add(row.id) && row.documentId != null
+                    && row.seq != null && row.seq > 0 && row.materialId != null && row.materialId > 0
+                    && "OUTPUT".equals(row.lineType) && row.quantity != null && row.quantity.signum() > 0
+                    && sequences.computeIfAbsent(row.documentId, key -> new HashSet<>()).add(row.seq));
+        }
+        // 若有整张缺行或被替换的单据，连其余单的数量也不输出。
+        require(sequences.keySet().equals(new HashSet<>(ids)));
+        // 批量准备当前品类下的授权标签，避免逐行查档。
+        references.preload(kind, List.of(), rows);
+        return rows;
+    }
+
+    /** 核验原物料与生产单的冻结用料，允许同一用料分多行加工。 */
+    private Map<Long, CooperationLine> validateOutputs(CooperationDocument order, List<CooperationLine> output) {
+        // 所有产出都须有权读物料。原单上的生产订单关联不得由后续领料或入库提供。
+        var original = new LinkedHashMap<Long, CooperationLine>();
+        for (var row : output) {
+            // 只有确由生产订单带入的加工单需要冻结用料，手工单保留原操作习惯。
+            require(Objects.equals(order.id, row.documentId) && row.sourceLineId == null
+                    && (row.sourceBomId != null) == (order.productionId != null)
+                    && StringUtils.isNotBlank(references.label(material, "materialId", row.materialId))
+                    && original.putIfAbsent(row.id, row) == null);
+        }
+        if (order.productionId == null) return original;
+        // 在取生产用料主键前检查订单、物料计划及用料字段的可见性。
+        require(cooperation.authorized(material, "productionId") && cooperation.authorized(material, "sourceBomId")
+                && references.label(material, "productionId", order.productionId) != null);
+        // 用料主键与所属生产订单同时比较，不能只验证“这两张订单都能看”。
+        var ids = output.stream().map(CooperationLine::getSourceBomId).distinct().toList();
+        // 同一用料可对应多条加工行，按真实来源键查一次后逐行比对。
+        var source = new HashMap<Long, ProductionBomEntity>();
+        for (int i = 0; i < ids.size(); i += RECEIPT_BATCH) {
+            // 分段避免超长 IN 列表，保留全部有效来源。
+            var batch = ids.subList(i, Math.min(i + RECEIPT_BATCH, ids.size()));
+            // 仅回查冻结的物料和规格。历史行不按现行材料单位或单价重算。
+            var boms = productionBoms.selectList(Wrappers.lambdaQuery(ProductionBomEntity.class)
+                    .select(ProductionBomEntity::getId, ProductionBomEntity::getOrderId, ProductionBomEntity::getMaterialId,
+                            ProductionBomEntity::getAccessoryFlag, ProductionBomEntity::getSpecName)
+                    .eq(ProductionBomEntity::getOrderId, order.productionId).in(ProductionBomEntity::getId, batch));
+            for (var bom : boms) {
+                // 关联用料被替换或跨单时必须整体拒绝。
+                require(order.productionId.equals(bom.getOrderId()) && source.putIfAbsent(bom.getId(), bom) == null);
+            }
+        }
+        for (var row : output) {
+            // 关联订单的有效用料须与本加工产出逐行一致。
+            var bom = source.get(row.sourceBomId);
+            // 先核冻结用料的可见标签，再使用有权的档案品类判断归属。
+            require(bom != null && references.label(material, "sourceBomId", row.sourceBomId) != null
+                    && row.materialId.equals(bom.getMaterialId()) && Objects.equals(row.spec, bom.getSpecName())
+                    && Objects.equals(bom.getAccessoryFlag(), references.accessory(row.materialId)));
+        }
+        return original;
+    }
+
+    /** 只用关联单头键比较完整性，分段查回授权单头。任一仓或部门不可见时整份拒绝。 */
+    private void traceReceipts(CooperationKind kind, CooperationDocument order, CooperationDocument entry,
+                               Map<Long, CooperationLine> original, Map<Long, List<CooperationVO.Receipt>> byLine) {
+        // 范围核对前只取键，不返回其他部门的仓名、单号或数值。作废单已释放占用。
+        var ids = documents.selectList(Wrappers.lambdaQuery(CooperationDocument.class)
+                        .select(CooperationDocument::getId).eq(CooperationDocument::getKind, kind.name())
+                        .eq(CooperationDocument::getSourceId, order.id)
+                        .ne(CooperationDocument::getStatus, BuyReceiptState.VOID.name())
+                        .orderByAsc(CooperationDocument::getId))
+                .stream().map(CooperationDocument::getId).toList();
+        // 明细按单号及原行序展示，重复单号不能造成同一行被错指。
+        var numbers = new HashSet<String>();
+        for (int i = 0; i < ids.size(); i += RECEIPT_BATCH) {
+            // 完整接续每一批，不能以首批结果当作完整入库。
+            var batch = ids.subList(i, Math.min(i + RECEIPT_BATCH, ids.size()));
+            // 单头直接来源、部门与仓库查询范围必须同时满足。
+            var query = traceColumns(kind).eq(CooperationDocument::getSourceId, order.id)
+                    .in(CooperationDocument::getId, batch);
+            // 仅检查本批主键的实际归属，数量相等不代表主键集合相同。
+            var allowed = documents.selectList(cooperation.scoped(kind, query, false));
+            // 与成品收退共用精确的单头键比较，不用有权子集推算总数。
+            require(BuyReceiptTraceService.complete(batch, allowed));
+            // 批量获取原仓库标签，不能以有入库查询权替代仓库资料权。
+            references.preload(kind, allowed, List.of());
+            // 供本批每条入库行核对所属单头及原仓。
+            var heads = new HashMap<Long, CooperationDocument>();
+            for (var head : allowed) {
+                // 原加工来源、当前类别、日期、仓库标签均须有效。
+                require(order.id.equals(head.sourceId) && kind.name().equals(head.kind) && head.date != null
+                        && StringUtils.isNotBlank(head.number) && numbers.add(head.number)
+                        && references.canSeeWarehouse(head.warehouseId)
+                        && StringUtils.isNotBlank(references.label(kind, "warehouseId", head.warehouseId)));
+                // 同一原始主键只能出现一次。
+                require(heads.putIfAbsent(head.id, head) == null);
+            }
+            // 完整通过单头范围检查后才加载该批明细。
+            for (var row : traceLines(kind, batch)) {
+                // 原加工行及所属入库单都必须来自已核验的索引。
+                var source = original.get(row.sourceLineId);
+                // 明细键由同一批次的入库头限定。
+                var head = heads.get(row.documentId);
+                // 逐行核对冻结物料、原始规格及品类，不能用相同名称或相近数量补配。
+                require(source != null && head != null && row.materialId.equals(source.materialId)
+                        && Objects.equals(row.spec, source.spec) && references.accessory(row.materialId) == (kind == accessoryin)
+                        && StringUtils.isNotBlank(references.label(kind, "materialId", row.materialId)));
+                // 从当前状态判断已过账或未过账，不通过历史动作猜测冲销数量。
+                var state = receiptState(head.status);
+                // 原始单头主键只在服务端判断当前位置，出参不含主键。
+                var receipt = new CooperationVO.Receipt(head.number, head.date, row.seq,
+                        references.label(kind, "warehouseId", head.warehouseId), state, exactQuantity(row.quantity),
+                        kind.name().equals(entry.kind) && entry.id.equals(head.id));
+                // 相同加工行的所有分批入库均保留独立单号和入库行序。
+                byLine.computeIfAbsent(source.id, key -> new ArrayList<>()).add(receipt);
+            }
+        }
+    }
+
+    /** 入库与外购使用同一状态机。未知状态、作废单不能按零或待过账显示。 */
+    private static BuyReceiptState receiptState(String value) {
+        for (var state : BuyReceiptState.values()) {
+            if (state != BuyReceiptState.VOID && state.name().equals(value)) return state;
+        }
+        // 保持原业务的统一拒绝消息，不向调用方透露异常单头信息。
+        require(false);
+        throw new IllegalStateException();
+    }
+
+    /** 原单数量以十进制文本输出，避免浮点误差和大数量的科学计数法。 */
+    private static String exactQuantity(BigDecimal value) {
+        return value.stripTrailingZeros().toPlainString();
+    }
+
+    /** 按加工原行计量，以转单占用独立核对。原料领用及退料只涉及 BOM 行。 */
+    private CooperationVO.MaterialReceipts traceTotals(CooperationDocument order, List<CooperationLine> output,
+                                                       Map<Long, List<CooperationVO.Receipt>> byLine) {
+        // 原转单已经统一处理草稿占用、审核、过账、冲销及作废释放，不从进度汇总重复加量。
+        var used = new HashMap<Long, BigDecimal>();
+        for (var item : allocations.reserved(order.id, null)) {
+            // 转单占用按来源行聚合。合计不对外返回，领退料另按用料行控制。
+            require(item.id != null && item.quantity != null && used.putIfAbsent(item.id, item.quantity) == null);
+        }
+        // 保持加工单的原始行序，每一行独立核算，不能跨物料和单位相加。
+        var result = new ArrayList<CooperationVO.Output>();
+        for (var line : output) {
+            // 未生成入库时保留原产出行，不能由空集推断为免入库或财务已完结。
+            var receipts = byLine.getOrDefault(line.id, List.of());
+            // 只有实际过账增加已收数。
+            var posted = ZERO;
+            // 保存后的草稿和已审核未过账量仍占用原行额度。
+            var pending = ZERO;
+            for (var receipt : receipts) {
+                // 入库冲销回已审核，只恢复实收量，不解除待过账占用。
+                var quantity = new BigDecimal(receipt.quantity());
+                if (receipt.status() == BuyReceiptState.POSTED) posted = posted.add(quantity);
+                else pending = pending.add(quantity);
+            }
+            // 显示前检查占用的精确合计和原行上限，异常不作归零修饰。
+            var assigned = posted.add(pending);
+            // 数量比较不受数据库返回小数位数差异影响。
+            require(assigned.compareTo(used.getOrDefault(line.id, ZERO)) == 0 && assigned.compareTo(line.quantity) <= 0);
+            // 物料及品类均已按当前授权预载，保留加工原规格。
+            result.add(new CooperationVO.Output(line.seq, references.label(material, "materialId", line.materialId),
+                    line.spec, references.accessory(line.materialId), exactQuantity(line.quantity), exactQuantity(posted),
+                    exactQuantity(pending), exactQuantity(line.quantity.subtract(assigned)), receipts));
+        }
+        return new CooperationVO.MaterialReceipts(order.number, result);
     }
 }
