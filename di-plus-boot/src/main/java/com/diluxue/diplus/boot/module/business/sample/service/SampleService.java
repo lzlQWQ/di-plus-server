@@ -2425,9 +2425,16 @@ public class SampleService {
     }
 
     /** 合并后保存原行，新增行先由数据库主键生成器分配键，再把动态值按实际键写入。 */
-    private void persistLines(SampleKind k,SampleDocument doc,List<SampleLine> stored,List<SampleLine> rows,boolean add) {
+    private void persistLines(SampleKind k,SampleDocument doc,List<SampleLine> stored,List<SampleLine> rows,boolean add,
+                              Set<Long> refreshRows) {
         var oldKeys=rows.stream().map(SampleLine::getId).toList();
         var removed=stored.stream().map(SampleLine::getId).filter(id -> !oldKeys.contains(id)).toList();
+        if (refreshRows != null) {
+            // 仅刷新已确认报价行，禁止删除、重排或借此触碰其余原行版本。
+            check(k == quote && !add && removed.isEmpty() && rows.size() >= stored.size()
+                    && oldKeys.subList(0, stored.size()).equals(stored.stream().map(SampleLine::getId).toList()),
+                    "刷新生产用料时原报价行顺序已变化");
+        }
         if (k==wage && !removed.isEmpty()) lines.releaseWork(doc.id);
         if (!removed.isEmpty()) check(lines.deleteByIds(removed)==removed.size(),"删除明细时版本已变化");
         for (var row:rows) {
@@ -2436,7 +2443,9 @@ public class SampleService {
                 row.version=0;
                 row.deleted=false;
                 check(lines.insert(row)==1,"新建明细失败");
-            } else check(lines.updateById(row)==1,"明细已变化，请刷新");
+            } else if (refreshRows == null || refreshRows.contains(row.id)) {
+                check(lines.updateById(row)==1,"明细已变化，请刷新");
+            }
         }
         if (k==wage) {
             // 只有提交完整工资明细才重建本单占用，允许两行交换工作号，行主键或工作号冲突整单回滚。
@@ -2458,6 +2467,7 @@ public class SampleService {
         String operation=switch (action) {
             case "add" -> "新建";
             case "update" -> "修改";
+            case "refreshProduction" -> "按生产单刷新用料·";
             case "approve" -> "审核";
             case "revoke" -> "撤审";
             case "sign" -> "报价签名";
@@ -2645,13 +2655,19 @@ public class SampleService {
 
     /** 编辑或审批既有关联时按当前操作人重新核对生产单范围及款号，不能沿用转入时的授权。 */
     private void verifyProduction(SampleDocument doc, Integer version, boolean voiding) {
+        // 原转单入口沿用转单预览权限，已绑定单据仍按详情复核。
+        productionSource(doc, version, voiding, version != null);
+    }
+
+    /** 审批、原转单和报价刷新共用来源身份、部门范围、已审状态及生产单锁。 */
+    private TradeOrderEntity productionSource(SampleDocument doc, Integer version, boolean voiding, boolean transfer) {
         var id = doc.productionOrderId;
-        if (id == null) return;
+        if (id == null) return null;
         require(granted("order:productionorder:query") && authorized(SampleKind.valueOf(doc.kind), "styleId")
                 && fields.canView("productionOrderLine", "itemId")
                 && List.of("orderNo","status","adjustmentStatus","lines")
                 .stream().allMatch(key -> fields.canView("productionOrder", key)));
-        RequestUtil.requireOpenRoute(version == null ? "GET /openapi/order/production-order/{id}"
+        RequestUtil.requireOpenRoute(!transfer ? "GET /openapi/order/production-order/{id}"
                 : "GET /openapi/order/production-order/{id}/transfer-preview");
         var filter = Wrappers.lambdaQuery(TradeOrderEntity.class)
                 .eq(TradeOrderEntity::getKind, OrderKind.PRODUCTION_ORDER.name()).eq(TradeOrderEntity::getId, id)
@@ -2669,6 +2685,51 @@ public class SampleService {
         check(source != null && (voiding || !"PENDING".equals(source.getAdjustmentStatus())) && doc.styleId != null
                 && productionLines.exists(Wrappers.lambdaQuery(OrderLineEntity.class).eq(OrderLineEntity::getOrderId, id)
                 .eq(OrderLineEntity::getItemId, doc.styleId)), "生产订单、款号或审核版本已变更，请重新转入");
+        return source;
+    }
+
+    /** 先在可编辑范围内取得草稿并核版本，防止把关联人员只读范围当作刷新权限。 */
+    SampleDocument productionQuote(Long id, Integer version, boolean lock) {
+        RequestUtil.requireOpenRoute("GET /openapi/sample/quote/{id}");
+        RequestUtil.requireOpenRoute("GET /openapi/product/item/{id}");
+        var doc = read(quote, id, lock);
+        quoteChange(doc, version, "refreshProduction");
+        require(authorized(quote, "customerId") && authorized(quote, "color") && authorized(quote, "size"));
+        require(!lookup("styleId", Set.of(doc.styleId), null, true).isEmpty());
+        if (doc.customerId != null) require(!lookup("customerId", Set.of(doc.customerId), null, true).isEmpty());
+        return doc;
+    }
+
+    /** 有原生产来源时不可换单。未绑定的报价只借用选定单据的计价快照，禁止改写长期来源。 */
+    TradeOrderEntity quoteProductionOrder(SampleDocument doc, Long id, Integer version) {
+        require(id != null && granted("order:productionorder:transfer") && fields.canView("productionOrder", "partyId"));
+        check(doc.productionOrderId == null || doc.productionOrderId.equals(id), "请使用原报价绑定的生产单");
+        var reference = new SampleDocument();
+        reference.kind = quote.name();
+        reference.styleId = doc.styleId;
+        reference.productionOrderId = id;
+        var order = productionSource(reference, version, false, false);
+        check(Objects.equals(doc.customerId, order.getPartyId()), "生产单和报价的客户不一致");
+        return order;
+    }
+
+    /** 使用授权后的单头加载原行，已有行失去档案范围时不得将其误认作缺项。 */
+    List<SampleLine> productionQuoteLines(SampleDocument doc) {
+        var rows = children(doc.id);
+        var ids = rows.stream().map(SampleLine::getMaterialId).collect(Collectors.toSet());
+        if (!ids.isEmpty()) require(!ids.contains(null) && lookup("materialId", ids, null, true).size() == ids.size());
+        return rows;
+    }
+
+    /** 与普通保存保持同一顺序，先锁款号，再统一按主键锁原有及选中的面辅料。 */
+    void lockQuoteMaterials(SampleDocument doc, List<SampleLine> original, Set<Long> selected) {
+        var locks = new ArrayList<>(original);
+        for (var id : selected) {
+            var line = new SampleLine();
+            line.materialId = id;
+            locks.add(line);
+        }
+        lockSources(doc, locks);
     }
 
     /**
@@ -2698,6 +2759,17 @@ public class SampleService {
      */
     @Transactional(rollbackFor=Exception.class,isolation=Isolation.READ_COMMITTED)
     public String save(SampleKind k,SampleUpdateDTO input,boolean add) {
+        return saveDraft(k, input, add, add ? "add" : "update");
+    }
+
+    /** 仅供生产用料刷新事务使用，同原草稿一样合并行、检查扩展字段并重算利润和方案。 */
+    String saveProductionQuote(SampleUpdateDTO input) {
+        require(granted(quote.permission + "refreshProduction"));
+        return saveDraft(quote, input, false, "refreshProduction");
+    }
+
+    /** 草稿保存与审核历史共用同一事务，操作名称只由业务入口决定。 */
+    private String saveDraft(SampleKind k, SampleUpdateDTO input, boolean add, String action) {
         require(granted(k.permission+"query") && granted(k.permission+(add?"add":"update")) && authorized(k,"status"));
         check(add ? input.getId()==null && input.getVersion()==null : input.getId()!=null && input.getVersion()!=null,
                 "请核对单据标识和版本");
@@ -2753,7 +2825,13 @@ public class SampleService {
             if (doc.repairReviewId!=null) check(documents.linkRepair(doc.repairReviewId,doc.id,RequestUtil.getRequestUserId(),DateUtil.now())==1,
                     "返修排期已变化，请刷新重试");
         }
-        if (input.getLines()!=null) persistLines(k,doc,stored,rows,add);
+        if (input.getLines()!=null) {
+            // 原入口仍按完整明细保存。生产用料核对的未选行只用于汇总和扩展字段完整性校验。
+            var changed = "refreshProduction".equals(action) ? input.getLines().stream()
+                    .filter(row -> row.getId() != null && !row.getValues().isEmpty())
+                    .map(SampleUpdateDTO.Item::getId).collect(Collectors.toSet()) : null;
+            persistLines(k, doc, stored, rows, add, changed);
+        }
         if (k==quote && !add && input.getSchemes()==null && !Objects.equals(doc.amount,previous.amount))
             details(doc.id,"schemes").forEach(scheme -> schemePrice(doc.amount,scheme));
         saveSections(k,doc,input,add);
@@ -2763,7 +2841,7 @@ public class SampleService {
         if (!add && k==review && input.getExperiments()==null && !Objects.equals(previous.sourceId,doc.sourceId))
             validateSection(k,doc,"experiments",details(doc.id,"experiments"));
         design.save(k.resource,doc.id,input.getExtensions(),add);
-        audit(doc,add?"add":"update",add?null:DRAFT);
+        audit(doc,action,add?null:DRAFT);
         log.info("{} - 保存草稿, id: {}",k.title,doc.id);
         return doc.id.toString();
     }

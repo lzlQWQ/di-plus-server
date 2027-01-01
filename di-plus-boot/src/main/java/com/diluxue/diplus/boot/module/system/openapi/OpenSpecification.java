@@ -1773,6 +1773,23 @@ public class OpenSpecification {
                     model.set("required", Json.mapper().valueToTree(List.of("report")));
                     ((ObjectNode) model.path("properties")).remove(List.of("pageNum", "pageSize", "searchCount", "headerSort", "sortItemList", "editionId"));
                 }
+                if (path.equals("/openapi/sample/quote/production-materials")) {
+                    // 报价刷新仅接收双版本、行主键、来源行版本和明确的替换确认。
+                    var columns = (ObjectNode) model.path("properties");
+                    columns.retain(List.of("id", "version", "productionOrderId", "productionOrderVersion", "rows"));
+                    for (var field : List.of("id", "productionOrderId"))
+                        columns.putObject(field).put("type", "string").put("pattern", "^[1-9][0-9]{0,18}$");
+                    var rows = columns.putObject("rows").put("type", "array").put("minItems", 1).put("maxItems", 500);
+                    var item = rows.putObject("items").put("type", "object");
+                    var props = item.putObject("properties");
+                    for (var field : List.of("bomId", "lineId"))
+                        props.putObject(field).put("type", "string").put("pattern", "^[1-9][0-9]{0,18}$");
+                    props.putObject("bomVersion").put("type", "integer").put("format", "int32").put("minimum", 0);
+                    props.putObject("lineVersion").put("type", "integer").put("format", "int32").put("minimum", 0);
+                    props.putObject("replace").put("type", "boolean").put("description", "补缺为假，更新原行须为真并传原报价行主键和版本");
+                    item.set("required", Json.mapper().valueToTree(List.of("bomId", "bomVersion", "replace")));
+                    model.set("required", Json.mapper().valueToTree(List.of("id", "version", "productionOrderId", "productionOrderVersion", "rows")));
+                }
                 if (path.equals("/openapi/sample/quote/labor-cost") || path.equals("/openapi/order/custom/technical-snapshot")
                         || path.equals("/openapi/sales/order/issue-codes") || path.equals("/openapi/sales/order/discard-codes")) {
                     // 只读取已保存的原始行重新计算，客户端不提交金额、技术资料或审核参数。
@@ -2885,6 +2902,14 @@ public class OpenSpecification {
                 case "GET /openapi/sample/schedule/orders/{id}/progress" -> "id 为已审样品订单主键。另授样品订单、样板排期和进度详情。"
                         + "从生产订单转入时另授生产订单详情。按可见节点和人员汇总已审来源，"
                         + "双方有权的配码任务另按原行分组并显示 orderLineName、scheduleLineName。无键历史保留原汇总。";
+                case "GET /openapi/sample/quote/{id}/production-materials" -> "传报价当前 version。已绑定报价限其原生产单，"
+                        + "未绑定时首次可省略生产单，另选时同时传 productionOrderId、productionOrderVersion。"
+                        + "另授报价、生产单、款号和实际使用的面辅料详情。只列出已授权且客户、款号、色码、PO、物料及单位可核实的行。"
+                        + "ADD 可新增，UPDATE 可显式覆盖，SAME 无变化，CONFLICT 须人工核对。";
+                case "PUT /openapi/sample/quote/production-materials" -> "仅限当前报价草稿和同客户同款已审且无待批调整的生产订单。"
+                        + "另授本项预览、报价、生产单、款号和相应面辅料详情。选择 1 至 500 行，只传各单与 BOM 原行主键、版本。"
+                        + "更新传原报价 lineId、lineVersion 和 replace=true，新增不传报价行标识或版本且 replace=false。"
+                        + "不改未选内容，不删除旧行，不绑定新来源。原单耗、损耗率与单价按同单位核算，重新计算报价及利润。";
                 case "PUT /openapi/sample/quote/labor-cost" -> "仅限已保存的报价草稿。工序用量必须为正、工价非负，"
                         + "各行相乘四舍五入至八位小数再汇总，覆盖工费并重算利润及币种。";
                 case "POST /openapi/order/production-order", "PUT /openapi/order/production-order" ->

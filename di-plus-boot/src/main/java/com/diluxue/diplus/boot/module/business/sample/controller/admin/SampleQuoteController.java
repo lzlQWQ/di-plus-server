@@ -5,6 +5,8 @@ import com.diluxue.diplus.base.common.domain.ResponseDTO;
 import com.diluxue.diplus.base.module.support.operatelog.annotation.OperateLog;
 import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmit;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleQuoteDTO;
+import com.diluxue.diplus.boot.module.business.sample.domain.vo.QuoteProductionVO;
+import com.diluxue.diplus.boot.module.business.sample.service.QuoteProductionService;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleQuoteService;
 import com.diluxue.diplus.boot.module.business.sample.service.SampleService;
 import com.diluxue.diplus.boot.module.business.sample.domain.dto.SampleUpdateDTO;
@@ -24,6 +26,39 @@ import java.util.List;
 public class SampleQuoteController {
     private final SampleQuoteService service;
     private final SampleService samples;
+
+    private final QuoteProductionService production;
+
+    /**
+     * 查报价草稿 -> 核实原绑定或显式选择的来源 -> 返回可见行与匹配结果。
+     * @param id 报价单主键
+     * @param query 报价版本及可选的生产单主键、版本
+     * @return 已授权的用料预览，无来源时只返回草稿版本和未绑定标记
+     */
+    @GetMapping("/{id}/production-materials")
+    @SaCheckPermission(value={"sample:quote:query","sample:quote:update","sample:quote:refreshProduction",
+            "order:productionorder:query","order:productionorder:transfer","product:item:query"},type="admin")
+    @Operation(summary="核对生产单报价用料")
+    public ResponseDTO<QuoteProductionVO> queryProductionMaterials(@PathVariable Long id,
+            @Valid @ModelAttribute SampleQuoteDTO.ProductionQuery query) {
+        // 预览不修改草稿，提交仍逐行重核。
+        return ResponseDTO.ok(production.preview(id,query));
+    }
+
+    /**
+     * 锁定报价与生产单 -> 复核所选行 -> 更新原行或追加缺项。
+     * @param input 双方主键、版本及原行选择，不接收金额或用量
+     * @return 保存后的原报价单主键
+     */
+    @PutMapping("/production-materials")
+    @SaCheckPermission(value={"sample:quote:query","sample:quote:update","sample:quote:refreshProduction",
+            "order:productionorder:query","order:productionorder:transfer","product:item:query"},type="admin")
+    @RepeatSubmit
+    @Operation(summary="按生产单刷新用料")
+    public ResponseDTO<String> updateProductionMaterials(@Valid @RequestBody SampleQuoteDTO.ProductionRefresh input) {
+        // 一次确认只作用于当前版本的报价草稿。
+        return ResponseDTO.ok(production.refresh(input));
+    }
 
     /** 依据已启用面辅料档案重算草稿单价。 */
     @PostMapping("/material-repricing")

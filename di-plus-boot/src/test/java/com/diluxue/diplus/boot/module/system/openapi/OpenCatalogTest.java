@@ -584,6 +584,18 @@ class OpenCatalogTest {
             verifyGrants(routes, "PUT /openapi/product/pattern/" + action, Set.of("product:pattern:query", "product:pattern:" + action));
             verifyGrants(routes, "PUT /openapi/product/craft-bank/" + action, Set.of("product:craftBank:query", "product:craftBank:" + action));
         }
+        // 生产单刷新为独立操作。读取预览与保存均须明确的来源和目标操作权。
+        for (String key : List.of("GET /openapi/sample/quote/{id}/production-materials",
+                "PUT /openapi/sample/quote/production-materials")) {
+            verifyGrants(routes, key, Set.of("sample:quote:query", "sample:quote:update", "sample:quote:refreshProduction",
+                    "order:productionorder:query", "order:productionorder:transfer", "product:item:query"));
+            var example = OpenExamples.select(key);
+            assertTrue(example.toString().contains("bomVersion") && example.toString().contains("productionOrderVersion"));
+            if (key.startsWith("PUT")) {
+                assertTrue(example.get("body").toString().contains("replace=true"));
+                assertFalse(example.get("body").toString().contains("price"));
+            }
+        }
         verifyGrants(routes, "PUT /openapi/sample/quote/labor-cost", Set.of("sample:quote:query", "sample:quote:update", "sample:quote:applyLabor"));
         verifyGrants(routes, "GET /openapi/sample/schedule/orders/{id}/progress",
                 Set.of("sample:progress:track", "sample:progress:query", "sample:schedule:query", "sample:order:query"));

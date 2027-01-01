@@ -2269,6 +2269,18 @@ final class OpenExamples {
                             "reportedQuantity", "6", "lastReportDate", "2026-12-23", "attainment", "60", "overdue", true)));
             case "GET /openapi/sample/review/{id}/evidence-export" ->
                     Map.of("query", Map.of("version", 1, "allReviews", true));
+            case "GET /openapi/sample/quote/{id}/production-materials" ->
+                    Map.of("query", Map.of("version", 1, "productionOrderId", "10002", "productionOrderVersion", 2),
+                            "data", Map.of("version", 1, "bound", false, "productionOrderId", "10002",
+                                    "productionOrderVersion", 2, "orderNo", "DEMO-002", "rows", List.of(Map.ofEntries(
+                                            Map.entry("bomId", "10003"), Map.entry("bomVersion", 0), Map.entry("lineId", "10004"),
+                                            Map.entry("lineVersion", 1), Map.entry("action", "UPDATE"), Map.entry("materialId", "10005"),
+                                            Map.entry("materialName", "DEMO · 示例面料"), Map.entry("accessoryFlag", false), Map.entry("unitName", "米"),
+                                            Map.entry("quantity", "1.25"), Map.entry("lossRate", "2"), Map.entry("price", "10")))));
+            case "PUT /openapi/sample/quote/production-materials" ->
+                    Map.of("body", Map.of("id", "10001", "version", 1, "productionOrderId", "10002",
+                            "productionOrderVersion", 2, "rows", List.of(Map.of("bomId", "10003", "bomVersion", 0,
+                                    "lineId", "10004", "lineVersion", 1, "replace", true))), "data", "10001");
             case "PUT /openapi/sample/quote/labor-cost" ->
                     Map.of("body", Map.of("id", "10001", "version", 1), "data", "10001");
             case "POST /openapi/sample/wage/batches" ->
