@@ -796,7 +796,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
                     "GET /openapi/sales/order/{field}/options" -> "query";
             case "GET /openapi/sales/order/{id}/quotas" -> "transfer";
             case "GET /openapi/sales/order/{id}/production" -> "query";
-            case "GET /openapi/sales/order/{id}/delivery" -> "delivery";
+            case "GET /openapi/sales/order/{id}/delivery", "GET /openapi/sales/order/{id}/closing-transfers" -> "delivery";
             case "GET /openapi/sales/order/{id}/piece-codes" -> "previewCodes";
             case "POST /openapi/sales/order/issue-codes" -> "issueCodes";
             case "POST /openapi/sales/order/discard-codes" -> "discardCodes";
@@ -833,6 +833,10 @@ public class OpenRoutes implements SmartInitializingSingleton {
         var permissions = new ArrayList<String>();
         permissions.add("sales:order:query");
         // 追溯同时要求目标查询。调整依据提交的字段在服务层另验调价或调量权限。
+        if (key.endsWith("/closing-transfers")) {
+            // 结案调拨按独立路由授权，不提高原交付跟踪的门槛。
+            permissions.addAll(List.of("stock:allocate:query", "stock:transfer:query", "basic:warehouse:query"));
+        }
         if (key.endsWith("/production")) permissions.add("order:productionorder:query");
         if (key.endsWith("-codes")) permissions.add("stock:packing:query");
         if (!operation.equals("query")) permissions.add("sales:order:" + operation);

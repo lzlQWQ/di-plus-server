@@ -8,6 +8,7 @@ import com.diluxue.diplus.base.module.support.repeatsubmit.annoation.RepeatSubmi
 import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesUpdateDTO;
 import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesQueryDTO;
 import com.diluxue.diplus.boot.module.business.sales.domain.dto.SalesCorrectionDTO;
+import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesClosingTransferVO;
 import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesProductionVO;
 import com.diluxue.diplus.boot.module.business.sales.service.SalesAutomation;
 import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesVO;
@@ -150,6 +151,13 @@ public class SalesController {
     public ResponseDTO<String> executeUnfinanceStyle(@Valid @RequestBody SalesUpdateDTO.Selection input) {
         // 原单仍保持已审核，不能绕过独立反审。
         return ResponseDTO.ok(service.review("unfinanceStyle", input));
+    }
+
+    /** 按销售行记录的本次结案关联查询，不接受外部调拨或配货键。 */
+    @GetMapping("/{id}/closing-transfers")
+    @Operation(summary = "查询销售明细结案调拨")
+    public ResponseDTO<List<SalesClosingTransferVO>> queryClosingTransfers(@PathVariable Long id) {
+        return ResponseDTO.ok(automation.closingTransfers(id));
     }
 
     /** 销售来源与库存来源逐级复核后查询交付进度。 */

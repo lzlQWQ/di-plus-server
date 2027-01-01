@@ -42,6 +42,7 @@ import com.diluxue.diplus.boot.module.business.stock.dao.StockDocumentDao;
 import com.diluxue.diplus.boot.module.business.stock.packing.service.PackingService;
 import com.diluxue.diplus.boot.module.business.stock.dao.StockLineDao;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockRatioDTO;
+import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesClosingTransferVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.vo.StockRatioVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
 import com.diluxue.diplus.boot.module.business.stock.domain.entity.StockDocument;
@@ -2144,6 +2145,127 @@ public class StockService {
         var docs = documents.selectList(scoped(k, criteria(k).in(StockDocument::getId, ids)
                 .orderByDesc(StockDocument::getCreateTime, StockDocument::getId), true));
         return docs.isEmpty() ? List.of() : project(k, docs, true, false);
+    }
+
+    /** 已核销售订单中单行的规格与 PO。仅供服务端核对原配货，不构成可写请求。 */
+    public record ClosingSource(Long skuId, String po) {}
+
+    /**
+     * 同时验证两类库存权限 -> 按当前销售明细的存档键分批回读调拨和配货 -> 仅返回来源完整的组。
+     * @param customerId 原销售客户
+     * @param version 原销售当前版本
+     * @param links 调拨主键到销售明细主键及其原始规格的有序映射
+     * @return 同仓库、同客户且双方均可查的结案关联，不含库存余量、价格或他单标识
+     */
+    public List<SalesClosingTransferVO> salesClosingTransfers(Long customerId, Integer version,
+                                                               Map<Long, Map<Long, ClosingSource>> links) {
+        // 即使没有存档键也统一校验，避免从授权差异推断结案占用。
+        for (var kind : List.of(allocate, transfer)) {
+            RequestUtil.requireOpenRoute("GET /openapi/stock/" + kind.name() + "/{id}");
+            requirePageQuery(kind);
+            require(List.of("number", "status", "lines", "warehouseId", "quantity", "lotId", "skuId", "po")
+                    .stream().allMatch(key -> authorized(kind, key)));
+        }
+        require(authorized(transfer, "targetWarehouseId") && authorized(allocate, "customerId")
+                && authorized(allocate, "salesLineId"));
+        if (customerId == null || version == null || version < 0 || links.isEmpty()) return List.of();
+        var ids = List.copyOf(links.keySet());
+        var result = new ArrayList<SalesClosingTransferVO>();
+        for (int from = 0; from < ids.size(); from += 20) {
+            var page = ids.subList(from, Math.min(from + 20, ids.size()));
+            var transfers = closingDocuments(transfer, page);
+            var origins = closingDocuments(allocate, transfers.values().stream()
+                    .map(value -> value.allocationOriginId).filter(Objects::nonNull).distinct().toList());
+            // 先取授权交集，缺任一单据时不再读取下游行和已发数量。
+            var matched = page.stream().map(transfers::get).filter(Objects::nonNull)
+                    .filter(doc -> doc.allocationOriginId != null
+                            && closingPair(customerId, origins.get(doc.allocationOriginId), doc)).toList();
+            if (matched.isEmpty()) continue;
+            var sources = matched.stream().map(doc -> origins.get(doc.allocationOriginId)).toList();
+            var originals = closingDetails(allocate, sources);
+            var moved = closingDetails(transfer, matched);
+            var keys = originals.values().stream().flatMap(Collection::stream).map(StockLine::getId).toList();
+            if (keys.isEmpty()) continue;
+            // 与调拨流转一致，按原配货行核对净余量，不按同批次或相同规格归并。
+            var shipped = lines.sourceUsed(keys, null).stream()
+                    .collect(Collectors.toMap(StockLine::getSourceLineId, StockLine::getQuantity));
+            for (var doc : matched) {
+                var origin = origins.get(doc.allocationOriginId);
+                var salesRows = links.get(doc.id);
+                if (!closingRows(salesRows, originals.get(origin.id), moved.get(doc.id), shipped)) continue;
+                result.add(new SalesClosingTransferVO(version, salesRows.keySet().stream().map(String::valueOf).toList(),
+                        origin.id.toString(), origin.number, origin.version, doc.id.toString(), doc.number,
+                        doc.status, doc.version));
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    /** 限定类别、人员和双仓范围，以当前可见的主键批量加载真实单头。 */
+    private Map<Long, StockDocument> closingDocuments(StockKind kind, List<Long> ids) {
+        if (ids.isEmpty()) return Map.of();
+        var docs = documents.selectList(scoped(kind, criteria(kind).in(StockDocument::getId, ids), true));
+        references.preload(kind, docs, List.of());
+        return docs.stream().filter(doc -> kind.name().equals(doc.kind) && ids.contains(doc.id)
+                && doc.number != null && !doc.number.isBlank() && doc.version != null && doc.version >= 0
+                && doc.warehouseId != null && references.label(kind, "warehouseId", doc.warehouseId) != null)
+                .collect(Collectors.toMap(StockDocument::getId, doc -> doc));
+    }
+
+    /** 检查双向键、来源客户、仓库和状态。已作废调拨仍保留至销售明细真正恢复。 */
+    private boolean closingPair(Long customerId, StockDocument origin, StockDocument doc) {
+        return origin != null && CLOSED.equals(origin.status) && doc.id.equals(origin.allocationTransferId)
+                && origin.id.equals(doc.allocationOriginId) && doc.noticeAllotId == null && doc.reservationHoldId == null
+                && doc.status != null && Set.of(DRAFT, APPROVED, POSTED, VOID).contains(doc.status)
+                && customerId.equals(origin.customerId) && references.label(allocate, "customerId", customerId) != null
+                && origin.warehouseId.equals(doc.warehouseId) && doc.targetWarehouseId != null
+                && !doc.warehouseId.equals(doc.targetWarehouseId)
+                && references.label(transfer, "targetWarehouseId", doc.targetWarehouseId) != null;
+    }
+
+    /** 复用原库存来源的批量预取和行权限。缺一行就排除整张单据，不能缩小恢复组。 */
+    private Map<Long, List<StockLine>> closingDetails(StockKind kind, List<StockDocument> docs) {
+        var ids = docs.stream().map(StockDocument::getId).toList();
+        var items = lines.selectList(Wrappers.lambdaQuery(StockLine.class).in(StockLine::getDocumentId, ids)
+                .orderByAsc(StockLine::getDocumentId, StockLine::getSequence));
+        references.preload(kind, docs, items);
+        var grouped = items.stream().collect(Collectors.groupingBy(StockLine::getDocumentId));
+        var dispatchLabels = new HashMap<Long, Optional<String>>();
+        grouped.entrySet().removeIf(entry -> !ids.contains(entry.getKey()) || entry.getValue().stream()
+                .anyMatch(row -> row.id == null || row.lotId == null || row.quantity == null
+                        || row.quantity.signum() <= 0 || !sourceVisible(kind, row, dispatchLabels)));
+        return grouped;
+    }
+
+    /** 校验整组销售行、未发完的逐笔原行、规格和批次。已发完行不随余量省略。 */
+    static boolean closingRows(Map<Long, ClosingSource> salesRows, List<StockLine> originals,
+                               List<StockLine> moved, Map<Long, BigDecimal> shipped) {
+        if (salesRows == null || salesRows.isEmpty() || originals == null || moved == null || moved.isEmpty()) return false;
+        var sources = new HashSet<Long>();
+        var remaining = new HashMap<Long, StockLine>();
+        var originalIds = new HashSet<Long>();
+        for (var row : originals) {
+            if (row.salesLineId == null || !originalIds.add(row.id) || row.sourceLineId != null) return false;
+            var source = salesRows.get(row.salesLineId);
+            if (source == null || source.skuId() == null || !source.skuId().equals(row.skuId)
+                    || source.po() != null && !source.po().equals(row.po)) return false;
+            sources.add(row.salesLineId);
+            var used = shipped.getOrDefault(row.id, ZERO);
+            if (used.signum() < 0 || used.compareTo(row.quantity) > 0) return false;
+            if (used.compareTo(row.quantity) < 0) remaining.put(row.id, row);
+        }
+        if (!sources.equals(salesRows.keySet())) return false;
+        // 每条原行至多被使用一次。原批次相同也不允许串换或覆盖未转行。
+        for (var row : moved) {
+            var original = remaining.remove(row.allocationLineId);
+            if (original == null || row.salesLineId != null || row.sourceLineId != null
+                    || !original.lotId.equals(row.lotId) || !original.skuId.equals(row.skuId)
+                    || !Objects.equals(original.po, row.po)
+                    || original.quantity.subtract(shipped.getOrDefault(original.id, ZERO)).compareTo(row.quantity) != 0) {
+                return false;
+            }
+        }
+        return remaining.isEmpty();
     }
 
     /**

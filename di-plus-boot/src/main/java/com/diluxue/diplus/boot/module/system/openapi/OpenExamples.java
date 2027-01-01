@@ -2272,6 +2272,10 @@ final class OpenExamples {
         return switch (key) {
             case "POST /openapi/sales/order/issue-codes", "POST /openapi/sales/order/discard-codes" ->
                     Map.of("body", Map.of("id", "10001", "version", 2), "data", "10001");
+            case "GET /openapi/sales/order/{id}/closing-transfers" ->
+                    Map.of("data", List.of(Map.of("orderVersion", 3, "lineIds", List.of("10002", "10003"),
+                            "allocationId", "10004", "allocationNumber", "DEMO-PH-01", "allocationVersion", 6,
+                            "transferId", "10005", "transferNumber", "DEMO-DB-01", "transferStatus", "DRAFT", "transferVersion", 0)));
             case "GET /openapi/sales/order/{id}/piece-codes" ->
                     Map.of("data", List.of(Map.of("seq", 1, "sku", "DEMO-SKU-01", "pieceCode", "DEMO-PCS-01")));
             case "DELETE /openapi/sales/packaging" ->

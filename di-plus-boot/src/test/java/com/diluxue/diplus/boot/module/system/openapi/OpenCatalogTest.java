@@ -2220,6 +2220,19 @@ class OpenCatalogTest {
     private void verifySales(OpenRoutes routes, OpenSpecification docs) {
         String path = "/openapi/sales/order";
         String prefix = "sales:order:";
+        // 原交付跟踪保持原授权。只有新只读入口同时要求配货、调拨和仓库查看权。
+        var closingTrace = "GET " + path + "/{id}/closing-transfers";
+        verifyGrants(routes, "GET " + path + "/{id}/delivery", Set.of(prefix + "query", prefix + "delivery"));
+        verifyGrants(routes, closingTrace, Set.of(prefix + "query", prefix + "delivery",
+                "stock:allocate:query", "stock:transfer:query", "basic:warehouse:query"));
+        var closingExample = (Map<?, ?>) operation(docs, closingTrace).get("x-response-example");
+        var closed = (Map<?, ?>) ((List<?>) closingExample.get("data")).getFirst();
+        assertEquals(Set.of("orderVersion", "lineIds", "allocationId", "allocationNumber", "allocationVersion",
+                "transferId", "transferNumber", "transferStatus", "transferVersion"), closed.keySet());
+        assertEquals(List.of("10002", "10003"), closed.get("lineIds"));
+        assertEquals("10005", closed.get("transferId"));
+        assertEquals(0, closed.get("transferVersion"));
+        assertTrue(operation(docs, closingTrace).get("description").toString().contains("GET /openapi/stock/transfer/{id}"));
         verifyGrants(routes, "GET " + path + "/{id}/production", Set.of(prefix + "query", "order:productionorder:query"));
         verifyGrants(routes, "PUT " + path + "/adjust", Set.of(prefix + "query", prefix + "update"));
         // 两个入口按完整路径分别授权，历史接口仍只接收单头主键和版本。

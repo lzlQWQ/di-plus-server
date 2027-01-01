@@ -609,6 +609,11 @@ public class OpenSpecification {
                 op.put("description", op.get("description") + "。id 传销售订单主键。只返回双方可见的关联生产订单主键、单号和状态，另核对目标详情接口授权。");
             } else if (sales && path.endsWith("-codes")) {
                 op.put("description", op.get("description") + "。预发件码按已审核且未使用的订单整单办理，写入传最新版本。另验装箱查询、件码及规格字段。");
+            } else if (sales && path.endsWith("/closing-transfers")) {
+                op.put("description", op.get("description") + "。只读查询当前销售明细结案产生的调拨。另授 GET /openapi/sales/order/{id}、"
+                        + "GET /openapi/stock/allocate/{id} 和 GET /openapi/stock/transfer/{id}。按销售行、配货与调拨双向键和双仓范围复核整组。"
+                        + "orderVersion 为销售版本，allocationVersion 为配货版本，transferVersion 为调拨版本。lineIds 是同张配货对应的销售行键。"
+                        + "仅返回有权查看且来源完整的记录，空数组不能证明无占用。查询不会作废、冲销、恢复或审批。");
             } else if (sales && path.endsWith("/style-productions")) {
                 op.put("description", op.get("description") + "。按款转产默认关闭，须独立授予当前接口，原整单转产权不自动开通本接口。"
                         + "传同单 1 至 500 个不同明细主键 lineIds 和单头最新版本。已提交时只允许已审核款，整单已审核也可指定款。"

@@ -25,6 +25,7 @@ import com.diluxue.diplus.boot.module.business.sales.dao.SalesLineDao;
 import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesLine;
 import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesOrder;
 import com.diluxue.diplus.boot.module.business.sales.domain.entity.SalesProduction;
+import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesClosingTransferVO;
 import com.diluxue.diplus.boot.module.business.sales.domain.vo.SalesProductionVO;
 import com.diluxue.diplus.boot.module.business.stock.domain.dto.StockUpdateDTO;
 import com.diluxue.diplus.boot.module.business.stock.service.StockReferences;
@@ -446,6 +447,39 @@ public class SalesAutomation {
             trade.synchronizeSale(action, link.getId(), quantity ? row.quantity : row.price, quantity);
             return null;
         });
+    }
+
+    /**
+     * 复核销售原单与明细 -> 汇总本次关闭保存的关联 -> 交由库存侧按原单权限逐组核对。
+     * @param id 当前销售订单主键
+     * @return 调拨及同张配货的全部销售明细主键，不暗示拥有恢复权限
+     */
+    @Transactional(readOnly = true)
+    public List<SalesClosingTransferVO> closingTransfers(Long id) {
+        sales.require("delivery");
+        RequestUtil.requireOpenRoute("GET /openapi/sales/order/{id}");
+        permit(List.of("number", "status", "customerId", "lines", "lineClosed", "quantity", "skuId", "po", "used", "available")
+                .stream().allMatch(sales::authorized));
+        var doc = sales.get(id, false);
+        var rows = sales.children(id);
+        sales.verifySources(doc, rows, false, false);
+        // 不按公司当前开关、款号或客户倒推历史关闭。无关联时仍要验证库存查看权限。
+        var links = new LinkedHashMap<Long, Map<Long, StockService.ClosingSource>>();
+        var invalid = new HashSet<Long>();
+        for (var row : rows) {
+            if (row.closeTransferIds == null) continue;
+            for (var key : row.closeTransferIds) {
+                // 已恢复、跨单或同一行重复存档的键均不可拼成看似完整的组。
+                if (key == null || key <= 0) continue;
+                if (!Boolean.TRUE.equals(row.lineClosed) || !id.equals(row.orderId) || row.id == null
+                        || row.skuId == null || links.computeIfAbsent(key, ignored -> new LinkedHashMap<>())
+                        .putIfAbsent(row.id, new StockService.ClosingSource(row.skuId, row.po)) != null) {
+                    invalid.add(key);
+                }
+            }
+        }
+        invalid.forEach(links::remove);
+        return stock.salesClosingTransfers(doc.customerId, doc.version, links);
     }
 
     /** 已授权的销售行依次追溯配货、直接或承接销售、客户退货。任一阶段失权不沿其继续下钻。 */
