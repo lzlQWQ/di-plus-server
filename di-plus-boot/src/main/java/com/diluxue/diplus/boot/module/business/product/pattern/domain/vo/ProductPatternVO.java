@@ -146,6 +146,26 @@ public class ProductPatternVO implements UserService.AuditRow, PageDesignService
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @JsonIgnore
     private Boolean ratio;
+    /** 仅供独立尺码比工作簿按稳定行键读取，普通详情不填入该组。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺码比", editable = true, order = 36)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonIgnore
+    private List<ProductPatternRatioVO.Row> sizeRatios;
+    /** 本款尺码来源，不能通过输入编码改写原行归属。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "系数款码", editable = false, order = 37)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonIgnore
+    private Boolean ratioItemSizeId;
+    /** 版单独立尺码系数，不等同部位的测量结果。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺码系数", editable = true, order = 38)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonIgnore
+    private Boolean ratioCoefficient;
+    /** 未授予合计权时不返回本版已填系数合计。 */
+    @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "尺码系数合计", editable = false, order = 39)
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @JsonIgnore
+    private Boolean ratioTotal;
     /** 单号。 */
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "单号", editable = false, order = 23)
     @AuditField(policy = AuditFieldPolicy.IGNORE)

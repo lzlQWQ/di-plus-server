@@ -605,6 +605,7 @@ class OpenCatalogTest {
         var ieCopy = "POST /openapi/product/pattern/ie-copies";
         verifyGrants(routes, ieCopy, Set.of("product:pattern:query", "product:pattern:copy", "product:pattern:update",
                 "product:pattern:copyIe", "product:item:query"));
+        // 工时复制需源、目标各自的版本以及旧行保护，例子不能缺失这些输入。
         var ieBody = (Map<?, ?>) OpenExamples.select(ieCopy).get("body");
         assertEquals(Set.of("id", "version", "sourceId", "sourceVersion", "lineIds", "replace", "targetLineIds"), ieBody.keySet());
         assertEquals(false, ieBody.get("replace"));
@@ -612,6 +613,35 @@ class OpenCatalogTest {
         assertEquals(List.of("10003"), ieBody.get("targetLineIds"));
         assertEquals(ieBody.get("id"), OpenExamples.select(ieCopy).get("data"));
         assertTrue(operation(docs, ieCopy).get("description").toString().contains("targetLineIds"));
+        // 版单尺码比另走本款尺码真实行键，导入不借用明细动态列权限。
+        var ratioPath = "/openapi/product/pattern/{id}/size-ratios";
+        // 只读申请核款号和版单查询，写入额外需要版单修改权。
+        verifyGrants(routes, "GET " + ratioPath, Set.of("product:pattern:query", "product:item:query"));
+        verifyGrants(routes, "PUT " + ratioPath, Set.of("product:pattern:query", "product:item:query", "product:pattern:update"));
+        // 导入另核独立操作，不能用原行动态字段导入授权代替。
+        var ratioGrants = Set.of("product:pattern:query", "product:item:query", "product:pattern:update", "product:pattern:importSizeRatios");
+        // 模板、文件与整批纠错共享两份并发控制版本。
+        for (var route : List.of("GET " + ratioPath + "/import-template", "POST " + ratioPath + "/imports/excel",
+                "POST " + ratioPath + "/imports")) {
+            // 逐项验证业务权限、两份版本参数及其说明。
+            verifyGrants(routes, route, ratioGrants);
+            assertEquals(Map.of("version", 3, "itemVersion", 5), OpenExamples.select(route).get("query"));
+            assertTrue(operation(docs, route).get("description").toString().contains("itemVersion"));
+        }
+        // 手工保存传版单和款号版本，目标版单键只由路径提供。
+        var coefficientBody = (Map<?, ?>) OpenExamples.select("PUT " + ratioPath).get("body");
+        assertEquals(Set.of("version", "itemVersion", "rows"), coefficientBody.keySet());
+        // 按本款尺码键与版本定位真实行，系数示例采用小数文本。
+        var coefficientRow = (Map<?, ?>) ((List<?>) coefficientBody.get("rows")).getFirst();
+        assertEquals(Map.of("itemSizeId", "10003", "itemSizeVersion", 2, "coefficient", "1.3750"), coefficientRow);
+        // 清空需显式 remove，不能因遗漏参数擦除旧行。
+        assertTrue(operation(docs, "PUT " + ratioPath).get("description").toString().contains("remove=true"));
+        // 整批纠错必须保留原行号与文本，不能换成手工接口的主键结构。
+        var ratioImportBody = (Map<?, ?>) OpenExamples.select("POST " + ratioPath + "/imports").get("body");
+        // 首行字段和页面纠错列、下载模板各列保持一致。
+        var ratioImportRow = (Map<?, ?>) ((List<?>) ratioImportBody.get("rows")).getFirst();
+        assertEquals(Set.of("itemCode", "patternCode", "revision", "sizeCode", "coefficient", "total"),
+                ((Map<?, ?>) ratioImportRow.get("data")).keySet());
         // 转外协不能借用送厂登记、转生产单或普通加工单新增权限。
         for (String key : List.of("GET /openapi/sample/order/{id}/processing-source",
                 "POST /openapi/sample/order/processing-drafts")) {
@@ -646,18 +676,22 @@ class OpenCatalogTest {
             }
         }
         verifyGrants(routes, "PUT /openapi/sample/quote/labor-cost", Set.of("sample:quote:query", "sample:quote:update", "sample:quote:applyLabor"));
+        // 原节点跟踪入口继续要求三类查询和独立跟踪权限。
         String sampleProgress = "GET /openapi/sample/schedule/orders/{id}/progress";
         verifyGrants(routes, sampleProgress,
                 Set.of("sample:progress:track", "sample:progress:query", "sample:schedule:query", "sample:order:query"));
         // 显式查看逐次报工才附带单号。原接入方只查汇总时不新增必传参数。
         var progressOperation = operation(docs, sampleProgress);
+        // 省略 details 的旧请求无需附带查询参数。
         var details = ((List<?>) progressOperation.get("parameters")).stream().map(p -> (Map<?, ?>) p)
                 .filter(p -> "details".equals(p.get("name")) && "query".equals(p.get("in"))).findFirst().orElseThrow();
         assertEquals(false, details.get("required"));
         assertEquals(true, details.get("example"));
         assertEquals(Map.of("details", true), OpenExamples.select(sampleProgress).get("query"));
         assertTrue(progressOperation.get("description").toString().contains("进度单号查看权"));
+        // 取本次接口示例返回的第一个节点与人员分组。
         var progressData = (List<?>) ((Map<?, ?>) progressOperation.get("x-response-example")).get("data");
+        // 报工示例应覆盖两个业务日，仅含本次允许展示的五个字段。
         var reports = (List<?>) ((Map<?, ?>) progressData.getFirst()).get("reports");
         assertEquals(2, reports.size());
         assertEquals(Set.of("id", "date", "number", "seq", "quantity"), ((Map<?, ?>) reports.getFirst()).keySet());
@@ -2262,7 +2296,9 @@ class OpenCatalogTest {
         verifyGrants(routes, "GET " + path + "/{id}/delivery", Set.of(prefix + "query", prefix + "delivery"));
         verifyGrants(routes, closingTrace, Set.of(prefix + "query", prefix + "delivery",
                 "stock:allocate:query", "stock:transfer:query", "basic:warehouse:query"));
+        // 核对结案调拨实例里的字符串主键、状态与三种版本互相独立。
         var closingExample = (Map<?, ?>) operation(docs, closingTrace).get("x-response-example");
+        // 只取已核实的一张调拨，不能混入第二张配货的行键。
         var closed = (Map<?, ?>) ((List<?>) closingExample.get("data")).getFirst();
         assertEquals(Set.of("orderVersion", "lineIds", "allocationId", "allocationNumber", "allocationVersion",
                 "transferId", "transferNumber", "transferStatus", "transferVersion"), closed.keySet());

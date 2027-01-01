@@ -12,6 +12,7 @@ import com.diluxue.diplus.boot.module.system.design.PageModule;
 import com.diluxue.diplus.boot.module.system.design.PageWorkbook;
 import com.diluxue.diplus.boot.module.business.product.pattern.domain.dto.ProductPatternDTO;
 import com.diluxue.diplus.boot.module.business.product.pattern.domain.dto.ProductPatternQueryDTO;
+import com.diluxue.diplus.boot.module.business.product.pattern.service.ProductPatternRatioService;
 import com.diluxue.diplus.boot.module.business.product.pattern.service.ProductPatternService;
 import com.diluxue.diplus.boot.module.business.product.pattern.domain.vo.ProductPatternVO;
 import com.diluxue.diplus.boot.module.business.product.pattern.domain.vo.ProductPatternExcelVO;
@@ -40,6 +41,7 @@ import org.springframework.web.multipart.MultipartFile;
 @OperateLog(recordResponseData = false)
 public class ProductPatternController {
     private final ProductPatternService service;
+    private final ProductPatternRatioService ratios;
     private final PageWorkbook workbook;
 
     /** 绑定筛选条件 -> 返回授权分页。 */
@@ -81,8 +83,8 @@ public class ProductPatternController {
     @Operation(summary = "导出版单与版型明细动态列")
     @SaCheckPermission(value = {"product:pattern:query", "product:pattern:export"}, type = "admin")
     public void exportRowFields(@PathVariable Long id, @RequestParam String section, HttpServletResponse response) throws IOException {
-        service.checkSheet("productPattern", section, id, false);
-        var row = service.detailPattern(id);
+        // 尺码比独立保存，工作簿仅能使用已经登记的真实系数行，不能导出空白候选的虚拟行键。
+        var row = sheetSource(id, section, false);
         workbook.exportRows(PageModule.productPattern, section, row, row.getVersion(), response);
     }
 
@@ -93,9 +95,17 @@ public class ProductPatternController {
     @SaCheckPermission(value = {"product:pattern:query", "product:pattern:import", "product:pattern:update"}, type = "admin")
     public ResponseDTO<Map<String, Map<String, List<String>>>> previewRowFields(
             @PathVariable Long id, @RequestParam String section, @RequestParam("file") MultipartFile file) {
-        service.checkSheet("productPattern", section, id, true);
-        var row = service.detailPattern(id);
+        // 尺码比独立保存，工作簿仅能使用已经登记的真实系数行，不能导出空白候选的虚拟行键。
+        var row = sheetSource(id, section, true);
         return ResponseDTO.ok(workbook.previewRows(PageModule.productPattern, section, row, row.getVersion(), file));
+    }
+
+    /** 按明细分组选择原单来源，权限和工作簿身份仍由原版核准。 */
+    private ProductPatternVO sheetSource(Long id, String section, boolean edit) {
+        // 单独复核真实尺码来源和版本，其他分组维持原有权限。
+        if ("sizeRatios".equals(section)) return ratios.sheet(id, edit);
+        service.checkSheet("productPattern", section, id, edit);
+        return service.detailPattern(id);
     }
 
     /** 校验新增参数 -> 事务成功后返回原单主键。 */

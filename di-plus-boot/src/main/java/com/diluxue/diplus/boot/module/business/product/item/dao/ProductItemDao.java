@@ -37,6 +37,9 @@ import org.apache.ibatis.annotations.Param;
  */
 @Mapper
 public interface ProductItemDao extends BaseMapper<ProductItemEntity> {
+    /** 款号锁内按真实本款尺码行键检查所有有效的版单系数，不暴露版单身份。 */
+    Long linkedPatternRatio(@Param("sizeIds") Collection<Long> sizeIds);
+
 
     /** 返回 0 无关联、1 存在关联但均不可见、2 至少一个有效来源可见。 */
     int imageAccess(@Param("fileKey") String fileKey, @Param("scope") ResolvedDataScope scope,

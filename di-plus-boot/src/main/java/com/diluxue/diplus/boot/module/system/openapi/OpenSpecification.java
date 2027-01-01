@@ -3056,6 +3056,22 @@ public class OpenSpecification {
                         + "所选字段必须有值且可查看和修改，目标逐个传最新版本。";
                 case "GET /openapi/product/item/{itemId}/tech/{group}", "PUT /openapi/product/item/{itemId}/tech/{group}" ->
                         "standard 行的 packPartId 引用已保存的套装组成行。主包装留空，子包装须有同分类、同款色主行。";
+                case "GET /openapi/product/pattern/{id}/size-ratios" ->
+                        "按当前版单主键读取本款尺码及单独保存的系数。另授 GET /openapi/product/pattern/{id} 和 GET /openapi/product/item/{id}。"
+                        + "version 为版单版本，itemVersion 为款号版本。itemSizeId 为本款尺码行主键，itemSizeVersion 为对应行版本。"
+                        + "总数 total 另受合计权限约束。未填写的系数为空，零为已录入值。";
+                case "PUT /openapi/product/pattern/{id}/size-ratios" ->
+                        "只修改未审版单。另授 GET /openapi/product/pattern/{id}/size-ratios 及其两个原单详情权限。"
+                        + "传版单 version、款号 itemVersion 和 1 至 1000 条变更。每行传 itemSizeId、itemSizeVersion。"
+                        + "设置时 coefficient 为非负十进制文本，整数最多十二位、小数最多四位。清除时传 remove=true 且不传 coefficient。"
+                        + "遗漏行保留。整批一次提交，成功返回版单主键，请回读版本。";
+                case "GET /openapi/product/pattern/{id}/size-ratios/import-template",
+                        "POST /openapi/product/pattern/{id}/size-ratios/imports/excel",
+                        "POST /openapi/product/pattern/{id}/size-ratios/imports" ->
+                        "仅处理指定未审版单。查询参数 version 和 itemVersion 为版单和款号当前版本。"
+                        + "另授 GET /openapi/product/pattern/{id}/size-ratios 及其两个原单详情权限。"
+                        + "导入列依次为款号编码、版号、版次、本款尺码编码、尺码系数、导入系数合计。编码须精确匹配当前款号的可用尺码。"
+                        + "可选合计只计算本次文件内系数。未列尺码保持不变。整批通过后自动保存，纠错需重传全部行。";
                 case "POST /openapi/product/pattern/ie-copies" -> "只改未审且未引用工艺库的目标版单。id、version 标识目标，"
                         + "sourceId、sourceVersion 标识不同来源。lineIds 必填 1 至 200 个来源动作主键，按来源顺序复制，"
                         + "targetLineIds 按原顺序传目标全部动作主键，空目标传空数组。replace=false 追加，true 覆盖非空目标，"

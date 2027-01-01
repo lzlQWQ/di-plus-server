@@ -1638,7 +1638,11 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         for (var row : super.baseMapper.readColors(item.getId(), false, scope())) {
             setColorsDeleted(row, true);
         }
-        for (var row : super.baseMapper.readSizes(item.getId(), false, scope())) {
+        // 删除整款前先复核所有款码，避免整档入口绕开逐行引用保护。
+        var sizeRows = super.baseMapper.readSizes(item.getId(), false, scope());
+        // 持有款号锁，无需按每个款码单独探测版单。
+        checkRatioReferences(sizeRows.stream().map(ProductItemSizeEntity::getId).toList());
+        for (var row : sizeRows) {
             setSizesDeleted(row, true);
         }
         for (var row : super.baseMapper.readImages(item.getId(), false, scope())) {
@@ -2261,6 +2265,16 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
     }
 
     /**
+     * 执行流程：排除空集合 -> 在款号锁内检查实际受影响的款码 -> 发现有效系数时拒绝变更，不泄露版单号。
+     * @param sizeIds 删除、换编码或换标准来源的原本款尺码主键
+     */
+    private void checkRatioReferences(Collection<Long> sizeIds) {
+        // 只保护仍有效的系数，其他款码及单纯改名、调整顺序不改变引用。
+        check(sizeIds.isEmpty() || super.baseMapper.linkedPatternRatio(sizeIds) == null,
+                "款码已登记版单尺码比，请先核对并清除有效系数");
+    }
+
+    /**
      * 按款码唯一键核对新增、移除、恢复与原行修改。
      *
      * 执行流程：按业务键及行主键核对 -> 先移除旧项 -> 恢复、创建或按差异更新。
@@ -2283,6 +2297,8 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
         // 已删除行仍占用唯一键，重新添加时恢复原行。
         Map<String, ProductItemSizeEntity> history = index(super.baseMapper.readSizes(owner, true, scope()), ProductItemSizeEntity::getCode);
         // 先验证整组数据，避免请求顺序影响主选切换。
+        // 记录发生身份变化的原款码主键，最后与删除项一次复核。
+        var changedRatioKeys = new LinkedHashSet<Long>();
         List<ProductItemSizeEntity> requested = new ArrayList<>();
         for (ProductItemSizeUpdateDTO form : forms) {
             // 从输入复制业务列，归属重新由服务端绑定。
@@ -2327,10 +2343,19 @@ public class ProductItemServiceImpl extends ServiceImpl<ProductItemDao, ProductI
             if (!fields.canEdit("productItemSize", "outPrice") || !form.isPriceSubmitted()) {
                 row.setOutPrice(origin.getOutPrice());
             }
+            // 名称与排序可维护，编码或标准来源变更会令已登记系数指向另一尺码。
+            if (old.getId() != null && (!Objects.equals(old.getCode(), row.getCode())
+                    || !Objects.equals(old.getSizeId(), row.getSizeId()))) {
+                // 仅使用已核准属于本款的原主键。
+                changedRatioKeys.add(old.getId());
+            }
             validateSize(item, old, row, skus, groupChanged);
             requested.add(row);
         }
         index(requested, ProductItemSizeEntity::getCode);
+        // 剩余原行即本次删除范围，连同换码行逐项检查，防止删后同编码换新键。
+        changedRatioKeys.addAll(active.keySet());
+        checkRatioReferences(changedRatioKeys);
         // 归集实际写入，全部相同时不递增主档版本。
         boolean changed = !active.isEmpty();
         for (var removed : active.values()) {

@@ -37,7 +37,7 @@ public interface DetailColumn {
             case "bidProject" -> Map.of("lines","招投标项目明细");
             case "srmBid" -> Map.of("lines", "询价需求明细", "quotes", "供应商报价明细");
             case "srmScore" -> Map.of("items", "分类评分明细");
-            case "productPattern" -> Map.of("actions","工艺动作","sizes","部位尺码比例");
+            case "productPattern" -> Map.of("actions","工艺动作","sizes","部位尺码比例","sizeRatios","尺码比");
             case "productCraftBank" -> Map.of("actions","工艺动作");
             case "qualityPhysical" -> Map.of("tests","检测明细");
             case "workpaySheet" -> Map.of("items","工资工票");

@@ -76,6 +76,10 @@ public class ProductPatternEntity extends BaseEntity {
     @DataChangeLogFieldLabel("部位尺码比例")
     @TableField(typeHandler = JacksonTypeHandler.class)
     private List<Line> sizes;
+    /** 仅在版单审计读取时装配有效尺码比。历史页面仍只返回时间和动作。 */
+    @TableField(exist = false)
+    @DataChangeLogFieldLabel("尺码比")
+    private List<ProductPatternRatioEntity.Value> ratioDetails;
     /** 单号。 */
     @DataChangeLogFieldLabel("单号")
     private String number;

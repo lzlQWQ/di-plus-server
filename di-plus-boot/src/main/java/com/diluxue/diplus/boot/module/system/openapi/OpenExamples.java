@@ -1792,6 +1792,24 @@ final class OpenExamples {
                     Map.of("data", Map.of("id", "10001", "itemId", "1", "name", "样板", "patternCode",
                     "A1", "revision", "1", "sizes", List.of(Map.of("measurement", "100", "partName", "胸围", "ratio", "1",
                     "sizeName", "M")), "version", 0));
+            case "GET /openapi/product/pattern/{id}/size-ratios" ->
+                    Map.of("data", Map.ofEntries(Map.entry("id", "10001"), Map.entry("version", 3),
+                            Map.entry("itemId", "10002"), Map.entry("itemVersion", 5), Map.entry("itemCode", "DEMO-01"),
+                            Map.entry("patternCode", "A1"), Map.entry("revision", "1"), Map.entry("approved", false),
+                            Map.entry("ieApproved", false), Map.entry("total", "1.2500"),
+                            Map.entry("rows", List.of(Map.of("itemSizeId", "10003", "itemSizeVersion", 2,
+                                    "sizeCode", "M", "sizeName", "中码", "disabled", false, "coefficient", "1.2500")))));
+            case "PUT /openapi/product/pattern/{id}/size-ratios" ->
+                    Map.of("body", Map.of("version", 3, "itemVersion", 5, "rows", List.of(
+                            Map.of("itemSizeId", "10003", "itemSizeVersion", 2, "coefficient", "1.3750"))), "data", "10001");
+            case "GET /openapi/product/pattern/{id}/size-ratios/import-template",
+                    "POST /openapi/product/pattern/{id}/size-ratios/imports/excel" ->
+                    Map.of("query", Map.of("version", 3, "itemVersion", 5));
+            case "POST /openapi/product/pattern/{id}/size-ratios/imports" ->
+                    Map.of("query", Map.of("version", 3, "itemVersion", 5),
+                            "body", Map.of("rows", List.of(Map.of("rowNumber", 2, "data", Map.of(
+                                    "itemCode", "DEMO-01", "patternCode", "A1", "revision", "1", "sizeCode", "M",
+                                    "coefficient", "1.3750", "total", "1.3750")))));
             case "GET /openapi/product/pattern/{id}/row-fields/export",
                     "POST /openapi/product/pattern/{id}/row-fields/import" ->
                     Map.of("query", Map.of("section", "sizes"));

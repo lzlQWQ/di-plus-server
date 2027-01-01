@@ -354,6 +354,75 @@ public class ProductPatternService implements PageRecords.ReferenceSource {
         }
     }
 
+    /**
+     * 执行流程：先核版单、款号及尺寸字段 -> 写入口核独立修改权 -> 锁定原版及关联来源。
+     * @param id 路径中的版单主键
+     * @param expected 只读与导入预检传空，实际写入须提供乐观版本
+     * @param editing 工作簿预览、导入及保存需要版单可编辑
+     * @param importing 业务尺码比导入专属权限，不替代行动态列导入
+     * @return 原版单记录，未经过整单详情数据的前端裁剪
+     */
+    ProductPatternEntity ratioRecord(Long id, Integer expected, boolean editing, boolean importing) {
+        // 开放调用分别要求原单、款号详情。提交和导入还须具有独立尺码比查询权。
+        RequestUtil.requireOpenRoute("GET /openapi/product/pattern/{id}");
+        RequestUtil.requireOpenRoute("GET /openapi/product/item/{id}");
+        // 版单和款号在当前人范围内，分组、原尺码以及新增系数授权均为必要条件。
+        requireReadAccess(PATTERN);
+        require(List.of("patternCode", "revision", "approved", "ieApproved", "sizes", "sizeName", "ratio",
+                "sizeRatios", "ratioItemSizeId", "ratioCoefficient").stream().allMatch(key -> fields.canView(PATTERN, key)));
+        require(fields.canView("productItem", "sizes") && fields.canView("productItemSize", "disabledFlag"));
+        if (editing) {
+            // 修改只处理已保存版单的独立子行，不借用版单新建权限。
+            RequestUtil.requireOpenRoute("GET /openapi/product/pattern/{id}/size-ratios");
+            allow(PATTERN, "update");
+            writable(PATTERN, "sizeRatios", false);
+            writable(PATTERN, "ratioCoefficient", false);
+            if (importing) allow(PATTERN, "importSizeRatios");
+        }
+        // 唯一版单键和当前记录范围初筛，预览不持锁，保存按原版本排他锁定。
+        var original = load(PATTERN, id, expected);
+        if (original.getBankId() != null) {
+            // 有来源工艺库的版单保持其开放应用隔离。
+            RequestUtil.requireOpenRoute("GET /openapi/product/craft-bank/{id}");
+        }
+        if (editing) {
+            // 有任一整单审核标志时不得改写尺码比或预览写入。
+            check(Boolean.FALSE.equals(original.getApproved()) && Boolean.FALSE.equals(original.getIeApproved()),
+                    "请先撤销版单和工时审核");
+            if (expected != null) validateSources(PATTERN, original, true);
+        }
+        return original;
+    }
+
+    /**
+     * 执行流程：按版单已存款号和当前范围查询 -> 写入前持有共享锁 -> 校验款号与有效状态。
+     * @param row 已核准的原版单
+     * @param edit 是否还需验证可用状态
+     * @param lock 是否处于写入事务
+     * @return 本款版本及真实来源
+     */
+    ProductItemEntity ratioItem(ProductPatternEntity row, boolean edit, boolean lock) {
+        // 查询端不按版号、款名、最新修改顺序选取默认款号。
+        var query = scopes.query(items.lambdaQuery().eq(ProductItemEntity::getId, row.getItemId()),
+                DataScopeTypeEnum.PRODUCT_ITEM, ProductItemEntity::getDepartmentId);
+        if (lock) query.last("FOR SHARE");
+        // 独立版单没有套装上下文，禁止把内建子款作为可独立登记尺码的主款。
+        var item = query.one();
+        check(item != null && item.getOwnerSetId() == null && (!edit || Boolean.FALSE.equals(item.getDisabledFlag())),
+                "请核对本版关联款号和权限");
+        return item;
+    }
+
+    /** 仅变更独立明细时仍使用原版范围、乐观锁、状态与会话写回，保留原版全部业务值。 */
+    void updateRatioVersion(ProductPatternEntity original) {
+        // 以完整已锁原件复制，避免更新策略为 ALWAYS 的可空字段被清空。
+        var next = new ProductPatternEntity();
+        BeanUtils.copyProperties(original, next);
+        // 版单仍为草稿，不重新计算工时工价，不调用用料联动。
+        design.validateRequired(PATTERN, next, original);
+        write(PATTERN, next, original);
+    }
+
     /** 按文件主键读取 -> 新绑定限本人上传或文件管理人员 -> 只输出预览字段。 */
     private FileVO paper(Long id, boolean bind) {
         if (id == null) return null;
@@ -619,6 +688,11 @@ public class ProductPatternService implements PageRecords.ReferenceSource {
             }
         }
         check(StringUtils.isNotBlank(row.getName()), "请填写名称");
+        // 独立系数绑定原款码，换绑款号前必须从本版主动清除所有系数。
+        if (old != null && PATTERN.equals(resource) && !Objects.equals(old.getItemId(), row.getItemId())) {
+            // 调整名称、版号等不改款号时不触碰尺码比。
+            check(dao.linkedRatio(old.getId()) == null, "版单仍有尺码系数，请先清除后更换款号");
+        }
         // 防止通过替换版次或关联款号把原审批搬到另一份资料。
         if (old != null && old.getActions().stream().anyMatch(line -> Boolean.TRUE.equals(line.getNodeApproved()))) {
             // 锁定组审所针对的来源和版本；普通描述、未审动作仍可维护。

@@ -802,4 +802,16 @@
             OR EXISTS(SELECT 1 FROM product_item_tech_line WHERE deleted=0 AND item_id=#{id} FOR SHARE)
             OR EXISTS(SELECT 1 FROM material_process_line WHERE deleted=0 AND style_id=#{id} FOR SHARE)
     </select>
+    <!-- 调用方已锁款号并核实全部键归属。空集合不能退化为全量探测。 -->
+    <select id="linkedPatternRatio" resultType="java.lang.Long" useCache="false" flushCache="true">
+        SELECT item_size_id FROM product_pattern_size_ratio WHERE deleted=0
+        <choose>
+            <when test="sizeIds != null and sizeIds.size() > 0">
+                AND item_size_id IN
+                <foreach collection="sizeIds" item="size" open="(" separator="," close=")">#{size}</foreach>
+            </when>
+            <otherwise>AND 1=0</otherwise>
+        </choose>
+        LIMIT 1 FOR SHARE
+    </select>
 </mapper>

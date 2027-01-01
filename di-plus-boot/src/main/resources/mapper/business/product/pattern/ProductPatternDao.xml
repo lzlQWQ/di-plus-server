@@ -8,4 +8,37 @@
         <foreach collection="lineIds" item="line" open="(" separator="," close=")">#{line}</foreach>
         LIMIT 1 FOR SHARE
     </select>
+    <!-- 主单已先按公司和记录范围核准。修改时包含已清除的原行，查询和审计仅返回有效数据。 -->
+    <select id="ratioRows" resultType="com.diluxue.diplus.boot.module.business.product.pattern.domain.entity.ProductPatternRatioEntity"
+            useCache="false" flushCache="true">
+        SELECT id,pattern_id,item_size_id,size_code,size_name,coefficient,sort_order,version,deleted
+        FROM product_pattern_size_ratio
+        WHERE pattern_id=#{id}
+        <if test="!lock">AND deleted=0</if>
+        ORDER BY sort_order,id
+        <if test="lock">FOR UPDATE</if>
+    </select>
+
+    <!-- 稳定主键由服务端产生，账套、版单、款码及审计列不接受客户端填写。 -->
+    <insert id="insertRatio">
+        INSERT INTO product_pattern_size_ratio
+            (id,pattern_id,item_size_id,size_code,size_name,coefficient,sort_order,version,deleted,create_by,create_time,update_by,update_time)
+        VALUES (#{row.id},#{row.patternId},#{row.itemSizeId},#{row.sizeCode},#{row.sizeName},#{row.coefficient},
+                #{row.sortOrder},0,0,#{row.createBy},#{row.createTime},#{row.updateBy},#{row.updateTime})
+    </insert>
+
+    <!-- 恢复使用原主键，逻辑删除和原行版本均纳入写条件，拒绝已改变的归属。 -->
+    <update id="updateRatio">
+        UPDATE product_pattern_size_ratio
+        SET size_code=#{row.sizeCode},size_name=#{row.sizeName},coefficient=#{row.coefficient},
+            sort_order=#{row.sortOrder},deleted=#{row.deleted},version=version+1,
+            update_by=#{row.updateBy},update_time=#{row.updateTime}
+        WHERE id=#{row.id} AND pattern_id=#{row.patternId} AND item_size_id=#{row.itemSizeId}
+          AND version=#{row.version} AND deleted=#{wasDeleted}
+    </update>
+
+    <!-- 调用方已锁版单，只需判断是否仍有有效系数。 -->
+    <select id="linkedRatio" resultType="java.lang.Long" useCache="false" flushCache="true">
+        SELECT id FROM product_pattern_size_ratio WHERE pattern_id=#{id} AND deleted=0 LIMIT 1 FOR SHARE
+    </select>
 </mapper>
