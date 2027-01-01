@@ -34,6 +34,7 @@ import org.springframework.web.context.request.RequestContextHolder;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import com.diluxue.diplus.boot.module.business.material.technique.constant.MaterialTechniqueKind;
 import java.util.*;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -459,6 +460,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
             case finishedInspection -> keys.addAll(List.of("inspectionStage","minorQty","majorQty","remark"));
             // 价格、损耗与供应商，以及客户方案与抽检档位均有互斥的条件项。
             case materialPricing -> keys.addAll(List.of("spec","colorCode","validTo","remark"));
+            // 类别与父级建档后不可更换，仅可选文本允许公司追加必填与值规则。
+            case materialTechnique -> keys.addAll(List.of("nameEn", "commonName", "remark"));
             case noticeFabric,noticeAccessory -> keys.addAll(List.of("dueDate","remark"));
             case sampleQuote -> keys.addAll(List.of("customerId","color","size","laborCost","otherCost","profitRate","remark"));
             case sampleOrder,sampleSchedule,sampleReview,sampleLoan,sampleProgress,sampleCapacity,sampleWage -> keys.add("remark");
@@ -548,6 +551,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             // 制单和样单二选一，来源主键及配码由检验服务按实际来源成对校验。
             case finishedInspection -> Set.of("number","date","batchQty","inspectionQty","badQty","lines");
             case materialPricing -> Set.of("materialId","unitName","minQty","validFrom");
+            case materialTechnique -> Set.of("kind", "code", "name");
             case qualityPlan -> Set.of("name","kind","effectiveDate");
             case mpsOrder -> Set.of("number","date","productionId","dueDate","lines");
             case mpsSample -> Set.of("number","kind","date","purpose","employeeId","warehouseId","lotId","quantity");
@@ -913,7 +917,12 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 if ("finishedInspection".equals(resource) && "keyword".equals(key)) check(value.length()<=100,"检验单号过长");
                 if ("qualityPlan".equals(resource) && "keyword".equals(key)) check(value.length()<=80,"方案名称过长");
                 if ("published".equals(key)) check(Set.of("true","false").contains(value),"发布状态无效");
-                if ("mpsSample".equals(resource)) {
+                if ("materialTechnique".equals(resource)) {
+                    // 同名的 kind 只能使用目录五类，不接受来自检验或样衣单的值。
+                    if ("kind".equals(key)) check(Arrays.stream(MaterialTechniqueKind.values())
+                            .anyMatch(kind -> kind.equalsValue(value)), "工艺类别无效");
+                    if ("keyword".equals(key)) check(value.length() <= 100, "工艺目录关键词过长");
+                } else if ("mpsSample".equals(resource)) {
                     if ("kind".equals(key)) check(Set.of("LOAN","RETURN").contains(value),"借还类型无效");
                     if ("keyword".equals(key)) check(value.length()<=100,"样衣单号过长");
                 } else if ("kind".equals(key)) check(Set.of("FABRIC","ACCESSORY","FINISHED","AQL").contains(value),"方案类型无效");
@@ -1106,6 +1115,14 @@ public class PageDesignService implements DictService.ReferenceGuard {
             return allowed;
         }
         // 不在公司筛选中保存责任人、客户、供应商等与当前账号来源范围绑定的主键。
+        if (module == PageModule.materialTechnique) {
+            // 选中的上级属于当前用户的记录范围，不放入公司默认值。
+            if (!allowed(resource, "query")) return allowed;
+            if (access.canView(resource, "kind")) allowed.add("kind");
+            if (List.of("code", "name", "nameEn", "commonName", "remark").stream()
+                    .anyMatch(key -> access.canView(resource, key))) allowed.add("keyword");
+            return allowed;
+        }
         if (module==PageModule.orderTask || module==PageModule.qualityPlan || module==PageModule.materialPricing) {
             if (!allowed(resource,"query")) return allowed;
             if (module==PageModule.qualityPlan) {

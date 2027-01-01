@@ -197,6 +197,8 @@ public enum PageModule {
     financeImportBill("进口单", "finance:importbill:", "financeImportBill", "finance_import_bill", "", "number", "", DataScopeTypeEnum.FINANCE_IMPORT_BILL, true),
     financeVoucher("记账凭证", "finance:voucher:", "financeVoucher", "finance_voucher", "voucher", "number", "", DataScopeTypeEnum.FINANCE_VOUCHER, true),
     materialDevelopment("面料开发单", "material:development:", "materialDevelopment", "material_development", "", "number", "name", DataScopeTypeEnum.MATERIAL_DEVELOPMENT, true),
+    /** 主、子两级各用本级真实键，关联回查交给目录领域服务。 */
+    materialTechnique("面料工艺目录", "material:technique:", "materialTechnique", "material_technique", "", "code", "name", DataScopeTypeEnum.MATERIAL_TECHNIQUE, true),
     mpsCostNote("制单成本核算备注", "mps:cost:", "mpsCostNote", "report_note", "mpsCostNote", "", "", null, true),
     orderCustom("定制单与生产通知", "order:custom:", "orderCustom", "order_custom", "", "number", "", DataScopeTypeEnum.ORDER_CUSTOM, true),
     orderTrackNote("生产订单进度分码备注", "order:track:", "orderTrackNote", "report_note", "orderTrackNote", "", "", null, true),

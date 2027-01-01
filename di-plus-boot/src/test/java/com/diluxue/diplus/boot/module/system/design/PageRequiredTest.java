@@ -6,6 +6,7 @@ import com.diluxue.diplus.boot.module.business.aps.node.domain.entity.ApsNodeEnt
 import com.diluxue.diplus.boot.module.business.aps.period.domain.entity.ApsPeriodEntity;
 import com.diluxue.diplus.boot.module.business.aps.workflow.domain.entity.ApsWorkflowEntity;
 import com.diluxue.diplus.boot.module.business.material.item.domain.entity.MaterialItemEntity;
+import com.diluxue.diplus.boot.module.business.material.technique.domain.entity.MaterialTechniqueEntity;
 import com.diluxue.diplus.boot.module.business.order.domain.entity.TradeOrderEntity;
 import com.diluxue.diplus.boot.module.business.product.item.domain.entity.ProductItemEntity;
 import com.diluxue.diplus.boot.module.business.finance.domain.entity.FinanceDocument;
@@ -166,6 +167,7 @@ class PageRequiredTest {
                 case orderTask -> new com.diluxue.diplus.boot.module.business.task.domain.entity.OrderTaskEntity();
                 case finishedInspection -> new com.diluxue.diplus.boot.module.business.finished.domain.entity.FinishedInspection();
                 case materialPricing -> new com.diluxue.diplus.boot.module.business.material.pricing.domain.entity.MaterialPricingEntity();
+                case materialTechnique -> new MaterialTechniqueEntity();
                 case mpsOrder -> new MpsOrder();
                 case mpsSample -> new MpsSampleEntity();
                 case financeImportBill -> new com.diluxue.diplus.boot.module.business.finance.importbill.domain.entity.ImportBillEntity();

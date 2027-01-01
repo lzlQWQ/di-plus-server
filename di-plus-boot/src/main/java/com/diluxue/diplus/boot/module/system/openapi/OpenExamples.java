@@ -977,6 +977,25 @@ final class OpenExamples {
     private static Map<String, Object> material(String key) {
         // 开发单的临时主键、保存行键和正式面料主键分别举例，避免把三者混用。
         if (key.contains(" /openapi/material/development")) return development(key);
+        if (key.contains(" /openapi/material/technique")) {
+            // 一级和二级的真实主键分开，查询与保存版本一一对应。
+            var main = Map.of("id", "12001", "version", 2, "kind", "TYPE", "code", "FT01",
+                    "name", "针织", "nameEn", "Knit", "commonName", "针织面料");
+            return switch (key) {
+                case "GET /openapi/material/technique/page" -> Map.of(
+                        "query", Map.of("kind", "TYPE", "pageNum", 1, "pageSize", 50),
+                        "data", Map.of("pageNum", 1, "pageSize", 50, "pages", 1, "total", 1,
+                                "emptyFlag", false, "list", List.of(main)));
+                case "GET /openapi/material/technique/{id}" -> Map.of("path", Map.of("id", "12001"), "data", main);
+                case "GET /openapi/material/technique/exports" -> Map.of("query", Map.of("kind", "TYPE", "parentId", "12001"));
+                case "POST /openapi/material/technique" -> Map.of("body", Map.of("kind", "TYPE", "parentId", "12001",
+                        "parentVersion", 2, "code", "FT01-01", "name", "单面平针", "nameEn", "Single jersey"), "data", "12002");
+                case "PUT /openapi/material/technique" -> Map.of("body", Map.of(
+                        "id", "12002", "version", 0, "commonName", "汗布"));
+                case "DELETE /openapi/material/technique" -> Map.of("body", Map.of("id", "12002", "version", 1));
+                default -> Map.of();
+            };
+        }
         return switch (key) {
             case "DELETE /openapi/material/accessory/changes/approval",
                     "DELETE /openapi/material/item/changes/approval",

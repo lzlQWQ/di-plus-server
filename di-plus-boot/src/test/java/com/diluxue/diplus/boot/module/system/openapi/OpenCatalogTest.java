@@ -183,6 +183,7 @@ class OpenCatalogTest {
                     () -> verifyInspection(routes, docs),
                     () -> verifyTasksAndPurchases(routes, docs),
                     () -> verifyMaterialDevelopment(routes, docs),
+                    () -> verifyMaterialTechnique(routes),
                     () -> verifyDelivery(routes, docs),
                     () -> verifySales(routes, docs),
                     () -> verifySampleFlows(routes, docs),
@@ -3165,5 +3166,22 @@ class OpenCatalogTest {
             expected.add("POST " + path + "/transitions/" + action);
         }
         return expected;
+    }
+
+    /** 核对六个目录操作 -> 扩展结构只读 -> 禁止通用动态值写口绕过两级范围。 */
+    private void verifyMaterialTechnique(OpenRoutes routes) {
+        // 业务操作独立授权，不能通过查询代替新增、修改、删除或导出。
+        String path = "/openapi/material/technique";
+        String query = "material:technique:query";
+        verifyGrants(routes, "GET " + path + "/page", Set.of(query));
+        verifyGrants(routes, "GET " + path + "/{id}", Set.of(query));
+        verifyGrants(routes, "GET " + path + "/exports", Set.of(query, "material:technique:export"));
+        verifyGrants(routes, "POST " + path, Set.of(query, "material:technique:add"));
+        verifyGrants(routes, "PUT " + path, Set.of(query, "material:technique:update"));
+        verifyGrants(routes, "DELETE " + path, Set.of(query, "material:technique:delete"));
+        // 独立扩展页面仅通过原档业务端点持久化。
+        verifyGrants(routes, "GET /openapi/pageFields/materialTechnique/extensions", Set.of(query));
+        assertFalse(routes.catalog().stream().anyMatch(route ->
+                route.key().equals("PUT /openapi/pageFields/materialTechnique/values")));
     }
 }

@@ -206,6 +206,16 @@ public class OpenSpecification {
                     || path.startsWith("/openapi/partner/") && path.endsWith("/plaintext")) {
                 op.put("description", op.get("description") + supplierNotes());
             }
+            if (path.equals("/openapi/material/technique") || path.startsWith("/openapi/material/technique/")
+                    || path.startsWith("/openapi/pageFields/materialTechnique/")) {
+                // 同一目录分层返回，应用通过原档接口校验所选主级。
+                op.put("description", op.get("description")
+                        + "。面料工艺目录的 kind 取 TYPE、EFFECT、INGREDIENT、ELASTIC 或 CUSTOM。"
+                        + "不传 parentId 时分页和导出仅返回主级，传主级真实键时仅返回其二级。"
+                        + "二级操作、查询及扩展来源须另有 GET /openapi/material/technique/{id}、上级目录、类别和名称查看权，两级均须在范围内。"
+                        + "新增二级同时传 parentId、parentVersion 和与上级相同的 kind。编码按类别及上级唯一。"
+                        + "修改和删除须传 id 与原 version，不能更换类别或上级，有明细不能删除主级。");
+            }
             if (development) {
                 op.put("description", op.get("description") + developmentNotes());
                 if (path.equals("/openapi/material/development") && verb.equals("POST")) {
@@ -1021,6 +1031,7 @@ public class OpenSpecification {
                 case srmMigration -> "对账记录另须 srm:migration:reconcile。";
                 case srmReview -> "按当前身份的评估中心和任务可见范围读取。";
                 case materialDevelopment -> "已关联正式面料或暂存明细时另核验对应资料的可见范围。";
+                case materialTechnique -> "二级须另有 GET /openapi/material/technique/{id}、上级目录、名称、类别查看权及上级可见范围。";
                 case materialPricing -> "取值须能查看 materialPricing.materialId。面料和辅料分别核验档案查询、编码、名称及数据范围。"
                         + "已指定供应商或币种的规则另需相应关联字段、档案查询和名称查看权。";
                 case orderTask -> "取值须有 order:productionorder:query 并能查看 orderTask.productionId、productionOrder 的 orderNo、status、adjustmentStatus。"

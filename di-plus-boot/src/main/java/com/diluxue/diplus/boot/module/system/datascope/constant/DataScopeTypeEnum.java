@@ -180,6 +180,8 @@ public enum DataScopeTypeEnum implements BaseEnum {
     PRODUCT_APPLICATION(1079, 1079, "款号申请", "按建档部门和创建人控制"),
     MATERIAL_DEVELOPMENT(1086, 1086, "面料开发单", "按建档部门和创建人控制"),
     DESIGN_TASK(1087, 1087, "设计师任务", "按建档部门和创建人控制"),
+    /** 主级与子级分别检查范围，读取子级还要复核关联的主级。 */
+    MATERIAL_TECHNIQUE(1089, 1089, "面料工艺目录", "按建档部门和创建人控制"),
     BASIC_PALLET(1097, 1097, "托盘档案", "按建档部门和创建人控制"),
     PRODUCT_CRAFT_BANK(1137, 1137, "工艺库", "按建档部门和创建人控制"),
     PERSONNEL_TEAM(1142, 1142, "生产班组", "按建档部门和创建人控制"),
