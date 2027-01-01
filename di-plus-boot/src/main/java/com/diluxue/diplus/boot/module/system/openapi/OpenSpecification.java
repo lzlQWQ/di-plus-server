@@ -847,6 +847,12 @@ public class OpenSpecification {
                 // 汇总与下钻使用相同的生产订单范围。
                 op.put("description", op.get("description") + "。split=true 按生产款色码行展示，详情 id 始终传 orderId。按净入库跟踪完工。已排数量与末次排产日只统计已审排产。"
                         + "材料需求、齐料及报工只统计获授权来源，缺失的指标不能视为零。");
+                // 逐笔核对仅适用于单张生产订单详情，不改变列表及导出字段。
+                if (path.equals("/openapi/order/track/{id}")) {
+                    op.put("description", op.get("description") + "。selfReceipts 默认关闭。显式传 true 时另验生产订单、排产、报工及成品入库详情授权，"
+                            + "关联制单时另验制单详情。仅在来源完整可见时返回 selfReceipts，按 productionLineId 关联配码行。"
+                            + "只列已过账自制整件，排除套装子件与外协入库，不能作为对账、结案或全部完工数量。");
+                }
             }
             if (ledger) {
                 // 不同币种分开汇总，核销不增加业务流水。
@@ -1621,6 +1627,8 @@ public class OpenSpecification {
                     if (!purchase && name.startsWith("TradeOrder")) properties.remove(List.of("autoCloseOddments", "recheckedAt", "factoryFinancedAt"));
                     // 管理端独有的销售条码追溯与按组转产参数，不随原有开放权限扩展。
                     if (name.equals("OrderLineVO") || name.equals("OrderTrackVO")) properties.remove("salesSkuBarcode");
+                    // 分页和导出从不附带逐笔入库单号或报工来源。
+                    if (name.equals("OrderTrackVO") && !path.equals("/openapi/order/track/{id}")) properties.remove("selfReceipts");
                     if ((path.equals("/openapi/order/custom/produce") || path.equals("/openapi/order/custom/reverse"))
                             && properties.has("targetVersion") && properties.has("rows")) {
                         properties.retain("id", "version");
@@ -3643,6 +3651,10 @@ public class OpenSpecification {
                     example = "2026-12-28 23:59:59";
                     type = Json.mapper().valueToTree(Map.of("type", "string", "description", "仅 OPEN，上海时间 yyyy-MM-dd HH:mm:ss"));
                 }
+                // 省略时只返回原进度详情，不申请成品入库行级信息。
+                if (track && !pathValue && path.equals("/openapi/order/track/{id}") && name.equals("selfReceipts")) {
+                    type = Json.mapper().valueToTree(Map.of("type", "boolean", "default", false));
+                }
                 // 详情参数对应示例生产订单，不能传分色分码行的主键。
                 if (track && pathValue && name.equals("id")) example = "10003";
                 // 三个报表的导出与分页使用不同的校验组，台账另需明确视图和入账区间。
@@ -5381,6 +5393,12 @@ public class OpenSpecification {
                         order.put("lines", List.of(Map.of("id", "10004", "orderId", "10003", "itemCode", "DEMO-KH-01",
                                 "color", "藏青", "size", "M", "quantity", "10", "pendingQty", "4", "stockInQty", "6",
                                 "scheduledQty", "10", "lastScheduledDate", "2027-01-05")));
+                        // 两笔自制入库共六件，同一报工可以分批入库，不能按报工号合并。
+                        order.put("selfReceipts", List.of(
+                                Map.of("id", "10032", "productionLineId", "10004", "date", "2027-01-07", "number", "DEMO-RK-02",
+                                        "sequence", 1, "progressNumber", "DEMO-BG-01", "mpsNumber", "DEMO-ZD-01", "mpsSeq", 1, "quantity", "2"),
+                                Map.of("id", "10031", "productionLineId", "10004", "date", "2027-01-06", "number", "DEMO-RK-01",
+                                        "sequence", 1, "progressNumber", "DEMO-BG-01", "mpsNumber", "DEMO-ZD-01", "mpsSeq", 1, "quantity", "4")));
                         // 用料通过生产行主键关联上面的配码行，保留独立的用料行标识。
                         order.put("materials", List.of(Map.of("id", "10011", "productionLineId", "10004",
                                 "itemCode", "DEMO-ML-01", "unitName", "米",

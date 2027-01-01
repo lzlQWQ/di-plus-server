@@ -66,15 +66,17 @@ public class OrderTrackController {
      * 定位生产单 -> 按列表选定的节点快照加载可见分码和用料。
      * @param id 生产订单主键
      * @param milestoneName 可选的节点名称，未指定时使用当前节点
+     * @param selfReceipts 仅显式请求时核对同一快照内的已过账自制整件入库
      * @return 授权后的订单进度，来源或节点不可见时拒绝
      */
     @GetMapping("/{id}")
     @Operation(summary = "查询生产订单分色分码与齐料详情")
     @SaCheckPermission(value = {"order:track:query", "order:productionorder:query"}, type = "admin")
     public ResponseDTO<OrderTrackVO> queryDetail(@PathVariable @Positive Long id,
-            @RequestParam(required = false) @Size(max = 100) String milestoneName) {
-        // 明细行也回到原生产单，防止从其他订单带出用料。
-        return ResponseDTO.ok(service.queryDetail(id, milestoneName));
+            @RequestParam(required = false) @Size(max = 100) String milestoneName,
+            @RequestParam(defaultValue = "false") boolean selfReceipts) {
+        // 明细回到原生产单。查看自制整件单号时由原进度服务复核来源权限和范围。
+        return ResponseDTO.ok(service.queryDetail(id, milestoneName, selfReceipts));
     }
 
     /** 复核查询及导出权限 -> 按完整条件输出进度及生产单动态字段。 */

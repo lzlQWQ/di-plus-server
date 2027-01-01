@@ -1398,7 +1398,8 @@ final class OpenExamples {
             case "GET /openapi/order/track/page", "GET /openapi/order/track/exports" ->
                     Map.of("query", Map.of("milestoneName", "裁剪", "milestoneLate", true));
             case "GET /openapi/order/track/{id}" ->
-                    Map.of("query", Map.of("milestoneName", "裁剪"));
+                    // 按订单主键查询，主动要求核对已过账的自制整件入库行。
+                    Map.of("query", Map.of("milestoneName", "裁剪", "selfReceipts", true));
             case "GET /openapi/order/custom/exports" ->
                     Map.of("query", Map.of("pageNum", 1, "pageSize", 20));
             case "GET /openapi/order/custom/page" ->

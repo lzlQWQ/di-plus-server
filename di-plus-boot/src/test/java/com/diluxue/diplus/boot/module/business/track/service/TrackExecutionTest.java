@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.diluxue.diplus.base.common.domain.RequestUser;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope;
 import com.diluxue.diplus.base.common.domain.ResolvedDataScope.Kind;
+import com.diluxue.diplus.base.common.exception.BusinessException;
 import com.diluxue.diplus.base.common.permission.FieldAccess;
 import com.diluxue.diplus.base.common.util.RequestUtil;
 import com.diluxue.diplus.boot.module.business.cooperation.dao.CooperationDocumentDao;
@@ -34,6 +35,7 @@ import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeOperatio
 import com.diluxue.diplus.boot.module.system.datascope.service.DataScopeResolver;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -44,6 +46,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyString;
@@ -254,8 +257,41 @@ class TrackExecutionTest {
         return calculate(warehouses, split, true);
     }
 
+    /** 保留原合计与外协口径 -> 仅列原自制整件单号 -> 受限仓或错款无权查看。 */
+    @Test
+    void selfReceiptsKeepPostedWholePiecesOnlyAndDoNotChangeTheRollup() {
+        // 自制 8 件和外协净收 6 件，逐笔核对仅展示自制。
+        var rows = new ArrayList<OrderTrackVO.SelfReceipt>();
+        var receipts = new TrackExecution.Receipts(Map.of(20L, 15L), rows);
+        var full = calculate(List.of(8L, 9L), false, true, receipts);
+        assertEquals("14", full.getStockInQty());
+        assertEquals(List.of(new OrderTrackVO.SelfReceipt("9223372036854775791", "20", LocalDate.of(2026, 12, 31),
+                "SELF-01", 2, "PROGRESS-01", "MPS", 3, "8")), rows);
+        // 同一个入库原键再次装入不能重复计算。
+        assertThrows(BusinessException.class, () -> calculate(List.of(8L, 9L), false, true, receipts));
+        assertEquals(1, rows.size());
+        // 套装按原子件齐套口径，不把子件混入逐笔整件。
+        var parts = new ArrayList<OrderTrackVO.SelfReceipt>();
+        var suit = new TrackExecution.Receipts(Map.of(20L, 25L), parts);
+        var original = calculate(List.of(8L, 9L), true);
+        assertEquals(original.getStockInQty(), calculate(List.of(8L, 9L), true, true, suit).getStockInQty());
+        assertTrue(parts.isEmpty());
+        // 不能依靠同款其他订单或无权仓库拼接入库原行。
+        var other = new TrackExecution.Receipts(Map.of(20L, 16L), parts);
+        assertThrows(BusinessException.class, () -> calculate(List.of(8L, 9L), false, true, other));
+        var restricted = new TrackExecution.Receipts(Map.of(20L, 15L), parts);
+        assertThrows(BusinessException.class, () -> calculate(List.of(9L), false, true, restricted));
+        assertTrue(parts.isEmpty());
+    }
+
     /** 区分单据冻结完整组成与历史未冻结两类数据。 */
     private static OrderTrackVO calculate(List<Long> warehouses, boolean split, boolean frozen) {
+        // 原场景不申请逐笔查询。
+        return calculate(warehouses, split, frozen, null);
+    }
+
+    /** 通过同一业务链复核原报表与显式逐笔查询，均使用真实仓库和部门过滤。 */
+    private static OrderTrackVO calculate(List<Long> warehouses, boolean split, boolean frozen, TrackExecution.Receipts details) {
         // 各单部门范围均有权，仅控制仓库的交集。
         var resolver = mock(DataScopeResolver.class);
         when(resolver.resolve(any())).thenReturn(new ResolvedDataScope(Kind.ALL, 1L, List.of(), null));
@@ -272,6 +308,8 @@ class TrackExecutionTest {
         order.id = 19L;
         var issued = new MpsLine();
         issued.id = 30L;
+        issued.itemId = 15L;
+        issued.seq = 3;
         issued.orderId = order.id;
         issued.productionLineId = 20L;
         issued.quantity = BigDecimal.valueOf(24);
@@ -304,6 +342,7 @@ class TrackExecutionTest {
         schedule.bizDate = LocalDate.of(2026, 12, 28);
         var progress = report(2L);
         progress.sourceId = 1L;
+        progress.number = "PROGRESS-01";
         schedule.mpsLineId = progress.mpsLineId = 30L;
         progress.quantity = BigDecimal.valueOf(12);
         progress.rejected = BigDecimal.valueOf(2);
@@ -315,8 +354,13 @@ class TrackExecutionTest {
         var stockDocuments = mock(StockDocumentDao.class);
         var receipt = new StockDocument();
         receipt.id = 4L;
+        receipt.date = LocalDate.of(2026, 12, 31);
+        receipt.number = "SELF-01";
         receipt.warehouseId = 8L;
+        // 保持超出浏览器整数安全范围的原始行键。
         var item = new StockLine();
+        item.id = 9223372036854775791L;
+        item.sequence = 2;
         item.documentId = 4L;
         item.styleId = 15L;
         item.progressId = progress.id;
@@ -355,7 +399,12 @@ class TrackExecutionTest {
             // 同一行最终入 8+5+3−2 件。
             var row = new OrderTrackVO();
             row.setOrderId(10L);
-            execution.fill(Map.of(20L, row), frozen ? Map.of(10L, orderWithParts()) : Map.of());
+            if (details == null) {
+                execution.fill(Map.of(20L, row), frozen ? Map.of(10L, orderWithParts()) : Map.of());
+            } else {
+                assertTrue(execution.canTraceReceipts());
+                execution.fill(Map.of(20L, row), frozen ? Map.of(10L, orderWithParts()) : Map.of(), details);
+            }
             return row;
         }
     }

@@ -171,7 +171,7 @@ public class OrderTrackService {
     }
 
     /** 复核来源 -> 缺权、范围不符和不存在统一拒绝。 */
-    private static void require(boolean granted) {
+    static void require(boolean granted) {
         if (!granted) {
             // 避免泄露被请求单据的存在性。
             log.error("生产订单进度 - 拒绝访问, granted: {}", false);
@@ -207,17 +207,73 @@ public class OrderTrackService {
      * @return 当前进度，缺权或无匹配记录时统一拒绝
      */
     public OrderTrackVO queryDetail(Long id, String milestoneName) {
+        // 保留已有调用，不申请额外的成品入库凭据。
+        return queryDetail(id, milestoneName, false);
+    }
+
+    /**
+     * 校验生产订单与开放来源授权 -> 按同一快照计算进度 -> 仅显式申请时附上整件自制入库。
+     * 请求逐笔资料时，任一生产行或计量来源不完整均拒绝整次请求，禁止将部分结果展示为合计。
+     * @param id 生产订单主键
+     * @param milestoneName 受权的节点快照，省略时沿用原详情默认值
+     * @param selfReceipts 同一订单是否追加可见整件的已过账入库原行
+     * @return 当前订单详情。未申请逐笔资料时不返回 selfReceipts
+     * @throws BusinessException 无权、记录不存在、来源不完整或订单不可见
+     */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public OrderTrackVO queryDetail(Long id, String milestoneName, boolean selfReceipts) {
+        // 没有真实主键时不能退化为无订单条件的报表查询。
+        require(id != null && id > 0);
+        if (selfReceipts) {
+            // 开放应用额外复核每种实际来源详情。存在制单时在投影原行前继续检查制单详情。
+            RequestUtil.requireOpenRoute("GET /openapi/order/production-order/{id}");
+            RequestUtil.requireOpenRoute("GET /openapi/supply/Schedule/{id}");
+            RequestUtil.requireOpenRoute("GET /openapi/supply/Progress/{id}");
+            RequestUtil.requireOpenRoute("GET /openapi/stock/selfin/{id}");
+        }
         // 通过主单限定所有下钻明细来源。
         var query = new OrderTrackQueryDTO();
         query.setOrderId(id);
         // 不使用列表中的旧日期与状态，仍然重读当前来源。
         query.setMilestoneName(milestoneName);
-        // 与列表用相同的授权与数量算法。
-        var rows = find(query, true);
+        // 原详情和各类列表不分配逐笔容器，空数组仅表示完整授权下没有符合条件的整件入库。
+        List<OrderTrackVO.SelfReceipt> receipts = selfReceipts ? new ArrayList<>() : null;
+        // 所有单头、行、报工、仓库及制单读取共用本次订单范围。
+        var rows = find(query, true, receipts);
         require(rows.size() == 1);
+        if (receipts != null) attachReceipts(id, rows.getFirst(), receipts);
         // 同一单据只读取一次动态值。
         extensions(rows);
         return rows.getFirst();
+    }
+
+    /**
+     * 核验同一订单的全部配码行与来源量 -> 确认入库行归属 -> 按业务日及原行序返回单头一份。
+     * @param id 当前查询的生产单原键
+     * @param detail 按订单本人、部门和款号权限生成的详情
+     * @param receipts 按原报工与入库权限核实的逐笔明细
+     * @throws BusinessException 来源不完整或存在其他单据的数据
+     */
+    static void attachReceipts(Long id, OrderTrackVO detail, List<OrderTrackVO.SelfReceipt> receipts) {
+        // 防止错误的整单结果、重复配码行或不可见的计量来源导致部分合计。
+        require(id.equals(detail.getId()) && id.equals(detail.getOrderId())
+                && detail.getLines() != null && !detail.getLines().isEmpty());
+        // 比对字符串形式的原始主键，不能用款号、颜色、尺码或展示行号代替。
+        var ids = new HashSet<String>();
+        for (var row : detail.getLines()) {
+            // 三项数量共同决定能否从净额反推其他来源。
+            require(id.equals(row.getOrderId()) && row.getId() != null && ids.add(row.getId().toString())
+                    && Boolean.TRUE.equals(row.getCanOperate()) && row.getReportedQty() != null
+                    && row.getStockInQty() != null && row.getOutsourcedQty() != null);
+        }
+        // 全部行必须回指本次返回的生产配码行，不得越过订单范围。
+        require(receipts.stream().allMatch(item -> ids.contains(item.productionLineId())));
+        // 日期缺失的历史记录排末，同一天同一入库单的多行按原行序保留。
+        receipts.sort(Comparator.comparing(OrderTrackVO.SelfReceipt::date, Comparator.nullsLast(Comparator.reverseOrder()))
+                .thenComparing(OrderTrackVO.SelfReceipt::number).thenComparing(OrderTrackVO.SelfReceipt::sequence)
+                .thenComparing(OrderTrackVO.SelfReceipt::id));
+        // 单头只保留一份，不复制到配码或其他列表。
+        detail.setSelfReceipts(receipts);
     }
 
     /** 检查导出操作权 -> 按同一条件查全部行 -> 展开可见生产单动态列并翻译字典。 */
@@ -397,10 +453,29 @@ public class OrderTrackService {
 
     /** 按原单范围和动态条件分批读取 -> 核对真实款号 -> 汇总完整订单 -> 裁剪后再做跨表条件和排序。 */
     private List<OrderTrackVO> find(OrderTrackQueryDTO query, boolean detail) {
+        // 列表与导出不能读取自制入库逐笔资料。
+        return find(query, detail, null);
+    }
+
+    /**
+     * 复核查询及逐笔权限 -> 分批读取原生产订单和来源 -> 仅在授权完整时返回详情或汇总。
+     * @param query 订单筛选条件
+     * @param detail 仅单张订单详情可附配码、用料和自制入库
+     * @param receipts 本次详情使用的独立容器，其他请求传空引用
+     * @return 经原单范围及报表字段权限裁剪的结果
+     * @throws BusinessException 条件非法，或所需的字段和来源权限不完整
+     */
+    private List<OrderTrackVO> find(OrderTrackQueryDTO query, boolean detail, List<OrderTrackVO.SelfReceipt> receipts) {
         // 只记录维度，不能记录用户筛选文本或动态值。
         log.info("生产订单进度 - 查询, split: {}", Boolean.TRUE.equals(query.getSplit()));
         // 先复核条件使用权，避免在后续 SQL 中引用不可见字段。
         var access = visible(query);
+        if (receipts != null) {
+            // 自制净量与外协净量可以互推，明细只有在报工、净入库、外协和原行都可读时才可申请。
+            require(detail && query.getOrderId() != null && access.containsAll(List.of("orderNo", "lines",
+                    "reportedQty", "outsourcedQty", "stockInQty")) && execution.canTraceReceipts());
+        }
+        // 起止日期有误时不允许将空结果理解为从未入库。
         check(query.getDateStart() == null || query.getDateEnd() == null
                 || !query.getDateStart().isAfter(query.getDateEnd()), "请核对交货日期范围");
         // 全部页批次共用一个业务日期，避免跨午夜切换逾期结果。
@@ -435,7 +510,7 @@ public class OrderTrackService {
                     scopes.read(filter, PRODUCTION_ORDER.scope, TradeOrderEntity::getDepartmentId)).getRecords();
             if (batch.isEmpty()) break;
             // 每一批保留完整单头及其全部细行，防止跨页截断汇总。
-            var groups = rows(batch, access, query);
+            var groups = rows(batch, access, query, receipts);
             // 只查完整授权生产单，整单与配码共用同一批节点和加工厂资料。
             follow(batch, groups, access, today, StringUtils.stripToNull(query.getMilestoneName()));
             for (var head : batch) {
@@ -611,7 +686,8 @@ public class OrderTrackService {
     }
 
     /** 加载订单行 -> 确认每单的款号完整可见 -> 按真实行键批量写入来源量。 */
-    private Map<Long, List<OrderTrackVO>> rows(List<TradeOrderEntity> batch, Set<String> access, OrderTrackQueryDTO query) {
+    private Map<Long, List<OrderTrackVO>> rows(List<TradeOrderEntity> batch, Set<String> access, OrderTrackQueryDTO query,
+                                               List<OrderTrackVO.SelfReceipt> receipts) {
         // 父单由已带范围的查询提供。
         var headers = batch.stream().collect(Collectors.toMap(TradeOrderEntity::getId, Function.identity()));
         // 取最小快照，保留原明细顺序，不能按同名、同色、同码合并不同的 PO。
@@ -685,9 +761,18 @@ public class OrderTrackService {
             byId.values().forEach(row -> row.setCanOperate(originals.containsKey(row.getOrderId())));
             byId.values().removeIf(row -> !originals.containsKey(row.getOrderId()));
             if (byId.isEmpty()) return grouped;
-            // 所有统计来源独立验权，不能拿制单代替入库量。
-            if (access.contains("issuedQty") || access.contains("scheduledQty") || access.contains("reportedQty")
-                    || access.contains("outsourcedQty") || access.contains("stockInQty")) execution.fill(byId, originals);
+            // 所有统计来源独立验权。仅在原范围内的单张生产详情请求中关联真实款号和入库行。
+            if (receipts != null) {
+                // 从服务端重新读取的配码行匹配款号，不按相同 PO、颜色或尺码推断。
+                var styles = raw.stream().filter(line -> byId.containsKey(line.getId()))
+                        .collect(Collectors.toMap(OrderLineEntity::getId, OrderLineEntity::getItemId));
+                // 集中计算净量与自制明细，二者使用同一轮授权查询。
+                execution.fill(byId, originals, new TrackExecution.Receipts(styles, receipts));
+            } else if (access.contains("issuedQty") || access.contains("scheduledQty") || access.contains("reportedQty")
+                    || access.contains("outsourcedQty") || access.contains("stockInQty")) {
+                // 普通详情与原报表始终只读汇总来源。
+                execution.fill(byId, originals);
+            }
             // 无明细查看权不读取任何用量。
             if (access.contains("materials")) readiness.fill(byId);
         }

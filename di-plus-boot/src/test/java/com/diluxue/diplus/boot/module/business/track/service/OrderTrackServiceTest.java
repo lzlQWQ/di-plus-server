@@ -60,6 +60,53 @@ class OrderTrackServiceTest {
         RequestUtil.setPermissionSource(null);
     }
 
+    /** 复核原行顺序和日期 -> 模拟外协撤权及原行缺失 -> 必须拒绝返回部分信息。 */
+    @Test
+    void selfReceiptsRequireTheWholeAuthorizedOrderAndSortByBusinessDate() {
+        // 同款配码按原键区分。历史空日期在有日期的入库单之后。
+        var summary = new OrderTrackVO();
+        summary.setId(10L);
+        summary.setOrderId(10L);
+        assertNull(summary.getSelfReceipts());
+        // 分批原行均来自同一配码。
+        var source = line(20, "8");
+        source.setId(20L);
+        source.setOrderId(10L);
+        source.setCanOperate(true);
+        source.setReportedQty("8");
+        source.setStockInQty("8");
+        source.setOutsourcedQty("0");
+        summary.setLines(List.of(source));
+        // 两次不同业务日入库与一张旧直接报工。
+        var day = LocalDate.of(2026, 12, 31);
+        var old = new OrderTrackVO.SelfReceipt("70", "20", null, "SELF-1", 1, "PG-1", null, null, "1");
+        var second = new OrderTrackVO.SelfReceipt("72", "20", day, "SELF-2", 2, "PG-2", "MPS-2", 3, "2");
+        var first = new OrderTrackVO.SelfReceipt("71", "20", day, "SELF-2", 1, "PG-2", "MPS-2", 3, "4");
+        var prior = new OrderTrackVO.SelfReceipt("73", "20", day.minusDays(1), "SELF-3", 1, "PG-2", "MPS-2", 3, "1");
+        var rows = new ArrayList<>(List.of(old, second, prior, first));
+        OrderTrackService.attachReceipts(10L, summary, rows);
+        assertEquals(List.of(first, second, prior, old), summary.getSelfReceipts());
+        // 未授权的来源不通过空集合掩盖。
+        summary.setSelfReceipts(null);
+        source.setOutsourcedQty(null);
+        assertThrows(BusinessException.class, () -> OrderTrackService.attachReceipts(10L, summary, new ArrayList<>()));
+        source.setOutsourcedQty("0");
+        source.setCanOperate(false);
+        assertThrows(BusinessException.class, () -> OrderTrackService.attachReceipts(10L, summary, rows));
+        source.setCanOperate(true);
+        source.setId(21L);
+        assertThrows(BusinessException.class, () -> OrderTrackService.attachReceipts(10L, summary, rows));
+        source.setId(20L);
+        assertThrows(BusinessException.class, () -> OrderTrackService.attachReceipts(11L, summary, rows));
+        summary.setLines(List.of(source, source));
+        assertThrows(BusinessException.class, () -> OrderTrackService.attachReceipts(10L, summary, rows));
+        assertNull(summary.getSelfReceipts());
+        // 真正无已过账整件入库时，完整的可见订单才返回空数组。
+        summary.setLines(List.of(source));
+        OrderTrackService.attachReceipts(10L, summary, new ArrayList<>());
+        assertEquals(List.of(), summary.getSelfReceipts());
+    }
+
     /** 只在明确的原行视图开放规格相关列，切页、撤权和关键词必须同步收口。 */
     @Test
     void skuModeRequiresRealLineAndSourceRightsAtEachRequest() {

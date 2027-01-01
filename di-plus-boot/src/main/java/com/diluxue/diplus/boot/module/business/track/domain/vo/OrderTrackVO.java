@@ -5,6 +5,7 @@ import com.diluxue.diplus.base.common.permission.FieldResource;
 import com.diluxue.diplus.base.module.support.audit.security.AuditField;
 import com.diluxue.diplus.base.module.support.audit.security.AuditFieldPolicy;
 import com.diluxue.diplus.boot.module.business.reportnote.service.ReportNotes;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import lombok.Data;
 import com.diluxue.diplus.base.common.enumeration.BaseEnum;
 import com.diluxue.diplus.base.common.json.annotation.SerializeAsString;
@@ -286,4 +287,27 @@ public class OrderTrackVO {
     @AuditField(policy = AuditFieldPolicy.IGNORE)
     @FieldProperty(kind = FieldProperty.Kind.DEFINE, name = "齐料明细", editable = false, order = 24)
     private List<OrderTrackMaterialVO> materials;
+
+    /** 自制整件入库按原入库行核对。只在指定订单详情主动请求，另验每一层来源和派生数量。 */
+    @AuditField(policy = AuditFieldPolicy.IGNORE)
+    @FieldProperty("stockInQty")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private List<SelfReceipt> selfReceipts;
+
+    /**
+     * 仅返回已过账自制入库的核对凭据，不复制库存批次、条码、员工、仓库、金额或扩展字段。
+     * @param id 入库明细的字符串主键，一次报工的分批入库按此键区分
+     * @param productionLineId 本次授权详情中的生产配码行字符串主键
+     * @param date 入库单业务日，不以创建日补填
+     * @param number 入库单号
+     * @param sequence 入库原行的行序
+     * @param progressNumber 生产报工单号
+     * @param mpsNumber 来源制单号，直接关联排产的历史记录可为空
+     * @param mpsSeq 制单原行的行序，无制单时为空
+     * @param quantity 该笔已过账整件数量，十进制字符串
+     * @author DiPlus
+     * @since 2027/01/01
+     */
+    public record SelfReceipt(String id, String productionLineId, LocalDate date, String number, Integer sequence,
+                              String progressNumber, String mpsNumber, Integer mpsSeq, String quantity) {}
 }

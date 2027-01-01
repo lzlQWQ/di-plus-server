@@ -2181,6 +2181,28 @@ class OpenCatalogTest {
         // 长整型关联键按字符串返回，防止两边缺值时比较误通过。
         assertInstanceOf(String.class, lineId);
         assertEquals(lineId, ((Map<?, ?>) ((List<?>) detail.get("materials")).getFirst()).get("productionLineId"));
+        // 同一生产行分两批入库。可选开关只存在于进度详情，原来的查询不要求附带该参数。
+        var receiptOption = ((List<?>) operation(docs, "GET /openapi/order/track/{id}").get("parameters")).stream()
+                .map(p -> (Map<?, ?>) p).filter(p -> "selfReceipts".equals(p.get("name"))).findFirst().orElseThrow();
+        assertEquals("query", receiptOption.get("in"));
+        assertEquals(false, receiptOption.get("required"));
+        assertEquals(true, receiptOption.get("example"));
+        // 入库原行不能用订单主键代替配码行，也不能附带仓库、价格或金额。
+        var selfReceipts = (List<?>) detail.get("selfReceipts");
+        assertEquals(2, selfReceipts.size());
+        for (var value : selfReceipts) {
+            // 每个示例仅公开查看核对表所需的来源编号、业务日期、行序和件数。
+            var receipt = (Map<?, ?>) value;
+            assertEquals(lineId, receipt.get("productionLineId"));
+            assertInstanceOf(String.class, receipt.get("id"));
+            assertInstanceOf(String.class, receipt.get("quantity"));
+            assertEquals(Set.of("id", "productionLineId", "date", "number", "sequence", "progressNumber",
+                    "mpsNumber", "mpsSeq", "quantity"), receipt.keySet());
+        }
+        // 列表及导出不允许选择明细模式。
+        for (var action : List.of("page", "exports")) {
+            assertFalse(operation(docs, "GET /openapi/order/track/" + action).get("parameters").toString().contains("selfReceipts"));
+        }
         var ledger = (Map<?, ?>) operation(docs, "GET /openapi/finance/ledger/page").get("x-request-example");
         assertEquals("QUARTER", ((Map<?, ?>) ledger.get("query")).get("view"));
         // 锁排和解锁互相独立，拆分回传试排计算的天数和数量，不能携带任意排产结果。
