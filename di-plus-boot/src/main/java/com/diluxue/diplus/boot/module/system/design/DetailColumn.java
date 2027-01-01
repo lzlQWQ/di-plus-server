@@ -22,6 +22,8 @@ public interface DetailColumn {
             case "stockPacking" -> Map.of("boxes","箱贴明细");
             case "stockFrame" -> Map.of("lines","辅料唯一码明细");
             case "basicPallet" -> Map.of("lines","托盘明细");
+            case "annualPlan" -> Map.of("lines", "企划额度");
+            case "annualAllocation" -> Map.of("lines", "设计师分配");
             case "productLabel" -> Map.of("lines","打印明细");
             case "salesPackaging" -> Map.of("lines","包装物");
             case "stockTransport" -> Map.of("lines","装运货品");

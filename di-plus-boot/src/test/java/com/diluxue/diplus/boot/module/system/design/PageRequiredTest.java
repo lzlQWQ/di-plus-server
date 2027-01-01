@@ -162,6 +162,8 @@ class PageRequiredTest {
                 case stockTransfer,stockCount,stockAdjust,stockOtherin,stockOtherout,stockSale,stockRoll,stockSafety,stockSelfin,
                         stockFactoryreject,stockAllocate,stockSalereturn,stockFrame,stockToolin,stockToolout,stockTooltransfer,
                         stockToolcount,stockConsumein,stockConsumeout,stockConsumetransfer,stockConsumecount -> new StockDocument();
+                case annualPlan -> new com.diluxue.diplus.boot.module.business.annual.domain.entity.AnnualPlanEntity();
+                case annualAllocation -> new com.diluxue.diplus.boot.module.business.annual.domain.entity.AnnualAllocationEntity();
                 case supplyFabricQuality,supplyAccessoryQuality,supplyFabricDelivery,supplyAccessoryDelivery,supplySchedule,
                         supplyHold,supplyTransit -> new SupplyRecord();
                 case costShare -> new com.diluxue.diplus.boot.module.business.cost.share.domain.entity.CostShareEntity();

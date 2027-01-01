@@ -100,6 +100,8 @@ class SupportBoundaryTest {
                 Map.entry(DataScopeTypeEnum.APS_WORKFLOW, 802),
                 Map.entry(DataScopeTypeEnum.APS_PERIOD, 803),
                 Map.entry(DataScopeTypeEnum.PRODUCT_PATTERN, 1037),
+                Map.entry(DataScopeTypeEnum.ANNUAL_PLAN, 1098),
+                Map.entry(DataScopeTypeEnum.ANNUAL_ALLOCATION, 1099),
                 Map.entry(DataScopeTypeEnum.PERSONNEL_EMPLOYEE, 1042),
                 Map.entry(DataScopeTypeEnum.ATTENDANCE_RECORD, 1043),
                 Map.entry(DataScopeTypeEnum.PERFORMANCE_ACCOUNT, 1044),
@@ -180,6 +182,7 @@ class SupportBoundaryTest {
             String expectedDesc = switch (type) {
                 case WORKSTATION_PLAN -> "按建档部门和创建人控制，另校验制单、班组与人员或设备组范围";
                 case WORKSTATION_EQUIPMENT -> "按建档部门和创建人控制，机台同时核验设备组范围";
+                case ANNUAL_ALLOCATION -> "按建档部门和创建人控制，交集限定可用企划";
                 default -> "按建档部门和创建人控制";
             };
             assertEquals(expectedDesc, scope.getDataScopeTypeDesc());

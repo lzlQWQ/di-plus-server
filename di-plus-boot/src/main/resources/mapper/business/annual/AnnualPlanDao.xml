@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.diluxue.diplus.boot.module.business.annual.dao.AnnualPlanDao">
+    <select id="lockOptions" resultType="com.diluxue.diplus.base.module.support.dict.domain.vo.DictDataVO"
+            useCache="false" flushCache="true">
+        SELECT d.dict_code, d.disabled_flag AS dictDisabledFlag, v.id, v.data_value, v.data_label, v.disabled_flag
+        FROM dict d JOIN dict_data v ON v.dict_id=d.id AND v.deleted=0
+        WHERE d.deleted=0
+          AND d.dict_code IN ('product_series','product_season','product_wave','product_gender','material_year')
+        ORDER BY d.id,v.id FOR SHARE
+    </select>
+</mapper>

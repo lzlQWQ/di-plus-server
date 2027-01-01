@@ -116,6 +116,9 @@ public enum BizOrderTypeEnum {
     FINANCE_PAYOUT("FK", "付款单"),
     /** 预付款与实际付款使用不同的内部台账单号。 */
     FINANCE_PREPAYMENT("YF", "预付款单"),
+    /** 企划单和设计师分配批次采用独立编号。 */
+    ANNUAL_PLAN("YA", "年度企划"),
+    ANNUAL_ALLOCATION("AA", "企划分配"),
     /** 同一生产订单每次分批下达生成独立制单号。 */
     MPS_ORDER("ZD", "生产制单"),
     /** 制单样衣借出及归还共用一个编号序列。 */

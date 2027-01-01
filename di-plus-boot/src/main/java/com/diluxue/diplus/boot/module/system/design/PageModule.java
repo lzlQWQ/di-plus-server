@@ -182,6 +182,8 @@ public enum PageModule {
     basicPayMethod("付款方式", "basic:payMethod:", "basicPayMethod", "basic_pay_method", "", "code", "name", null, true),
     basicPurpose("结算用途", "basic:purpose:", "basicPurpose", "basic_purpose", "", "code", "name", null, true),
     basicTrade("港口与进出口费用", "basic:trade:", "basicTrade", "basic_trade", "", "", "name", null, true),
+    annualPlan("年度企划", "annual:plan:", "annualPlan", "annual_plan", "", "number", "name", DataScopeTypeEnum.ANNUAL_PLAN, true),
+    annualAllocation("企划分配", "annual:allocation:", "annualAllocation", "annual_allocation", "", "number", "", DataScopeTypeEnum.ANNUAL_ALLOCATION, true),
     bidProject("招投标项目", "project:bid:", "bidProject", "order_project", "bid", "number", "name", DataScopeTypeEnum.BID_PROJECT, true),
     cooperationOutsideNote("外协在外库存台账备注", "cooperation:outside:", "cooperationOutsideNote", "report_note", "cooperationOutsideNote", "", "", null, true),
     costShare("成本分摊", "cost:share:", "costShare", "mps_cost_share", "", "number", "", DataScopeTypeEnum.COST_SHARE, true),

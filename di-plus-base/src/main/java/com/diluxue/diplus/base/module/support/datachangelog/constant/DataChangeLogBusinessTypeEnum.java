@@ -147,6 +147,8 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     MATERIAL_PROCESS(DataChangeLogBusinessTypeEnum.MATERIAL_PROCESS_VALUE, "面料加工工序", true),
     /** 临时面料独立建档，业务权限和归属沿用面料开发范围。 */
     MATERIAL_TEMPORARY(DataChangeLogBusinessTypeEnum.MATERIAL_TEMPORARY_VALUE, "临时面料", true),
+    ANNUAL_PLAN(DataChangeLogBusinessTypeEnum.ANNUAL_PLAN_VALUE, "年度企划", true),
+    ANNUAL_ALLOCATION(DataChangeLogBusinessTypeEnum.ANNUAL_ALLOCATION_VALUE, "企划分配", true),
     DESIGN_TASK(DataChangeLogBusinessTypeEnum.DESIGN_TASK_VALUE, "设计师任务", true),
     /** 制单样衣账仅保留独立单据的版本和状态摘要。 */
     MPS_SAMPLE(DataChangeLogBusinessTypeEnum.MPS_SAMPLE_VALUE, "制单样衣账", true),
@@ -393,6 +395,10 @@ public enum DataChangeLogBusinessTypeEnum implements BaseEnum {
     public static final int MATERIAL_PROCESS_VALUE = 1094;
     /** 临时面料独立审计编码，不能按同号正式档案查询。 */
     public static final int MATERIAL_TEMPORARY_VALUE = 1950;
+    /** 年度企划额度与年度单据共用一个记录主键。 */
+    public static final int ANNUAL_PLAN_VALUE = 1098;
+    /** 企划分配归属每张真实批次单。 */
+    public static final int ANNUAL_ALLOCATION_VALUE = 1099;
     /** 设计师任务审计编码。 */
     public static final int DESIGN_TASK_VALUE = 1087;
     /** 制单样衣账。 */

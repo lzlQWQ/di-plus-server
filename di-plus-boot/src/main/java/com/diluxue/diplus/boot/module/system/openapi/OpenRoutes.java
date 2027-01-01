@@ -294,6 +294,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
                 if (m.stock() != null || m == PageModule.productPriceRatio || m == PageModule.supplyInventory
                         || m == PageModule.stockIncoming || m == PageModule.pieceStock) required.add("basic:warehouse:query");
                 switch (m) {
+                    case annualAllocation -> required.add("annual:plan:query");
                     case productLabel -> required.addAll(List.of("product:item:query", "product:barcode:query"));
                     case productPriceRatio -> required.add("product:category:query");
                     case productPattern, productItemRoute, supplyBom, supplySubstitute -> required.add("product:item:query");
@@ -1131,7 +1132,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
             case "notice" -> "物料管理";
             case "product" -> "款号管理";
             case "material" -> "物料管理";
-            case "order", "sales" -> "订单与采购";
+            case "order", "sales", "annual" -> "订单与采购";
             case "process" -> "工序档案";
             case "aps" -> "排产档案";
             case "partner", "customer" -> "往来单位";

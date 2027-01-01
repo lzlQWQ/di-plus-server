@@ -202,6 +202,16 @@ public class OpenSpecification {
             op.put("description", op.get("description") + (route.isArchiveSync()
                     ? "。仅限应用自己的账号调用，禁止代办。写入另验每项业务操作的接口与字段授权。"
                     : "。指定代办人须已获应用授权，否则返回 403 DELEGATE_DENIED。"));
+            if (path.startsWith("/openapi/annual/") || path.startsWith("/openapi/pageFields/annual")) {
+                op.put("description", op.get("description")
+                        + "。年度企划和企划分配分别按建档人、部门控制。年度与系列等选项另验 GET /openapi/product/item/options，"
+                        + "中小类另验 GET /openapi/product/category/list。分配必须授权 GET /openapi/annual/plan/{id}，"
+                        + "每行一个款式，选择 quotaId、designerId 并填写 itemName，新增须携带已审企划的 planVersion。"
+                        + "设计师受 system:user:query、systemUser.realName 和员工范围约束。每批一至五十行。"
+                        + "已有行以 id 保留，明确删除用 removedIds，清空可选数值用 clearKeys。"
+                        + "审核和生成须重新核对来源。生成以整批 lineIds 为准，另验 POST /openapi/product/item、"
+                        + "GET /openapi/product/item/{id}、设计款及实际写入字段权限。");
+            }
             if (path.startsWith("/openapi/srm/") || path.startsWith("/openapi/pageFields/srm")
                     || path.startsWith("/openapi/partner/") && path.endsWith("/plaintext")) {
                 op.put("description", op.get("description") + supplierNotes());
@@ -1046,6 +1056,8 @@ public class OpenSpecification {
                 case materialPlan -> "须能查看 materialPlan.orderNo、productionOrder.orderNo、productionOrder.status。";
                 case supplyInventory -> "须能查看 supplyInbound.warehouseId、supplyInbound.materialId、basicWarehouse.code 和 basicWarehouse.name。"
                         + "仅返回已过账、符合采购入库单创建人或部门范围、仓库可查且对应面料或辅料在用可见的入库单。";
+                case annualPlan -> "选项及引用要求 GET /openapi/product/item/options、GET /openapi/product/category/list 与对应字段权限。";
+                case annualAllocation -> "另验 GET /openapi/annual/plan/{id}、可见的企划单号及分配范围。";
                 case attendanceRecord -> "须能查看 personnelEmployee.name，应用还须获授权 GET /openapi/business/personnel/employees/{id}。";
                 case personnelCapacity -> "须能查看 personnelCapacity.teamId、personnelTeam.name，按班组与日人力范围取交集。";
                 case workpaySheet -> "须能查看 workpaySheet.employeeId 和 personnelEmployee.name。可见记录包含奖励且可看 reward 或 amount 时，应用还须获授权 GET /openapi/performance/account/page。";

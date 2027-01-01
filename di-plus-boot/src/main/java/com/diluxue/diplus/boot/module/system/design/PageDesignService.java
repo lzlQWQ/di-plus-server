@@ -452,6 +452,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 keys.addAll(MATERIAL_ANCHORS);
                 keys.removeAll(List.of("code","name","categoryId","purchaseUnitId","processUnitId"));
             }
+            case annualPlan -> keys.addAll(List.of("brand", "remark"));
+            case annualAllocation -> keys.add("remark");
             case salesOrder -> keys.addAll(List.of("shop","remark"));
             // 制单、日历的备注可配置。制单关联是通知上的条件项，不能强制填写。
             case mpsOrder,mpsSample,workday,orderTask,costShare -> keys.add("remark");
@@ -547,6 +549,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
             case srmReview -> Set.of("reason");
             case srmBid -> Set.of("bidNo", "sampleId", "designerId", "teamName", "processNo", "needSample", "deadline", "lines", "quotes");
             case srmMigration -> Set.of("batchNo", "sourceSystem", "objectType", "templateVersion", "cutoffTime", "lines");
+            case annualPlan -> Set.of("name", "productYear", "seasonId", "lines");
+            case annualAllocation -> Set.of("planId", "lines");
             case productItem -> Set.of("code", "name");
             case basicWarehouseRule -> Set.of("name", "business", "warehouseId");
             case materialItem, materialAccessory -> Set.of("code", "name", "categoryId", "purchaseUnitId", "processUnitId");
@@ -945,6 +949,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 } else if ("kind".equals(key)) check(Set.of("FABRIC","ACCESSORY","FINISHED","AQL").contains(value),"方案类型无效");
                 if("scheduleLocked".equals(key)) check(Set.of("true","false").contains(value),"锁排条件无效");
                 if("requestType".equals(key)) check(Set.of("ORDER","SUPPLEMENT","INDEPENDENT").contains(value),"申购类型无效");
+                if (Set.of("annualPlan", "annualAllocation").contains(resource) && "keyword".equals(key)) {
+                    check(value.length() <= 100, "企划关键词过长");
+                }
                 if ("sourceType".equals(key)) {
                     // 通知单和检验单用同名参数，各自只接受业务枚举内的来源。
                     if (PageModule.valueOf(resource).notice()!=null)
@@ -981,6 +988,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
                         check(Set.of("DRAFT","APPROVED","VOID").contains(value),"检验单状态无效");
                     } else if (module==PageModule.mpsSample) {
                         check(Set.of("DRAFT","APPROVED").contains(value),"样衣借还状态无效");
+                    } else if (module == PageModule.annualPlan || module == PageModule.annualAllocation) {
+                        check(Set.of("DRAFT", "APPROVED", "VOID").contains(value), "企划状态无效");
                     } else if (module==PageModule.mpsOrder) {
                         // 制单没有配库与转领料状态。
                         check(Set.of("DRAFT","APPROVED","VOID").contains(value),"制单状态无效");
@@ -1183,6 +1192,13 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 if (module==PageModule.orderTask && access.canView(resource,"number")) allowed.add("number");
                 if (module==PageModule.orderTask && access.canView(resource,"dueDate")) allowed.addAll(List.of("dueStart","dueEnd"));
             }
+            return allowed;
+        }
+        if (module == PageModule.annualPlan || module == PageModule.annualAllocation) {
+            if (!allowed(resource, "query")) return allowed;
+            if (access.canView(resource, "status")) allowed.add("status");
+            if (access.canView(resource, "number") || access.canView(resource, "remark")
+                    || module == PageModule.annualPlan && access.canView(resource, "name")) allowed.add("keyword");
             return allowed;
         }
         // 新单据的日期参数名和销售单一致。

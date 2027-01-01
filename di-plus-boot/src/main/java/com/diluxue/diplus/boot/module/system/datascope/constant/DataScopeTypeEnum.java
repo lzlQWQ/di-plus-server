@@ -181,6 +181,8 @@ public enum DataScopeTypeEnum implements BaseEnum {
     ORDER_CUSTOM(1078, 1078, "定制单与生产通知", "按建档部门和创建人控制"),
     PRODUCT_APPLICATION(1079, 1079, "款号申请", "按建档部门和创建人控制"),
     MATERIAL_DEVELOPMENT(1086, 1086, "面料开发单", "按建档部门和创建人控制"),
+    ANNUAL_PLAN(1098, 1098, "年度企划", "按建档部门和创建人控制"),
+    ANNUAL_ALLOCATION(1099, 1099, "企划分配", "按建档部门和创建人控制，交集限定可用企划"),
     DESIGN_TASK(1087, 1087, "设计师任务", "按建档部门和创建人控制"),
     /** 主级与子级分别检查范围，读取子级还要复核关联的主级。 */
     MATERIAL_TECHNIQUE(1089, 1089, "面料工艺目录", "按建档部门和创建人控制"),

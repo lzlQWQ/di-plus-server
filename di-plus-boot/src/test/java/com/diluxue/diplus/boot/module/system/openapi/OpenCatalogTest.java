@@ -177,6 +177,7 @@ class OpenCatalogTest {
                     // 共用处理器按具体动作校验批量授权，单张路径不能替代它。
                     () -> verifyStockBatches(routes, docs),
                     // 固定的在外台账和仓库推荐不能按通用单据的动态路径注册。
+                    () -> verifyAnnual(routes),
                     () -> verifyWarehouseFlows(routes, docs),
                     // 核对共享控制器和独立控制器的反向覆盖，避免目录遗漏或越权。
                     () -> verifyFinance(routes, docs),
@@ -678,6 +679,7 @@ class OpenCatalogTest {
                     PageModule.supplyBom, PageModule.supplySubstitute).contains(module)) required.add("product:item:query");
             if (module == PageModule.productLabel) required.add("product:barcode:query");
             if (module == PageModule.partnerSupplierAddress) required.add("partner:supplier:query");
+            if (module == PageModule.annualAllocation) required.add("annual:plan:query");
             if (module == PageModule.productPriceRatio) required.addAll(Set.of("product:category:query", "basic:warehouse:query"));
             if (Set.of(PageModule.attendanceRecord, PageModule.workpaySheet, PageModule.dispatchJob).contains(module))
                 required.add("personnel:employee:query");
@@ -716,6 +718,8 @@ class OpenCatalogTest {
             if (module.stock() != null) assertTrue(text.contains("basicWarehouse.name"), key);
             // 确认依赖的真实字段和独立接口出现在对应文档中。
             var expected = switch (module) {
+                case annualPlan -> List.of("GET /openapi/product/item/options", "GET /openapi/product/category/list");
+                case annualAllocation -> List.of("GET /openapi/annual/plan/{id}");
                 case attendanceRecord -> List.of("GET /openapi/business/personnel/employees/{id}", "personnelEmployee.name");
                 case workpaySheet -> List.of("GET /openapi/performance/account/page", "workpaySheet.employeeId");
                 case personnelCapacity -> List.of("personnelCapacity.teamId", "personnelTeam.name");
@@ -2984,6 +2988,28 @@ class OpenCatalogTest {
         }
     }
 
+    /** 检查年度企划、分配批次与生成设计款的独立动作及目录约束。 */
+    private void verifyAnnual(OpenRoutes routes) {
+        for (String part : List.of("plan", "allocation")) {
+            String path = "/openapi/annual/" + part;
+            String prefix = "annual:" + part + ":";
+            String query = prefix + "query";
+            for (String suffix : List.of("/page", "/{id}", "/options")) {
+                verifyGrants(routes, "GET " + path + suffix, Set.of(query));
+            }
+            verifyGrants(routes, "GET " + path + "/exports", Set.of(query, prefix + "export"));
+            verifyGrants(routes, "GET " + path + "/{id}/lines/exports", Set.of(query, prefix + "export"));
+            verifyGrants(routes, "POST " + path, Set.of(query, prefix + "add"));
+            verifyGrants(routes, "PUT " + path, Set.of(query, prefix + "update"));
+            verifyGrants(routes, "PUT " + path + "/approval", Set.of(query, prefix + "approve"));
+            verifyGrants(routes, "PUT " + path + "/revocation", Set.of(query, prefix + "unapprove"));
+            verifyGrants(routes, "PUT " + path + "/cancellation", Set.of(query, prefix + "void"));
+        }
+        verifyGrants(routes, "POST /openapi/annual/allocation/items",
+                Set.of("annual:allocation:query", "annual:allocation:generate", "product:item:add", "product:item:query"));
+        assertFalse(routes.catalog().stream().anyMatch(r -> r.key().startsWith("PUT /openapi/pageFields/annual")
+                && r.key().endsWith("/extensions")));
+    }
     /**
      * 执行流程：核对在外台账的独立只读授权 -> 用领料行键查询流水 -> 验证仓库规则与推荐的权限边界。
      * @param routes 已经 MVC 展开的开放目录

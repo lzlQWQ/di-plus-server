@@ -969,12 +969,48 @@ final class OpenExamples {
         };
     }
 
+    /** 年度企划与分配的示例仅描述参数形状。主键、版本及真实分类关系由调用者重新查询。 */
+    private static Map<String, Object> annual(String key) {
+        boolean plan = key.contains("/annual/plan");
+        String id = plan ? "12001" : "14001";
+        var quota = Map.of("seriesId", "305", "middleId", "20", "categoryId", "21", "quantity", 3);
+        var assigned = Map.of("quotaId", "13001", "designerId", "201", "itemName", "春季衬衫");
+        var annual = Map.of("name", "年度春季企划", "productYear", 2027, "seasonId", "301", "lines", List.of(quota));
+        var batch = Map.of("planId", "12001", "planVersion", 2, "lines", List.of(assigned));
+        var detail = Map.of("id", id, "version", 1, "number", plan ? "YA001" : "AA001", "status", "DRAFT");
+        return switch (key) {
+            case "GET /openapi/annual/plan/page", "GET /openapi/annual/allocation/page" ->
+                    Map.of("query", Map.of("pageNum", 1, "pageSize", 50),
+                            "data", Map.of("pageNum", 1, "pageSize", 50, "pages", 1, "total", 1,
+                                    "emptyFlag", false, "list", List.of(detail)));
+            case "GET /openapi/annual/plan/{id}", "GET /openapi/annual/allocation/{id}" ->
+                    Map.of("path", Map.of("id", id), "data", detail);
+            case "GET /openapi/annual/plan/options", "GET /openapi/annual/allocation/options" ->
+                    Map.of("query", Map.of("source", plan ? "seriesId" : "designerId"));
+            case "GET /openapi/annual/plan/exports", "GET /openapi/annual/allocation/exports" ->
+                    Map.of("query", Map.of("status", "DRAFT"));
+            case "GET /openapi/annual/plan/{id}/lines/exports", "GET /openapi/annual/allocation/{id}/lines/exports" ->
+                    Map.of("path", Map.of("id", id));
+            case "POST /openapi/annual/plan", "POST /openapi/annual/allocation" ->
+                    Map.of("body", plan ? annual : batch, "data", id);
+            case "PUT /openapi/annual/plan", "PUT /openapi/annual/allocation" ->
+                    Map.of("body", Map.of("id", id, "version", 1, "remark", "核对后提交"), "data", id);
+            case "POST /openapi/annual/allocation/items" ->
+                    Map.of("body", Map.of("id", id, "version", 2, "lineIds", List.of("15001")));
+            case "PUT /openapi/annual/plan/approval", "PUT /openapi/annual/allocation/approval",
+                 "PUT /openapi/annual/plan/revocation", "PUT /openapi/annual/allocation/revocation",
+                 "PUT /openapi/annual/plan/cancellation", "PUT /openapi/annual/allocation/cancellation" ->
+                    Map.of("body", Map.of("id", id, "version", 1));
+            default -> Map.of();
+        };
+    }
     /**
      * 仅对 /openapi/material/ 中有特定字段组合要求的操作提供示例。
      * @param key 请求方法和路径模板
      * @return 当前操作的示例，未指定时返回空映射
      */
     private static Map<String, Object> material(String key) {
+        if (key.contains(" /openapi/annual/")) return annual(key);
         // 开发单的临时主键、保存行键和正式面料主键分别举例，避免把三者混用。
         if (key.contains(" /openapi/material/development")) return development(key);
         if (key.contains(" /openapi/material/technique")) {
