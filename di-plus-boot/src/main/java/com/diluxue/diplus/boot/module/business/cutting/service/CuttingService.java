@@ -328,6 +328,31 @@ public class CuttingService implements PageRecords.ReferenceSource {
         return result;
     }
 
+    /**
+     * 复核原制单范围 -> 若有派工则解析真实工票 -> 锁已审核计划，串行分配工序计时件数。
+     * @param planId 直接选择的裁剪计划或原计时记录的计划主键
+     * @param ticketId 由派工服务核准的实际工票主键
+     * @return 仅供其他业务服务在当前事务内核对上限和制单的最小投影
+     */
+    public CuttingEntity lockTimingPlan(Long planId, Long ticketId) {
+        RequestUtil.requireOpenRoute("GET /openapi/cutting/plan/{id}");
+        authorize("query");
+        require(see(RESOURCE, "number", "status", "quantity", "actualQty"));
+        if (ticketId != null) {
+            // 派工来源已锁定工票，仍须比对原计划归属。
+            var card = cards.selectOne(Wrappers.lambdaQuery(CuttingTicketEntity.class)
+                    .select(CuttingTicketEntity::getPlanId).eq(CuttingTicketEntity::getId, ticketId));
+            check(card != null && (planId == null || planId.equals(card.getPlanId())), "计时工票与计划不一致");
+            planId = card.getPlanId();
+        }
+        // 一张计划的所有员工和工序共用此锁，撤审也须持有同一锁。
+        var row = plans.selectOne(visible(false).select(CuttingEntity::getId, CuttingEntity::getNumber,
+                CuttingEntity::getMpsId, CuttingEntity::getQuantity, CuttingEntity::getActualQty)
+                .eq(CuttingEntity::getId, planId).eq(CuttingEntity::getStatus, APPROVED.name()).last(LOCK));
+        check(row != null && row.getActualQty() != null && row.getQuantity() != null, "请先核对已审核计划和实裁件数");
+        return row;
+    }
+
     /** 复核范围 -> 详情查询，写操作锁主单串行处理。 */
     private CuttingEntity plan(Long id, boolean lock) {
         // 单据已超范围时不返回状态或存在性信息。
@@ -793,6 +818,8 @@ public class CuttingService implements PageRecords.ReferenceSource {
             } else {
                 check(APPROVED.name().equals(previous), "请先审核裁剪计划");
                 if ("unapprove".equals(action)) {
+                // 直接按计划登记的计时未必有扫码工票，不可只依赖工票占用。
+                pay.getObject().requireTimingPlanFree(row.getId());
                     check(plans.selectList(Wrappers.lambdaQuery(CuttingEntity.class).select(CuttingEntity::getId)
                             .eq(CuttingEntity::getMpsLineId, row.getMpsLineId()).eq(CuttingEntity::getStatus, APPROVED.name())
                             .gt(CuttingEntity::getApprovalSeq, row.getApprovalSeq()).last(LOCK)).isEmpty(),

@@ -88,7 +88,7 @@ class WorkforceReferenceSourceTest {
         var performance = new PerformanceService(performanceRules, accounts, null, null, null, people, null, null,
                 scopes, resolver, fields, null, null, null, null);
         var pay = new WorkpayService(sheets, null, null, null, null, null, null, null, people, fields, scopes,
-                resolver, null, null, null);
+                resolver, null, null, null, null);
         source = new WorkforceReferenceSource(people, attendance, rules, performance, pay);
         var user = new AdminRequestUser();
         user.setId(73L);

@@ -461,6 +461,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             case mpsOrder,mpsSample,workday,orderTask,costShare -> keys.add("remark");
             case financeImportBill -> keys.addAll(List.of("etd","eta","customsNumber","declarationDate","remark"));
             case workstationPlan -> keys.add("remark");
+            case workHours -> keys.add("remark");
             case workstationEquipment -> keys.addAll(List.of("specification", "stationNo", "remark"));
             case cuttingPlan -> keys.addAll(List.of("marker","markerLength","layers","ratio","bundleSize","actualQty","remark"));
             // 两类来源通用的检验阶段和缺陷数可由公司设为必填。
@@ -562,6 +563,7 @@ public class PageDesignService implements DictService.ReferenceGuard {
             case salesOrder -> Set.of("number","date","customerId","dueDate","lines");
             case costShare -> Set.of("number","date","subject","expense","projects");
             case workstationPlan -> Set.of("mode", "mpsId", "lines");
+            case workHours -> Set.of("employeeId", "workDate", "price", "taskName", "hours", "manualHours", "startTime", "endTime");
             case workstationEquipment -> Set.of("status", "name");
             case cuttingPlan -> Set.of("number","mpsLineId","cutDate","quantity");
             case orderTask -> Set.of("number","productionId","title","assigneeId","dueDate");
@@ -969,6 +971,9 @@ public class PageDesignService implements DictService.ReferenceGuard {
                 if ("workstationPlan".equals(resource) && "mode".equals(key)) {
                     check(Set.of("PERSON", "MACHINE").contains(value), "工位方案类型无效");
                 }
+                if ("workHours".equals(resource) && "keyword".equals(key)) {
+                    check(value.length() <= 50, "计时单号过长");
+                }
                 if (Set.of("workstationPlan", "workstationEquipment").contains(resource) && "keyword".equals(key)) {
                     check(value.length() <= 100, "关键词过长");
                 }
@@ -980,6 +985,8 @@ public class PageDesignService implements DictService.ReferenceGuard {
                     if (module.finance()!=null) {
                         // 以业务状态枚举为准，阻止保存当前页面无法识别的默认值。
                         check(Arrays.stream(FinanceKind.Status.values()).anyMatch(status -> status.name().equals(value)), "状态无效");
+                    } else if (module == PageModule.workHours) {
+                        check(Set.of("DRAFT", "APPROVED", "FINANCED", "VOID").contains(value), "计时状态无效");
                     } else if (module == PageModule.workstationEquipment) {
                         check(Set.of("ENABLED", "DISABLED").contains(value), "设备状态无效");
                     } else if (module == PageModule.workstationPlan) {
@@ -1175,6 +1182,13 @@ public class PageDesignService implements DictService.ReferenceGuard {
             if (!allowed(resource, "query")) return allowed;
             if (access.canView(resource, "status")) allowed.add("status");
             if (access.canView(resource, "number") || access.canView(resource, "remark")) allowed.add("keyword");
+            return allowed;
+        }
+        if (module == PageModule.workHours) {
+            // 员工和月份由当前工资归属决定，不存为公司条件。
+            if (!allowed(resource, "query")) return allowed;
+            if (access.canView(resource, "status")) allowed.add("status");
+            if (access.canView(resource, "number")) allowed.add("keyword");
             return allowed;
         }
         if (module == PageModule.workstationPlan || module == PageModule.workstationEquipment) {

@@ -15,7 +15,9 @@ public enum WorkpayKind {
     QUALITY("质检计件"),
     /** 临时工序。 */
     TEMP("临时工序"),
-    /** 计时工资。 */
+    /** 计时工单，数量及价格由已财核来源提供。 */
+    TIMED("计时工单"),
+    /** 手工计时工资，保留原有口径。 */
     HOURS("计时工资");
     /** 工作簿和变更记录使用的中文名。 */
     private final String title;

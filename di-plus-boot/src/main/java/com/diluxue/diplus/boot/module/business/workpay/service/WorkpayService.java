@@ -24,6 +24,8 @@ import com.diluxue.diplus.boot.module.business.performance.service.PerformanceSe
 import com.diluxue.diplus.boot.module.business.personnel.service.PersonnelService;
 import com.diluxue.diplus.boot.module.business.quality.workshop.service.WorkshopService;
 import com.diluxue.diplus.boot.module.business.workpay.dao.*;
+import com.diluxue.diplus.boot.module.business.workpay.hours.domain.entity.WorkHoursEntity;
+import com.diluxue.diplus.boot.module.business.workpay.hours.service.WorkHoursService;
 import com.diluxue.diplus.boot.module.business.workpay.domain.dto.WorkpayQueryDTO;
 import com.diluxue.diplus.boot.module.business.workpay.domain.dto.WorkpayUpdateDTO;
 import com.diluxue.diplus.boot.module.business.workpay.domain.entity.*;
@@ -67,6 +69,7 @@ public class WorkpayService {
     private final BizNoUtil numbers;
     private final PageDesignService design;
     private final AuditEventPublisher publisher;
+    private final ObjectProvider<WorkHoursService> timing;
     /** 每单最多 200 张工票，每批至多 20,000 个来源键，预留员工及接收人的双份查询参数。 */
     private static final int WAGE_BATCH = 100;
     /** 扫码裁床工票的固定计件工序，与原始入账快照一致。 */
@@ -127,12 +130,13 @@ public class WorkpayService {
         require(doc!=null);
         // 工资属于敏感人员资料，人员档案范围也必须覆盖当前单据。
         require(view("employeeId") && personnel.employeeNames(List.of(doc.employeeId),false).containsKey(doc.employeeId));
+        require(hiddenTimed(List.of(id)).isEmpty());
         if (!lock) return doc;
         // 锁与条件更新配合，串行反向冲销及跨模块占用。
         require(sheets.lock(id)!=null);
         var latest=Wrappers.lambdaQuery(WorkpayEntity.class).eq(WorkpayEntity::getId,id);
         doc=sheets.selectOne(scopes.query(latest,SCOPE,WorkpayEntity::getDepartmentId));
-        require(doc!=null);
+        require(doc!=null && hiddenTimed(List.of(id)).isEmpty());
         return doc;
     }
 
@@ -207,11 +211,15 @@ public class WorkpayService {
             require(view("employeeId"));
             personnel.requireEmployeeReference();
         }
-        return visible.stream().map(WorkpayEntity::getId).toList();
+        var accepted=visible.stream().map(WorkpayEntity::getId).toList();
+        var hidden=hiddenTimed(accepted);
+        return accepted.stream().filter(id -> !hidden.contains(id)).toList();
     }
 
     /** 批量读取被授权人员名称 -> 输出工资独立字段，不回退到员工编号。 */
     private List<WorkpayVO> headers(List<WorkpayEntity> docs) {
+        // 工资列表自身的权限保留，但来源已失权时不能从小计或应结金额推算原计时工价。
+        var hiddenHours=hiddenTimed(docs.stream().map(WorkpayEntity::getId).toList());
         // 二次复核人员显示名，授权变化时不得通过导出恢复字段。
         boolean employee=view("employeeId") && granted("personnel:employee:query") && fields.canView("personnelEmployee","name");
         var names=employee && !docs.isEmpty()
@@ -242,7 +250,7 @@ public class WorkpayService {
             if (view("status")) vo.status=doc.status;
             if (view("remark")) vo.remark=doc.remark;
             if (view("includeReward")) vo.includeReward=doc.includeReward;
-            if (names.containsKey(doc.employeeId)) {
+            if (names.containsKey(doc.employeeId) && !hiddenHours.contains(doc.id)) {
                 if (view("baseAmount")) vo.baseAmount=doc.baseAmount;
                 boolean readable=!doc.includeReward || view("reward") && selected.getOrDefault(doc.month,Set.of()).contains(doc.employeeId);
                 if (readable && view("reward")) vo.reward=doc.reward;
@@ -254,8 +262,22 @@ public class WorkpayService {
         }).toList();
     }
 
+    /** 一次只核本批已授权工资引用。任何工单缺少字段或撤权，整单合计均不可通过旁路还原。 */
+    private Set<Long> hiddenTimed(List<Long> ids) {
+        var hidden=new HashSet<Long>();
+        for (int i=0;i<ids.size();i+=WAGE_BATCH) {
+            var links=sheets.timedLinks(ids.subList(i,Math.min(i+WAGE_BATCH,ids.size())));
+            if (links.isEmpty()) continue;
+            var refs=links.stream().map(WorkpayItemEntity::getSourceId).filter(Objects::nonNull).distinct().toList();
+            var visible=timing.getObject().paySources(refs,false);
+            for (var link:links) if (link.sourceId==null || !visible.containsKey(link.sourceId)) hidden.add(link.sheetId);
+        }
+        return hidden;
+    }
+
     /** 锁定来源单时校验有效工票 -> 逐次复核归属与加工内容 -> 使用原单实际产量，禁止手填替换。 */
-    private void source(WorkpayEntity doc,WorkpayItemEntity row,boolean lock) {
+    private Integer source(WorkpayEntity doc,WorkpayItemEntity row,boolean lock) {
+        Integer sourceVersion=null;
         // 来源种类固定，按真实业务服务校验状态、权限、范围和员工。
         switch (WorkpayKind.valueOf(row.kind)) {
             case CUT -> {
@@ -283,15 +305,25 @@ public class WorkpayService {
                 row.processName=piece.processName();
                 row.quantity=piece.quantity();
             }
+            case TIMED -> {
+                // 按已财核状态核实真实业务员工、自然月和计时快照。原单核准价是唯一来源。
+                var timed=timing.getObject().paySource(row.sourceId,doc.employeeId,doc.month,lock);
+                sourceVersion=timed.getVersion();
+                row.sourceNumber=timed.getNumber();
+                row.processName=timed.getTaskName();
+                row.quantity=timed.getHours();
+                row.price=timed.getPrice();
+            }
             default -> {
-                // 临时工序和计时只接受本单录入。
+                // 临时工序和手填工时只接受本单录入。
                 check(row.sourceId==null,"临时工序或工时不能关联其他工票");
-                return;
+                return null;
             }
         }
         // 任何来源字段缺失均拒绝生成或覆盖快照。
         require(row.sourceNumber!=null && row.processName!=null && row.quantity!=null);
         row.activeSourceId=row.sourceId;
+        return sourceVersion;
     }
 
     /** 逐工票复核原值 -> 若过往工票已转其他单或不可访问，不从历史快照泄露来源。 */
@@ -304,7 +336,10 @@ public class WorkpayService {
             current.sourceId=row.sourceId;
             source(doc,current,lock);
             // 逐单与批查都以原单号、工序和实际数量核对，不用当前值改写快照。
-            check(sameTicket(row,current.sourceNumber,current.processName,current.quantity),"来源资料已变更，请核实工资工票");
+            check(sameTicket(row,current.sourceNumber,current.processName,current.quantity)
+                    && (!WorkpayKind.TIMED.name().equals(row.kind) || row.price!=null && current.price.compareTo(row.price)==0
+                    && row.sourceId.equals(row.activeSourceId) && row.itemAmount!=null
+                    && subtotal(current.quantity,current.price).compareTo(row.itemAmount)==0),"来源资料已变更，请核实工资工票");
         }
     }
 
@@ -422,6 +457,16 @@ public class WorkpayService {
     /** 按来源排他锁互斥 -> 仅当前无占用时允许撤销或建立其他来源。 */
     public void requireFree(String kind,Long id) {
         check(items.occupied(WorkpayKind.valueOf(kind).name(),id)==null,"工票已有工资占用，请先处理关联工资单");
+    }
+
+    /** 上游已锁定真实计划或派工，不能撤销仍有活动计时工单的来源。 */
+    public void requireTimingPlanFree(Long id) {
+        timing.getObject().requireProductionFree(id,true);
+    }
+
+    /** 派工签收逆向必须释放工单，不影响单纯质检登记。 */
+    public void requireTimingDispatchFree(Long id) {
+        timing.getObject().requireProductionFree(id,false);
     }
 
     /** 绩效审核与工资月结都先锁在职人员，避免同月变动静默漏计。 */
@@ -549,7 +594,7 @@ public class WorkpayService {
      * @param docs 已通过员工和绩效校验的本批工资
      */
     private void retainVerifiedTickets(Map<Long, WorkpayEntity> docs) {
-        // 必须包含来源键缺失的计件行，不能把缺失的来源误判为合法手填；不读取工资工价和明细金额。
+        // 不读取具体工价或行金额。计时工单另在数据库比对已占用原价与金额，避免普通工资明细暴露。
         var lines = items.selectList(Wrappers.lambdaQuery(WorkpayItemEntity.class)
                 .select(WorkpayItemEntity::getSheetId, WorkpayItemEntity::getKind, WorkpayItemEntity::getSourceId,
                         WorkpayItemEntity::getActiveSourceId, WorkpayItemEntity::getSourceNumber,
@@ -570,6 +615,8 @@ public class WorkpayService {
         var cuts = sourceIds(lines, WorkpayKind.CUT);
         var jobs = sourceIds(lines, WorkpayKind.DISPATCH);
         var checks = sourceIds(lines, WorkpayKind.QUALITY);
+        var timed = sourceIds(lines, WorkpayKind.TIMED);
+        Map<Long, WorkHoursEntity> hours = timed.isEmpty() ? Map.of() : timing.getObject().paySources(timed, true);
         // 每种来源在本批最多一次读取，分别执行扫码、派工签收、质检和返修校验。
         Map<Long, CuttingService.Ticket> cards = cuts.isEmpty() ? Map.of() : cutting.getObject().payTickets(cuts);
         Map<Long, WorkshopService.Piece> direct = jobs.isEmpty() ? Map.of() : workshop.getObject().directPayPieces(jobs);
@@ -584,6 +631,12 @@ public class WorkpayService {
                 valid = line.sourceId == null && line.activeSourceId == null;
             } else if (line.sourceId == null || !line.sourceId.equals(line.activeSourceId)) {
                 valid = false;
+            } else if (WorkpayKind.TIMED.name().equals(line.kind)) {
+                // 来源必须仍是该员工当月已财核的工单，工时、工价、金额均为原始十进制值。
+                var paid = hours.get(line.sourceId);
+                valid = paid != null && doc.employeeId.equals(paid.getEmployeeId()) && paid.getWorkDate() != null
+                        && YearMonth.from(paid.getWorkDate()).toString().equals(doc.month)
+                        && sameTicket(line, paid.getNumber(), paid.getTaskName(), paid.getHours());
             } else if (WorkpayKind.CUT.name().equals(line.kind)) {
                 // 裁床使用真实扫码票号及当前有效件数。
                 var ticket = cards.get(line.sourceId);
@@ -692,7 +745,11 @@ public class WorkpayService {
     /** 原始行不能改价、换源或借保存删除。新行必须复核来源、工序、数量和工价。 */
     private WorkpayItemEntity append(WorkpayEntity doc,WorkpayUpdateDTO.Item input,boolean add) {
         write(add,"kind","quantity","price","processName");
-        check(input.kind()!=null && input.price()!=null,"请填写工资来源和工价");
+        boolean timed=input.kind()==WorkpayKind.TIMED;
+        check(input.kind()!=null && (timed ? input.price()==null && input.sourceVersion()!=null
+                : input.price()!=null && input.sourceVersion()==null),"请核对工资来源、单价和计时工单版本");
+        if (timed) timing.getObject().requireTransfer();
+        if (input.kind()==WorkpayKind.HOURS) timing.getObject().requireManualFree(doc.employeeId,doc.month);
         var row=new WorkpayItemEntity();
         row.kind=input.kind().name();
         row.price=input.price();
@@ -708,7 +765,13 @@ public class WorkpayService {
         } else {
             write(add,"sourceId");
             check(row.sourceId!=null && input.processName()==null && input.quantity()==null,"请选择原单，关联数量和工序由原单带入");
-            source(doc,row,true);
+            var version=source(doc,row,true);
+            if (timed) {
+                timing.getObject().requireTransfer();
+                check(input.sourceVersion().equals(version),"计时工单已变化，请重新选择");
+            } else if (input.kind()==WorkpayKind.DISPATCH || input.kind()==WorkpayKind.QUALITY) {
+                timing.getObject().requirePieceFree(row.sourceId,input.kind()==WorkpayKind.QUALITY);
+            }
             requireFree(row.kind,row.sourceId);
         }
         // 服务端重新计算金额和动态值归属。
@@ -735,7 +798,7 @@ public class WorkpayService {
             } else {
                 var row=remaining.remove(item.id());
                 check(row!=null && item.kind()==null && item.processName()==null && item.quantity()==null
-                        && item.price()==null && item.sourceId()==null,"已存工票不能换源或改价，请使用调价操作");
+                        && item.price()==null && item.sourceId()==null && item.sourceVersion()==null,"已存工票不能换源或改价，请使用调价操作");
                 row.rowExtensions=item.rowExtensions();
                 lines.add(row);
             }
@@ -747,7 +810,10 @@ public class WorkpayService {
     /** 工票按分相加 -> 绩效快照仅在月结后计入，不按来源档案重刷。 */
     static void total(WorkpayEntity doc,List<WorkpayItemEntity> lines) {
         // 同一人员同月工时不允许超过自然月总时长。
-        var hours=lines.stream().filter(row -> WorkpayKind.HOURS.name().equals(row.kind))
+        boolean sourced=lines.stream().anyMatch(row -> WorkpayKind.TIMED.name().equals(row.kind));
+        check(!sourced || lines.stream().noneMatch(row -> WorkpayKind.HOURS.name().equals(row.kind)),
+                "同一工资月不能混用手填工时与计时工单");
+        var hours=lines.stream().filter(row -> WorkpayKind.HOURS.name().equals(row.kind) || WorkpayKind.TIMED.name().equals(row.kind))
                 .map(WorkpayItemEntity::getQuantity).reduce(BigDecimal.ZERO,BigDecimal::add);
         check(hours.compareTo(BigDecimal.valueOf(YearMonth.parse(doc.month).lengthOfMonth()*24L))<=0,
                 "计薪工时不得超过当月总时长");
@@ -870,6 +936,7 @@ public class WorkpayService {
         verify(doc,lines,true);
         var row=lines.stream().filter(item -> item.id.equals(input.itemId())).findFirst().orElse(null);
         check(row!=null && row.price.compareTo(input.price())!=0,"请选择本单工票并修改工价");
+        check(!WorkpayKind.TIMED.name().equals(row.kind),"计时工单价格随原单财核，不允许在工资单调价");
         // 业务流水冻结调价前后的价格，通用日志只记动作和版本。
         var event=new WorkpayEventEntity();
         event.itemId=row.id;
@@ -898,6 +965,8 @@ public class WorkpayService {
         var event=new WorkpayEventEntity();
         if (doc.includeReward) require(view("includeReward") && view("reward"));
         if (action==WorkpayAction.POST) {
+            // 与计时工单建档共用员工锁，明确拒绝漏结，不自动补入任何工资行。
+            timing.getObject().requireSettled(doc.employeeId,doc.month,doc.id);
             // 只有显式选计的已审工资才锁取该月绩效。
             if (doc.includeReward) {
                 RequestUtil.requireOpenRoute("GET /openapi/performance/account/page");

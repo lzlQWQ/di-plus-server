@@ -695,6 +695,8 @@ public class DispatchService extends ServiceImpl<DispatchDao, DispatchEntity> im
                 // 任一来源已占用时保持已签收，不能因单据来自其他部门而漏检。
                 quality.getObject().requirePayFree(row.getId());
                 wages.getObject().requireFree("DISPATCH", row.getId());
+                // 计时工单从登记起占用签收结果，即使工资尚未起草也须先释放。
+                wages.getObject().requireTimingDispatchFree(row.getId());
                 stock.getObject().requireDispatchFree(row.getId());
             }
             case OFFLINE, REWORK -> quality.getObject().requireFree(row.getId());

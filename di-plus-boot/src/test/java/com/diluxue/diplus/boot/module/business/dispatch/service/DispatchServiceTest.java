@@ -160,6 +160,7 @@ class DispatchServiceTest {
         service.verifyReversal(row);
         verify(workshop, times(2)).requirePayFree(71L);
         verify(wages).requireFree("DISPATCH", 71L);
+        verify(wages).requireTimingDispatchFree(71L);
         verify(stock).requireDispatchFree(71L);
         run(row, REVERSE);
         assertEquals("PENDING", row.getStatus());

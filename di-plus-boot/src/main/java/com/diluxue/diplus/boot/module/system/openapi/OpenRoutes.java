@@ -301,7 +301,7 @@ public class OpenRoutes implements SmartInitializingSingleton {
                     case productPattern, productItemRoute, supplyBom, supplySubstitute -> required.add("product:item:query");
                     case partnerSupplierAddress -> required.add("partner:supplier:query");
                     case basicLocation -> required.add("basic:warehouse:query");
-                    case attendanceRecord, workpaySheet -> required.add("personnel:employee:query");
+                    case attendanceRecord, workpaySheet, workHours -> required.add("personnel:employee:query");
                     case personnelCapacity -> required.add("personnel:team:query");
                     case stockIncoming -> required.add("customer:archive:query");
                     case pieceStock -> required.add("cutting:plan:query");

@@ -183,6 +183,7 @@ public enum BizOrderTypeEnum {
     FINANCE_VOUCHER("VJ", "记账凭证"),
     FINANCE_BOOK("VK", "财务账套"),
     FINANCE_TEMPLATE("VL", "制证模板"),
+    WORK_HOURS("TW", "计时工单"),
     WORKPAY_SHEET("WP", "工票计件与工资月结"),
     QUALITY_WORKSHOP("WQ", "车间质检任务"),
     PARTNER_ACCOUNT_CHANGE("ZB", "收款账户变更"),

@@ -17,10 +17,11 @@ public record WorkpayUpdateDTO(@Positive Long id,@PositiveOrZero Integer version
         @Size(min=1,max=200) @AuditField(policy=AuditFieldPolicy.IGNORE) List<@Valid @NotNull Item> items,
         @AuditField(policy=AuditFieldPolicy.IGNORE) Map<String,List<String>> extensions) {
 
-    /** 新工票传 {@link WorkpayKind}、工价及来源或手工内容，旧行仅允许补动态列。 */
+    /** 新工票传种类和数据。计时工单只传来源与财核版本，不接受手填价格，旧行仅补动态列。 */
     public record Item(@Positive Long id,WorkpayKind kind,@Positive Long sourceId,@Size(max=180) String processName,
             @Positive @Digits(integer=18,fraction=8) BigDecimal quantity,
-            @Positive @Digits(integer=18,fraction=8) BigDecimal price,Map<String,List<String>> rowExtensions) {}
+            @Positive @Digits(integer=18,fraction=8) BigDecimal price,Map<String,List<String>> rowExtensions,
+            @PositiveOrZero Integer sourceVersion) {}
 
     /** 专项调价只接受本单行、核准价和原因，禁止借此修改数量或归属。 */
     public record Adjustment(@NotNull @Positive Long id,@NotNull @PositiveOrZero Integer version,

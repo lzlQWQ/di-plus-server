@@ -500,6 +500,12 @@ public class MvcConfig implements WebMvcConfigurer {
                 com.diluxue.diplus.boot.module.business.cutting.domain.vo.CuttingVO.Bundle.class,
                 com.diluxue.diplus.boot.module.business.cutting.domain.vo.CuttingVO.Create.class,
                 com.diluxue.diplus.boot.module.business.cutting.domain.vo.CuttingVO.Source.class,
+                // 独立计时工单和工资单分别授予字段权限。
+                com.diluxue.diplus.boot.module.business.workpay.hours.domain.vo.WorkHoursVO.class,
+                com.diluxue.diplus.boot.module.business.workpay.hours.domain.vo.WorkHoursVO.Create.class,
+                com.diluxue.diplus.boot.module.business.workpay.hours.domain.dto.WorkHoursAddDTO.class,
+                com.diluxue.diplus.boot.module.business.workpay.hours.domain.dto.WorkHoursUpdateDTO.class,
+                com.diluxue.diplus.boot.module.business.workpay.hours.domain.vo.WorkHoursExcelVO.class,
                 // 工位方案与设备分开授权。受控模型和导出目录随主应用统一校验。
                 com.diluxue.diplus.boot.module.business.workstation.equipment.domain.vo.WorkstationEquipmentVO.class,
                 com.diluxue.diplus.boot.module.business.workstation.equipment.domain.vo.WorkstationEquipmentVO.Create.class,

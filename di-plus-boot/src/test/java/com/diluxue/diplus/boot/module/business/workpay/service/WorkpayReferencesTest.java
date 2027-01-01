@@ -30,6 +30,8 @@ import com.diluxue.diplus.boot.module.business.quality.workshop.domain.entity.Wo
 import com.diluxue.diplus.boot.module.business.quality.workshop.service.WorkshopService;
 import com.diluxue.diplus.boot.module.business.supply.dao.SupplyDao;
 import com.diluxue.diplus.boot.module.business.supply.domain.entity.SupplyRecord;
+import com.diluxue.diplus.boot.module.business.workpay.hours.domain.entity.WorkHoursEntity;
+import com.diluxue.diplus.boot.module.business.workpay.hours.service.WorkHoursService;
 import com.diluxue.diplus.boot.module.business.workpay.dao.WorkpayDao;
 import com.diluxue.diplus.boot.module.business.workpay.dao.WorkpayItemDao;
 import com.diluxue.diplus.boot.module.business.workpay.domain.entity.WorkpayEntity;
@@ -97,8 +99,9 @@ class WorkpayReferencesTest {
             null, scopes, resolver, null, null, null, null, null);
     private final PerformanceService performance = new PerformanceService(null, accounts, null, null, null, staff,
             null, null, scopes, resolver, fields, null, null, null, null);
+    private final WorkHoursService hours = mock(WorkHoursService.class);
     private final WorkpayService payroll = new WorkpayService(sheets, lines, null, null, provider(cutting), provider(workshop),
-            null, provider(performance), staff, fields, scopes, resolver, null, mock(PageDesignService.class), null);
+            null, provider(performance), staff, fields, scopes, resolver, null, mock(PageDesignService.class), null, provider(hours));
 
     /** 使用当前用例的业务服务构造延迟依赖，避免连接数据库或开启应用上下文。 */
     @SuppressWarnings("unchecked")
@@ -182,6 +185,36 @@ class WorkpayReferencesTest {
         var sql = q.getSqlSegment();
         return sql.contains("department_id") && sql.contains("create_by")
                 && (status == null || q.getParamNameValuePairs().containsValue(status));
+    }
+
+    /** 计时转入须核对实际人员、月、占用、原工单可见性；旧手填工资继续按原口径审核。 */
+    @Test
+    void timedSheetMustMatchAuthorizedOriginal() {
+        var doc = posted(8L);
+        var linked = piece(8L, WorkpayKind.TIMED, 72L, "TW-1", "熨烫");
+        var hour = new WorkHoursEntity();
+        hour.setEmployeeId(7L);
+        hour.setWorkDate(java.time.LocalDate.of(2026, 12, 3));
+        hour.setNumber("TW-1");
+        hour.setTaskName("熨烫");
+        hour.setHours(new BigDecimal("10.00000000"));
+        when(sheets.selectList(any())).thenReturn(List.of(doc));
+        when(lines.selectList(any())).thenReturn(List.of(linked));
+        var requests = Map.of(90L, snapshot(8L));
+        when(hours.paySources(List.of(72L), true)).thenReturn(Map.of(), Map.of(72L, hour));
+        assertTrue(payroll.wageNumbers(requests).isEmpty());
+        assertEquals(Map.of(90L, "DEMO-W8"), payroll.wageNumbers(requests));
+        hour.setEmployeeId(9L);
+        assertTrue(payroll.wageNumbers(requests).isEmpty());
+        hour.setEmployeeId(7L);
+        hour.setWorkDate(java.time.LocalDate.of(2026, 11, 3));
+        assertTrue(payroll.wageNumbers(requests).isEmpty());
+        hour.setWorkDate(java.time.LocalDate.of(2026, 12, 3));
+        linked.activeSourceId = null;
+        assertTrue(payroll.wageNumbers(requests).isEmpty());
+        linked.kind = WorkpayKind.HOURS.name();
+        linked.sourceId = null;
+        assertEquals(Map.of(90L, "DEMO-W8"), payroll.wageNumbers(requests));
     }
 
     /** 缺权、未知身份、开放和管理端代办在查库前拒绝 -> 100 张工资仅使用一次单头和一次明细查询。 */

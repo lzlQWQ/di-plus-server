@@ -36,7 +36,7 @@ class WorkpayServiceTest {
         var sheets=mock(WorkpayDao.class);
         var staff=mock(PersonnelService.class);
         var scopes=mock(DataScopeOperations.class);
-        var service=new WorkpayService(sheets,null,null,null,null,null,null,null,staff,fields,scopes,null,null,design,null);
+        var service=new WorkpayService(sheets,null,null,null,null,null,null,null,staff,fields,scopes,null,null,design,null, null);
         var user=mock(RequestUser.class);
         RequestUtil.setRequestUser(user);
         try {
@@ -114,6 +114,28 @@ class WorkpayServiceTest {
         assertTrue(fields.definition("workpaySheet","reason").editable());
         assertNull(fields.definition("workpaySheetCreate","reason"));
         assertTrue(fields.definition("workpaySheetCreate","price").editable());
+    }
+
+    /** 按财核工单计时与旧手工计时不能在一张工资内混用。 */
+    @Test void noDoublePayThroughLegacyHours() {
+        var doc=new WorkpayEntity();
+        doc.month="2026-02";
+        doc.reward=BigDecimal.ZERO;
+        var source=new WorkpayItemEntity();
+        source.kind=WorkpayKind.TIMED.name();
+        source.quantity=BigDecimal.ONE;
+        source.itemAmount=BigDecimal.TEN;
+        var old=new WorkpayItemEntity();
+        old.kind=WorkpayKind.HOURS.name();
+        old.quantity=BigDecimal.ONE;
+        old.itemAmount=BigDecimal.ONE;
+        assertThrows(BusinessException.class,() -> WorkpayService.total(doc,List.of(source,old)));
+        WorkpayService.total(doc,List.of(source));
+        assertEquals(BigDecimal.TEN,doc.amount);
+        source.quantity=new BigDecimal("672.0001");
+        assertThrows(BusinessException.class,() -> WorkpayService.total(doc,List.of(source)));
+        WorkpayService.total(doc,List.of(old));
+        assertEquals(BigDecimal.ONE,doc.amount);
     }
 
     /** 逐行取分 -> 累加绩效，禁止按合计取整造成少计。 */

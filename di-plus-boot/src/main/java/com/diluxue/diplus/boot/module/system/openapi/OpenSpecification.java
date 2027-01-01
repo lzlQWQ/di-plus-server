@@ -252,6 +252,22 @@ public class OpenSpecification {
                         + "同步仅接受已审核开发工序，目标新建需新增权，替换需修改权、replace=true、目标草稿主键和版本。"
                         + "需另有 GET /openapi/material/process/{id}，不会改写受限列或已审核档案。");
             }
+            if (path.startsWith("/openapi/workpay/hours") || path.startsWith("/openapi/pageFields/workHours")) {
+                op.put("description", op.get("description")
+                        + " 计时工单的 employeeId 必须是实际业务员工。必需 GET /openapi/business/personnel/employees/options。"
+                        + "提交计时日期 workDate 和单价 price，任选同日的 startTime、endTime 两项或 manualHours。"
+                        + "独立事项填写 taskName。生产计时另填 quantity，选择 planId 加 operationId 或已签收的 dispatchId。"
+                        + "关联需 GET /openapi/cutting/plan/{id}、GET /openapi/mps/order/{id} 和 GET /openapi/process/operation/options，"
+                        + "派工另需 GET /openapi/dispatch/jobs/{id} 和 GET /openapi/cutting/plan/tickets。"
+                        + "DRAFT 草稿审核为 APPROVED，经财核变为 FINANCED。逆向先释放工资，再撤销财核、撤审，草稿可作废为 VOID。"
+                        + "payable 必传 employeeId 和 month，另验工资查询权和工单转入权，仅返回未占用财核单。");
+            }
+            if (path.startsWith("/openapi/workpay/sheet")) {
+                op.put("description", op.get("description")
+                        + " 工资来源 TIMED 表示独立计时工单，须另授权 GET /openapi/workpay/hours/{id} 和 workpay:hours:pay。"
+                        + "新行传 kind=TIMED、sourceId 和 sourceVersion，工时、单价、金额均由财核工单带入。"
+                        + "同一员工同一月份不能混用手填 HOURS 和 TIMED，作废后释放占用，月结前应处理全部当月有效工单。");
+            }
             if (path.startsWith("/openapi/workstation/") || path.startsWith("/openapi/pageFields/workstation")) {
                 // 同一接口的人员和机台来源不同，按实际单据分别校验授权。
                 op.put("description", op.get("description")
@@ -1105,6 +1121,8 @@ public class OpenSpecification {
                 case annualAllocation -> "另验 GET /openapi/annual/plan/{id}、可见的企划单号及分配范围。";
                 case attendanceRecord -> "须能查看 personnelEmployee.name，应用还须获授权 GET /openapi/business/personnel/employees/{id}。";
                 case personnelCapacity -> "须能查看 personnelCapacity.teamId、personnelTeam.name，按班组与日人力范围取交集。";
+            case workHours -> "须能查看 workHours.employeeId、personnelEmployee.name 并获授权 GET /openapi/business/personnel/employees/options。"
+                    + "关联生产来源另核裁剪、制单、工序和派工的操作、字段及记录范围。";
                 case workpaySheet -> "须能查看 workpaySheet.employeeId 和 personnelEmployee.name。可见记录包含奖励且可看 reward 或 amount 时，应用还须获授权 GET /openapi/performance/account/page。";
                 case performanceAccount -> "不含作废记录。按实际关联核验任务 GET /openapi/order/task/{id}、生产订单 GET /openapi/order/production-order/{id}、员工 GET /openapi/business/personnel/employees/{id}、款号 GET /openapi/product/item/{id}、绩效规则 GET /openapi/performance/rule/{id} 及相应字段。";
                 case financeBook, financeTemplate, financeVoucher -> "应用还须获授权 GET /openapi/accounting/" + module.kind + "/{id}。";

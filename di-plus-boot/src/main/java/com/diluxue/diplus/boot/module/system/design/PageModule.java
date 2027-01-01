@@ -258,6 +258,7 @@ public enum PageModule {
     stockTooltransfer(StockKind.tooltransfer),
     stockTransport("预约与装运", "stock:transport:", "stockTransport", "stock_transport", "", "number", "", DataScopeTypeEnum.STOCK_TRANSPORT, true),
     stockWarningNote("库存预警批次备注", "stock:warning:", "stockWarningNote", "report_note", "stockWarningNote", "", "", null, true),
+    workHours("计时工单", "workpay:hours:", "workHours", "workpay_hours", "", "number", "", DataScopeTypeEnum.WORK_HOURS, true),
     workpaySheet("工票计件与工资月结", "workpay:sheet:", "workpaySheet", "workpay_sheet", "", "number", "", DataScopeTypeEnum.WORKPAY_SHEET, true),
     productLabel("条码打印单", "product:label:", "productLabel", "product_label", "", "number", "", DataScopeTypeEnum.PRODUCT_LABEL, true),
     productPriceRatio("价格系数", "product:priceRatio:", "productPriceRatio", "product_price_ratio", "", "code", "", null, true),

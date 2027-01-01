@@ -2564,6 +2564,22 @@ final class OpenExamples {
      */
     private static Map<String, Object> workpay(String key) {
         return switch (key) {
+            case "GET /openapi/workpay/hours/page", "GET /openapi/workpay/hours/payable" ->
+                    Map.of("query", Map.of("pageNum", 1, "pageSize", 20, "employeeId", "11", "month", "2026-12"),
+                            "data", Map.of("emptyFlag", false, "pageNum", 1, "pageSize", 20, "pages", 1, "total", 1,
+                                    "list", List.of(Map.of("id", "30201", "number", "TW001", "version", 2,
+                                            "workDate", "2026-12-28", "taskName", "样片整理", "hours", "1.5", "price", "12", "amount", "18.00"))));
+            case "GET /openapi/workpay/hours/{id}" -> Map.of("path", Map.of("id", "30201"),
+                    "data", Map.of("id", "30201", "number", "TW001", "version", 2, "employeeId", "11",
+                            "workDate", "2026-12-28", "taskName", "样片整理", "hours", "1.5", "price", "12",
+                            "amount", "18.00", "status", "FINANCED"));
+            case "GET /openapi/workpay/hours/exports" -> Map.of("query", Map.of("month", "2026-12"));
+            case "POST /openapi/workpay/hours" -> Map.of("body", Map.of("employeeId", "11", "workDate", "2026-12-28",
+                    "taskName", "样片整理", "startTime", "10:00", "endTime", "11:30", "price", "12"), "data", "30201");
+            case "PUT /openapi/workpay/hours" -> Map.of("body", Map.of("id", "30201", "version", 0, "remark", "复核"));
+            case "PUT /openapi/workpay/hours/approve", "PUT /openapi/workpay/hours/revoke",
+                 "PUT /openapi/workpay/hours/finance", "PUT /openapi/workpay/hours/unfinance",
+                 "PUT /openapi/workpay/hours/void" -> Map.of("body", Map.of("id", "30201", "version", 1));
             case "GET /openapi/workpay/sheet/exports" ->
                     Map.of("query", Map.of("pageNum", 1, "pageSize", 20));
             case "GET /openapi/workpay/sheet/page" ->

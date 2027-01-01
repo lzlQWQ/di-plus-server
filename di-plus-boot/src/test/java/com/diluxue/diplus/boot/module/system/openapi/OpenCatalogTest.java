@@ -188,6 +188,7 @@ class OpenCatalogTest {
                     () -> verifyMaterialTechnique(routes),
                     () -> verifyGallery(routes),
                     () -> verifyMaterialProcess(routes),
+                () -> verifyWorkHours(routes),
                     () -> verifyWorkstations(routes),
                     () -> verifyEmployeeSkills(routes, docs),
                     () -> verifyDelivery(routes, docs),
@@ -695,7 +696,7 @@ class OpenCatalogTest {
             if (module == PageModule.partnerSupplierAddress) required.add("partner:supplier:query");
             if (module == PageModule.annualAllocation) required.add("annual:plan:query");
             if (module == PageModule.productPriceRatio) required.addAll(Set.of("product:category:query", "basic:warehouse:query"));
-            if (Set.of(PageModule.attendanceRecord, PageModule.workpaySheet, PageModule.dispatchJob).contains(module))
+            if (Set.of(PageModule.attendanceRecord, PageModule.workpaySheet, PageModule.workHours, PageModule.dispatchJob).contains(module))
                 required.add("personnel:employee:query");
             if (module == PageModule.personnelCapacity) required.add("personnel:team:query");
             if (Set.of(PageModule.stockIncoming, PageModule.supplyInventory, PageModule.pieceStock).contains(module))
@@ -735,6 +736,7 @@ class OpenCatalogTest {
                 case annualPlan -> List.of("GET /openapi/product/item/options", "GET /openapi/product/category/list");
                 case annualAllocation -> List.of("GET /openapi/annual/plan/{id}");
                 case attendanceRecord -> List.of("GET /openapi/business/personnel/employees/{id}", "personnelEmployee.name");
+                case workHours -> List.of("GET /openapi/business/personnel/employees/options", "workHours.employeeId");
                 case workpaySheet -> List.of("GET /openapi/performance/account/page", "workpaySheet.employeeId");
                 case personnelCapacity -> List.of("personnelCapacity.teamId", "personnelTeam.name");
                 case basicLocation -> List.of("basic:warehouse:query", "所属仓库");
@@ -3348,6 +3350,23 @@ class OpenCatalogTest {
         // 零分是有值的评定。
         var body = (Map<?, ?>) ((Map<?, ?>) operation(docs, "POST " + path + "/operation-skills").get("x-request-example")).get("body");
         assertEquals("0", ((Map<?, ?>) ((List<?>) body.get("operationSkills")).getFirst()).get("operationLevel").toString());
+    }
+
+    /** 计时工单的财核、撤销和工资选单不能借普通查询权限调用。 */
+    private void verifyWorkHours(OpenRoutes routes) {
+        String path = "/openapi/workpay/hours";
+        String prefix = "workpay:hours:";
+        String query = prefix + "query";
+        verifyGrants(routes, "GET " + path + "/page", Set.of(query));
+        verifyGrants(routes, "GET " + path + "/{id}", Set.of(query));
+        verifyGrants(routes, "GET " + path + "/exports", Set.of(query, prefix + "export"));
+        verifyGrants(routes, "GET " + path + "/payable", Set.of(query, prefix + "pay", "workpay:sheet:query"));
+        verifyGrants(routes, "POST " + path, Set.of(query, prefix + "add"));
+        verifyGrants(routes, "PUT " + path, Set.of(query, prefix + "update"));
+        for (String action : List.of("approve", "revoke", "finance", "unfinance", "void")) {
+            verifyGrants(routes, "PUT " + path + "/" + action, Set.of(query, prefix + action));
+        }
+        verifyGrants(routes, "GET /openapi/pageFields/workHours/extensions", Set.of(query));
     }
 
     /** 核对方案各动作与机台目录，禁止通过扩展字段通用写口绕开来源、审批或派工校验。 */
